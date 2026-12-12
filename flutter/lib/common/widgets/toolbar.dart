@@ -1063,6 +1063,19 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
 
 var togglePrivacyModeTime = DateTime.now().subtract(const Duration(hours: 1));
 
+/// What a session page does once its picture is ready: it closes the
+/// connection's dialogs, unless privacy mode was switched in the last 3 s
+/// (the displays change then and the picture comes again). An answer about
+/// privacy mode stays: the person has to read it and closes it.
+bool dismissDialogsOnImageReady(OverlayDialogManager dialogManager) {
+  if (DateTime.now().difference(togglePrivacyModeTime) <=
+      const Duration(milliseconds: 3000)) {
+    return false;
+  }
+  dialogManager.dismissAll(keep: isPrivacyModeDialogTag);
+  return true;
+}
+
 List<TToggleMenu> toolbarPrivacyMode(
     RxString privacyModeState, BuildContext context, String id, FFI ffi) {
   final ffiModel = ffi.ffiModel;

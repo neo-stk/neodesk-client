@@ -563,12 +563,15 @@ class OverlayDialogManager {
     _overlayKeyState = overlayKeyState;
   }
 
-  void dismissAll() {
-    _dialogs.forEach((key, value) {
-      value.complete(null);
-      BackButtonInterceptor.removeByName(key);
-    });
-    _dialogs.clear();
+  /// Closes every dialog, or every one whose tag [keep] doesn't accept.
+  void dismissAll({bool Function(String tag)? keep}) {
+    final closing = _dialogs.keys
+        .where((tag) => keep == null || !keep(tag))
+        .toList();
+    for (final tag in closing) {
+      _dialogs.remove(tag)?.complete(null);
+      BackButtonInterceptor.removeByName(tag);
+    }
   }
 
   void dismissByTag(String tag) {
@@ -1095,6 +1098,16 @@ void msgBox(SessionID sessionId, String type, String title, String text,
     tag: '$sessionId-$type-$title-$text-$link',
   );
 }
+
+/// Whether a dialog of [msgBox] (tagged '<session>-<type>-<title>-...') is
+/// an answer about privacy mode.
+bool isPrivacyModeDialogTag(String tag) => tag.contains('-Privacy mode-');
+
+/// The answers that turn a privacy mode request down: the other side says
+/// why (`nd-privacy-mode-off-there`), or, from an older version, only that
+/// it declined. They change no display.
+bool isPrivacyModeDecline(String text) =>
+    text == 'Peer denied' || text == 'nd-privacy-mode-off-there';
 
 Color? _msgboxColor(String type) {
   final c = ndColors;

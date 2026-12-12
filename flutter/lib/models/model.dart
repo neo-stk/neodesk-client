@@ -961,6 +961,9 @@ class FfiModel with ChangeNotifier {
       showRelayHintDialog(sessionId, type, title, text, dialogManager, peerId);
     } else if (text == kMsgboxTextWaitingForImage) {
       showConnectedWaitingForImage(dialogManager, sessionId, type, title, text);
+    } else if (title == 'Privacy mode' && isPrivacyModeDecline(text)) {
+      // Nothing changed on the other side: say it at once
+      showMsgBox(sessionId, type, title, text, link, false, dialogManager);
     } else if (title == 'Privacy mode') {
       final hasRetry = evt['hasRetry'] == 'true';
       showPrivacyFailedDialog(
