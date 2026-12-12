@@ -186,32 +186,57 @@ pub fn add_install_option(ext: &str, option: &str, value: &str) -> String {
 
 pub const FIREWALL_RULES_VALUE: &str = "FIREWALLRULES";
 
-pub fn firewall_rules_enabled(
-    args: impl Iterator<Item = String>,
-    saved: impl FnOnce() -> Option<String>,
-) -> Result<bool, &'static str> {
-    let value = args
-        .filter_map(|arg| {
-            let (key, value) = arg.split_once('=')?;
-            key.eq_ignore_ascii_case(FIREWALL_RULES_VALUE)
-                .then(|| value.to_owned())
-        })
-        .last();
-    match value.as_deref() {
-        Some("0") => Ok(false),
-        Some("1") => Ok(true),
-        Some(_) => Err("FIREWALLRULES must be 0 or 1"),
-        None => Ok(saved().as_deref() != Some("0")),
+pub fn firewall_rules_override<'a>(
+    args: impl Iterator<Item = &'a str>,
+    silent: bool,
+) -> Result<Option<bool>, &'static str> {
+    let mut choice = None;
+    for arg in args {
+        let (key, value) = arg.split_once('=').unwrap_or((arg, ""));
+        let option = key.trim_start_matches(['-', '/']).to_ascii_lowercase();
+        if !option.starts_with("firewal") {
+            continue;
+        }
+        if !key.eq_ignore_ascii_case(FIREWALL_RULES_VALUE) || !arg.contains('=') {
+            return Err("Use FIREWALLRULES=0 or FIREWALLRULES=1 after --silent-install.");
+        }
+        if !silent {
+            return Err("FIREWALLRULES can only be used with --silent-install.");
+        }
+        let enabled = match value {
+            "0" => false,
+            "1" => true,
+            _ => return Err("FIREWALLRULES must be 0 or 1."),
+        };
+        if choice.is_some_and(|previous| previous != enabled) {
+            return Err("FIREWALLRULES has conflicting values.");
+        }
+        choice = Some(enabled);
     }
+    Ok(choice)
 }
 
-pub fn install_firewall_rules(app_name: &str, exe: &str, enabled: bool) -> String {
+pub fn install_firewall_rules(
+    app_name: &str,
+    exe: &str,
+    enabled: bool,
+    previous: Option<bool>,
+) -> String {
     let key = quoted(&version_key(app_name));
     let rule = quoted(&format!("{app_name} Service"));
-    let value = u8::from(enabled);
-    let mut commands = format!(
-        "if not defined {NOT_REPLACED} (reg add {key} /f /reg:64 /v {FIREWALL_RULES_VALUE} /t REG_SZ /d {value} || set \"{NOT_REPLACED}=1\")"
-    );
+    let save = |enabled| {
+        let value = u8::from(enabled);
+        format!("reg add {key} /f /reg:64 /v {FIREWALL_RULES_VALUE} /t REG_SZ /d {value}")
+    };
+    let mut commands = String::new();
+    if let Some(previous) = previous {
+        // The uninstaller deleted the key before the replacement was tried.
+        commands.push_str(&format!("if defined {NOT_REPLACED} {}\n", save(previous)));
+    }
+    commands.push_str(&format!(
+        "if not defined {NOT_REPLACED} ({} || set \"{NOT_REPLACED}=1\")",
+        save(enabled),
+    ));
     if enabled {
         for direction in ["out", "in"] {
             commands.push_str(&format!(
@@ -223,11 +248,19 @@ pub fn install_firewall_rules(app_name: &str, exe: &str, enabled: bool) -> Strin
     commands
 }
 
-pub fn remove_firewall_rules(app_name: &str) -> String {
-    let rule = quoted(&format!("{app_name} Service"));
-    format!(
-        "netsh advfirewall firewall show rule name={rule} | findstr /L /C:{rule} >nul\nif not errorlevel 1 netsh advfirewall firewall delete rule name={rule}"
-    )
+pub fn remove_firewall_rules(app_name: &str, exe: &str) -> String {
+    if !safe_in_script(exe) {
+        return String::new();
+    }
+    let exe = quoted(exe);
+    [format!("{app_name} Service"), "neodesk Service".to_owned()]
+        .map(|rule| {
+            let rule = quoted(&rule);
+            format!(
+                "netsh advfirewall firewall show rule name={rule} | findstr /L /C:{rule} >nul\nif not errorlevel 1 netsh advfirewall firewall delete rule name={rule} program={exe}"
+            )
+        })
+        .join("\n")
 }
 
 pub fn delete_app_classes(ext: &str) -> String {
@@ -674,28 +707,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_silent_reinstall_keeps_the_saved_firewall_choice() {
-        let resolve = |args: &[&str], saved: Option<&str>| {
-            firewall_rules_enabled(args.iter().map(|arg| (*arg).to_owned()), || {
-                saved.map(str::to_owned)
-            })
-        };
-        assert_eq!(resolve(&["--silent-install"], None), Ok(true));
-        assert_eq!(resolve(&["--silent-install"], Some("0")), Ok(false));
-        assert_eq!(resolve(&["firewallrules=0"], Some("1")), Ok(false));
-        assert_eq!(resolve(&["FIREWALLRULES=1"], Some("0")), Ok(true));
-        assert!(resolve(&["FIREWALLRULES=maybe"], Some("0")).is_err());
+    fn firewall_option_accepts_only_silent_install_syntax() {
+        let parse = |args: &[&str], silent| firewall_rules_override(args.iter().copied(), silent);
+        assert_eq!(parse(&["--silent-install"], true), Ok(None));
+        assert_eq!(parse(&["firewallrules=0"], true), Ok(Some(false)));
+        assert_eq!(parse(&["FIREWALLRULES=1"], true), Ok(Some(true)));
+        for arg in [
+            "FIREWALLRULES=maybe",
+            "FIREWALLRULES=",
+            "/FIREWALLRULES=0",
+            "FIREWALLRULE=0",
+            "FIREWALRULES=0",
+            "-FirewallRules",
+            "FIREWALLRULES",
+        ] {
+            assert!(parse(&[arg], true).is_err(), "{arg}");
+        }
+        assert!(parse(&["FIREWALLRULES=0"], false).is_err());
+        assert!(parse(&["FIREWALLRULES=0", "FIREWALLRULES=1"], true).is_err());
+        assert_eq!(parse(&["printer=0", "debug"], true), Ok(None));
+    }
+
+    #[test]
+    fn a_failed_reinstall_restores_the_saved_choice() {
+        let exe = exe_of("NeoDesk Companion");
+        let commands = install_firewall_rules("NeoDesk Companion", &exe, true, Some(false));
+        let (restore, next) = commands.split_once('\n').unwrap();
+        assert!(restore.starts_with("if defined ND_PROGRAM_NOT_REPLACED reg add"));
+        assert!(restore.ends_with("/d 0"));
+        assert!(next.starts_with("if not defined ND_PROGRAM_NOT_REPLACED"));
+        assert_eq!(next.matches("firewall add rule").count(), 2);
     }
 
     #[test]
     fn the_install_script_saves_an_opt_out_and_adds_no_firewall_rule() {
         let exe = exe_of("NeoDesk Companion");
-        let skipped = install_firewall_rules("NeoDesk Companion", &exe, false);
+        let skipped = install_firewall_rules("NeoDesk Companion", &exe, false, None);
         assert!(skipped.contains(r#""HKEY_LOCAL_MACHINE\SOFTWARE\NeoDesk\NeoDesk Companion" /f /reg:64 /v FIREWALLRULES /t REG_SZ /d 0"#));
         assert!(!skipped.contains("firewall add rule"));
-        let enabled = install_firewall_rules("NeoDesk Companion", &exe, true);
+        let enabled = install_firewall_rules("NeoDesk Companion", &exe, true, None);
         assert_eq!(enabled.matches("firewall add rule").count(), 2);
         assert!(enabled.contains("/v FIREWALLRULES /t REG_SZ /d 1"));
+    }
+
+    #[test]
+    fn uninstall_filters_both_firewall_rule_names_by_program() {
+        let exe = exe_of("NeoDesk Companion");
+        let commands = remove_firewall_rules("NeoDesk Companion", &exe);
+        let deletes: Vec<_> = commands.lines().filter(|line| line.contains("delete rule")).collect();
+        assert_eq!(deletes.len(), 2);
+        assert!(deletes[0].ends_with(&format!(r#"name="NeoDesk Companion Service" program="{exe}""#)));
+        assert!(deletes[1].ends_with(&format!(r#"name="neodesk Service" program="{exe}""#)));
     }
 
     /// neodeskapp/neodesk#1018: one fixed key per app, written and removed

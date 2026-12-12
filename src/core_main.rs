@@ -130,6 +130,25 @@ pub fn core_main() -> Option<CoreMainAction> {
         }
         i += 1;
     }
+    #[cfg(windows)]
+    let firewall_rules = {
+        let silent = args.first().map(String::as_str) == Some("--silent-install")
+            && !args.iter().any(|arg| arg == "--noinstall")
+            && !_is_flutter_invoke_new_connection;
+        let option =
+            crate::platform::windows::firewall_rules_override(args.iter().map(String::as_str), silent);
+        match option {
+            Ok(choice) => choice,
+            Err(error) => {
+                if silent {
+                    eprintln!("{error}");
+                } else {
+                    crate::platform::message_box(error, false);
+                }
+                std::process::exit(1);
+            }
+        }
+    };
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if args.is_empty() {
         #[cfg(target_os = "linux")]
@@ -394,7 +413,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                 }
                 let (printer_override, debug) = parse_silent_install_args(&args);
                 let options = platform::get_silent_install_options(printer_override);
-                let res = platform::install_me(options, "".to_owned(), true, debug);
+                let res = platform::install_me(options, "".to_owned(), true, debug, firewall_rules);
                 let status = platform::windows::silent_install_status(true, res.is_ok());
                 let text = match res {
                     Ok(_) => translate("Installation Successful!".to_string()),

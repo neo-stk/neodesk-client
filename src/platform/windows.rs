@@ -98,6 +98,7 @@ use winreg::{enums::*, RegKey};
 mod acl;
 pub mod app_links;
 mod install_commands;
+pub(crate) use install_commands::firewall_rules_override;
 mod link_schemes;
 mod installer_handoff;
 pub mod install_progress;
@@ -1841,15 +1842,19 @@ pub fn remove_meta_toml_cmd(is_msi: bool, path: &str) -> String {
     }
 }
 
-fn saved_firewall_rules(app_name: &str) -> ResultType<Option<String>> {
+fn saved_firewall_rules(app_name: &str) -> ResultType<Option<bool>> {
     let value = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(
             install_commands::version_subkey(app_name),
             KEY_READ | KEY_WOW64_64KEY,
         )
-        .and_then(|key| key.get_value(install_commands::FIREWALL_RULES_VALUE));
+        .and_then(|key| key.get_value::<String, _>(install_commands::FIREWALL_RULES_VALUE));
     match value {
-        Ok(value) => Ok(Some(value)),
+        Ok(value) => Ok(match value.as_str() {
+            "0" => Some(false),
+            "1" => Some(true),
+            _ => None,
+        }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(anyhow!("Can't read the saved Windows firewall option: {error}")),
     }
@@ -1861,6 +1866,7 @@ fn get_after_install(
     reg_value_desktop_shortcuts: Option<String>,
     reg_value_printer: Option<String>,
     firewall_rules: bool,
+    previous_firewall_rules: Option<bool>,
 ) -> String {
     let app_name = crate::get_app_name();
     let ext = app_name.to_lowercase();
@@ -1896,7 +1902,9 @@ fn get_after_install(
     reg add HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System /f /v SoftwareSASGeneration /t REG_DWORD /d 1
     ",
         app_classes = install_commands::add_app_classes(&ext, exe),
-        firewall = install_commands::install_firewall_rules(&app_name, exe, firewall_rules),
+        firewall = install_commands::install_firewall_rules(
+            &app_name, exe, firewall_rules, previous_firewall_rules,
+        ),
         create_service = get_create_service(&exe),
         // Desktop keeps neodesk:// next to the Companion (neodesk#812)
         uri_scheme = app_links::install_commands(&nested_exe, exe),
@@ -2033,7 +2041,13 @@ fn announce_marker_font() {
     }
 }
 
-pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> ResultType<()> {
+pub fn install_me(
+    options: &str,
+    path: String,
+    silent: bool,
+    debug: bool,
+    firewall_rules: Option<bool>,
+) -> ResultType<()> {
     // A Companion build installs as the Companion with its own server, as
     // Install in its window does (neodeskapp/neodesk#805); a setup file with
     // a join invite hands on the invite's server as the MSI's SERVER= does
@@ -2042,7 +2056,7 @@ pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> Res
         .map(|file| (crate::onboard::install_file::FILE_NAME, file.render()))
         .into_iter()
         .collect();
-    install_me_with(options, path, silent, debug, &files)
+    install_me_with(options, path, silent, debug, firewall_rules, &files)
 }
 
 /// The commands that write `files` (name and text) into the install folder
@@ -2076,6 +2090,7 @@ fn install_me_with(
     path: String,
     silent: bool,
     debug: bool,
+    firewall_rules: Option<bool>,
     files: &[(&str, String)],
 ) -> ResultType<()> {
     // MSI and EXE installations use different registry layouts, so MSI-to-EXE upgrades are not supported.
@@ -2113,15 +2128,8 @@ fn install_me_with(
     }
     let app_name = crate::get_app_name();
     // The reinstall removes the previous registry key before copying the app.
-    let stored_firewall_rules = saved_firewall_rules(&app_name)?;
-    let firewall_rules = install_commands::firewall_rules_enabled(
-        std::env::args_os()
-            .skip(1)
-            .filter(|_| silent)
-            .filter_map(|arg| arg.into_string().ok()),
-        || stored_firewall_rules,
-    )
-    .map_err(|error| anyhow!(error))?;
+    let previous_firewall_rules = saved_firewall_rules(&app_name)?;
+    let firewall_rules = firewall_rules.or(previous_firewall_rules).unwrap_or(true);
 
     let current_exe = std::env::current_exe()?;
     let cur_exe = current_exe
@@ -2258,6 +2266,7 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
         Some(reg_value_desktop_shortcuts),
         Some(reg_value_printer),
         firewall_rules,
+        previous_firewall_rules,
     );
     let copy_exe = copy_exe_cmd(&src_exe, &exe, &path)?;
     let marker_font = add_marker_font_commands();
@@ -2383,9 +2392,9 @@ fn renamed_install_options(old: &str) -> String {
 
 pub fn run_after_install() -> ResultType<()> {
     let (_, _, _, exe) = get_install_info();
-    let firewall_rules = saved_firewall_rules(&crate::get_app_name())?.as_deref() != Some("0");
+    let firewall_rules = saved_firewall_rules(&crate::get_app_name())?.unwrap_or(true);
     run_cmds(
-        get_after_install(&exe, None, None, None, firewall_rules),
+        get_after_install(&exe, None, None, None, firewall_rules, None),
         true,
         "after_install",
     )
@@ -2425,7 +2434,7 @@ fn get_before_uninstall(kill_self: bool) -> String {
         broker_exe = WIN_TOPMOST_INJECTED_PROCESS_EXE,
         kill_processes = install_commands::kill_processes(&crate::get_exe_name(), &filter),
         delete_app_classes = install_commands::delete_app_classes(&ext),
-        remove_firewall = install_commands::remove_firewall_rules(&app_name),
+        remove_firewall = install_commands::remove_firewall_rules(&app_name, &installed_exe),
         // neodesk:// goes to the other NeoDesk app if one stays (neodesk#812)
         uri_scheme = app_links::uninstall_commands(&installed_exe),
     )
@@ -4322,7 +4331,7 @@ pub fn update_me(debug: bool) -> ResultType<()> {
         // installs it under the new name, which removes the old install
         if let Some((old, old_path, _)) = renamed_install() {
             log::info!("{app_name} is installed as {old} in {old_path}, the update installs it anew");
-            return install_me(&renamed_install_options(old), "".to_owned(), true, debug);
+            return install_me(&renamed_install_options(old), "".to_owned(), true, debug, None);
         }
         bail!(crate::lang::translate_with("nd-update-error-not-installed", &[app_name.as_str()]));
     }
@@ -5946,6 +5955,7 @@ pub fn install_companion_from(request: &str) -> ResultType<()> {
         "".to_owned(),
         true,
         false,
+        None,
         &[(crate::onboard::install_file::FILE_NAME, file.render())],
     )
 }

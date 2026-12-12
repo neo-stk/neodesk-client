@@ -3,7 +3,7 @@
 #include <Windows.h>
 #include <string>
 
-bool AddFirewallRule(bool add, LPWSTR exeName, LPWSTR exeFile);
+bool AddFirewallRulesForProgram(LPWSTR exeName, LPWSTR exeFile);
 
 bool QueryServiceStatusExW(LPCWSTR serviceName, SERVICE_STATUS_PROCESS* status);
 bool IsServiceRunningW(LPCWSTR serviceName);
