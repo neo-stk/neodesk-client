@@ -1,5 +1,9 @@
 #![windows_subsystem = "windows"]
 
+#[cfg(any(windows, test))]
+#[path = "../../../src/platform/windows/firewall_rules_option.rs"]
+mod firewall_rules_option;
+
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -285,6 +289,19 @@ fn is_silent_install(args: &[String]) -> bool {
         && !args.iter().any(|arg| ELSEWHERE.contains(&arg.as_str()))
 }
 
+/// An invalid firewall argument also needs the child's exit status, even
+/// when it was given to a command other than silent install.
+fn waits_for_install_result(args: &[String]) -> bool {
+    if is_silent_install(args) {
+        return true;
+    }
+    #[cfg(any(windows, test))]
+    return firewall_rules_option::firewall_rules_override(args.iter().map(String::as_str), false)
+        .is_err();
+    #[cfg(not(any(windows, test)))]
+    false
+}
+
 /// Waits for `child` until it ends or `limit` passes; past the limit the
 /// child keeps running and the wait ends with a timeout error.
 fn wait_within(
@@ -350,9 +367,9 @@ fn main() -> Result<(), String> {
         }
     }
 
-    // A silent install's caller (a roll-out tool) reads the exit status:
-    // the launcher waits for the app and passes its status on
-    let silent_install = is_silent_install(&args);
+    // Roll-out tools read the install status. Also wait when the app
+    // needs to report an invalid firewall option outside silent install.
+    let wait_for_result = waits_for_install_result(&args);
     let mut ui = false;
     let reader = BinaryReader::new()?;
     let exe = setup(
@@ -362,7 +379,7 @@ fn main() -> Result<(), String> {
         &args,
         &mut ui,
     );
-    if silent_install {
+    if wait_for_result {
         let started = exe.map(|exe| execute(exe, args, ui));
         std::process::exit(silent_install_status(started, SILENT_INSTALL_LIMIT));
     }
@@ -575,6 +592,15 @@ mod tests {
         std::process::Command::new("kill").arg(pid.to_string()).status().ok();
         #[cfg(windows)]
         std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).status().ok();
+    }
+
+    #[test]
+    fn the_launcher_waits_for_a_refused_firewall_option() {
+        let args = |line: &str| line.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        assert!(waits_for_install_result(&args("--install FIREWALLRULES=0")));
+        assert!(waits_for_install_result(&args("--elevate /FIREWALLRULES=0")));
+        assert!(waits_for_install_result(&args("--silent-install FIREWALLRULES=0")));
+        assert!(!waits_for_install_result(&args("--connect firewall-lab")));
     }
 
     /// The launcher waits only for the commands the app runs as its silent
