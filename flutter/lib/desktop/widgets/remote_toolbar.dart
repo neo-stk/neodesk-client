@@ -3115,10 +3115,19 @@ bool _isLabel(Widget child, List<String> keys) {
 
 TTextMenu? _findControl(List<TTextMenu> controls, List<String> keys) {
   for (final c in controls) {
-    if (!c.divider && _isLabel(c.child, keys)) return c;
+    if (c.divider) continue;
+    final matches =
+        c.label != null ? keys.contains(c.label) : _isLabel(c.child, keys);
+    if (matches) return c;
   }
   return null;
 }
+
+/// [_findControl] for tests: which session control the More menu puts
+/// under the group of [keys].
+@visibleForTesting
+TTextMenu? findToolbarControl(List<TTextMenu> controls, List<String> keys) =>
+    _findControl(controls, keys);
 
 /// A toolbar button that opens a menu (Keyboard, More), with expand_more.
 class _NdToolbarSubmenu extends StatefulWidget {

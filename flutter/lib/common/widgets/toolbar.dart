@@ -98,11 +98,16 @@ class TTextMenu {
   final VoidCallback? onPressed;
   Widget? trailingIcon;
   bool divider;
+
+  /// The untranslated label, for an entry whose text the menus can't read
+  /// from [child] (a label that changes with its state).
+  final String? label;
   TTextMenu(
       {required this.child,
       required this.onPressed,
       this.trailingIcon,
-      this.divider = false});
+      this.divider = false,
+      this.label});
 
   Widget getChild() {
     if (trailingIcon != null) {
@@ -524,6 +529,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
       pi.platform == kPeerPlatformWindows) // privacy-mode != true ??
   {
     v.add(TTextMenu(
+        label: 'Block user input',
         child: Obx(() => Text(translate(
             '${BlockInputState.find(id).value ? 'Unb' : 'B'}lock user input'))),
         onPressed: () {
