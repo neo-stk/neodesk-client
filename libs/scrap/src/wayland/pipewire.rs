@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::os::unix::io::AsRawFd;
-use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
     Arc, Mutex,
@@ -23,7 +22,7 @@ use gstreamer_app::AppSink;
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 
-use hbb_common::{bail, config, platform::linux::CMD_SH, serde_json, tokio, ResultType};
+use hbb_common::{bail, config, serde_json, tokio, ResultType};
 
 use super::capturable::PixelProvider;
 use super::capturable::{Capturable, Recorder};
@@ -1302,20 +1301,14 @@ pub(crate) fn is_server_running() -> bool {
         return v == 1;
     }
 
-    let app_name = config::APP_NAME.read().unwrap().clone().to_lowercase();
-    let output = match Command::new(CMD_SH.as_str())
-        .arg("-c")
-        .arg(&format!("ps aux | grep {}", app_name))
-        .output()
-    {
-        Ok(output) => output,
-        Err(_) => {
-            return false;
-        }
+    let Ok(executable) = std::env::current_exe() else {
+        return false;
     };
-
-    let output_str = String::from_utf8_lossy(&output.stdout);
-    let is_running = output_str.contains(&format!("{} --server", app_name));
+    let Ok(is_running) =
+        super::server_process::has_server_process(std::path::Path::new("/proc"), &executable)
+    else {
+        return false;
+    };
     IS_SERVER_RUNNING.store(if is_running { 1 } else { 2 }, Ordering::SeqCst);
     is_running
 }
