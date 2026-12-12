@@ -87,6 +87,9 @@ jobs:
           "${RUNNER_TEMP}/packer-venv/bin/pip" install --disable-pip-version-check -q -r libs/portable/requirements.txt
           "${RUNNER_TEMP}/packer-venv/bin/python" libs/portable/test_generate.py
 
+      - name: Portable launcher
+        run: cargo test --locked --manifest-path libs/portable/Cargo.toml
+
       - name: hbb_common
         run: cargo test --locked -p hbb_common --lib
 

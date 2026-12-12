@@ -195,6 +195,7 @@ pub fn install_firewall_rules(
     exe: &str,
     enabled: bool,
     previous: Option<bool>,
+    previous_exe: Option<&str>,
 ) -> String {
     let key = quoted(&version_key(app_name));
     let rule = quoted(&format!("{app_name} Service"));
@@ -211,6 +212,12 @@ pub fn install_firewall_rules(
         "if not defined {NOT_REPLACED} ({} || set \"{NOT_REPLACED}=1\")",
         save(enabled),
     ));
+    if let Some(previous_exe) = previous_exe {
+        let remove = remove_firewall_rules(app_name, previous_exe);
+        if !remove.is_empty() {
+            commands.push_str(&format!("\nif not defined {NOT_REPLACED} (\n{remove}\n)"));
+        }
+    }
     if enabled {
         for direction in ["out", "in"] {
             commands.push_str(&format!(
@@ -683,7 +690,7 @@ mod tests {
     #[test]
     fn a_failed_reinstall_restores_the_saved_choice() {
         let exe = exe_of("NeoDesk Companion");
-        let commands = install_firewall_rules("NeoDesk Companion", &exe, true, Some(false));
+        let commands = install_firewall_rules("NeoDesk Companion", &exe, true, Some(false), None);
         let (restore, next) = commands.split_once('\n').unwrap();
         assert!(restore.starts_with("if defined ND_PROGRAM_NOT_REPLACED reg add"));
         assert!(restore.ends_with("/d 0"));
@@ -692,12 +699,31 @@ mod tests {
     }
 
     #[test]
+    fn reinstall_changes_firewall_rules_only_after_replacement() {
+        let app = "NeoDesk Desktop";
+        let old_exe = exe_of(app);
+        let new_exe = r"D:\NeoDesk Desktop\neodesk.exe";
+        let commands = install_firewall_rules(app, new_exe, false, Some(true), Some(&old_exe));
+        let cleanup = remove_firewall_rules(app, &old_exe);
+        let guarded_cleanup = format!("if not defined {NOT_REPLACED} (\n{cleanup}\n)");
+        assert!(commands.contains(&guarded_cleanup), "{commands}");
+        assert!(commands.contains(&format!("if defined {NOT_REPLACED} reg add")));
+        assert!(commands.contains("/v FIREWALLRULES /t REG_SZ /d 1"));
+        assert!(!commands.contains("firewall add rule"));
+
+        let commands = install_firewall_rules(app, new_exe, true, Some(false), Some(&old_exe));
+        let at = |part: &str| commands.find(part).unwrap_or_else(|| panic!("{part} missing"));
+        let add = format!("firewall add rule name=\"{app} Service\" dir=out action=allow program=\"{new_exe}\"");
+        assert!(at(&guarded_cleanup) < at(&add));
+    }
+
+    #[test]
     fn the_install_script_saves_an_opt_out_and_adds_no_firewall_rule() {
         let exe = exe_of("NeoDesk Companion");
-        let skipped = install_firewall_rules("NeoDesk Companion", &exe, false, None);
+        let skipped = install_firewall_rules("NeoDesk Companion", &exe, false, None, None);
         assert!(skipped.contains(r#""HKEY_LOCAL_MACHINE\SOFTWARE\NeoDesk\NeoDesk Companion" /f /reg:64 /v FIREWALLRULES /t REG_SZ /d 0"#));
         assert!(!skipped.contains("firewall add rule"));
-        let enabled = install_firewall_rules("NeoDesk Companion", &exe, true, None);
+        let enabled = install_firewall_rules("NeoDesk Companion", &exe, true, None, None);
         assert_eq!(enabled.matches("firewall add rule").count(), 2);
         assert!(enabled.contains("/v FIREWALLRULES /t REG_SZ /d 1"));
     }

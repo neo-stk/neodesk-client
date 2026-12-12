@@ -25,7 +25,7 @@
 		<CustomAction Id="RemoveRuntimeGeneratedFiles.SetParam" Return="check" Property="RemoveRuntimeGeneratedFiles" Value="[INSTALLFOLDER_INNER]" />
 		<CustomAction Id="AddFirewallRules.SetParam" Return="check" Property="AddFirewallRules" Value="$(var.Product)|[INSTALLFOLDER_INNER]$(var.Executable)" />
 		<CustomAction Id="RemoveFirewallRules" Directory="System64Folder" ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="$(var.Product) Service" program="[INSTALLFOLDER_INNER]$(var.Executable)"' Execute="deferred" Impersonate="no" Return="ignore" />
-		<CustomAction Id="RemoveLegacyFirewallRules" Directory="System64Folder" ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="neodesk Service" program="[INSTALLFOLDER_INNER]$(var.Executable)"' Execute="deferred" Impersonate="no" Return="ignore" />
+		<CustomAction Id="RemoveLegacyFirewallRules" Directory="System64Folder" ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="neodesk Service" program="[INSTALLFOLDER_INNER]$(var.Executable)"' Execute="commit" Impersonate="no" Return="ignore" />
 		<CustomAction Id="CreateStartService.SetParam" Return="check" Property="CreateStartService" Value="$(var.Product);&quot;[INSTALLFOLDER_INNER]$(var.Executable)&quot; --service" />
 		<CustomAction Id="TryStopDeleteService.SetParam" Return="check" Property="TryStopDeleteService" Value="$(var.Product)" />
 		<CustomAction Id="TryStopDeleteLegacyService.SetParam" Return="check" Property="TryStopDeleteLegacyService" Value="$(var.LegacyProduct)" />
@@ -147,11 +147,11 @@
 			<Custom Action="ReleaseUserUriSchemes" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"/>
 			<Custom Action="LiftResourceRules" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"/>
 
-			<!-- RemoveExistingProducts runs after InstallInitialize. The old
-			     MSI can re-add its rule during removal, so clean up afterwards.
-			     Desktop and Companion shared the name, so match the exe too. -->
 			<Custom Action="RemoveFirewallRules" Before="RemoveFiles"/>
-			<Custom Action="RemoveLegacyFirewallRules" Before="RemoveFirewallRules"/>
+			<!-- The old MSI can re-add its rule during RemoveExistingProducts.
+			     Clean up on commit so rolling an upgrade back keeps that rule.
+			     Desktop and Companion shared the name, so match the exe too. -->
+			<Custom Action="RemoveLegacyFirewallRules" Before="InstallFinalize" Condition="NOT UPGRADINGPRODUCTCODE"/>
 
 			<Custom Action="UninstallPrinter" Before="RemoveRuntimeGeneratedFiles" />
 			<Custom Action="UninstallPrinter.SetParam" Before="UninstallPrinter" />
