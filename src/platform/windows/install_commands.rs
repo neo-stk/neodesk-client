@@ -194,7 +194,9 @@ pub fn firewall_rules_override<'a>(
     for arg in args {
         let (key, value) = arg.split_once('=').unwrap_or((arg, ""));
         let option = key.trim_start_matches(['-', '/']).to_ascii_lowercase();
-        if !option.starts_with("firewal") {
+        let exact_name = option.eq_ignore_ascii_case(FIREWALL_RULES_VALUE);
+        let option_syntax = arg.contains('=') || arg.starts_with(['-', '/']) || silent;
+        if !exact_name && !(option.starts_with("firewal") && option_syntax) {
             continue;
         }
         if !key.eq_ignore_ascii_case(FIREWALL_RULES_VALUE) || !arg.contains('=') {
@@ -726,6 +728,7 @@ mod tests {
         assert!(parse(&["FIREWALLRULES=0"], false).is_err());
         assert!(parse(&["FIREWALLRULES=0", "FIREWALLRULES=1"], true).is_err());
         assert_eq!(parse(&["printer=0", "debug"], true), Ok(None));
+        assert_eq!(parse(&["--connect", "firewall-lab"], false), Ok(None));
     }
 
     #[test]
