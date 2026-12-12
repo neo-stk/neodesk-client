@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kursor"),
         ("nd-tb-sound-clipboard", "Heli ja lõikelaud"),
         ("nd-tb-their-computer", "Tema arvuti"),
+        ("nd-privacy-mode-off-there", "Privaatsusrežiim on selles arvutis välja lülitatud. Sealne inimene saab selle lubada siin: Seaded › Turvalisus › Luba privaatsusrežiim."),
         ("nd-tb-open-as", "Ava kui"),
         ("nd-tb-refresh", "Värskenda ekraani"),
         ("nd-tb-keep-open", "Hoia tööriistariba avatud"),

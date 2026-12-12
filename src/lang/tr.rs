@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "İmleç"),
         ("nd-tb-sound-clipboard", "Ses ve pano"),
         ("nd-tb-their-computer", "Uzak bilgisayar"),
+        ("nd-privacy-mode-off-there", "O bilgisayarda gizlilik modu kapalı. Oradaki kişi bunu Ayarlar › Güvenlik › Gizlilik modunu etkinleştir bölümünden izin verebilir."),
         ("nd-tb-open-as", "Farklı aç"),
         ("nd-tb-refresh", "Ekranı yenile"),
         ("nd-tb-keep-open", "Araç çubuğunu açık tut"),

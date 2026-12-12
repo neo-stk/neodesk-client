@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Muspekare"),
         ("nd-tb-sound-clipboard", "Ljud och urklipp"),
         ("nd-tb-their-computer", "Den andra datorn"),
+        ("nd-privacy-mode-off-there", "Sekretessläget är avstängt på den datorn. Personen där kan tillåta det under Inställningar › Säkerhet › Aktivera säkerhetsläge."),
         ("nd-tb-open-as", "Öppna som"),
         ("nd-tb-refresh", "Uppdatera skärmen"),
         ("nd-tb-keep-open", "Håll verktygsfältet öppet"),

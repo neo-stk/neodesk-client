@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "游標"),
         ("nd-tb-sound-clipboard", "聲音和剪貼簿"),
         ("nd-tb-their-computer", "對方的電腦"),
+        ("nd-privacy-mode-off-there", "那台電腦上的隱私模式已關閉。對方可以在 設定 › 安全 › 啟用隱私模式 中允許它。"),
         ("nd-tb-open-as", "開啟方式"),
         ("nd-tb-refresh", "重新整理畫面"),
         ("nd-tb-keep-open", "固定顯示工具列"),

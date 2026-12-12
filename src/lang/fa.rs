@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "نشانگر"),
         ("nd-tb-sound-clipboard", "صدا و کلیپ‌بورد"),
         ("nd-tb-their-computer", "رایانه طرف مقابل"),
+        ("nd-privacy-mode-off-there", "حالت حریم خصوصی در آن رایانه خاموش است. فردی که آنجاست می‌تواند آن را در تنظیمات › امنیت › فعال‌سازی حالت حریم خصوصی مجاز کند."),
         ("nd-tb-open-as", "باز کردن به صورت"),
         ("nd-tb-refresh", "تازه‌سازی صفحه"),
         ("nd-tb-keep-open", "باز نگه داشتن نوار ابزار"),

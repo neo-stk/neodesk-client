@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "കർസർ"),
         ("nd-tb-sound-clipboard", "ശബ്ദവും ക്ലിപ്പ്ബോർഡും"),
         ("nd-tb-their-computer", "അവരുടെ കമ്പ്യൂട്ടർ"),
+        ("nd-privacy-mode-off-there", "ആ കമ്പ്യൂട്ടറിൽ സ്വകാര്യതാ മോഡ് ഓഫാണ്. അവിടെയുള്ള ആൾക്ക് അത് ക്രമീകരണങ്ങൾ › സുരക്ഷ › സ്വകാര്യ മോഡ് പ്രവർത്തനക്ഷമമാക്കുക എന്നതിൽ അനുവദിക്കാം."),
         ("nd-tb-open-as", "ഇങ്ങനെ തുറക്കുക"),
         ("nd-tb-refresh", "സ്ക്രീൻ പുതുക്കുക"),
         ("nd-tb-keep-open", "ടൂൾബാർ തുറന്നുവെക്കുക"),

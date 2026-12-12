@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Курсор"),
         ("nd-tb-sound-clipboard", "Дыбыс және көшіру-тақта"),
         ("nd-tb-their-computer", "Қашықтағы компьютер"),
+        ("nd-privacy-mode-off-there", "Ол компьютерде құпиялылық режимі өшірулі. Ондағы адам оны Орнатпалар › Қауіпсіздік › Құпиялылық модасын іске қосу ішінде рұқсат ете алады."),
         ("nd-tb-open-as", "Басқаша ашу"),
         ("nd-tb-refresh", "Экранды жаңарту"),
         ("nd-tb-keep-open", "Құралдар тақтасын ашық ұстау"),

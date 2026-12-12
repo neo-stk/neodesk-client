@@ -502,6 +502,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Cursor"),
         ("nd-tb-sound-clipboard", "Sound and clipboard"),
         ("nd-tb-their-computer", "Their computer"),
+        ("nd-privacy-mode-off-there", "Privacy mode is off on that computer. The person there can allow it in Settings › Security › Black out your screen."),
         ("nd-tb-open-as", "Open as"),
         ("nd-tb-refresh", "Refresh the screen"),
         ("nd-tb-keep-open", "Keep the toolbar open"),

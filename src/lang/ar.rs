@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "المؤشر"),
         ("nd-tb-sound-clipboard", "الصوت والحافظة"),
         ("nd-tb-their-computer", "الكمبيوتر الآخر"),
+        ("nd-privacy-mode-off-there", "وضع الخصوصية متوقف على ذلك الحاسوب. يمكن للشخص الموجود هناك السماح به من الاعدادات › الأمان › تفعيل وضع الخصوصية."),
         ("nd-tb-open-as", "فتح كـ"),
         ("nd-tb-refresh", "تحديث الشاشة"),
         ("nd-tb-keep-open", "إبقاء شريط الأدوات مفتوحًا"),

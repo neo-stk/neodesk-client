@@ -292,6 +292,19 @@ lazy_static::lazy_static! {
 }
 pub static CLICK_TIME: AtomicI64 = AtomicI64::new(0);
 
+/// What a caller hears when this computer turns privacy mode down: for a
+/// session that may control it, that the person here hasn't allowed it and
+/// where they can (the caller's app shows the text in its language). The
+/// session's own settings, the organization's policy or the rule for
+/// callers nobody vouched for can have turned it off.
+fn privacy_denied_details(authed_remote: bool) -> &'static str {
+    if authed_remote {
+        "nd-privacy-mode-off-there"
+    } else {
+        ""
+    }
+}
+
 /// The click time the connection manager's check compares a local click
 /// with (checkClickTime): now while remote input is being typed, so no
 /// click counts as the local person's.
@@ -6481,8 +6494,9 @@ impl Connection {
         if !self.is_authed_remote_conn() || !self.privacy_mode {
             #[cfg(windows)]
             self.privacy_preparation.take();
-            let msg_out = crate::common::make_privacy_mode_msg(
+            let msg_out = crate::common::make_privacy_mode_msg_with_details(
                 back_notification::PrivacyModeState::PrvOnFailedDenied,
+                privacy_denied_details(self.is_authed_remote_conn()).to_owned(),
                 impl_key,
             );
             self.send(msg_out).await;
@@ -9240,6 +9254,15 @@ mod test {
                 .await
                 .unwrap();
         }
+    }
+
+    /// A session that may control this computer hears why privacy mode was
+    /// turned down and where the person here allows it; others hear only
+    /// the decline.
+    #[test]
+    fn a_privacy_decline_says_where_to_allow_it() {
+        assert_eq!(privacy_denied_details(true), "nd-privacy-mode-off-there");
+        assert_eq!(privacy_denied_details(false), "");
     }
 
     // The click tests share the click time and the typing count.

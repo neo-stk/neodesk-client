@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Con trỏ"),
         ("nd-tb-sound-clipboard", "Âm thanh và clipboard"),
         ("nd-tb-their-computer", "Máy tính của họ"),
+        ("nd-privacy-mode-off-there", "Chế độ riêng tư đang tắt trên máy tính đó. Người ở máy đó có thể cho phép trong Cài đặt › Bảo mật › Bật chế độ riêng tư."),
         ("nd-tb-open-as", "Mở dưới dạng"),
         ("nd-tb-refresh", "Làm mới màn hình"),
         ("nd-tb-keep-open", "Giữ thanh công cụ luôn mở"),

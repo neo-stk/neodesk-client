@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kursors"),
         ("nd-tb-sound-clipboard", "Skaņa un starpliktuve"),
         ("nd-tb-their-computer", "Otrs dators"),
+        ("nd-privacy-mode-off-there", "Privātuma režīms tajā datorā ir izslēgts. Persona pie tā to var atļaut sadaļā Iestatījumi › Drošība › Iespējot privātuma režīmu."),
         ("nd-tb-open-as", "Atvērt kā"),
         ("nd-tb-refresh", "Atsvaidzināt ekrānu"),
         ("nd-tb-keep-open", "Turēt rīkjoslu atvērtu"),

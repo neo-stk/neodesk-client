@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "커서"),
         ("nd-tb-sound-clipboard", "소리 및 클립보드"),
         ("nd-tb-their-computer", "원격 컴퓨터"),
+        ("nd-privacy-mode-off-there", "그 컴퓨터에서 개인정보 보호 모드가 꺼져 있습니다. 그곳에 있는 사람이 설정 › 보안 › 개인정보 보호 모드 사용함에서 허용할 수 있습니다."),
         ("nd-tb-open-as", "다음으로 열기"),
         ("nd-tb-refresh", "화면 새로 고침"),
         ("nd-tb-keep-open", "도구 모음 항상 표시"),

@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Cursore"),
         ("nd-tb-sound-clipboard", "Sonu e punta de billete"),
         ("nd-tb-their-computer", "S'àteru elaboradore"),
+        ("nd-privacy-mode-off-there", "Su modu de riservadesa est disativadu in cussu elaboradore. Sa persone chi bi est podet permìtere in Impostatziones › Seguresa › Abìlita sa modalidade de riservadesa."),
         ("nd-tb-open-as", "Aberi comente"),
         ("nd-tb-refresh", "Annoa s'ischermu"),
         ("nd-tb-keep-open", "Mantene aberta s'istanga de trastes"),

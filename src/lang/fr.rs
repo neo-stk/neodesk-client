@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Curseur"),
         ("nd-tb-sound-clipboard", "Son et presse-papiers"),
         ("nd-tb-their-computer", "Ordinateur distant"),
+        ("nd-privacy-mode-off-there", "Le mode de confidentialité est désactivé sur cet ordinateur. La personne qui l'utilise peut l'autoriser dans Paramètres › Sécurité › Activer le mode de confidentialité."),
         ("nd-tb-open-as", "Ouvrir en tant que"),
         ("nd-tb-refresh", "Rafraîchir l’écran"),
         ("nd-tb-keep-open", "Garder la barre d’outils ouverte"),

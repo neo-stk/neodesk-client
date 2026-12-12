@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Žymeklis"),
         ("nd-tb-sound-clipboard", "Garsas ir iškarpinė"),
         ("nd-tb-their-computer", "Kitas kompiuteris"),
+        ("nd-privacy-mode-off-there", "Privatumo režimas tame kompiuteryje išjungtas. Prie jo esantis asmuo gali jį leisti skiltyje Nustatymai › Sauga › Įgalinti privatumo režimą."),
         ("nd-tb-open-as", "Atidaryti kaip"),
         ("nd-tb-refresh", "Atnaujinti ekraną"),
         ("nd-tb-keep-open", "Laikyti įrankių juostą atidarytą"),

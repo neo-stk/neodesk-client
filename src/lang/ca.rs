@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Cursor"),
         ("nd-tb-sound-clipboard", "So i porta-retalls"),
         ("nd-tb-their-computer", "El seu ordinador"),
+        ("nd-privacy-mode-off-there", "El mode de privadesa està desactivat en aquell ordinador. La persona que l'utilitza el pot permetre a Configuració › Seguretat › Habilita el Mode privat."),
         ("nd-tb-open-as", "Obre com a"),
         ("nd-tb-refresh", "Actualitza la pantalla"),
         ("nd-tb-keep-open", "Mantén oberta la barra d'eines"),

@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kursor"),
         ("nd-tb-sound-clipboard", "Zvuk i međuspremnik"),
         ("nd-tb-their-computer", "Drugo računalo"),
+        ("nd-privacy-mode-off-there", "Način privatnosti isključen je na tom računalu. Osoba za njim može ga dopustiti u Postavke › Sigurnost › Omogući način privatnosti."),
         ("nd-tb-open-as", "Otvori kao"),
         ("nd-tb-refresh", "Osvježi zaslon"),
         ("nd-tb-keep-open", "Drži alatnu traku otvorenom"),

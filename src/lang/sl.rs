@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kazalec"),
         ("nd-tb-sound-clipboard", "Zvok in odložišče"),
         ("nd-tb-their-computer", "Drugi računalnik"),
+        ("nd-privacy-mode-off-there", "Zasebni način je na tem računalniku izklopljen. Oseba za njim ga lahko dovoli v Nastavitve › Varnost › Omogoči zasebni način."),
         ("nd-tb-open-as", "Odpri kot"),
         ("nd-tb-refresh", "Osveži zaslon"),
         ("nd-tb-keep-open", "Ohrani orodno vrstico odprto"),

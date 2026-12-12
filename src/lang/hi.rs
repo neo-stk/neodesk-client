@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "कर्सर"),
         ("nd-tb-sound-clipboard", "आवाज़ और क्लिपबोर्ड"),
         ("nd-tb-their-computer", "उनका कंप्यूटर"),
+        ("nd-privacy-mode-off-there", "उस कंप्यूटर पर निजता मोड बंद है। वहाँ मौजूद व्यक्ति इसे सेटिंग्स › सुरक्षा › गोपनीयता मोड सक्षम करें में अनुमति दे सकता है।"),
         ("nd-tb-open-as", "इस रूप में खोलें"),
         ("nd-tb-refresh", "स्क्रीन रिफ्रेश करें"),
         ("nd-tb-keep-open", "टूलबार खुला रखें"),

@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Osoitin"),
         ("nd-tb-sound-clipboard", "Ääni ja leikepöytä"),
         ("nd-tb-their-computer", "Etätietokone"),
+        ("nd-privacy-mode-off-there", "Yksityisyystila on pois päältä siinä tietokoneessa. Sen käyttäjä voi sallia sen kohdassa Asetukset › Turvallisuus › Ota yksityisyystila käyttöön."),
         ("nd-tb-open-as", "Avaa tilassa"),
         ("nd-tb-refresh", "Päivitä näyttö"),
         ("nd-tb-keep-open", "Pidä työkalupalkki auki"),

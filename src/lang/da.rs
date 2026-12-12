@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Markør"),
         ("nd-tb-sound-clipboard", "Lyd og udklipsholder"),
         ("nd-tb-their-computer", "Den anden computer"),
+        ("nd-privacy-mode-off-there", "Privatlivstilstand er slået fra på den computer. Personen der kan tillade det under Indstillinger › Sikkerhed › Aktivér privatlivstilstand."),
         ("nd-tb-open-as", "Åbn som"),
         ("nd-tb-refresh", "Opdatér skærmen"),
         ("nd-tb-keep-open", "Hold værktøjslinjen åben"),

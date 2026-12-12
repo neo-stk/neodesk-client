@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kursor"),
         ("nd-tb-sound-clipboard", "Dźwięk i schowek"),
         ("nd-tb-their-computer", "Drugi komputer"),
+        ("nd-privacy-mode-off-there", "Tryb prywatności jest wyłączony na tamtym komputerze. Osoba przy nim może go zezwolić w Ustawienia › Zabezpieczenia › Włącz tryb prywatny."),
         ("nd-tb-open-as", "Otwórz jako"),
         ("nd-tb-refresh", "Odśwież ekran"),
         ("nd-tb-keep-open", "Nie zwijaj paska narzędzi"),

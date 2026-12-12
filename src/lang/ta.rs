@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "கர்சர்"),
         ("nd-tb-sound-clipboard", "ஒலி மற்றும் கிளிப்போர்டு"),
         ("nd-tb-their-computer", "அவர்களின் கணினி"),
+        ("nd-privacy-mode-off-there", "அந்தக் கணினியில் தனியுரிமைப் பயன்முறை அணைக்கப்பட்டுள்ளது. அங்குள்ளவர் அதை அமைப்புகள் › பாதுகாப்பு › தனியுரிமை முறையை இயக்கு இல் அனுமதிக்கலாம்."),
         ("nd-tb-open-as", "இவ்வாறு திற"),
         ("nd-tb-refresh", "திரையைப் புதுப்பி"),
         ("nd-tb-keep-open", "கருவிப்பட்டியைத் திறந்தே வை"),

@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kurzor"),
         ("nd-tb-sound-clipboard", "Hang és vágólap"),
         ("nd-tb-their-computer", "A másik számítógép"),
+        ("nd-privacy-mode-off-there", "Az adatvédelmi mód ki van kapcsolva azon a számítógépen. Az ott ülő személy engedélyezheti itt: Beállítások › Biztonság › Adatvédelmi mód aktiválása."),
         ("nd-tb-open-as", "Megnyitás mint"),
         ("nd-tb-refresh", "Képernyő frissítése"),
         ("nd-tb-keep-open", "Eszköztár nyitva tartása"),

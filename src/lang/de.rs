@@ -1006,6 +1006,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Mauszeiger"),
         ("nd-tb-sound-clipboard", "Ton und Zwischenablage"),
         ("nd-tb-their-computer", "Der andere Computer"),
+        ("nd-privacy-mode-off-there", "Der Datenschutzmodus ist auf diesem Computer aus. Die Person dort kann ihn unter Einstellungen › Sicherheit › Deinen Bildschirm abdunkeln erlauben."),
         ("nd-tb-open-as", "Öffnen als"),
         ("nd-tb-refresh", "Bildschirm aktualisieren"),
         ("nd-tb-keep-open", "Leiste offen lassen"),

@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kursori"),
         ("nd-tb-sound-clipboard", "Zëri dhe clipboard-i"),
         ("nd-tb-their-computer", "Kompjuteri i tyre"),
+        ("nd-privacy-mode-off-there", "Modaliteti i privatësisë është i fikur në atë kompjuter. Personi atje mund ta lejojë te Cilësimet › Siguria › Aktivizo modalitetin e privatësisë."),
         ("nd-tb-open-as", "Hap si"),
         ("nd-tb-refresh", "Rifresko ekranin"),
         ("nd-tb-keep-open", "Mbaj shiritin e veglave të hapur"),

@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Cursor"),
         ("nd-tb-sound-clipboard", "Sunet și clipboard"),
         ("nd-tb-their-computer", "Celălalt computer"),
+        ("nd-privacy-mode-off-there", "Modul de confidențialitate este oprit pe acel computer. Persoana de acolo îl poate permite în Setări › Securitate › Activează modul privat."),
         ("nd-tb-open-as", "Deschide ca"),
         ("nd-tb-refresh", "Reîmprospătează ecranul"),
         ("nd-tb-keep-open", "Ține bara de instrumente deschisă"),

@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Курсор"),
         ("nd-tb-sound-clipboard", "Звук и клипборд"),
         ("nd-tb-their-computer", "Другият компютър"),
+        ("nd-privacy-mode-off-there", "Режимът на поверителност е изключен на този компютър. Човекът там може да го разреши в Настройки › Сигурност › Позволяване на режим на поверителност."),
         ("nd-tb-open-as", "Отвори като"),
         ("nd-tb-refresh", "Опресни екрана"),
         ("nd-tb-keep-open", "Дръж лентата отворена"),

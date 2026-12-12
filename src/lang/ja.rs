@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "カーソル"),
         ("nd-tb-sound-clipboard", "音声とクリップボード"),
         ("nd-tb-their-computer", "相手のコンピューター"),
+        ("nd-privacy-mode-off-there", "相手のコンピューターではプライバシーモードがオフです。相手は 設定 › セキュリティ › プライバシーモードを有効化する で許可できます。"),
         ("nd-tb-open-as", "次の形式で開く"),
         ("nd-tb-refresh", "画面を更新"),
         ("nd-tb-keep-open", "ツールバーを開いたままにする"),
