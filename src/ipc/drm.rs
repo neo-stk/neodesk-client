@@ -2,7 +2,7 @@
 
 use super::ipc_auth::active_uid_cached;
 use super::*;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct DrmDisplayInfo {
@@ -27,11 +27,14 @@ pub struct DrmDisplayInfo {
     /// mode TRANSPOSED whatever the compositor reports (gamescope's wl_output has no transform).
     #[serde(default)]
     pub plane_transposed: bool,
+    /// The primary plane's `rotation` mask at enumeration; None when it cannot be read.
+    #[serde(default)]
+    pub primary_rotation: Option<u32>,
 }
 
 /// Mirrors `scrap::drm_reader::drmtap_dmabuf_desc` except `dma_buf_fd` (never serializes — it rides
-/// SCM_RIGHTS ancillary), and adds `buffer_id` (fb_id tagged with a per-connection epoch; no consumer reads it today) and `has_fd`.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+/// SCM_RIGHTS ancillary), and adds `buffer_id` (fb_id tagged with a per-connection epoch; no consumer reads it today), `has_fd` and `packet`.
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct DmabufDesc {
     pub buffer_id: u64,
     pub width: u32,
@@ -64,6 +67,10 @@ pub struct DmabufDesc {
     /// capture worker; the consumer only acts on a position that held still for several frames.
     #[serde(default)]
     pub cursor_pos: Option<(i32, i32)>,
+    /// Non-empty: a libdrmtap 0.6 packet (every lit plane of the CRTC, opaque) that replaces the
+    /// geometry fields above, and every fd of this message belongs to it, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packet: Vec<u8>,
 }
 
 pub(crate) fn drm_ipc_path() -> String {
@@ -109,11 +116,8 @@ fn new_drm_listener() -> ResultType<Incoming> {
 enum DrmProducerMsg {
     /// Enumerated displays, sent once before any frame.
     Displays(Vec<DrmDisplayInfo>),
-    /// Zero-copy path: descriptor + scanout fd; the `OwnedFd` is closed once the send has dup'd it.
-    Frame {
-        desc: DmabufDesc,
-        fd: Option<OwnedFd>,
-    },
+    /// Zero-copy path: descriptor + scanout fd(s); the `OwnedFd`s are closed once the send has dup'd them.
+    Frame { desc: DmabufDesc, fds: Vec<OwnedFd> },
     /// CPU-mapped fallback (packed BGRA): consumer has no convert context (`need_cpu`), or ENOTSUP.
     FrameCpu {
         width: u32,
@@ -167,6 +171,7 @@ mod cursor_pos_tests {
             has_fd: false,
             plane_rotation: None,
             cursor_pos: None,
+            packet: Vec::new(),
         }
     }
 
@@ -189,7 +194,10 @@ mod cursor_pos_tests {
         let visible = snapshot(7);
         let hidden = snapshot(scrap::drm_reader::HIDDEN_CURSOR_ID);
 
-        let mut frame = DrmProducerMsg::Frame { desc: desc(), fd: None };
+        let mut frame = DrmProducerMsg::Frame {
+            desc: desc(),
+            fds: vec![],
+        };
         stamp_cursor_pos(&mut frame, Some(&visible));
         assert!(matches!(&frame, DrmProducerMsg::Frame { desc, .. } if desc.cursor_pos == Some((10, 20))));
         stamp_cursor_pos(&mut frame, Some(&hidden));
@@ -293,17 +301,22 @@ fn drm_displays_from_reader(
             }
             true
         })
-        .map(|d| DrmDisplayInfo {
-            plane_transposed: plane_transposed(device, d.crtc_id),
-            name: d.name,
-            crtc_id: d.crtc_id,
-            x: d.x,
-            y: d.y,
-            width: d.width,
-            height: d.height,
-            active: d.active,
-            render_node: render_node.clone(),
-            device: device.to_owned(),
+        .map(|d| {
+            let primary_rotation = primary_rotation(device, d.crtc_id);
+            DrmDisplayInfo {
+                plane_transposed: primary_rotation
+                    .is_some_and(|m| m & (DRM_MODE_ROTATE_90 | DRM_MODE_ROTATE_270) != 0),
+                primary_rotation,
+                name: d.name,
+                crtc_id: d.crtc_id,
+                x: d.x,
+                y: d.y,
+                width: d.width,
+                height: d.height,
+                active: d.active,
+                render_node: render_node.clone(),
+                device: device.to_owned(),
+            }
         })
         .collect();
     (displays, undriven)
@@ -314,26 +327,24 @@ const DRM_MODE_ROTATE_270: u32 = 0x8;
 
 /// Through a reader bound to `crtc_id`: the enumerating reader is bound to whichever crtc
 /// auto-select picked.
-fn plane_transposed(device: &str, crtc_id: u32) -> bool {
+fn primary_rotation(device: &str, crtc_id: u32) -> Option<u32> {
     let dev = (!device.is_empty()).then_some(device);
-    let Some(mut r) = scrap::drm_reader::DrmReader::open(dev, crtc_id) else {
-        return false;
-    };
-    let transposed = match r.query_plane_rotation() {
-        Some(m) => m & (DRM_MODE_ROTATE_90 | DRM_MODE_ROTATE_270) != 0,
+    let mut r = scrap::drm_reader::DrmReader::open(dev, crtc_id)?;
+    let rotation = r.query_plane_rotation();
+    match rotation {
+        Some(m) if m & (DRM_MODE_ROTATE_90 | DRM_MODE_ROTATE_270) != 0 => {
+            log::trace!("drm: crtc {crtc_id} ({device:?}) is rotated 90/270 by its plane");
+        }
+        Some(_) => {}
         None => {
             hbb_common::throttled_log!(
                 std::time::Duration::from_secs(600),
                 debug,
                 "drm: crtc {crtc_id} ({device:?}): plane rotation unreadable; sized as unrotated"
             );
-            false
         }
-    };
-    if transposed {
-        log::trace!("drm: crtc {crtc_id} ({device:?}) is rotated 90/270 by its plane");
     }
-    transposed
+    rotation
 }
 
 /// Active displays of every DRM device + the connected-but-undriven identities, from ONE look.
@@ -998,7 +1009,7 @@ async fn handle_drm_conn(stream: Connection) -> ResultType<()> {
     };
 
     let (frame_tx, mut frame_rx) = tokio::sync::mpsc::channel::<DrmProducerMsg>(2);
-    let (crtc_tx, crtc_rx) = std::sync::mpsc::channel::<(String, u32, bool)>();
+    let (crtc_tx, crtc_rx) = std::sync::mpsc::channel::<(String, u32, bool, bool)>();
     let stop = Arc::new(AtomicBool::new(false));
     let _stop_guard = DrmStopGuard(stop.clone());
     let worker_stop = stop.clone();
@@ -1029,8 +1040,15 @@ async fn handle_drm_conn(stream: Connection) -> ResultType<()> {
     };
     conn.send_msg(&Data::DrmDisplayList(displays.clone()), None).await?;
 
-    let (display_idx, need_cpu) = match conn.recv_msg_timeout2(10_000).await {
-        Some(Ok((Data::DrmStart { display, need_cpu }, _fd))) => (display, need_cpu),
+    let (display_idx, need_cpu, accept_packet) = match conn.recv_msg_timeout2(10_000).await {
+        Some(Ok((
+            Data::DrmStart {
+                display,
+                need_cpu,
+                accept_packet,
+            },
+            _fd,
+        ))) => (display, need_cpu, accept_packet),
         Some(Ok((_, _fd))) => {
             log::info!("drm: peer sent something other than DrmStart in the handshake; closing");
             return Ok(());
@@ -1050,7 +1068,10 @@ async fn handle_drm_conn(stream: Connection) -> ResultType<()> {
         );
         return Ok(());
     }
-    if crtc_tx.send((target_device, target_crtc, need_cpu)).is_err() {
+    if crtc_tx
+        .send((target_device, target_crtc, need_cpu, accept_packet))
+        .is_err()
+    {
         return Ok(());
     }
 
@@ -1169,18 +1190,18 @@ async fn handle_drm_conn(stream: Connection) -> ResultType<()> {
             continue;
         }
         match latest_frame {
-            Some(DrmProducerMsg::Frame { mut desc, fd }) => {
+            Some(DrmProducerMsg::Frame { mut desc, fds }) => {
                 // Every exported frame carries its fd: the kernel can recycle an fb_id onto another
                 // buffer with the same geometry/modifier and this side cannot see the dma-buf inode
                 // that would tell the difference, so eliding it can serve a stale EGLImage. libdrmtap's
                 // import cache keys on fb_id AND inode, and can only re-import when handed a real fd.
-                let send_fd = fd.is_some();
-                desc.has_fd = send_fd;
-                let borrowed = if send_fd { fd.as_ref().map(|f| f.as_fd()) } else { None };
-                conn.send_msg(&Data::DrmFrameDmabuf(desc), borrowed).await?;
+                desc.has_fd = !fds.is_empty();
+                let raw: Vec<RawFd> = fds.iter().map(|f| f.as_raw_fd()).collect();
+                let payload = serde_json::to_vec(&Data::DrmFrameDmabuf(desc))?;
+                drm_send_frame(&conn.stream, &payload, &raw).await?;
                 credit -= 1; // one frame in flight until the consumer acks it
-                // `fd` (OwnedFd) is closed here whether or not it was attached (the cmsg dup'd it
-                // into the peer), which bounds our fd usage to ~1 in flight per frame.
+                // `fds` (OwnedFd) are closed here whether or not attached (the cmsg dup'd them
+                // into the peer), which bounds our fd usage to one frame's fds in flight.
             }
             Some(DrmProducerMsg::FrameCpu {
                 width,
@@ -1302,9 +1323,33 @@ fn drm_worker_wake(now: std::time::Instant, next_frame: std::time::Instant) -> s
     next_frame.min(now + FRAME_INTERVAL)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FramePath {
+    Packet,
+    Descriptor,
+    Cpu,
+}
+
+impl FramePath {
+    fn select(need_cpu: bool, accept_packet: bool, has_packet: bool) -> Self {
+        match (need_cpu, accept_packet, has_packet) {
+            (true, _, _) => Self::Cpu,
+            (false, true, true) => Self::Packet,
+            _ => Self::Descriptor,
+        }
+    }
+
+    fn fallback(self) -> Self {
+        match self {
+            Self::Packet => Self::Descriptor,
+            Self::Descriptor | Self::Cpu => Self::Cpu,
+        }
+    }
+}
+
 fn drm_capture_worker(
     frame_tx: tokio::sync::mpsc::Sender<DrmProducerMsg>,
-    crtc_rx: std::sync::mpsc::Receiver<(String, u32, bool)>,
+    crtc_rx: std::sync::mpsc::Receiver<(String, u32, bool, bool)>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     frames_gated: std::sync::Arc<std::sync::atomic::AtomicBool>,
     demand_fps: std::sync::Arc<std::sync::atomic::AtomicU8>,
@@ -1331,7 +1376,7 @@ fn drm_capture_worker(
         return;
     }
 
-    let (target_device, target_crtc, need_cpu) = match crtc_rx.recv() {
+    let (target_device, target_crtc, need_cpu, accept_packet) = match crtc_rx.recv() {
         Ok(c) => c,
         Err(_) => return,
     };
@@ -1363,7 +1408,7 @@ fn drm_capture_worker(
     static DRM_CONN_EPOCH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let conn_epoch = DRM_CONN_EPOCH.fetch_add(1, Ordering::Relaxed);
 
-    let mut use_dmabuf = !need_cpu;
+    let mut frame_path = FramePath::select(need_cpu, accept_packet, reader.has_packet());
 
     let mut last_cursor_id: u64 = 0;
     let mut stalled: u32 = 0;
@@ -1377,7 +1422,18 @@ fn drm_capture_worker(
             // `stalled` is left untouched because the device is healthy -- the task bounds this
             // state itself (CREDIT_STALL) since our watchdog cannot advance.
             None
-        } else if use_dmabuf {
+        } else if frame_path == FramePath::Packet {
+            // libdrmtap 0.6 on both ends (one deb): the packet also carries a window the compositor
+            // put on its own plane, which one descriptor cannot.
+            Some(reader.grab_packet().map(|(packet, fds)| DrmProducerMsg::Frame {
+                // No plane_rotation: the consumer asks its converting context after the convert.
+                desc: DmabufDesc {
+                    packet,
+                    ..Default::default()
+                },
+                fds,
+            }))
+        } else if frame_path == FramePath::Descriptor {
             // Read right after the grab: the library answers for the plane that grab read from.
             Some(match reader.grab_desc() {
                 Ok((fd, d)) => Ok(DrmProducerMsg::Frame {
@@ -1396,8 +1452,9 @@ fn drm_capture_worker(
                         has_fd: true, // every exported frame carries its fd; see the send below
                         plane_rotation: reader.plane_rotation(),
                         cursor_pos: None, // stamped below, from the one cursor read of this tick
+                        packet: Vec::new(),
                     },
-                    fd: Some(fd),
+                    fds: vec![fd],
                 }),
                 Err(err) => Err(err),
             })
@@ -1433,9 +1490,8 @@ fn drm_capture_worker(
                 if !logged_first {
                     logged_first = true;
                     log::debug!(
-                        "drm: first frame for crtc {target_crtc} in {:?} ({} path)",
-                        t_conn.elapsed(),
-                        if use_dmabuf { "dma-buf" } else { "cpu" }
+                        "drm: first frame for crtc {target_crtc} in {:?} ({frame_path:?} path)",
+                        t_conn.elapsed()
                     );
                 }
                 if frame_tx.blocking_send(msg).is_err() {
@@ -1453,11 +1509,12 @@ fn drm_capture_worker(
                 next_frame = std::time::Instant::now();
                 continue;
             }
-            Some(Err(err)) if use_dmabuf && err.kind() == std::io::ErrorKind::Unsupported => {
-                log::warn!(
-                    "drm: grab_desc unsupported ({err}); switching to CPU-mapped fallback for this connection"
-                );
-                use_dmabuf = false;
+            Some(Err(err))
+                if frame_path != FramePath::Cpu && err.kind() == std::io::ErrorKind::Unsupported =>
+            {
+                let fallback = frame_path.fallback();
+                log::warn!("drm: {frame_path:?} grab unsupported ({err}); trying {fallback:?}");
+                frame_path = fallback;
                 logged_first = false;
                 // The stall counter measured the abandoned path; give the fallback the whole budget.
                 stalled = 0;
@@ -1548,17 +1605,19 @@ const DRM_BODY_TIMEOUT_MS: u64 = 5_000;
 const DRM_SEND_TIMEOUT_MS: u64 = 5_000;
 
 const MAX_DRM_RAW_BYTES: usize = 512 * 1024 * 1024;
-/// `CMSG_SPACE(sizeof(int))` is 24 bytes on our targets; 64 gives headroom and the `align(8)`
-/// matches `cmsghdr` alignment.
-const DRM_CMSG_CAP: usize = 64;
+/// Most fds one message carries: the 16 of a libdrmtap packet.
+const DRM_MAX_FDS: usize = scrap::drmtap_dl::DRMTAP_PACKET_MAX_FDS;
+/// `CMSG_SPACE` of `DRM_MAX_FDS` ints is 80 bytes on our targets; 128 gives headroom and the
+/// `align(8)` matches `cmsghdr` alignment. More fds than fit truncate (MSG_CTRUNC) and are refused.
+const DRM_CMSG_CAP: usize = 128;
 
 /// Aligned storage for the SCM_RIGHTS control buffer (`msg_control` must be `cmsghdr`-aligned).
 #[repr(align(8))]
 struct DrmCmsgBuf([u8; DRM_CMSG_CAP]);
 
-/// One non-blocking `sendmsg`; the cmsg is attached ONLY when a fd is present (-1 fails the call).
-/// SAFETY: `fd` a valid open socket fd, `buf` a readable slice, `pass_fd` (if any) a valid open fd.
-unsafe fn drm_sendmsg(fd: RawFd, buf: &[u8], pass_fd: Option<RawFd>) -> std::io::Result<usize> {
+/// One non-blocking `sendmsg`; the cmsg is attached ONLY when fds are present (-1 fails the call).
+/// SAFETY: `fd` a valid open socket fd, `buf` a readable slice, every `pass_fds` entry a valid open fd.
+unsafe fn drm_sendmsg(fd: RawFd, buf: &[u8], pass_fds: &[RawFd]) -> std::io::Result<usize> {
     use hbb_common::libc;
     let mut iov = libc::iovec {
         iov_base: buf.as_ptr() as *mut libc::c_void,
@@ -1568,9 +1627,13 @@ unsafe fn drm_sendmsg(fd: RawFd, buf: &[u8], pass_fd: Option<RawFd>) -> std::io:
     msg.msg_iov = &mut iov;
     msg.msg_iovlen = 1;
     let mut cbuf = DrmCmsgBuf([0u8; DRM_CMSG_CAP]);
-    if let Some(sfd) = pass_fd {
+    if pass_fds.len() > DRM_MAX_FDS {
+        return Err(std::io::ErrorKind::InvalidInput.into()); // they would overflow `cbuf`
+    }
+    if !pass_fds.is_empty() {
+        let fds_len = (pass_fds.len() * std::mem::size_of::<libc::c_int>()) as u32;
         msg.msg_control = cbuf.0.as_mut_ptr() as *mut libc::c_void;
-        msg.msg_controllen = libc::CMSG_SPACE(std::mem::size_of::<libc::c_int>() as u32) as _;
+        msg.msg_controllen = libc::CMSG_SPACE(fds_len) as _;
         let cmsg = libc::CMSG_FIRSTHDR(&msg);
         if cmsg.is_null() {
             return Err(std::io::Error::new(
@@ -1580,12 +1643,11 @@ unsafe fn drm_sendmsg(fd: RawFd, buf: &[u8], pass_fd: Option<RawFd>) -> std::io:
         }
         (*cmsg).cmsg_level = libc::SOL_SOCKET;
         (*cmsg).cmsg_type = libc::SCM_RIGHTS;
-        (*cmsg).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<libc::c_int>() as u32) as _;
-        let sfd_c: libc::c_int = sfd;
+        (*cmsg).cmsg_len = libc::CMSG_LEN(fds_len) as _;
         std::ptr::copy_nonoverlapping(
-            &sfd_c as *const libc::c_int as *const u8,
+            pass_fds.as_ptr() as *const u8,
             libc::CMSG_DATA(cmsg),
-            std::mem::size_of::<libc::c_int>(),
+            fds_len as usize,
         );
     }
     let n = libc::sendmsg(fd, &msg, libc::MSG_NOSIGNAL);
@@ -1596,9 +1658,9 @@ unsafe fn drm_sendmsg(fd: RawFd, buf: &[u8], pass_fd: Option<RawFd>) -> std::io:
     }
 }
 
-/// One non-blocking `recvmsg`: keeps at most one SCM_RIGHTS fd (surplus closed), rejects MSG_CTRUNC.
+/// One non-blocking `recvmsg`: keeps the SCM_RIGHTS fds in order, rejects MSG_CTRUNC.
 /// SAFETY: `fd` must be a valid open socket fd; `buf` a valid writable slice.
-unsafe fn drm_recvmsg(fd: RawFd, buf: &mut [u8]) -> std::io::Result<(usize, Option<OwnedFd>)> {
+unsafe fn drm_recvmsg(fd: RawFd, buf: &mut [u8]) -> std::io::Result<(usize, Vec<OwnedFd>)> {
     use hbb_common::libc;
     let mut iov = libc::iovec {
         iov_base: buf.as_mut_ptr() as *mut libc::c_void,
@@ -1614,7 +1676,7 @@ unsafe fn drm_recvmsg(fd: RawFd, buf: &mut [u8]) -> std::io::Result<(usize, Opti
     if n < 0 {
         return Err(std::io::Error::last_os_error());
     }
-    let mut got: Option<OwnedFd> = None;
+    let mut got: Vec<OwnedFd> = Vec::new();
     let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
     while !cmsg.is_null() {
         if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
@@ -1630,10 +1692,7 @@ unsafe fn drm_recvmsg(fd: RawFd, buf: &mut [u8]) -> std::io::Result<(usize, Opti
                     std::mem::size_of::<libc::c_int>(),
                 );
                 if rawfd >= 0 {
-                    let owned = OwnedFd::from_raw_fd(rawfd);
-                    if got.is_none() {
-                        got = Some(owned);
-                    } // else: surplus fd, dropped here -> closed
+                    got.push(OwnedFd::from_raw_fd(rawfd));
                 }
             }
         }
@@ -1646,13 +1705,19 @@ unsafe fn drm_recvmsg(fd: RawFd, buf: &mut [u8]) -> std::io::Result<(usize, Opti
             "drm: truncated SCM_RIGHTS control message (MSG_CTRUNC)",
         ));
     }
+    if got.len() > DRM_MAX_FDS {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "drm: too many SCM_RIGHTS file descriptors",
+        ));
+    }
     Ok((n as usize, got))
 }
 
 async fn drm_write_all(
     stream: &tokio::net::UnixStream,
     mut buf: &[u8],
-    mut pass_fd: Option<RawFd>,
+    mut pass_fds: &[RawFd],
 ) -> ResultType<()> {
     // ONE deadline for the whole write: arming it per readiness wait lets a dripping peer re-arm it.
     let deadline =
@@ -1667,13 +1732,13 @@ async fn drm_write_all(
         }
         let raw = stream.as_raw_fd();
         let chunk = buf;
-        let fd_now = pass_fd;
+        let fds_now = pass_fds;
         match stream.try_io(tokio::io::Interest::WRITABLE, || unsafe {
-            drm_sendmsg(raw, chunk, fd_now)
+            drm_sendmsg(raw, chunk, fds_now)
         }) {
             Ok(0) => bail!("drm: socket write returned 0 (peer closed)"),
             Ok(n) => {
-                pass_fd = None; // ancillary delivered with these bytes; do not re-send it
+                pass_fds = &[]; // ancillary delivered with these bytes; do not re-send it
                 buf = &buf[n..];
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
@@ -1686,14 +1751,14 @@ async fn drm_write_all(
 async fn drm_send_frame(
     stream: &tokio::net::UnixStream,
     payload: &[u8],
-    pass_fd: Option<RawFd>,
+    pass_fds: &[RawFd],
 ) -> ResultType<()> {
     if payload.len() > u32::MAX as usize {
         bail!("drm: frame too large ({} bytes)", payload.len());
     }
     let prefix = (payload.len() as u32).to_be_bytes();
-    drm_write_all(stream, &prefix, pass_fd).await?;
-    drm_write_all(stream, payload, None).await?;
+    drm_write_all(stream, &prefix, pass_fds).await?;
+    drm_write_all(stream, payload, &[]).await?;
     Ok(())
 }
 
@@ -1702,14 +1767,14 @@ async fn drm_read_full(
     buf: &mut [u8],
     want_cmsg: bool,
     progress: &mut bool,
-) -> ResultType<Option<OwnedFd>> {
+) -> ResultType<Vec<OwnedFd>> {
     use hbb_common::libc;
     let mut off = 0usize;
-    let mut got: Option<OwnedFd> = None;
+    let mut got: Vec<OwnedFd> = Vec::new();
     while off < buf.len() {
         stream.readable().await?;
         let raw = stream.as_raw_fd();
-        let use_cmsg = want_cmsg && got.is_none();
+        let use_cmsg = want_cmsg && got.is_empty();
         let n = {
             let dst: &mut [u8] = &mut buf[off..];
             match stream.try_io(tokio::io::Interest::READABLE, move || unsafe {
@@ -1720,16 +1785,14 @@ async fn drm_read_full(
                     if m < 0 {
                         Err(std::io::Error::last_os_error())
                     } else {
-                        Ok((m as usize, None))
+                        Ok((m as usize, Vec::new()))
                     }
                 }
             }) {
                 Ok((0, _fd)) => bail!("drm: socket closed by peer"),
-                Ok((m, fd)) => {
-                    if let Some(f) = fd {
-                        if got.is_none() {
-                            got = Some(f);
-                        }
+                Ok((m, fds)) => {
+                    if got.is_empty() {
+                        got = fds;
                     }
                     m
                 }
@@ -1758,7 +1821,7 @@ impl DrmConn {
     pub async fn send_msg(&mut self, data: &Data, fd: Option<BorrowedFd<'_>>) -> ResultType<()> {
         let payload = serde_json::to_vec(data)?;
         let pass_fd = fd.map(|f| f.as_raw_fd());
-        drm_send_frame(&self.stream, &payload, pass_fd).await
+        drm_send_frame(&self.stream, &payload, pass_fd.as_slice()).await
     }
 
     pub async fn send_frame_ack(&self, demand_fps: u8) -> ResultType<()> {
@@ -1808,7 +1871,7 @@ impl DrmConn {
         Ok(())
     }
 
-    pub async fn recv_msg(&mut self) -> ResultType<(Data, Option<OwnedFd>)> {
+    pub async fn recv_msg(&mut self) -> ResultType<(Data, Vec<OwnedFd>)> {
         self.consumed = false;
         let mut prefix = [0u8; 4];
         let fd = drm_read_full(&self.stream, &mut prefix, true, &mut self.consumed).await?;
@@ -1829,7 +1892,7 @@ impl DrmConn {
     pub async fn recv_msg_timeout2(
         &mut self,
         ms_timeout: u64,
-    ) -> Option<ResultType<(Data, Option<OwnedFd>)>> {
+    ) -> Option<ResultType<(Data, Vec<OwnedFd>)>> {
         let ready = timeout(ms_timeout, self.stream.readable()).await;
         match ready {
             Err(_) => None, // no frame started: clean boundary, caller re-checks `stop`
@@ -1845,7 +1908,7 @@ impl DrmConn {
     }
 
     pub async fn send_raw(&mut self, data: Bytes) -> ResultType<()> {
-        drm_send_frame(&self.stream, &data, None).await
+        drm_send_frame(&self.stream, &data, &[]).await
     }
 
     pub async fn next_raw_into(&mut self, out: &mut Vec<u8>) -> ResultType<()> {
@@ -1859,9 +1922,9 @@ impl DrmConn {
 
     async fn next_raw_into_unbounded(&mut self, out: &mut Vec<u8>) -> ResultType<()> {
         let mut prefix = [0u8; 4];
-        if drm_read_full(&self.stream, &mut prefix, true, &mut self.consumed)
+        if !drm_read_full(&self.stream, &mut prefix, true, &mut self.consumed)
             .await?
-            .is_some()
+            .is_empty()
         {
             log::warn!("drm: unexpected fd on a raw-body frame; dropping");
         }
@@ -1944,10 +2007,53 @@ mod drm_conn_tests {
             render_node: "/dev/dri/renderD129".to_owned(),
             device: "/dev/dri/card2".to_owned(),
             plane_transposed: false,
+            primary_rotation: Some(0x1),
         };
         let wire = serde_json::to_vec(&current).unwrap();
         let back: DrmDisplayInfo = serde_json::from_slice(&wire).unwrap();
         assert_eq!(back, current);
+    }
+
+    #[test]
+    fn drm_start_packets_are_opt_in_across_upgrades() {
+        #[derive(Deserialize)]
+        #[serde(tag = "t", content = "c")]
+        enum LegacyData {
+            DrmStart { display: i32, need_cpu: bool },
+        }
+
+        let legacy = r#"{"t":"DrmStart","c":{"display":3,"need_cpu":false}}"#;
+        let frame_path = |wire: &str, has_packet| {
+            let Data::DrmStart {
+                display,
+                need_cpu,
+                accept_packet,
+            } = serde_json::from_str::<Data>(wire).unwrap()
+            else {
+                panic!("expected a DRM start message");
+            };
+            assert_eq!(display, 3);
+            FramePath::select(need_cpu, accept_packet, has_packet)
+        };
+        assert_eq!(frame_path(legacy, true), FramePath::Descriptor);
+        let current = Data::DrmStart {
+            display: 3,
+            need_cpu: false,
+            accept_packet: true,
+        };
+        let wire = serde_json::to_string(&current).unwrap();
+        assert_eq!(frame_path(&wire, true), FramePath::Packet);
+        assert_eq!(frame_path(&wire, false), FramePath::Descriptor);
+        assert_eq!(FramePath::select(true, true, true), FramePath::Cpu);
+        assert_eq!(FramePath::Packet.fallback(), FramePath::Descriptor);
+        assert_eq!(FramePath::Descriptor.fallback(), FramePath::Cpu);
+        assert!(matches!(
+            serde_json::from_str::<LegacyData>(&wire).unwrap(),
+            LegacyData::DrmStart {
+                display: 3,
+                need_cpu: false,
+            }
+        ));
     }
 
     fn pipe() -> (OwnedFd, OwnedFd) {
@@ -2003,7 +2109,7 @@ mod drm_conn_tests {
                 cursor_pos: None
             }
         ));
-        assert!(fd.is_none(), "no fd was sent, none must be reported");
+        assert!(fd.is_empty(), "no fd was sent, none must be reported");
     }
 
     #[tokio::test]
@@ -2024,7 +2130,10 @@ mod drm_conn_tests {
             .await
             .unwrap();
         let (_data, fd) = rx.recv_msg().await.unwrap();
-        let recv_fd = fd.expect("an fd was attached, it must be received");
+        let recv_fd = fd
+            .into_iter()
+            .next()
+            .expect("an fd was attached, it must be received");
         let sentinel = [0xABu8];
         assert_eq!(
             unsafe { libc::write(wr.as_raw_fd(), sentinel.as_ptr() as *const libc::c_void, 1) },
@@ -2036,6 +2145,40 @@ mod drm_conn_tests {
             1
         );
         assert_eq!(got[0], 0xAB, "received fd must be the same pipe");
+    }
+
+    #[tokio::test]
+    async fn a_packet_frame_carries_its_bytes_and_every_fd_in_order() {
+        let (a, b) = tokio::net::UnixStream::pair().unwrap();
+        let tx = DrmConn::new(a);
+        let mut rx = DrmConn::new(b);
+        let pipes: Vec<(OwnedFd, OwnedFd)> = (0..3).map(|_| pipe()).collect();
+        let read_ends: Vec<RawFd> = pipes.iter().map(|(r, _)| r.as_raw_fd()).collect();
+        let desc = DmabufDesc {
+            has_fd: true,
+            packet: vec![1, 2, 3, 250],
+            ..Default::default()
+        };
+        let payload = serde_json::to_vec(&Data::DrmFrameDmabuf(desc)).unwrap();
+        drm_send_frame(&tx.stream, &payload, &read_ends)
+            .await
+            .unwrap();
+        let (data, fds) = rx.recv_msg().await.unwrap();
+        assert!(matches!(data, Data::DrmFrameDmabuf(d) if d.packet == [1, 2, 3, 250]));
+        assert_eq!(fds.len(), 3);
+        for (i, ((_, wr), fd)) in pipes.iter().zip(&fds).enumerate() {
+            let b = [i as u8];
+            assert_eq!(
+                unsafe { libc::write(wr.as_raw_fd(), b.as_ptr() as *const libc::c_void, 1) },
+                1
+            );
+            let mut got = [9u8; 1];
+            assert_eq!(
+                unsafe { libc::read(fd.as_raw_fd(), got.as_mut_ptr() as *mut libc::c_void, 1) },
+                1
+            );
+            assert_eq!(got[0], i as u8, "fd {i} must be the pipe sent at index {i}");
+        }
     }
 
     #[tokio::test]
@@ -2106,7 +2249,7 @@ mod drm_conn_tests {
         let started = std::time::Instant::now();
         let outcome = tokio::time::timeout(
             std::time::Duration::from_millis(DRM_SEND_TIMEOUT_MS * 4),
-            drm_write_all(&writer, &payload, None),
+            drm_write_all(&writer, &payload, &[]),
         )
         .await;
         drip.abort();
@@ -2126,53 +2269,33 @@ mod drm_conn_tests {
     }
 
     #[tokio::test]
-    async fn surplus_fds_keep_only_the_first() {
+    async fn rejects_more_than_sixteen_file_descriptors() {
         let (mut a, b) = tokio::net::UnixStream::pair().unwrap();
         let mut rx = DrmConn::new(b);
-        let (rd, wr) = pipe();
-        let (rd2, _wr2) = pipe();
-        let payload = serde_json::to_vec(&Data::DrmFrame {
-            width: 8,
-            height: 8,
-            plane_rotation: None,
-            cursor_pos: None,
-        })
+        let (rd, _wr) = pipe();
+        let fds = [rd.as_raw_fd(); DRM_MAX_FDS + 1];
+        let payload = serde_json::to_vec(&Data::DrmFrameDmabuf(DmabufDesc {
+            packet: vec![1],
+            ..Default::default()
+        }))
         .unwrap();
         let prefix = (payload.len() as u32).to_be_bytes();
-        let n = unsafe { send_with_fds(a.as_raw_fd(), &prefix, &[rd.as_raw_fd(), rd2.as_raw_fd()]) };
-        assert!(n >= 0, "sendmsg failed: {}", std::io::Error::last_os_error());
+        let n = unsafe { send_with_fds(a.as_raw_fd(), &prefix, &fds) };
+        assert_eq!(n, prefix.len() as isize);
         a.write_all(&payload).await.unwrap();
-        let (data, fd) = rx.recv_msg().await.unwrap();
-        assert!(matches!(
-            data,
-            Data::DrmFrame {
-                width: 8,
-                height: 8,
-                plane_rotation: None,
-                cursor_pos: None
-            }
-        ));
-        let kept = fd.expect("the first surplus fd must be kept");
-        let sentinel = [0x5Au8];
-        assert_eq!(
-            unsafe { libc::write(wr.as_raw_fd(), sentinel.as_ptr() as *const libc::c_void, 1) },
-            1
-        );
-        let mut got = [0u8; 1];
-        assert_eq!(
-            unsafe { libc::read(kept.as_raw_fd(), got.as_mut_ptr() as *mut libc::c_void, 1) },
-            1
-        );
-        assert_eq!(got[0], 0x5A, "the kept fd must be the FIRST one sent");
+        let err = rx.recv_msg().await.unwrap_err();
+        assert!(err.to_string().contains("too many SCM_RIGHTS"), "{err}");
     }
 
-    // 16 fds need CMSG_LEN(64)=80 > the 64-byte DRM_CMSG_CAP, so the kernel sets MSG_CTRUNC.
+    // More fds than fit in the control buffer set MSG_CTRUNC.
     #[tokio::test]
     async fn rejects_truncated_control_message() {
         let (a, b) = tokio::net::UnixStream::pair().unwrap();
         let mut rx = DrmConn::new(b);
         let (rd, _wr) = pipe();
-        let dups: Vec<OwnedFd> = (0..16).map(|_| rd.try_clone().unwrap()).collect();
+        let dups: Vec<OwnedFd> = (0..DRM_CMSG_CAP / std::mem::size_of::<RawFd>())
+            .map(|_| rd.try_clone().unwrap())
+            .collect();
         let fds: Vec<libc::c_int> = dups.iter().map(|f| f.as_raw_fd()).collect();
         let prefix = 0u32.to_be_bytes(); // the fds ride the prefix read; CTRUNC fires before any body
         let n = unsafe { send_with_fds(a.as_raw_fd(), &prefix, &fds) };

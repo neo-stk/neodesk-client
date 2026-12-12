@@ -780,7 +780,13 @@ pub enum Data {
     // (drmtap_open_render failed, e.g. no /dev/dri/renderD* access). The service then streams the
     // CPU-converted `DrmFrame` path for this connection instead of a dma-buf fd the consumer cannot
     // detile, so a render-node-less seat still captures instead of losing the stream.
-    DrmStart { display: i32, need_cpu: bool },
+    // `accept_packet` is opt-in. An older client can read only one descriptor per frame.
+    DrmStart {
+        display: i32,
+        need_cpu: bool,
+        #[serde(default)]
+        accept_packet: bool,
+    },
     /// Service -> client: the enumerated DRM displays (sent once, before frames).
     #[cfg(all(target_os = "linux", feature = "drm"))]
     DrmDisplayList(Vec<DrmDisplayInfo>),
@@ -3523,12 +3529,14 @@ mod test {
             has_fd: false,
             plane_rotation: Some(4),
             cursor_pos: None,
+            packet: Vec::new(),
         };
         let mut value = serde_json::to_value(&desc).unwrap();
         assert!(value.as_object_mut().unwrap().remove("plane_rotation").is_some());
         let legacy: DmabufDesc =
             serde_json::from_value(value).expect("legacy DmabufDesc must deserialize");
         assert_eq!(legacy.plane_rotation, None);
+        assert!(legacy.packet.is_empty());
     }
 
     /// A frame header from a producer that predates the cursor plane position reads as `None`;

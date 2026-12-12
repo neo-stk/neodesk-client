@@ -90,10 +90,13 @@ jobs:
       - name: hbb_common
         run: cargo test --locked -p hbb_common --lib
 
+      - name: Screen capture
+        run: xvfb-run -a cargo test --locked -p scrap --features linux-pkg-config,drm --lib
+
       # Some tests read the cursor and the screen, so they run on an X
       # display
       - name: NeoDesk
-        run: xvfb-run -a cargo test --locked --features linux-pkg-config --lib
+        run: xvfb-run -a cargo test --locked --features linux-pkg-config,drm --lib
 
   # The macOS signing script's notarisation, against a stand-in rcodesign
   scripts:
