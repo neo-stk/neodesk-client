@@ -79,7 +79,7 @@ env:
   # name must not start with RUST or CARGO: the Rust cache puts such
   # variables into its key, and a branch would never find main's entry.
   SAVE_BUILD_CACHES: ${{ github.ref_name == github.event.repository.default_branch }}
-  VERSION: "1.6.0"
+  VERSION: "1.6.1"
   UPLOAD_ARTIFACT: "${{ inputs.upload-artifact }}"
   NEODESK_SUPPORT_CONFIG_B64: "${{ inputs.support-config-b64 }}"
   NEODESK_GENERIC_SUPPORT: "${{ inputs.generic-support && '1' || '' }}"
