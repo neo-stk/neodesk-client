@@ -1,14 +1,14 @@
 // Unprivileged consumer of the root `--service`'s DRM/KMS capture stream: the service does the
 // privileged export (open + grab the scanout dma-buf fd), the EGL detile / RGBA convert runs here.
 
-use crate::ipc::{connect_drm, Data, DrmDisplayInfo};
+use crate::ipc::{connect_drm, Data, DmabufDesc, DrmDisplayInfo};
 use hbb_common::{anyhow::anyhow, bail, log, message_proto::DisplayInfo, tokio, ResultType};
 use scrap::drm_render::RenderConverter;
 use scrap::drmtap_dl::drmtap_dmabuf_desc;
 use scrap::{Frame, Pixfmt, PixelBuffer, TraitCapturer};
 use std::collections::BTreeMap;
 use std::io;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -462,6 +462,50 @@ fn drm_note_convert_failed(key: &Option<String>, packet: bool) {
             h.prefer_cpu = true;
         }
     }
+}
+
+enum DmabufInput<'a> {
+    Packet(&'a [u8], Vec<RawFd>),
+    Descriptor(drmtap_dmabuf_desc, RawFd),
+}
+
+fn convert_received_dmabuf<T>(
+    desc: &DmabufDesc,
+    received_fd: RawFd,
+    fds: &[OwnedFd],
+    key: &Option<String>,
+    convert: impl FnOnce(DmabufInput<'_>) -> io::Result<T>,
+) -> io::Result<T> {
+    let packet = !desc.packet.is_empty();
+    let input = if packet {
+        DmabufInput::Packet(&desc.packet, fds.iter().map(AsRawFd::as_raw_fd).collect())
+    } else {
+        DmabufInput::Descriptor(
+            drmtap_dmabuf_desc {
+                dma_buf_fd: -1,
+                width: desc.width,
+                height: desc.height,
+                format: desc.format,
+                modifier: desc.modifier,
+                fb_id: desc.fb_id,
+                // The converter checks the count before passing it on to libdrmtap.
+                num_planes: desc.num_planes,
+                offsets: desc.offsets,
+                pitches: desc.pitches,
+                hdr_eotf: desc.hdr_eotf,
+                hdr_max_nits: desc.hdr_max_nits,
+            },
+            received_fd,
+        )
+    };
+    let converted = convert(input);
+    if converted
+        .as_ref()
+        .is_err_and(|err| err.kind() != io::ErrorKind::WouldBlock)
+    {
+        drm_note_convert_failed(key, packet);
+    }
+    converted
 }
 
 fn render_node_count() -> usize {
@@ -921,27 +965,13 @@ async fn recv_thread(
                 } else {
                     -1
                 };
-                let mut ddesc = drmtap_dmabuf_desc {
-                    dma_buf_fd: -1,
-                    width: desc.width,
-                    height: desc.height,
-                    format: desc.format,
-                    modifier: desc.modifier,
-                    fb_id: desc.fb_id,
-                    // RAW: `drm_render::convert` REJECTS an out-of-range count rather than
-                    // clamping, so the count the C reads is the one that was validated.
-                    num_planes: desc.num_planes,
-                    offsets: desc.offsets,
-                    pitches: desc.pitches,
-                    hdr_eotf: desc.hdr_eotf,
-                    hdr_max_nits: desc.hdr_max_nits,
-                };
-                let converted = if desc.packet.is_empty() {
-                    conv.convert(&mut ddesc, received_fd)
-                } else {
-                    let fds: Vec<RawFd> = recv_fd.iter().map(|f| f.as_raw_fd()).collect();
-                    conv.convert_packet(&desc.packet, &fds)
-                };
+                let converted = convert_received_dmabuf(&desc, received_fd, &recv_fd, &our_key, {
+                    let conv = &mut *conv;
+                    move |input| match input {
+                        DmabufInput::Packet(bytes, fds) => conv.convert_packet(bytes, &fds),
+                        DmabufInput::Descriptor(mut desc, fd) => conv.convert(&mut desc, fd),
+                    }
+                });
                 match converted {
                     Ok((data, w, h, fmt)) => {
                         // Borrowed from the render context, valid only until the next convert.
@@ -961,10 +991,7 @@ async fn recv_thread(
                         shared.cv.notify_one();
                     }
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
-                    Err(err) => {
-                        drm_note_convert_failed(&our_key, !desc.packet.is_empty());
-                        break format!("convert: {err}");
-                    }
+                    Err(err) => break format!("convert: {err}"),
                 }
                 // `recv_fd` closes at the end of this iteration, AFTER convert imported it.
                 // Ack so the producer RELEASES ONE SEND CREDIT and forwards the next; this bounds
@@ -2551,6 +2578,64 @@ pub(super) fn get_capturer_info(
 #[cfg(test)]
 mod drm_capturer_tests {
     use super::*;
+
+    #[test]
+    fn a_received_packet_goes_to_the_packet_converter_with_every_fd() {
+        let fds: Vec<OwnedFd> = (0..2)
+            .map(|_| std::fs::File::open("/dev/null").unwrap().into())
+            .collect();
+        let desc = DmabufDesc {
+            packet: Box::new([12, 34, 56]),
+            ..Default::default()
+        };
+        convert_received_dmabuf(&desc, -1, &fds, &None, |input| {
+            let DmabufInput::Packet(bytes, raw_fds) = input else {
+                panic!("the packet frame took the descriptor path");
+            };
+            assert_eq!(bytes, [12, 34, 56]);
+            assert_eq!(raw_fds, [fds[0].as_raw_fd(), fds[1].as_raw_fd()]);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_failed_packet_requests_descriptors_before_a_failed_descriptor_requests_cpu() {
+        let key = Some("test:convert-packet-then-descriptor".to_owned());
+        let mut desc = DmabufDesc {
+            packet: Box::new([1]),
+            width: 640,
+            height: 480,
+            ..Default::default()
+        };
+        let fd: OwnedFd = std::fs::File::open("/dev/null").unwrap().into();
+        let failed = |kind| Err::<(), _>(io::Error::from(kind));
+        let would_block = convert_received_dmabuf(&desc, -1, &[], &key, |_| {
+            failed(io::ErrorKind::WouldBlock)
+        });
+        assert_eq!(would_block.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!drm_no_packet(&key));
+        assert!(!drm_prefer_cpu(&key));
+
+        let failed_packet = convert_received_dmabuf(&desc, -1, &[], &key, |_| {
+            failed(io::ErrorKind::Unsupported)
+        });
+        assert_eq!(failed_packet.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert!(drm_no_packet(&key));
+        assert!(!drm_prefer_cpu(&key));
+
+        desc.packet = Box::default();
+        let failed_descriptor = convert_received_dmabuf(&desc, fd.as_raw_fd(), &[], &key, |input| {
+            let DmabufInput::Descriptor(desc, raw_fd) = input else {
+                panic!("the single descriptor took the packet path");
+            };
+            assert_eq!((desc.width, desc.height), (640, 480));
+            assert_eq!(raw_fd, fd.as_raw_fd());
+            failed(io::ErrorKind::Unsupported)
+        });
+        assert_eq!(failed_descriptor.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert!(drm_prefer_cpu(&key));
+    }
 
     fn capturer_with(session: Option<(usize, usize)>) -> IpcDrmCapturer {
         capturer_named(session, None)

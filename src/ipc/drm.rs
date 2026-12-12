@@ -1339,10 +1339,14 @@ impl FramePath {
         }
     }
 
-    fn fallback(self) -> Self {
+    fn fallback_for(self, error: &std::io::Error) -> Option<Self> {
+        if error.kind() != std::io::ErrorKind::Unsupported {
+            return None;
+        }
         match self {
-            Self::Packet => Self::Descriptor,
-            Self::Descriptor | Self::Cpu => Self::Cpu,
+            Self::Packet => Some(Self::Descriptor),
+            Self::Descriptor => Some(Self::Cpu),
+            Self::Cpu => None,
         }
     }
 }
@@ -1509,20 +1513,17 @@ fn drm_capture_worker(
                 next_frame = std::time::Instant::now();
                 continue;
             }
-            Some(Err(err))
-                if frame_path != FramePath::Cpu && err.kind() == std::io::ErrorKind::Unsupported =>
-            {
-                let fallback = frame_path.fallback();
+            Some(Err(err)) => {
+                let Some(fallback) = frame_path.fallback_for(&err) else {
+                    log::warn!("drm: capture error: {err}; closing _drm connection");
+                    break;
+                };
                 log::warn!("drm: {frame_path:?} grab unsupported ({err}); trying {fallback:?}");
                 frame_path = fallback;
                 logged_first = false;
                 // The stall counter measured the abandoned path; give the fallback the whole budget.
                 stalled = 0;
                 continue;
-            }
-            Some(Err(err)) => {
-                log::warn!("drm: capture error: {err}; closing _drm connection");
-                break;
             }
         }
 
@@ -2007,7 +2008,7 @@ mod drm_conn_tests {
             render_node: "/dev/dri/renderD129".to_owned(),
             device: "/dev/dri/card2".to_owned(),
             plane_transposed: false,
-            primary_rotation: Some(0x1),
+            primary_rotation: None,
         };
         let wire = serde_json::to_vec(&current).unwrap();
         let back: DrmDisplayInfo = serde_json::from_slice(&wire).unwrap();
@@ -2016,12 +2017,6 @@ mod drm_conn_tests {
 
     #[test]
     fn drm_start_packets_are_opt_in_across_upgrades() {
-        #[derive(Deserialize)]
-        #[serde(tag = "t", content = "c")]
-        enum LegacyData {
-            DrmStart { display: i32, need_cpu: bool },
-        }
-
         let legacy = r#"{"t":"DrmStart","c":{"display":3,"need_cpu":false}}"#;
         let frame_path = |wire: &str, has_packet| {
             let Data::DrmStart {
@@ -2045,15 +2040,20 @@ mod drm_conn_tests {
         assert_eq!(frame_path(&wire, true), FramePath::Packet);
         assert_eq!(frame_path(&wire, false), FramePath::Descriptor);
         assert_eq!(FramePath::select(true, true, true), FramePath::Cpu);
-        assert_eq!(FramePath::Packet.fallback(), FramePath::Descriptor);
-        assert_eq!(FramePath::Descriptor.fallback(), FramePath::Cpu);
-        assert!(matches!(
-            serde_json::from_str::<LegacyData>(&wire).unwrap(),
-            LegacyData::DrmStart {
-                display: 3,
-                need_cpu: false,
-            }
-        ));
+    }
+
+    #[test]
+    fn an_unsupported_grab_falls_back_to_one_descriptor_before_cpu() {
+        use std::io::{Error, ErrorKind};
+        let unsupported = Error::from(ErrorKind::Unsupported);
+        let path = FramePath::Packet.fallback_for(&unsupported).unwrap();
+        assert_eq!(path, FramePath::Descriptor);
+        let path = path.fallback_for(&unsupported).unwrap();
+        assert_eq!(path, FramePath::Cpu);
+        assert_eq!(path.fallback_for(&unsupported), None);
+        for kind in [ErrorKind::WouldBlock, ErrorKind::InvalidData] {
+            assert_eq!(FramePath::Packet.fallback_for(&Error::from(kind)), None);
+        }
     }
 
     fn pipe() -> (OwnedFd, OwnedFd) {

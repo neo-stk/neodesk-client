@@ -559,8 +559,16 @@ mod tests {
                 "v0.{minor}.{patch} is a patch of the verified minor and must be accepted"
             );
         }
-        // Accepting 0.6 relies on its frozen `drmtap_packet`: bytes[1024], len, nfds, fds[16].
-        assert_eq!(std::mem::size_of::<drmtap_packet>(), 1024 + 4 + 4 + 16 * 4);
+    }
+
+    #[test]
+    fn packet_abi_matches_the_libdrmtap_c_header() {
+        use std::mem::{offset_of, size_of};
+        assert_eq!(offset_of!(drmtap_packet, bytes), 0);
+        assert_eq!(offset_of!(drmtap_packet, len), 1024);
+        assert_eq!(offset_of!(drmtap_packet, nfds), 1028);
+        assert_eq!(offset_of!(drmtap_packet, fds), 1032);
+        assert_eq!(size_of::<drmtap_packet>(), 1096);
     }
 
     #[test]
