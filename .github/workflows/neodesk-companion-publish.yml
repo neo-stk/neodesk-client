@@ -63,6 +63,7 @@ jobs:
       - name: Checkout the built commit
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ steps.run.outputs.commit }}
           fetch-depth: 1
 

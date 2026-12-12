@@ -63,8 +63,8 @@ jobs:
       - name: Maximize build space
         run: |
           sudo rm -rf /opt/ghc /usr/local/lib/android /usr/share/dotnet
-          sudo apt-get update -y
-          sudo apt-get install -y nasm libva-dev
+          sudo apt-get -o Acquire::Retries=3 update -y
+          sudo apt-get -o Acquire::Retries=3 install -y nasm libva-dev
 
       - name: Checkout source code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -120,7 +120,7 @@ jobs:
         run: |
           cached_before="$({ find "${VCPKG_BINCACHE}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
           status=0
-          $VCPKG_ROOT/vcpkg install --triplet ${{ matrix.job.vcpkg-triplet }} --x-install-root="$VCPKG_ROOT/installed" || status=$?
+          ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} "$VCPKG_ROOT/vcpkg" install --triplet ${{ matrix.job.vcpkg-triplet }} --x-install-root="$VCPKG_ROOT/installed" || status=$?
           cached_after="$({ find "${VCPKG_BINCACHE}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
           echo "vcpkg binary cache: ${cached_before} -> ${cached_after} packages"
           if [ "${cached_after}" -gt "${cached_before}" ]; then
@@ -150,8 +150,8 @@ jobs:
             --volume "/opt/artifacts:/opt/artifacts"
           shell: /bin/bash
           install: |
-            apt-get update -y
-            apt-get install -y build-essential clang cmake curl gcc git g++ \
+            apt-get -o Acquire::Retries=3 update -y
+            apt-get -o Acquire::Retries=3 install -y build-essential clang cmake curl gcc git g++ \
               libayatana-appindicator3-dev libasound2-dev libclang-10-dev \
               libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgtk-3-dev libpulse-dev \
               libva-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxdo-dev \
@@ -287,7 +287,7 @@ jobs:
           bincache="$(cygpath -u "${VCPKG_BINCACHE}")"
           cached_before="$({ find "${bincache}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
           status=0
-          $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed" || status=$?
+          ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed" || status=$?
           cached_after="$({ find "${bincache}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
           echo "vcpkg binary cache: ${cached_before} -> ${cached_after} packages"
           if [ "${cached_after}" -gt "${cached_before}" ]; then

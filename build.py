@@ -43,6 +43,7 @@ else:
     flutter_build_dir = 'build/linux/x64/release/bundle/'
 flutter_build_dir_2 = f'flutter/{flutter_build_dir}'
 skip_cargo = False
+RELEASE_BUILD = os.environ.get('NEODESK_RELEASE_BUILD') == 'true'
 
 
 def get_deb_arch() -> str:
@@ -62,6 +63,12 @@ def system2(cmd):
     if exit_code != 0:
         sys.stderr.write(f"Error occurred when executing: `{cmd}`. Exiting.\n")
         sys.exit(-1)
+
+
+def release_fetch_command(cmd):
+    if RELEASE_BUILD:
+        return f'bash "{REPO_ROOT}/.github/scripts/retry-fetch.sh" {cmd}'
+    return cmd
 
 
 def get_version():
@@ -597,7 +604,8 @@ def build_libdrmtap_so():
         system2(f'git -C "{src}" remote add origin {LIBDRMTAP_REPO}')
         # No HTTP redirects: a renamed or moved repository fails the fetch instead of quietly
         # serving the pin from wherever the redirect points.
-        system2(f'git -C "{src}" -c http.followRedirects=false fetch --depth 1 origin {LIBDRMTAP_SHA}')
+        system2(release_fetch_command(
+            f'git -C "{src}" -c http.followRedirects=false fetch --depth 1 origin {LIBDRMTAP_SHA}'))
         system2(f'git -C "{src}" checkout -q FETCH_HEAD')
     # Verify the pin whenever the source is a GIT checkout. A fetch by sha cannot resolve to anything
     # else, so this now guards the OTHER case: a reused checkout left by an earlier build at a
@@ -1003,8 +1011,12 @@ def build_flutter_dmg(version, features):
     # so the universal-by-default ARCHS_STANDARD doesn't try to link a missing slice.
     # FLUTTER_XCODE_* env vars are forwarded to xcodebuild as build settings.
     mac_arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'
-    system2(
-        f'FLUTTER_XCODE_ARCHS={mac_arch} FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES flutter build macos --release{FLUTTER_PUB_FLAG}')
+    xcode_env = f'FLUTTER_XCODE_ARCHS={mac_arch} FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES'
+    flutter_build = f'flutter build macos --release{FLUTTER_PUB_FLAG}'
+    if RELEASE_BUILD:
+        # Flutter installs CocoaPods dependencies in config-only mode, before Xcode compiles.
+        system2(f'{xcode_env} {release_fetch_command(flutter_build + " --config-only")}')
+    system2(f'{xcode_env} {flutter_build}')
     app = macos_app_name()
     bundle = f'./build/macos/Build/Products/Release/{app}.app'
     system2(f'cp -rf ../target/release/service "{bundle}/Contents/MacOS/"')

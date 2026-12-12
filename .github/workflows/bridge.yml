@@ -66,9 +66,9 @@ jobs:
       - name: Install prerequisites
         if: steps.generated.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get install ca-certificates -y
-          sudo apt-get update -y
-          sudo apt-get install -y \
+          sudo apt-get -o Acquire::Retries=3 install ca-certificates -y
+          sudo apt-get -o Acquire::Retries=3 update -y
+          sudo apt-get -o Acquire::Retries=3 install -y \
             clang \
             cmake \
             curl \
@@ -140,7 +140,7 @@ jobs:
             # generated *.freezed.dart compiles against the same Flutter/freezed it resolves.
             bash .github/patches/apply_flutter_3.44_source_patches.sh
           fi
-          pushd flutter && flutter pub get "${pub_flags[@]}" && popd
+          pushd flutter && ${{ inputs.release-build && 'bash ../.github/scripts/retry-fetch.sh' || '' }} flutter pub get "${pub_flags[@]}" && popd
 
       - name: Run flutter rust bridge
         if: steps.generated.outputs.cache-hit != 'true'

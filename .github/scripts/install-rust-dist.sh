@@ -13,10 +13,11 @@ case "$archive" in
   *) printf 'No SHA-256 pinned for %s\n' "$archive" >&2; exit 1 ;;
 esac
 
+retry_fetch="$(dirname "$(realpath "$0")")/retry-fetch.sh"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 cd "$scratch"
-curl -fsSL --retry 3 -o "$archive.tar.gz" "https://static.rust-lang.org/dist/$archive.tar.gz"
+bash "$retry_fetch" curl -fsSL --connect-timeout 20 --max-time 600 -o "$archive.tar.gz" "https://static.rust-lang.org/dist/$archive.tar.gz"
 printf '%s  %s.tar.gz\n' "$sha256" "$archive" | sha256sum -c -
 tar -zxf "$archive.tar.gz"
 cd "$archive"

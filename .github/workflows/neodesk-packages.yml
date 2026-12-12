@@ -90,6 +90,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
+          persist-credentials: false
           sparse-checkout: |
             packaging
             scripts/collect_desktop_dist.sh
@@ -215,6 +216,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
+          persist-credentials: false
           sparse-checkout: |
             packaging
             scripts/collect_desktop_dist.sh
@@ -300,6 +302,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
+          persist-credentials: false
           sparse-checkout: |
             packaging
             scripts/collect_desktop_dist.sh
@@ -376,6 +379,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
+          persist-credentials: false
           sparse-checkout: |
             packaging
             scripts/collect_desktop_dist.sh
@@ -462,6 +466,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
+          persist-credentials: false
           sparse-checkout: |
             packaging
             scripts/collect_desktop_dist.sh
