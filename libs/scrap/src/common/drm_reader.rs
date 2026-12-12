@@ -674,7 +674,7 @@ impl DrmReader {
     /// put on an overlay or underlay plane, as opaque bytes plus a CLOEXEC dup of each of its
     /// read-only dma-buf fds, in order. Errors map like `grab_desc`. Needs `has_packet()`. The
     /// rotation of the frame is known only after the convert, so it is asked on that side.
-    pub fn grab_packet(&mut self) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
+    pub fn grab_packet(&mut self) -> io::Result<(Box<[u8]>, Vec<OwnedFd>)> {
         let Some((grab, release, _)) = self.lib.packet else {
             return Err(io::ErrorKind::Unsupported.into());
         };
@@ -716,7 +716,7 @@ impl DrmReader {
                     "drmtap_grab_packet returned an invalid packet size",
                 ));
             }
-            let bytes = pkt.bytes[..len].to_vec();
+            let bytes = pkt.bytes[..len].into();
             let fds = pkt.fds[..nfds]
                 .iter()
                 .map(|&fd| {

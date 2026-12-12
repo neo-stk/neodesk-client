@@ -69,8 +69,8 @@ pub struct DmabufDesc {
     pub cursor_pos: Option<(i32, i32)>,
     /// Non-empty: a libdrmtap 0.6 packet (every lit plane of the CRTC, opaque) that replaces the
     /// geometry fields above, and every fd of this message belongs to it, in order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub packet: Vec<u8>,
+    #[serde(default, skip_serializing_if = "<[u8]>::is_empty")]
+    pub packet: Box<[u8]>,
 }
 
 pub(crate) fn drm_ipc_path() -> String {
@@ -171,7 +171,7 @@ mod cursor_pos_tests {
             has_fd: false,
             plane_rotation: None,
             cursor_pos: None,
-            packet: Vec::new(),
+            packet: Box::default(),
         }
     }
 
@@ -1452,7 +1452,7 @@ fn drm_capture_worker(
                         has_fd: true, // every exported frame carries its fd; see the send below
                         plane_rotation: reader.plane_rotation(),
                         cursor_pos: None, // stamped below, from the one cursor read of this tick
-                        packet: Vec::new(),
+                        packet: Box::default(),
                     },
                     fds: vec![fd],
                 }),
@@ -2156,7 +2156,7 @@ mod drm_conn_tests {
         let read_ends: Vec<RawFd> = pipes.iter().map(|(r, _)| r.as_raw_fd()).collect();
         let desc = DmabufDesc {
             has_fd: true,
-            packet: vec![1, 2, 3, 250],
+            packet: Box::new([1, 2, 3, 250]),
             ..Default::default()
         };
         let payload = serde_json::to_vec(&Data::DrmFrameDmabuf(desc)).unwrap();
@@ -2164,7 +2164,7 @@ mod drm_conn_tests {
             .await
             .unwrap();
         let (data, fds) = rx.recv_msg().await.unwrap();
-        assert!(matches!(data, Data::DrmFrameDmabuf(d) if d.packet == [1, 2, 3, 250]));
+        assert!(matches!(data, Data::DrmFrameDmabuf(d) if d.packet.as_ref() == [1, 2, 3, 250]));
         assert_eq!(fds.len(), 3);
         for (i, ((_, wr), fd)) in pipes.iter().zip(&fds).enumerate() {
             let b = [i as u8];
@@ -2275,7 +2275,7 @@ mod drm_conn_tests {
         let (rd, _wr) = pipe();
         let fds = [rd.as_raw_fd(); DRM_MAX_FDS + 1];
         let payload = serde_json::to_vec(&Data::DrmFrameDmabuf(DmabufDesc {
-            packet: vec![1],
+            packet: Box::new([1]),
             ..Default::default()
         }))
         .unwrap();

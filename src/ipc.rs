@@ -3529,7 +3529,7 @@ mod test {
             has_fd: false,
             plane_rotation: Some(4),
             cursor_pos: None,
-            packet: Vec::new(),
+            packet: Box::default(),
         };
         let mut value = serde_json::to_value(&desc).unwrap();
         assert!(value.as_object_mut().unwrap().remove("plane_rotation").is_some());
