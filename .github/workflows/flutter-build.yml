@@ -541,6 +541,16 @@ jobs:
             vcpkg-${{ matrix.job.os }}-${{ matrix.job.vcpkg-triplet }}-
 
       - name: Setup vcpkg
+        id: setup-vcpkg
+        continue-on-error: ${{ inputs.release-build }}
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: ${{ inputs.release-build }}
+
+      - name: Retry vcpkg setup
+        if: ${{ inputs.release-build && steps.setup-vcpkg.outcome == 'failure' }}
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: C:\vcpkg
@@ -1004,6 +1014,15 @@ jobs:
             vcpkg-${{ matrix.job.os }}-${{ matrix.job.vcpkg-triplet }}-
 
       - name: Setup vcpkg
+        id: setup-vcpkg
+        continue-on-error: ${{ inputs.release-build }}
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: ${{ inputs.release-build }}
+
+      - name: Retry vcpkg setup
+        if: ${{ inputs.release-build && steps.setup-vcpkg.outcome == 'failure' }}
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
@@ -1315,7 +1334,17 @@ jobs:
             vcpkg-${{ matrix.job.on }}-${{ matrix.job.vcpkg-triplet }}-
 
       - name: Setup vcpkg
+        id: setup-vcpkg
         if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true'
+        continue-on-error: ${{ inputs.release-build }}
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: /opt/artifacts/vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: ${{ inputs.release-build }}
+
+      - name: Retry vcpkg setup
+        if: ${{ inputs.release-build && steps.setup-vcpkg.outcome == 'failure' }}
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: /opt/artifacts/vcpkg

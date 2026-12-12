@@ -108,6 +108,16 @@ jobs:
             vcpkg-${{ matrix.job.on }}-${{ matrix.job.vcpkg-triplet }}-${{ env.VCPKG_COMMIT_ID }}-
 
       - name: Setup vcpkg
+        id: setup-vcpkg
+        continue-on-error: ${{ inputs.release-build }}
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: /opt/artifacts/vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: ${{ inputs.release-build }}
+
+      - name: Retry vcpkg setup
+        if: ${{ inputs.release-build && steps.setup-vcpkg.outcome == 'failure' }}
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: /opt/artifacts/vcpkg
@@ -269,6 +279,16 @@ jobs:
             vcpkg-windows-2022-x64-windows-static-${{ env.VCPKG_COMMIT_ID }}-
 
       - name: Setup vcpkg
+        id: setup-vcpkg
+        continue-on-error: ${{ inputs.release-build }}
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: ${{ inputs.release-build }}
+
+      - name: Retry vcpkg setup
+        if: ${{ inputs.release-build && steps.setup-vcpkg.outcome == 'failure' }}
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: C:\vcpkg
