@@ -1174,7 +1174,11 @@ Future<bool?> _openLoginDialog() async {
               onCancel: onDialogCancel,
               above: neodeskAuthWidget(providers.neodesk),
               below: blocked
-                  ? Text(translate('nd-sign-in-unavailable'))
+                  ? Text(
+                      translate('nd-sign-in-unavailable'),
+                      style: const TextStyle(fontSize: 12),
+                      textAlign: TextAlign.center,
+                    )
                   : thirdAuthWidget(providers.others,
                       showPassword || providers.neodesk != null),
             );
