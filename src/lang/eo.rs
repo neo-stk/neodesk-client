@@ -1499,6 +1499,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Ĉi tiu konto havas paŝon por fini en la retkonzolo. Ensalutu tie unufoje, poste reprovu."),
         ("nd-sign-in-error-directory", "La uzantokatalogo de la servilo tro longe respondis. Reprovu post momento."),
         ("nd-sign-in-options-failed", "La servilo ne sendis siajn ensalutajn opciojn. Alklaku Reprovi, aŭ demandu vian administranton, se tio daŭre okazas."),
+        ("nd-sign-in-unavailable", "Ensaluto per pasvorto estas malŝaltita en ĉi tiu servilo kaj ensaluto per retumilo ne disponeblas. Demandu vian administranton."),
         ("nd-server-error-bad-answer", "La servilo sendis respondon, kiun NeoDesk ne povas legi. Reprovu, aŭ demandu vian administranton, se tio daŭre okazas."),
         ("nd-server-error-http", "La servilo respondis per eraro {}. Reprovu poste."),
         ("nd-server-error-unreachable", "NeoDesk ne povis atingi la servilon. Kontrolu vian interretan konekton kaj reprovu."),

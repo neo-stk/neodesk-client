@@ -1515,6 +1515,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", ""),
         ("nd-sign-in-error-directory", ""),
         ("nd-sign-in-options-failed", ""),
+        ("nd-sign-in-unavailable", ""),
         ("nd-server-error-bad-answer", ""),
         ("nd-server-error-http", ""),
         ("nd-server-error-unreachable", ""),

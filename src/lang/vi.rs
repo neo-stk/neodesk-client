@@ -1499,6 +1499,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Tài khoản này còn một bước cần hoàn tất trong bảng điều khiển web. Hãy đăng nhập ở đó một lần rồi thử lại."),
         ("nd-sign-in-error-directory", "Thư mục người dùng của máy chủ phản hồi quá lâu. Hãy thử lại sau giây lát."),
         ("nd-sign-in-options-failed", "Máy chủ không gửi các tùy chọn đăng nhập. Nhấn Thử lại, hoặc hỏi quản trị viên nếu lỗi này cứ lặp lại."),
+        ("nd-sign-in-unavailable", "Máy chủ này đã tắt đăng nhập bằng mật khẩu và không hỗ trợ đăng nhập qua trình duyệt. Hãy liên hệ với quản trị viên của bạn."),
         ("nd-server-error-bad-answer", "Máy chủ gửi một câu trả lời mà NeoDesk không đọc được. Hãy thử lại, hoặc hỏi quản trị viên nếu lỗi này cứ lặp lại."),
         ("nd-server-error-http", "Máy chủ trả về lỗi {}. Hãy thử lại sau."),
         ("nd-server-error-unreachable", "NeoDesk không kết nối được tới máy chủ. Kiểm tra kết nối internet rồi thử lại."),

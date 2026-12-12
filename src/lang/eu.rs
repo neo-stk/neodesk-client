@@ -1435,6 +1435,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Kontu honek urrats bat du amaitzeko web-kontsolan. Hasi saioa han behin, eta saiatu berriro."),
         ("nd-sign-in-error-directory", "Zerbitzariaren erabiltzaile-direktorioak gehiegi behar izan du erantzuteko. Saiatu berriro une batean."),
         ("nd-sign-in-options-failed", "Zerbitzariak ez ditu bere saio-hasierako aukerak bidali. Sakatu Saiatu berriro, edo galdetu administratzaileari honek jarraitzen badu."),
+        ("nd-sign-in-unavailable", "Pasahitz bidezko saio-hasiera desgaituta dago zerbitzari honetan, eta arakatzaile bidezko saio-hasiera ez dago erabilgarri. Jarri harremanetan administratzailearekin."),
         ("nd-server-error-bad-answer", "Zerbitzariak NeoDesk-ek irakurri ezin duen erantzun bat bidali du. Saiatu berriro, edo galdetu administratzaileari honek jarraitzen badu."),
         ("nd-server-error-http", "Zerbitzariak {} errorearekin erantzun du. Saiatu berriro geroago."),
         ("nd-server-error-unreachable", "NeoDesk-ek ezin izan du zerbitzaria atzitu. Egiaztatu Interneteko konexioa eta saiatu berriro."),

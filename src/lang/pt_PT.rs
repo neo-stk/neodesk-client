@@ -796,5 +796,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "Ativar entrada Unicode"),
         ("unicode-input-tip", "Captura texto Unicode enviado por ferramentas como o KeePassXC Auto-Type. Requer a fonte de entrada 1."),
         ("Keyboard mode", "Modo do teclado"),
+        ("nd-sign-in-unavailable", "O início de sessão com palavra-passe está desativado neste servidor e o início de sessão pelo navegador não está disponível. Contacta o teu administrador."),
     ].iter().cloned().collect();
 }

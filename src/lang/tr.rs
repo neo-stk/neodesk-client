@@ -1499,6 +1499,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Bu hesabın web konsolunda tamamlanması gereken bir adımı var. Orada bir kez oturum açın, sonra yeniden deneyin."),
         ("nd-sign-in-error-directory", "Sunucunun kullanıcı dizini yanıt vermekte çok gecikti. Biraz sonra yeniden deneyin."),
         ("nd-sign-in-options-failed", "Sunucu giriş seçeneklerini göndermedi. Tekrar Dene'ye tıklayın veya bu durum sürerse yöneticinize başvurun."),
+        ("nd-sign-in-unavailable", "Bu sunucuda parolayla oturum açma kapalı ve tarayıcı üzerinden oturum açılamıyor. Yöneticinize başvurun."),
         ("nd-server-error-bad-answer", "Sunucu, NeoDesk'in okuyamadığı bir yanıt gönderdi. Tekrar deneyin veya bu durum sürerse yöneticinize başvurun."),
         ("nd-server-error-http", "Sunucu {} hata koduyla yanıt verdi. Daha sonra tekrar deneyin."),
         ("nd-server-error-unreachable", "NeoDesk sunucuya ulaşamadı. İnternet bağlantınızı kontrol edip tekrar deneyin."),

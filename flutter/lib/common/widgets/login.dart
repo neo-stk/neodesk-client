@@ -890,6 +890,7 @@ class _NdLoginDialogState extends State<NdLoginDialog> {
 const kAuthReqTypeOidc = 'oidc/';
 
 Future<bool?>? _activeLoginDialog;
+final _loginOptionsByServer = <String, LoginOptions>{};
 
 // call this directly
 Future<bool?> loginDialog() {
@@ -911,6 +912,13 @@ Future<bool?> _openLoginDialogOnce() async {
 }
 
 Future<bool?> _openLoginDialog() async {
+  String? server;
+  Object? serverError;
+  try {
+    server = (await bind.mainGetApiServer()).trim();
+  } catch (e) {
+    serverError = e;
+  }
   var username =
       TextEditingController(text: UserModel.getLocalUserInfo()?['name'] ?? '');
   var password = TextEditingController();
@@ -924,16 +932,20 @@ Future<bool?> _openLoginDialog() async {
   final curOP = oidcAuth.curOP;
   var listening = false;
 
-  final loginOptions = Rxn<LoginOptions>();
-  final loginOptionsError = Rxn<Object>();
+  final loginOptions = Rxn<LoginOptions>(_loginOptionsByServer[server]);
+  final loginOptionsError = Rxn<Object>(serverError);
   final loginOptionsInProgress = false.obs;
   fetchLoginOptions() async {
     loginOptionsInProgress.value = true;
     try {
-      loginOptions.value = await UserModel.queryLoginOptions();
+      final url = server ??= (await bind.mainGetApiServer()).trim();
+      final options = await UserModel.queryLoginOptions(url);
+      _loginOptionsByServer[url] = options;
+      loginOptions.value = options;
       loginOptionsError.value = null;
     } catch (e) {
       debugPrint("queryLoginOptions failed: $e");
+      loginOptions.value = null;
       loginOptionsError.value = e;
     } finally {
       loginOptionsInProgress.value = false;
@@ -1147,8 +1159,9 @@ Future<bool?> _openLoginDialog() async {
             final providers = splitLoginOptions(options?.providers ?? const []);
             final hasBrowser =
                 providers.neodesk != null || providers.others.isNotEmpty;
+            final blocked = options?.reason == 'password_signin_off';
             final showPassword =
-                !loading && (options?.password != false || !hasBrowser);
+                !loading && !blocked && (options?.password != false || !hasBrowser);
             return NdLoginDialog(
               username: username,
               password: password,
@@ -1160,8 +1173,10 @@ Future<bool?> _openLoginDialog() async {
               onSignIn: onLogin,
               onCancel: onDialogCancel,
               above: neodeskAuthWidget(providers.neodesk),
-              below: thirdAuthWidget(providers.others,
-                  showPassword || providers.neodesk != null),
+              below: blocked
+                  ? Text(translate('nd-sign-in-unavailable'))
+                  : thirdAuthWidget(providers.others,
+                      showPassword || providers.neodesk != null),
             );
           }),
         );

@@ -1435,6 +1435,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Šiai paskyrai žiniatinklio konsolėje liko neužbaigtas žingsnis. Prisijunkite ten vieną kartą ir bandykite dar kartą."),
         ("nd-sign-in-error-directory", "Serverio naudotojų katalogas per ilgai neatsakė. Bandykite dar kartą po akimirkos."),
         ("nd-sign-in-options-failed", "Serveris neatsiuntė prisijungimo parinkčių. Spustelėkite „Bandykite dar kartą“ arba, jei tai kartojasi, kreipkitės į administratorių."),
+        ("nd-sign-in-unavailable", "Prisijungimas slaptažodžiu šiame serveryje išjungtas, o prisijungti per naršyklę negalima. Kreipkitės į administratorių."),
         ("nd-server-error-bad-answer", "Serveris atsiuntė atsakymą, kurio NeoDesk negali perskaityti. Bandykite dar kartą arba, jei tai kartojasi, kreipkitės į administratorių."),
         ("nd-server-error-http", "Serveris atsakė klaida {}. Bandykite vėliau."),
         ("nd-server-error-unreachable", "NeoDesk nepavyko pasiekti serverio. Patikrinkite interneto ryšį ir bandykite dar kartą."),

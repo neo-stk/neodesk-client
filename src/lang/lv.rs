@@ -1499,6 +1499,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Šim kontam tīmekļa konsolē ir jāpabeidz kāds solis. Vienreiz pierakstieties tur un pēc tam mēģiniet vēlreiz."),
         ("nd-sign-in-error-directory", "Servera lietotāju katalogs atbildēja pārāk ilgi. Mēģiniet vēlreiz pēc brīža."),
         ("nd-sign-in-options-failed", "Serveris neatsūtīja savas pierakstīšanās iespējas. Noklikšķiniet uz Mēģināt vēlreiz vai, ja tas atkārtojas, pajautājiet administratoram."),
+        ("nd-sign-in-unavailable", "Šajā serverī pierakstīšanās ar paroli ir izslēgta, un pierakstīšanās pārlūkā nav pieejama. Sazinieties ar administratoru."),
         ("nd-server-error-bad-answer", "Serveris atsūtīja atbildi, ko NeoDesk nevar nolasīt. Mēģiniet vēlreiz vai, ja tas atkārtojas, pajautājiet administratoram."),
         ("nd-server-error-http", "Serveris atbildēja ar kļūdu {}. Mēģiniet vēlreiz vēlāk."),
         ("nd-server-error-unreachable", "NeoDesk nevarēja sazināties ar serveri. Pārbaudiet interneta savienojumu un mēģiniet vēlreiz."),

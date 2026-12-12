@@ -1499,6 +1499,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Akun ini punya satu langkah yang harus diselesaikan di konsol web. Masuk di sana sekali, lalu coba lagi."),
         ("nd-sign-in-error-directory", "Direktori pengguna server terlalu lama menjawab. Coba lagi sebentar lagi."),
         ("nd-sign-in-options-failed", "Server tidak mengirim opsi masuknya. Klik Coba lagi, atau tanyakan kepada admin Anda jika ini terus terjadi."),
+        ("nd-sign-in-unavailable", "Masuk dengan kata sandi dinonaktifkan di server ini dan masuk melalui browser tidak tersedia. Hubungi administrator Anda."),
         ("nd-server-error-bad-answer", "Server mengirim jawaban yang tidak dapat dibaca NeoDesk. Coba lagi, atau tanyakan kepada admin Anda jika ini terus terjadi."),
         ("nd-server-error-http", "Server menjawab dengan kesalahan {}. Coba lagi nanti."),
         ("nd-server-error-unreachable", "NeoDesk tidak dapat menghubungi server. Periksa koneksi internet Anda, lalu coba lagi."),

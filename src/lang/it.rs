@@ -1435,6 +1435,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Per questo account resta un passaggio da completare nella console web. Accedi lì una volta, poi riprova."),
         ("nd-sign-in-error-directory", "La directory utenti del server ha impiegato troppo tempo a rispondere. Riprova tra un momento."),
         ("nd-sign-in-options-failed", "Il server non ha inviato le opzioni di accesso. Fai clic su Riprova o, se succede ancora, chiedi al tuo amministratore."),
+        ("nd-sign-in-unavailable", "L'accesso con password è disattivato su questo server e l'accesso tramite browser non è disponibile. Contatta il tuo amministratore."),
         ("nd-server-error-bad-answer", "Il server ha inviato una risposta che NeoDesk non riesce a leggere. Riprova o, se succede ancora, chiedi al tuo amministratore."),
         ("nd-server-error-http", "Il server ha risposto con l'errore {}. Riprova più tardi."),
         ("nd-server-error-unreachable", "NeoDesk non è riuscito a raggiungere il server. Controlla la connessione a internet e riprova."),

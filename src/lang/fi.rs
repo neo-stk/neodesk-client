@@ -1435,6 +1435,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Tällä tilillä on vaihe kesken verkkokonsolissa. Kirjaudu sinne kerran ja yritä sitten uudelleen."),
         ("nd-sign-in-error-directory", "Palvelimen käyttäjähakemisto vastasi liian hitaasti. Yritä hetken päästä uudelleen."),
         ("nd-sign-in-options-failed", "Palvelin ei lähettänyt kirjautumisvaihtoehtojaan. Napsauta Yritä uudelleen tai kysy ylläpitäjältäsi, jos tämä toistuu."),
+        ("nd-sign-in-unavailable", "Salasanalla kirjautuminen on poistettu käytöstä tällä palvelimella, eikä selaimella kirjautuminen ole käytettävissä. Ota yhteyttä ylläpitäjään."),
         ("nd-server-error-bad-answer", "Palvelin lähetti vastauksen, jota NeoDesk ei pysty lukemaan. Yritä uudelleen tai kysy ylläpitäjältäsi, jos tämä toistuu."),
         ("nd-server-error-http", "Palvelin vastasi virheellä {}. Yritä myöhemmin uudelleen."),
         ("nd-server-error-unreachable", "NeoDesk ei saanut yhteyttä palvelimeen. Tarkista internetyhteys ja yritä uudelleen."),

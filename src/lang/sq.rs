@@ -1435,6 +1435,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Kjo llogari ka një hap për të përfunduar në konsolën web. Hyr atje një herë, pastaj provo sërish."),
         ("nd-sign-in-error-directory", "Direktoria e përdoruesve të serverit vonoi shumë të përgjigjej. Provo sërish pas pak."),
         ("nd-sign-in-options-failed", "Serveri nuk dërgoi opsionet e hyrjes. Klikoni Riprovo ose pyesni administratorin tuaj nëse kjo vazhdon."),
+        ("nd-sign-in-unavailable", "Hyrja me fjalëkalim është çaktivizuar në këtë server dhe hyrja nga shfletuesi nuk është e disponueshme. Kontakto administratorin."),
         ("nd-server-error-bad-answer", "Serveri dërgoi një përgjigje që NeoDesk nuk mund ta lexojë. Provoni përsëri ose pyesni administratorin tuaj nëse kjo vazhdon."),
         ("nd-server-error-http", "Serveri u përgjigj me gabimin {}. Provoni përsëri më vonë."),
         ("nd-server-error-unreachable", "NeoDesk nuk arriti dot serverin. Kontrolloni lidhjen me internetin dhe provoni përsëri."),

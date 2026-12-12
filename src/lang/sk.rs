@@ -1435,6 +1435,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Tento účet má vo webovej konzole nedokončený krok. Raz sa tam prihláste a potom to skúste znova."),
         ("nd-sign-in-error-directory", "Adresár používateľov servera odpovedal príliš dlho. Skúste to o chvíľu znova."),
         ("nd-sign-in-options-failed", "Server neposlal možnosti prihlásenia. Kliknite na Zopakovať, a ak sa to opakuje, obráťte sa na správcu."),
+        ("nd-sign-in-unavailable", "Prihlasovanie heslom je na tomto serveri vypnuté a prihlásenie cez prehliadač nie je dostupné. Obráťte sa na správcu."),
         ("nd-server-error-bad-answer", "Server poslal odpoveď, ktorú NeoDesk nevie prečítať. Skúste to znova, a ak sa to opakuje, obráťte sa na správcu."),
         ("nd-server-error-http", "Server odpovedal chybou {}. Skúste to neskôr."),
         ("nd-server-error-unreachable", "NeoDesk sa nedokázal spojiť so serverom. Skontrolujte pripojenie k internetu a skúste to znova."),

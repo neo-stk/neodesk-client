@@ -1499,6 +1499,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "이 계정은 웹 콘솔에서 마쳐야 할 단계가 있습니다. 그곳에서 한 번 로그인한 후 다시 시도하세요."),
         ("nd-sign-in-error-directory", "서버의 사용자 디렉터리가 응답하는 데 너무 오래 걸렸습니다. 잠시 후 다시 시도하세요."),
         ("nd-sign-in-options-failed", "서버가 로그인 옵션을 보내지 않았습니다. 재시도를 클릭하거나, 계속 이러면 관리자에게 문의하세요."),
+        ("nd-sign-in-unavailable", "이 서버에서는 비밀번호 로그인이 꺼져 있고 브라우저 로그인도 사용할 수 없습니다. 관리자에게 문의하세요."),
         ("nd-server-error-bad-answer", "서버가 NeoDesk에서 읽을 수 없는 응답을 보냈습니다. 다시 시도하거나, 계속 이러면 관리자에게 문의하세요."),
         ("nd-server-error-http", "서버 응답 오류: {}. 나중에 다시 시도하세요."),
         ("nd-server-error-unreachable", "NeoDesk가 서버에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요."),

@@ -1435,6 +1435,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Esta cuenta tiene un paso pendiente en la consola web. Inicia sesión allí una vez y vuelve a intentarlo."),
         ("nd-sign-in-error-directory", "El directorio de usuarios del servidor tardó demasiado en responder. Inténtalo de nuevo en un momento."),
         ("nd-sign-in-options-failed", "El servidor no envió sus opciones de inicio de sesión. Haz clic en Reintentar o, si esto sigue pasando, pregunta a tu administrador."),
+        ("nd-sign-in-unavailable", "El inicio de sesión con contraseña está desactivado en este servidor y no es posible iniciar sesión desde el navegador. Ponte en contacto con tu administrador."),
         ("nd-server-error-bad-answer", "El servidor envió una respuesta que NeoDesk no puede leer. Vuelve a intentarlo o, si esto sigue pasando, pregunta a tu administrador."),
         ("nd-server-error-http", "El servidor respondió con el error {}. Vuelve a intentarlo más tarde."),
         ("nd-server-error-unreachable", "NeoDesk no pudo conectar con el servidor. Comprueba tu conexión a internet y vuelve a intentarlo."),

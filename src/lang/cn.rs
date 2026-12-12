@@ -1491,6 +1491,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "此账户还有一个步骤需要在网页控制台中完成。在那里登录一次后重试。"),
         ("nd-sign-in-error-directory", "服务器的用户目录响应时间过长。请稍后重试。"),
         ("nd-sign-in-options-failed", "服务器未发送登录选项。点击再试；如果问题持续，联系管理员。"),
+        ("nd-sign-in-unavailable", "此服务器已关闭密码登录，且无法通过浏览器登录。请联系管理员。"),
         ("nd-server-error-bad-answer", "服务器返回了 NeoDesk 无法读取的响应。再试一次；如果问题持续，联系管理员。"),
         ("nd-server-error-http", "服务器返回错误 {}。稍后再试。"),
         ("nd-server-error-unreachable", "NeoDesk 无法连接到服务器。检查网络连接后重试。"),

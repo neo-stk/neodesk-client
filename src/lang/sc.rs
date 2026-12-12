@@ -1435,6 +1435,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Custu contu tenet unu passu de acabbare in sa console web. Intra ie una borta, posca torra a proare."),
         ("nd-sign-in-error-directory", "S'archìviu de utentes de su serbidore at bisongiadu tropu tempus pro rispòndere. Torra a proare dae como a pagu."),
         ("nd-sign-in-options-failed", "Su serbidore no at imbiadu sas optziones de atzessu. Incarca Torra a proare, o pedi a s'amministradore tuo si custu sighit a sutzèdere."),
+        ("nd-sign-in-unavailable", "In custu serbidore s'atzessu cun crae est disativadu e s'atzessu cun su navigadore no est a disponimentu. Pregunta a s'amministradore tuo."),
         ("nd-server-error-bad-answer", "Su serbidore at imbiadu una risposta chi NeoDesk non resessit a lèghere. Torra a proare, o pedi a s'amministradore tuo si custu sighit a sutzèdere."),
         ("nd-server-error-http", "Su serbidore at rispostu cun s'errore {}. Torra a proare prus a tardu."),
         ("nd-server-error-unreachable", "NeoDesk no est resèssidu a si connètere a su serbidore. Controlla sa connessione a internet e torra a proare."),

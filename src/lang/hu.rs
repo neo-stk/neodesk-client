@@ -1491,6 +1491,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Ennél a fióknál egy lépés még hátravan a webkonzolon. Jelentkezzen be ott egyszer, majd próbálja újra."),
         ("nd-sign-in-error-directory", "A szerver felhasználói címtára túl sokáig nem válaszolt. Próbálja újra egy pillanat múlva."),
         ("nd-sign-in-options-failed", "A kiszolgáló nem küldte el a bejelentkezési lehetőségeit. Kattintson az Újra gombra, vagy ha ez továbbra is előfordul, forduljon a rendszergazdához."),
+        ("nd-sign-in-unavailable", "Ezen a kiszolgálón a jelszavas bejelentkezés ki van kapcsolva, és a böngészős bejelentkezés sem érhető el. Fordulj a rendszergazdádhoz."),
         ("nd-server-error-bad-answer", "A kiszolgáló olyan választ küldött, amelyet a NeoDesk nem tud értelmezni. Próbálja újra, vagy ha ez továbbra is előfordul, forduljon a rendszergazdához."),
         ("nd-server-error-http", "A kiszolgáló {} hibakóddal válaszolt. Próbálja újra később."),
         ("nd-server-error-unreachable", "A NeoDesk nem érte el a kiszolgálót. Ellenőrizze az internetkapcsolatot, és próbálja újra."),

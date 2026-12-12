@@ -1499,6 +1499,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Ovaj nalog ima korak koji treba završiti u veb-konzoli. Prijavite se tamo jednom, pa pokušajte ponovo."),
         ("nd-sign-in-error-directory", "Imenik korisnika servera je predugo odgovarao. Pokušajte ponovo za trenutak."),
         ("nd-sign-in-options-failed", "Server nije poslao svoje opcije za prijavu. Kliknite na Ponovi ili pitajte administratora ako se ovo ponavlja."),
+        ("nd-sign-in-unavailable", "Пријава лозинком је искључена на овом серверу, а пријава преко прегледача није доступна. Обратите се администратору."),
         ("nd-server-error-bad-answer", "Server je poslao odgovor koji NeoDesk ne može da pročita. Pokušajte ponovo ili pitajte administratora ako se ovo ponavlja."),
         ("nd-server-error-http", "Server je odgovorio greškom {}. Pokušajte ponovo kasnije."),
         ("nd-server-error-unreachable", "NeoDesk nije mogao da se poveže sa serverom. Proverite internet konekciju i pokušajte ponovo."),
