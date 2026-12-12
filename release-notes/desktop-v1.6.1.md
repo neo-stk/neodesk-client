@@ -2,8 +2,8 @@ NeoDesk Desktop 1.6.1 fixes two security problems of 1.6.0 and earlier, ends the
 
 ## Security fixes
 
-- Windows: a person signed in to the computer could make the NeoDesk service write any registry value under HKEY_LOCAL_MACHINE through its privacy mode record, and so run code as SYSTEM. Also NeoDesk Headless for Windows. [GHSA-WINDOWS-PRIVACY-RECOVERY](https://github.com/neodeskapp/neodesk/security/advisories/GHSA-WINDOWS-PRIVACY-RECOVERY)
-- Linux: a terminal session opened while the computer showed its login screen ran as root or as the login screen's account. [GHSA-LINUX-LOGIN-TERMINAL](https://github.com/neodeskapp/neodesk/security/advisories/GHSA-LINUX-LOGIN-TERMINAL)
+- Windows: a person signed in to the computer could make the NeoDesk service write any registry value under HKEY_LOCAL_MACHINE through its privacy mode record, and so run code as SYSTEM. Also NeoDesk Headless for Windows. [GHSA-7g4h-838j-w9gr](https://github.com/neodeskapp/neodesk/security/advisories/GHSA-7g4h-838j-w9gr)
+- Linux: a terminal session opened while the computer showed its login screen ran as root or as the login screen's account. [GHSA-75m5-4p6m-rwcw](https://github.com/neodeskapp/neodesk/security/advisories/GHSA-75m5-4p6m-rwcw)
 - What the person copies while the window asking to allow a session is open no longer reaches the caller before **Allow**, and never when they decline.
 - Keys and clicks from the remote side can no longer send a chat message in the person's name or press **Allow**, **Decline**, **Disconnect** or the permission switches of the connection window.
 - Linux and macOS: other programs of the signed-in person can no longer read the one-time password or change settings through the app's local socket.
@@ -52,6 +52,8 @@ NeoDesk Desktop 1.6.1 fixes two security problems of 1.6.0 and earlier, ends the
 ## Known issues
 
 - Windows: the setup exe with `--silent-install` on a computer where the MSI installed Desktop removes the MSI's install and then fails, now with exit status 1 (neodeskapp/neodesk#1155). Update an MSI install with the MSI.
+- Windows: in the first session to a NeoDesk Desktop that isn't installed, the connection window stayed blank once; the next session was fine (neodeskapp/neodesk#1169).
+- Windows: the privacy mode entries do nothing and say nothing when the computer hasn't allowed privacy mode (neodeskapp/neodesk#1168).
 - A TCP or RDP tunnel closes without telling the caller why when unattended access is switched off (neodeskapp/neodesk#1141).
 - macOS: no Wazuh agent jobs (neodeskapp/neodesk#885), no lock screen, isolation or message window (neodeskapp/neodesk#977). The device audit file isn't switched on from the server for macOS and Linux desktops (neodeskapp/neodesk#925).
 - Linux: a login manager that logind doesn't report as a login screen, and that runs under another account than gdm, sddm or lightdm, isn't recognised as one yet (neodeskapp/neodesk#1154).

@@ -2,7 +2,7 @@ NeoDesk Companion 1.0.1 fixes a security problem of 1.0.0 and earlier on Windows
 
 ## Security fixes
 
-- Windows: a person signed in to the computer could make the installed Companion's service write any registry value under HKEY_LOCAL_MACHINE through its privacy mode record, and so run code as SYSTEM. [GHSA-WINDOWS-PRIVACY-RECOVERY](https://github.com/neodeskapp/neodesk/security/advisories/GHSA-WINDOWS-PRIVACY-RECOVERY)
+- Windows: a person signed in to the computer could make the installed Companion's service write any registry value under HKEY_LOCAL_MACHINE through its privacy mode record, and so run code as SYSTEM. [GHSA-7g4h-838j-w9gr](https://github.com/neodeskapp/neodesk/security/advisories/GHSA-7g4h-838j-w9gr)
 - What the person copies while the Companion asks to allow a session no longer reaches your team before **Allow**, and never when they decline.
 - Keys and clicks from the remote side can no longer press **Allow** in quick support or send a chat message in the person's name.
 - macOS and Linux: other programs of the signed-in person can no longer read the one-time code or change settings through the Companion's local socket.
