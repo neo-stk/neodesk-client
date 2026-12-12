@@ -879,6 +879,43 @@ pub(crate) fn authorize_windows_main_ipc_connection(stream: &Connection, postfix
     true
 }
 
+/// The portable service's peer when its process can't be opened: admitted
+/// only when its pipe token says LocalSystem.
+#[cfg(windows)]
+pub(super) fn admit_portable_peer_by_pipe_token(
+    stream: &Connection,
+    postfix: &str,
+    peer_pid: Option<u32>,
+) -> bool {
+    match stream.pipe_client_is_local_system() {
+        Ok(true) => {
+            log::info!(
+                "Portable service ipc peer runs as LocalSystem by its pipe token (its process can't be opened from here): postfix={}, peer_pid={:?}",
+                postfix,
+                peer_pid
+            );
+            true
+        }
+        Ok(false) => {
+            log::warn!(
+                "Rejected portable service ipc peer: its pipe token isn't LocalSystem: postfix={}, peer_pid={:?}",
+                postfix,
+                peer_pid
+            );
+            false
+        }
+        Err(err) => {
+            log::warn!(
+                "Rejected portable service ipc peer: its pipe token can't be read: postfix={}, peer_pid={:?}, err={}",
+                postfix,
+                peer_pid,
+                err
+            );
+            false
+        }
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn authorize_windows_portable_service_ipc_connection(
     stream: &Connection,
@@ -900,26 +937,11 @@ pub(crate) fn authorize_windows_portable_service_ipc_connection(
         // Don't use `peer_pid.is_some() && peer_session_id.is_none() && peer_is_system.is_none();` here.
         let identity_unavailable = peer_pid.is_some() && peer_is_system.is_none();
         if identity_unavailable {
-            // In portable-service startup, resolving SYSTEM peer identity may fail on some hosts.
-            // `ProcessIdToSessionId` can still succeed while `OpenProcessToken(TOKEN_QUERY)` is
-            // denied by the peer token DACL or missing privileges. Treat that partial identity
-            // failure as unavailable and defer final authorization to pipe ACL + token handshake.
-            if let Err(err) = ensure_peer_executable_matches_current_by_pid_opt(peer_pid, postfix) {
-                log::warn!(
-                    "Portable service ipc peer identity unavailable and executable verification failed; continue with ACL+token-gated flow: postfix={}, peer_pid={:?}, err={}",
-                    postfix,
-                    peer_pid,
-                    err
-                );
-            } else {
-                log::warn!(
-                    "Portable service ipc peer identity unavailable; executable verification matched, continue with ACL+token-gated flow: postfix={}, peer_pid={:?}, expected_session_id={:?}",
-                    postfix,
-                    peer_pid,
-                    expected_session_id
-                );
-            }
-            return true;
+            // A launcher that isn't elevated can't open the SYSTEM helper's
+            // process. The helper's account then comes from its own token,
+            // read through the pipe; anything but LocalSystem is refused.
+            // The one-time token handshake still follows.
+            return admit_portable_peer_by_pipe_token(stream, postfix, peer_pid);
         }
         log::warn!(
             "Rejected unauthorized connection on portable service ipc channel: postfix={}, peer_pid={:?}, peer_session_id={:?}, expected_session_id={:?}, peer_is_system={:?}",
@@ -959,6 +981,16 @@ where
 
 #[cfg(windows)]
 impl ConnectionTmpl<parity_tokio_ipc::Connection> {
+    /// Whether the other end of this pipe runs as LocalSystem, by its token
+    /// ([`crate::platform::windows::pipe_client_is_local_system`]).
+    pub(super) fn pipe_client_is_local_system(&self) -> ResultType<bool> {
+        let pipe_handle = self.inner.get_ref().as_raw_handle();
+        if pipe_handle.is_null() {
+            hbb_common::bail!("No pipe handle");
+        }
+        crate::platform::windows::pipe_client_is_local_system(HANDLE(pipe_handle))
+    }
+
     pub(super) fn peer_pid(&self) -> Option<u32> {
         let pipe_handle = self.inner.get_ref().as_raw_handle();
         if pipe_handle.is_null() {

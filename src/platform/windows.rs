@@ -3408,6 +3408,41 @@ pub fn is_process_running_as_system(process_id: DWORD) -> ResultType<bool> {
     }
 }
 
+/// Whether the client of the named pipe `pipe` (this process's end of it)
+/// runs as LocalSystem, read from the client's own token by impersonating
+/// it. Unlike opening the client's process, this works when this process
+/// isn't elevated: the Identification level, which needs no privilege, is
+/// enough to read the token. An error when the client allows no
+/// impersonation (anonymous) or the token can't be read.
+pub fn pipe_client_is_local_system(pipe: WinHANDLE) -> ResultType<bool> {
+    use windows::Win32::{
+        Security::RevertToSelf,
+        System::{
+            Pipes::ImpersonateNamedPipeClient,
+            Threading::{GetCurrentThread, OpenThreadToken},
+        },
+    };
+    unsafe {
+        ImpersonateNamedPipeClient(pipe)
+            .map_err(|e| anyhow!("Failed to impersonate the pipe client: {}", e))?;
+        let mut token = WinHANDLE::default();
+        let opened = OpenThreadToken(GetCurrentThread(), WIN_TOKEN_QUERY, true, &mut token);
+        if RevertToSelf().is_err() {
+            // This thread would go on as the client
+            std::process::abort();
+        }
+        opened.map_err(|e| anyhow!("Failed to open the pipe client's token: {}", e))?;
+        let result = (|| -> ResultType<bool> {
+            let buffer = read_token_user_buffer(token, "the pipe client")?;
+            let token_user: TOKEN_USER =
+                std::ptr::read_unaligned(buffer.as_ptr() as *const TOKEN_USER);
+            Ok(IsWellKnownSid(token_user.User.Sid, WinLocalSystemSid).as_bool())
+        })();
+        let _ = WinCloseHandle(token);
+        result
+    }
+}
+
 pub fn get_process_executable_path(process_id: DWORD) -> ResultType<PathBuf> {
     const PROCESS_IMAGE_PATH_BUFFER_LEN: usize = 32 * 1024;
     unsafe {

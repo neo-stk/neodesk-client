@@ -20,6 +20,7 @@ on:
       - "src/server/portable_service.rs"
       - "src/server/portable_service/**"
       - "src/ipc/portable.rs"
+      - "src/ipc/auth.rs"
       - "src/ipc.rs"
       - "src/server/connection.rs"
       - "src/server/display_service.rs"
