@@ -30,6 +30,7 @@ lazy_static::lazy_static! {
     static ref LAST_ACTIVITY_COLLECTION: Mutex<Option<Instant>> = Mutex::new(None);
     static ref LAST_HARDWARE_COLLECTION: Mutex<Option<Instant>> = Mutex::new(None);
     static ref ACTIVITY_WINDOW: Mutex<ActivityWindow> = Mutex::new(ActivityWindow::default());
+    static ref REFUSED_CONNECTION_MODE: Mutex<Option<RefusedConnectionMode>> = Mutex::new(None);
 }
 
 const MAX_PROCESS_ROWS: usize = 500;
@@ -658,29 +659,56 @@ fn connection_mode_command_result(
     })
 }
 
-fn reject_connection_mode_command(command_id: &str, code: &str) -> Value {
-    let mode = config::LocalConfig::get_connection_mode();
+/// The last change of the connection mode this process refused, until it
+/// takes another one. The server settles a change by its own ID and revision,
+/// so the heartbeat names those (hbbs_http/neodesk.rs
+/// `connection_policy_fields`), not the change taken before it. Only in
+/// memory: after a restart the server sends an unsettled change again.
+#[derive(Clone)]
+pub struct RefusedConnectionMode {
+    /// The key of the server that asked for it: no other one hears of it.
+    server_key: String,
+    pub command_id: String,
+    pub revision: u64,
+    pub code: String,
+}
+
+/// What the configured server has to hear about a change that was refused.
+pub fn refused_connection_mode() -> Option<RefusedConnectionMode> {
+    let refused = REFUSED_CONNECTION_MODE.lock().unwrap().clone();
+    refused.filter(|refused| refused.server_key == Config::get_option(keys::OPTION_KEY))
+}
+
+/// Refuses `command`; the mode the device has stays as it is.
+fn reject_connection_mode_command(command: &Value, code: &str) -> Value {
+    let command_id = connection_mode_command_id(command).unwrap_or_default();
+    log::warn!("Refused the server's change of the connection mode {command_id}: {code}");
+    if !command_id.is_empty() {
+        *REFUSED_CONNECTION_MODE.lock().unwrap() = Some(RefusedConnectionMode {
+            server_key: Config::get_option(keys::OPTION_KEY),
+            command_id: command_id.to_owned(),
+            revision: command.get("revision").and_then(Value::as_u64).unwrap_or(0),
+            code: code.to_owned(),
+        });
+    }
     let revision = config::LocalConfig::get_connection_mode_revision();
-    config::LocalConfig::set_connection_mode_policy(
-        &mode,
-        revision,
-        &config::LocalConfig::get_connection_mode_command_id(),
-        "rejected",
-        code,
-    );
     connection_mode_command_result(command_id, "rejected", code, revision)
 }
 
-pub fn process_connection_mode_command(command: &Value) -> Value {
-    let command_id = command
+/// The ID of a change, None when it has none or one too long to be one.
+fn connection_mode_command_id(command: &Value) -> Option<&str> {
+    command
         .get("command_id")
         .and_then(Value::as_str)
-        .unwrap_or_default();
-    if command_id.is_empty() || command_id.len() > CONNECTION_MODE_COMMAND_ID_MAX {
-        return reject_connection_mode_command("", "invalid_command_id");
-    }
+        .filter(|id| !id.is_empty() && id.len() <= CONNECTION_MODE_COMMAND_ID_MAX)
+}
+
+pub fn process_connection_mode_command(command: &Value) -> Value {
+    let Some(command_id) = connection_mode_command_id(command) else {
+        return reject_connection_mode_command(command, "invalid_command_id");
+    };
     if !config::is_remote_connection_mode_controlled() {
-        return reject_connection_mode_command(command_id, "remote_control_not_enabled");
+        return reject_connection_mode_command(command, "remote_control_not_enabled");
     }
     let target_id = command
         .get("target_id")
@@ -693,45 +721,46 @@ pub fn process_connection_mode_command(command: &Value) -> Value {
     if target_id != Config::get_id()
         || target_uuid != crate::encode64(hbb_common::get_uuid())
     {
-        return reject_connection_mode_command(command_id, "target_mismatch");
+        return reject_connection_mode_command(command, "target_mismatch");
     }
     let mode = command
         .get("mode")
         .and_then(Value::as_str)
         .unwrap_or_default();
     if !matches!(mode, CONNECTION_MODE_NORMAL | CONNECTION_MODE_INCOMING_ONLY) {
-        return reject_connection_mode_command(command_id, "unsupported_mode");
+        return reject_connection_mode_command(command, "unsupported_mode");
     }
     let revision = match command.get("revision").and_then(Value::as_u64) {
         Some(value) if value > 0 => value,
-        _ => return reject_connection_mode_command(command_id, "invalid_revision"),
+        _ => return reject_connection_mode_command(command, "invalid_revision"),
     };
     let issued_at = match unix_seconds(command.get("issued_at")) {
         Some(value) => value,
-        None => return reject_connection_mode_command(command_id, "invalid_issued_at"),
+        None => return reject_connection_mode_command(command, "invalid_issued_at"),
     };
     let expires_at = match unix_seconds(command.get("expires_at")) {
         Some(value) => value,
-        None => return reject_connection_mode_command(command_id, "invalid_expires_at"),
+        None => return reject_connection_mode_command(command, "invalid_expires_at"),
     };
     let now = hbb_common::get_time() / 1000;
     if issued_at > now.saturating_add(CONNECTION_MODE_CLOCK_SKEW_SECS)
         || expires_at <= now
         || expires_at <= issued_at
     {
-        return reject_connection_mode_command(command_id, "command_expired_or_not_yet_valid");
+        return reject_connection_mode_command(command, "command_expired_or_not_yet_valid");
     }
 
     let current_revision = config::LocalConfig::get_connection_mode_revision();
     let current_command_id = config::LocalConfig::get_connection_mode_command_id();
     if current_command_id == command_id && revision != current_revision {
-        return reject_connection_mode_command(command_id, "duplicate_command_id");
+        return reject_connection_mode_command(command, "duplicate_command_id");
     }
     if revision < current_revision {
-        return reject_connection_mode_command(command_id, "stale_revision");
+        return reject_connection_mode_command(command, "stale_revision");
     }
     if revision == current_revision {
         if current_command_id == command_id {
+            *REFUSED_CONNECTION_MODE.lock().unwrap() = None;
             return connection_mode_command_result(
                 command_id,
                 "already_applied",
@@ -739,7 +768,7 @@ pub fn process_connection_mode_command(command: &Value) -> Value {
                 current_revision,
             );
         }
-        return reject_connection_mode_command(command_id, "revision_conflict");
+        return reject_connection_mode_command(command, "revision_conflict");
     }
 
     let previous_mode = config::connection_mode();
@@ -750,6 +779,7 @@ pub fn process_connection_mode_command(command: &Value) -> Value {
         "applied",
         "",
     );
+    *REFUSED_CONNECTION_MODE.lock().unwrap() = None;
     let status = if previous_mode == mode {
         "already_applied"
     } else {
@@ -1700,5 +1730,20 @@ mod tests {
         if home_directory().is_some() {
             assert!(safe_file_path(Some("..")).is_err());
         }
+    }
+
+    /// The server settles a change by its own ID and revision, so a refused
+    /// one is reported by those, not by the change taken before it.
+    #[test]
+    fn a_refused_connection_mode_is_reported_as_the_change_it_was() {
+        // This build takes no such change, which is a refusal like any other
+        let command = json!({"command_id": "c-8", "mode": "incoming-only", "revision": 8});
+        assert_eq!(process_connection_mode_command(&command)["status"], "rejected");
+        let report = crate::hbbs_http::neodesk::connection_policy_fields();
+        assert_eq!(report["last_command_id"], "c-8", "{report}");
+        assert_eq!(report["policy_revision"], 8);
+        assert_eq!(report["policy_status"], "rejected");
+        assert_eq!(report["policy_error"], "remote_control_not_enabled");
+        assert_eq!(report["effective_conn_mode"], "normal");
     }
 }

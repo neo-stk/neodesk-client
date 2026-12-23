@@ -182,6 +182,7 @@ async fn start_hbbs_sync_async() {
     let mut pace = Pace::default();
     let mut nudge_gate = NudgeGate::default();
     crate::kx_minimum::mark_unmarked();
+    LocalConfig::mark_connection_mode_server();
     loop {
         // A nudge from the ID server asks for a sealed heartbeat now
         // (rendezvous_mediator.rs), at most one per NUDGE_GAP
@@ -564,7 +565,12 @@ async fn start_hbbs_sync_async() {
                         } else if secure_response {
                             handle_no_strategy();
                         }
-                        if let Some(command) = sealed_only.remove("connection_mode_command") {
+                        // A command that arrives after a move is the former
+                        // server's, whose revisions mean nothing to the new one
+                        let same_server = server_key == Config::get_option(keys::OPTION_KEY);
+                        if let Some(command) =
+                            sealed_only.remove("connection_mode_command").filter(|_| same_server)
+                        {
                             if secure_response && telemetry_base.starts_with("https://") {
                                 let result =
                                     telemetry::process_connection_mode_command(&command);

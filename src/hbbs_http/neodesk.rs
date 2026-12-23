@@ -85,6 +85,16 @@ pub fn conn_mode() -> &'static str {
 }
 
 pub fn connection_policy_fields() -> Value {
+    // A change this device refused is what the server waits to hear about
+    if let Some(refused) = crate::telemetry::refused_connection_mode() {
+        return serde_json::json!({
+            "effective_conn_mode": conn_mode(),
+            "policy_revision": refused.revision,
+            "policy_status": "rejected",
+            "last_command_id": refused.command_id,
+            "policy_error": refused.code,
+        });
+    }
     let mut out = serde_json::json!({
         "effective_conn_mode": conn_mode(),
         "policy_revision": LocalConfig::get_connection_mode_revision(),
