@@ -413,7 +413,10 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()>
                             // The server's minimum (kx_minimum.rs): the
                             // controller hears why, under the key it picked
                             refuse_below_minimum(stream, pk.kx_version).await?;
-                        } else if pk.asymmetric_value.is_empty() {
+                        } else if pk.asymmetric_value.is_empty()
+                            && pk.symmetric_value.is_empty()
+                            && pk.kx_version == 0
+                        {
                             Config::set_key_confirmed(false);
                             log::info!("Force to update pk");
                         } else {
@@ -1229,30 +1232,67 @@ mod kx_minimum_tests {
         assert_eq!(told, Some(crate::kx_minimum::controller_told(1, 2)));
     }
 
+    /// What `identity_handshake` makes of the controller's `answer`: its error,
+    /// and whether the connection is encrypted.
+    async fn controller_answers(answer: PublicKey) -> (Option<String>, bool) {
+        let listener = new_listener("127.0.0.1:0", false).await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let (controller, accepted) =
+            tokio::join!(hbb_common::socket_client::connect_tcp(host, 3000), listener.accept());
+        let (mut controller, (socket, peer)) = (controller.unwrap(), accepted.unwrap());
+        let sent = tokio::spawn(async move {
+            controller.next().await.unwrap().unwrap();
+            let mut msg = Message::new();
+            msg.set_public_key(answer);
+            controller.send(&msg).await.unwrap();
+            controller
+        });
+        let mut stream = Stream::Tcp(FramedStream::from(socket, peer));
+        let result = identity_handshake(&mut stream, true).await;
+        sent.await.unwrap();
+        (result.err().map(|err| err.to_string()), stream.is_secured())
+    }
+
+    /// hbb_common's `kx2::respond` sees the ciphertext only, so the fields of
+    /// an older version beside it are refused here.
     #[tokio::test]
     async fn a_controller_that_sends_two_kinds_of_key_ends_the_connection() {
-        let (mut a, mut b) = {
-            let listener = new_listener("127.0.0.1:0", false).await.unwrap();
-            let host = listener.local_addr().unwrap().to_string();
-            let (c, s) = tokio::join!(hbb_common::socket_client::connect_tcp(host, 3000), listener.accept());
-            let (socket, peer) = s.unwrap();
-            (c.unwrap(), Stream::Tcp(FramedStream::from(socket, peer)))
+        let hybrid = || PublicKey {
+            nd_kem_ct: vec![3; hybrid::CIPHERTEXT_SIZE].into(),
+            ..Default::default()
         };
-        let controller = tokio::spawn(async move {
-            a.next().await.unwrap().unwrap();
-            let mut msg = Message::new();
-            msg.set_public_key(PublicKey {
-                asymmetric_value: vec![1; 32].into(),
-                symmetric_value: vec![2; 48].into(),
-                nd_kem_ct: vec![3; hybrid::CIPHERTEXT_SIZE].into(),
-                ..Default::default()
-            });
-            a.send(&msg).await.unwrap();
-        });
-        let err = identity_handshake(&mut b, true).await.unwrap_err();
-        assert!(err.to_string().contains("two kinds of key"), "{err}");
-        assert!(!b.is_secured());
-        controller.await.unwrap();
+        for (name, answer) in [
+            ("a key", PublicKey { asymmetric_value: vec![1; 32].into(), ..hybrid() }),
+            ("a sealed key", PublicKey { symmetric_value: vec![2; 48].into(), ..hybrid() }),
+            ("a version", PublicKey { kx_version: 1, ..hybrid() }),
+        ] {
+            let (err, secured) = controller_answers(answer).await;
+            assert!(err.as_deref().map_or(false, |err| err.contains("two kinds of key")), "{name}: {err:?}");
+            assert!(!secured, "{name}");
+        }
+        for length in [1, hybrid::CIPHERTEXT_SIZE - 1, hybrid::CIPHERTEXT_SIZE + 1] {
+            let answer = PublicKey { nd_kem_ct: vec![3; length].into(), ..Default::default() };
+            let (err, secured) = controller_answers(answer).await;
+            assert!(err.is_some() && !secured, "{length} bytes");
+        }
+    }
+
+    /// An empty PublicKey asks the device to register its key again, and the
+    /// connection goes on without encryption. [`create_tcp_connection`] ends it
+    /// at any minimum above 0. One that is only partly empty is no such thing.
+    #[tokio::test]
+    async fn an_empty_answer_leaves_the_connection_without_encryption() {
+        assert_eq!(controller_answers(PublicKey::new()).await, (None, false));
+        for answer in [
+            PublicKey { symmetric_value: vec![2; 48].into(), ..Default::default() },
+            PublicKey { kx_version: 1, ..Default::default() },
+        ] {
+            let (err, secured) = controller_answers(answer.clone()).await;
+            assert!(err.is_some() && !secured, "{answer:?}");
+        }
+        for minimum in [1, 2] {
+            assert!(crate::kx_minimum::refusal_under(0, minimum).is_some());
+        }
     }
 
     #[tokio::test]
