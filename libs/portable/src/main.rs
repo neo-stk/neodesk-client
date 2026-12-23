@@ -251,7 +251,54 @@ fn app_command(path: PathBuf, args: Vec<String>, _ui: bool) -> Command {
 
 fn execute(path: PathBuf, args: Vec<String>, _ui: bool) -> Option<std::process::Child> {
     println!("executing {}", path.display());
-    let _child = app_command(path, args, _ui).spawn();
+    start_app(app_command(path, args, _ui), _ui)
+}
+
+/// [`execute`] for an app the launcher waits for: what the app writes comes
+/// to the launcher, which passes it on ([`pass_output_on`]). The app doesn't
+/// get the launcher's own output, so a caller that reads it until it closes
+/// is done when the launcher ends, also when the app, or a program the app
+/// started, keeps running (#1161).
+fn execute_waited(path: PathBuf, args: Vec<String>, ui: bool) -> Option<std::process::Child> {
+    println!("executing {}", path.display());
+    // A handle the launcher got from its caller is inheritable, and a new
+    // process gets every inheritable handle, not only the three it is told
+    #[cfg(windows)]
+    win::keep_output_handles();
+    let mut cmd = app_command(path, args, ui);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    start_app(cmd, ui)
+}
+
+/// Copies what `child` writes to the launcher's own output, each in a
+/// thread. The receiver ends once both are closed.
+fn pass_output_on(child: &mut std::process::Child) -> std::sync::mpsc::Receiver<()> {
+    fn copy(
+        from: Option<impl std::io::Read + Send + 'static>,
+        mut to: impl std::io::Write + Send + 'static,
+        open: std::sync::mpsc::Sender<()>,
+    ) {
+        let Some(mut from) = from else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let _open = open;
+            let mut buf = [0; 4096];
+            while let Ok(len @ 1..) = from.read(&mut buf) {
+                // Goes on reading when the caller stopped: the app must not
+                // wait on a full pipe
+                let _ = to.write_all(&buf[..len]).and_then(|_| to.flush());
+            }
+        });
+    }
+    let (open, closed) = std::sync::mpsc::channel();
+    copy(child.stdout.take(), std::io::stdout(), open.clone());
+    copy(child.stderr.take(), std::io::stderr(), open);
+    closed
+}
+
+fn start_app(mut cmd: Command, _ui: bool) -> Option<std::process::Child> {
+    let _child = cmd.spawn();
 
     #[cfg(windows)]
     if _ui {
@@ -333,14 +380,23 @@ fn silent_install_status(
     let Some(Some(mut child)) = started else {
         return 1;
     };
-    match wait_within(&mut child, limit) {
+    let output_closed = pass_output_on(&mut child);
+    let status = match wait_within(&mut child, limit) {
         Ok(status) => status.code().unwrap_or(1),
         Err(err) => {
             eprintln!("{err}");
-            1
+            return 1;
         }
-    }
+    };
+    // The app's last words are on their way; a program it started, such as
+    // the tray, can hold its output open for good
+    let _ = output_closed.recv_timeout(OUTPUT_GRACE);
+    status
 }
+
+/// How long the launcher waits for the rest of the app's output once the
+/// app ended.
+const OUTPUT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn main() -> Result<(), String> {
     let mut args = Vec::new();
@@ -380,7 +436,7 @@ fn main() -> Result<(), String> {
         &mut ui,
     );
     if wait_for_result {
-        let started = exe.map(|exe| execute(exe, args, ui));
+        let started = exe.map(|exe| execute_waited(exe, args, ui));
         std::process::exit(silent_install_status(started, SILENT_INSTALL_LIMIT));
     }
     if let Some(exe) = exe {
@@ -402,6 +458,24 @@ fn main() -> Result<(), String> {
 #[cfg(windows)]
 mod win {
     use std::{fs, os::windows::process::CommandExt, path::Path, process::Command};
+
+    /// Keeps the launcher's standard output and error out of the processes
+    /// it starts from now on.
+    pub(super) fn keep_output_handles() {
+        use winapi::um::{
+            handleapi::{SetHandleInformation, INVALID_HANDLE_VALUE},
+            processenv::GetStdHandle,
+            winbase::{HANDLE_FLAG_INHERIT, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE},
+        };
+        for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            unsafe {
+                let handle = GetStdHandle(which);
+                if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                    SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+                }
+            }
+        }
+    }
 
     /// Waits until `child` shows a window (then a moment more, while the
     /// client fades it in), ends, or 30 seconds pass.
@@ -592,6 +666,38 @@ mod tests {
         std::process::Command::new("kill").arg(pid.to_string()).status().ok();
         #[cfg(windows)]
         std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).status().ok();
+    }
+
+    /// The launcher of the next test: a process of its own, as its output
+    /// has to close when it ends.
+    #[test]
+    fn launcher_of_a_hanging_install() {
+        if std::env::var_os("ND_TEST_HANGING_INSTALL").is_none() {
+            return;
+        }
+        let (app, args) = if cfg!(windows) {
+            ("cmd", vec!["/c", "echo from the app& ping -n 8 127.0.0.1"])
+        } else {
+            ("sh", vec!["-c", "echo from the app; sleep 8"])
+        };
+        let app = execute_waited(app.into(), args.into_iter().map(str::to_owned).collect(), false);
+        std::process::exit(silent_install_status(Some(app), Duration::from_millis(700)));
+    }
+
+    /// A caller that reads the launcher's output until it closes is done at
+    /// the launcher's limit, although the app runs on (#1161).
+    #[test]
+    fn a_hanging_install_does_not_hold_the_callers_output() {
+        let start = Instant::now();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::launcher_of_a_hanging_install", "--nocapture"])
+            .env("ND_TEST_HANGING_INSTALL", "1")
+            .output()
+            .unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5), "waited {:?}", start.elapsed());
+        assert_eq!(out.status.code(), Some(1));
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.contains("from the app"), "{said}");
     }
 
     #[test]
