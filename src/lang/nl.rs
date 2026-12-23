@@ -1609,7 +1609,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("sessions_blocked", "Geblokkeerd door uw IT-afdeling"),
         ("Remote terminal access requires an active desktop session", "Voor toegang op afstand tot de terminal is een actieve bureaubladsessie vereist"),
         ("Enable Unicode input", "Unicode-invoer inschakelen"),
-        ("unicode-input-tip", "Unicode-tekst opvangen die wordt verzonden door hulpmiddelen zoals KeePassXC Auto-Type. Vereist invoerbron 1."),
+        ("unicode-input-tip", "Unicode-tekst opvangen die wordt verzonden door hulpmiddelen zoals KeePassXC Auto-Type."),
         ("Keyboard mode", "Toetsenbordmodus"),
     ].iter().cloned().collect();
 }

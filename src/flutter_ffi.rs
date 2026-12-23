@@ -609,13 +609,19 @@ pub fn session_handle_flutter_key_event(
 ) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         let keyboard_mode = keyboard_mode_for_flutter_event(&session);
-        session.handle_flutter_key_event(
-            &keyboard_mode,
-            &character,
-            usb_hid,
-            lock_modes,
-            down_or_up,
-        );
+        let send = || {
+            session.handle_flutter_key_event(
+                &keyboard_mode,
+                &character,
+                usb_hid,
+                lock_modes,
+                down_or_up,
+            )
+        };
+        #[cfg(windows)]
+        crate::keyboard::client::source_2::flutter_key(&session_id, usb_hid, down_or_up, send);
+        #[cfg(not(windows))]
+        send();
     }
 }
 

@@ -1612,7 +1612,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("sessions_blocked", "Von deiner IT gesperrt"),
         ("Remote terminal access requires an active desktop session", "Für den Fernzugriff aufs Terminal muss eine Desktop-Sitzung aktiv sein"),
         ("Enable Unicode input", "Unicode-Eingabe aktivieren"),
-        ("unicode-input-tip", "Unicode-Text von Werkzeugen wie KeePassXC Auto-Type erfassen. Dafür brauchst du Eingabequelle 1."),
+        ("unicode-input-tip", "Unicode-Text von Werkzeugen wie KeePassXC Auto-Type erfassen."),
         ("Keyboard mode", "Tastaturmodus"),
     ].iter().cloned().collect();
 }

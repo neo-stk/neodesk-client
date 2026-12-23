@@ -1609,7 +1609,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("sessions_blocked", "Bị chặn bởi bộ phận CNTT của bạn"),
         ("Remote terminal access requires an active desktop session", "Cần có một phiên màn hình nền đang hoạt động để truy cập terminal từ xa"),
         ("Enable Unicode input", "Bật đầu vào Unicode"),
-        ("unicode-input-tip", "Thu nhận văn bản Unicode do các công cụ như KeePassXC Auto-Type gửi đến. Yêu cầu nguồn đầu vào 1."),
+        ("unicode-input-tip", "Thu nhận văn bản Unicode do các công cụ như KeePassXC Auto-Type gửi đến."),
         ("Keyboard mode", "Chế độ bàn phím"),
     ].iter().cloned().collect();
 }

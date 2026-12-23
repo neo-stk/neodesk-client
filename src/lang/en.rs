@@ -1259,7 +1259,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated-until", "The isolation ends on {}."),
         ("sessions_blocked", "Blocked by your IT"),
         ("Enable Unicode input", "Enable Unicode input"),
-        ("unicode-input-tip", "Capture Unicode text sent by tools such as KeePassXC Auto-Type. Requires input source 1."),
+        ("unicode-input-tip", "Capture Unicode text sent by tools such as KeePassXC Auto-Type."),
         ("Session ended: unattended access to this computer is not allowed any more.", "This session ended: the IT of this computer switched unattended access off. Connect again with the one-time password, or wait for the person at the computer to accept."),
         ("Keyboard mode", "Keyboard mode"),
     ].iter().cloned().collect();
