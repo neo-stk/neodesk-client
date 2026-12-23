@@ -636,7 +636,6 @@ const SERVICE_TYPE: ServiceType = ServiceType::OWN_PROCESS;
 
 extern "C" {
     fn get_current_session(rdp: BOOL) -> DWORD;
-    fn is_session_locked(session_id: DWORD) -> BOOL;
     fn LaunchProcessWin(
         cmd: *const u16,
         session_id: DWORD,
@@ -1565,7 +1564,57 @@ pub fn is_locked() -> bool {
     let Some(session_id) = get_current_process_session_id() else {
         return false;
     };
-    unsafe { is_session_locked(session_id) == TRUE }
+    session_locked(session_id)
+}
+
+/// Whether the console is at its sign-in or lock screen. A state that can't
+/// be read counts as an open desktop, because a password is typed on this.
+/// LogonUI.exe isn't asked: it can outlive the unlock.
+pub fn is_logon_screen() -> bool {
+    let Some(session_id) = get_current_process_session_id() else {
+        return false;
+    };
+    session_prelogin(session_id) == Some(true) || session_locked(session_id)
+}
+
+/// Whether nobody is signed in to this process's session; None when Windows
+/// doesn't say.
+pub fn prelogin() -> Option<bool> {
+    session_prelogin(get_current_process_session_id()?)
+}
+
+/// Whether nobody is signed in to session `session_id`; None when Windows
+/// doesn't say.
+fn session_prelogin(session_id: u32) -> Option<bool> {
+    extern "C" {
+        fn get_session_user_info(path: *mut u16, n: u32, session_id: u32) -> u32;
+    }
+    let mut buff = [0u16; 256];
+    // The bytes copied include the terminating null, so 0 means the query failed.
+    let n = unsafe { get_session_user_info(buff.as_mut_ptr(), buff.len() as _, session_id) };
+    if n == 0 {
+        return None;
+    }
+    let username = String::from_utf16_lossy(&buff);
+    let username = username.trim_end_matches('\0');
+    Some(username.is_empty() || username == "SYSTEM")
+}
+
+/// Whether session `session_id` is locked; None when Windows doesn't say.
+/// Windows 7 and Server 2008 R2 report LOCK and UNLOCK the other way round
+/// (see WTSINFOEX_LEVEL1).
+fn session_lock_flag(session_id: u32) -> Option<bool> {
+    extern "C" {
+        fn get_session_flags(session_id: DWORD) -> DWORD;
+    }
+    const WTS_SESSIONSTATE_LOCK: DWORD = 0;
+    const WTS_SESSIONSTATE_UNLOCK: DWORD = 1;
+    let reversed = !hbb_common::platform::windows::is_windows_version_or_greater(6, 2, 0, 0, 0);
+    match unsafe { get_session_flags(session_id) } {
+        WTS_SESSIONSTATE_LOCK => Some(!reversed),
+        WTS_SESSIONSTATE_UNLOCK => Some(reversed),
+        _ => None,
+    }
 }
 
 #[inline]
@@ -1586,7 +1635,7 @@ pub fn is_root() -> bool {
 
 /// Whether Windows says session `session_id` is locked.
 pub fn session_locked(session_id: u32) -> bool {
-    unsafe { is_session_locked(session_id) == TRUE }
+    session_lock_flag(session_id) == Some(true)
 }
 
 /// Locks session `session_id` from the service: in this process's own

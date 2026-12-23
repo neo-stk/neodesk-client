@@ -1154,6 +1154,11 @@ pub fn is_locked() -> bool {
     }
 }
 
+/// Whether the console is at its sign-in or lock screen.
+pub fn is_logon_screen() -> bool {
+    is_prelogin() || is_locked()
+}
+
 pub fn is_root() -> bool {
     crate::username() == "root"
 }
