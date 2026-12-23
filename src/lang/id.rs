@@ -1609,7 +1609,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("sessions_blocked", "Diblokir oleh tim TI Anda"),
         ("Remote terminal access requires an active desktop session", "Akses terminal jarak jauh memerlukan sesi desktop yang aktif"),
         ("Enable Unicode input", "Aktifkan input Unicode"),
-        ("unicode-input-tip", "Tangkap teks Unicode yang dikirim oleh alat seperti KeePassXC Auto-Type. Memerlukan sumber input 1."),
+        ("unicode-input-tip", "Tangkap teks Unicode yang dikirim oleh alat seperti KeePassXC Auto-Type."),
         ("Keyboard mode", "Mode papan ketik"),
     ].iter().cloned().collect();
 }

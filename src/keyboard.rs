@@ -109,6 +109,10 @@ lazy_static::lazy_static! {
 #[cfg(all(windows, feature = "flutter"))]
 pub(crate) const OPTION_ALLOW_UNICODE_INPUT: &str = "allow-unicode-input";
 
+#[cfg(any(all(windows, feature = "flutter"), test))]
+#[cfg_attr(not(all(windows, feature = "flutter")), allow(dead_code))]
+mod packet_order;
+
 pub mod client {
     use super::*;
 
@@ -190,6 +194,8 @@ pub mod client {
     pub fn change_grab_status(state: GrabState, keyboard_mode: &str, session_id: u128) {
         #[cfg(feature = "flutter")]
         if !IS_RDEV_ENABLED.load(Ordering::SeqCst) {
+            #[cfg(windows)]
+            source_2::focus_changed(matches!(state, GrabState::Run), session_id);
             return;
         }
         // Serialize transitions so a stale `Wait` from a previous owner cannot
@@ -366,9 +372,151 @@ pub mod client {
 
     #[cfg(all(windows, feature = "flutter"))]
     pub(crate) fn set_unicode_input_enabled(enabled: bool) {
+        source_2::clear();
         let mut gs = GRAB_STATE.lock().unwrap();
         gs.unicode_packet = UnicodePacket::default();
         rdev::set_unicode_packet_enabled(enabled);
+    }
+
+    /// The session `id` when it takes typed input: a remote desktop session
+    /// with the keyboard permission that isn't view-only.
+    #[cfg(all(windows, feature = "flutter"))]
+    fn session_that_takes_text(id: &hbb_common::SessionID) -> Option<flutter::FlutterSession> {
+        let session = flutter::sessions::get_session_by_session_id(id)?;
+        let takes_text = session.is_default()
+            && *session.server_keyboard_enabled.read().unwrap()
+            && !session.lc.read().unwrap().view_only.v;
+        takes_text.then_some(session)
+    }
+
+    #[cfg(all(windows, feature = "flutter"))]
+    fn send_text(session: &flutter::FlutterSession, text: String) {
+        if !text.is_empty() {
+            let mut key_event = KeyEvent::new();
+            key_event.set_seq(text);
+            session.send_key_event(&key_event);
+        }
+    }
+
+    /// Unicode text with Input Source 2, where Flutter sends the keys.
+    #[cfg(all(windows, feature = "flutter"))]
+    pub(crate) mod source_2 {
+        use super::{super::packet_order::*, *};
+        use hbb_common::SessionID;
+        use std::time::Instant;
+
+        #[derive(Default)]
+        struct State {
+            /// The session whose screen has the keyboard focus.
+            focused: Option<u128>,
+            packet: UnicodePacket,
+            order: PacketOrder,
+            /// A thread sends the text a key holds back for too long.
+            waiting: bool,
+        }
+
+        impl State {
+            fn session(&self) -> Option<flutter::FlutterSession> {
+                session_that_takes_text(&SessionID::from_u128(self.focused?))
+            }
+
+            fn reset(&mut self) {
+                self.packet = UnicodePacket::default();
+                self.order = PacketOrder::default();
+            }
+        }
+
+        lazy_static::lazy_static! {
+            static ref STATE: Mutex<State> = Default::default();
+        }
+
+        pub(in crate::keyboard) fn focus_changed(focused: bool, session_id: u128) {
+            let mut state = STATE.lock().unwrap();
+            if focused || state.focused == Some(session_id) {
+                state.focused = focused.then_some(session_id);
+                state.reset();
+            }
+        }
+
+        pub(super) fn clear() {
+            STATE.lock().unwrap().reset();
+        }
+
+        /// The hook's part. True when the event was text for the session.
+        pub(in crate::keyboard) fn hooked(event: &Event) -> bool {
+            if !rdev::is_unicode_packet_enabled() {
+                return false;
+            }
+            let down = match event.event_type {
+                EventType::KeyPress(_) => true,
+                EventType::KeyRelease(_) => false,
+                _ => return false,
+            };
+            let mut state = STATE.lock().unwrap();
+            let Some(session) = state.session() else {
+                state.reset();
+                return false;
+            };
+            if event.platform_code != u32::from(winapi::um::winuser::VK_PACKET as u16) {
+                state.order.key(event.position_code, down, Instant::now());
+                return false;
+            }
+            if down {
+                if let Some(text) = state.packet.decode(event.position_code) {
+                    state.order.text(text);
+                    send_text(&session, state.order.ready(Instant::now()));
+                    if state.order.has_text() && !state.waiting {
+                        state.waiting = true;
+                        std::thread::spawn(send_late_text);
+                    }
+                }
+            }
+            true
+        }
+
+        fn send_late_text() {
+            loop {
+                std::thread::sleep(KEY_WAIT / 5);
+                let mut state = STATE.lock().unwrap();
+                match state.session() {
+                    Some(session) => {
+                        let text = state.order.ready(Instant::now());
+                        send_text(&session, text);
+                    }
+                    None => state.reset(),
+                }
+                if !state.order.has_text() {
+                    state.waiting = false;
+                    return;
+                }
+            }
+        }
+
+        /// Flutter's part: `send` puts its key event into the session, after
+        /// the text typed before it and ahead of the text typed after it.
+        pub(crate) fn flutter_key(
+            session_id: &SessionID,
+            usb_hid: i32,
+            down: bool,
+            send: impl FnOnce(),
+        ) {
+            if !rdev::is_unicode_packet_enabled() || IS_RDEV_ENABLED.load(Ordering::SeqCst) {
+                return send();
+            }
+            let mut state = STATE.lock().unwrap();
+            let session = state
+                .session()
+                .filter(|_| state.focused == Some(session_id.as_u128()));
+            let Some(session) = session else {
+                drop(state);
+                return send();
+            };
+            let key = rdev::usb_hid_key_from_code(usb_hid as _);
+            let scan_code = rdev::win_scancode_from_key(key).unwrap_or(0);
+            send_text(&session, state.order.before_key(scan_code, down));
+            send();
+            send_text(&session, state.order.ready(Instant::now()));
+        }
     }
 
     #[cfg(all(windows, feature = "flutter"))]
@@ -379,7 +527,7 @@ pub mod client {
         }
         let session_id = flutter::get_cur_session_id();
         let session = if gs.owner == Some(session_id.as_u128()) {
-            flutter::sessions::get_session_by_session_id(&session_id)
+            session_that_takes_text(&session_id)
         } else {
             None
         };
@@ -387,22 +535,17 @@ pub mod client {
             gs.unicode_packet = UnicodePacket::default();
             return false;
         };
-        if !session.is_default()
-            || !*session.server_keyboard_enabled.read().unwrap()
-            || session.lc.read().unwrap().view_only.v
-        {
-            gs.unicode_packet = UnicodePacket::default();
-            return false;
-        }
         if matches!(event.event_type, EventType::KeyPress(_)) {
             if let Some(text) = gs.unicode_packet.decode(event.position_code) {
-                let mut key_event = KeyEvent::new();
-                key_event.set_seq(text.to_string());
-                session.send_key_event(&key_event);
+                send_text(&session, text.to_string());
             }
         }
         true
     }
+
+    /// The tests below switch the input source for the whole process.
+    #[cfg(all(test, windows, feature = "flutter"))]
+    static INPUT_SOURCE_TESTS: Mutex<()> = Mutex::new(());
 
     #[cfg(all(test, windows, feature = "flutter"))]
     #[test]
@@ -411,6 +554,7 @@ pub mod client {
         use hbb_common::{rendezvous_proto::ConnType, tokio::sync::mpsc, SessionID};
         use std::{sync::RwLock, time::SystemTime};
 
+        let _lock = INPUT_SOURCE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let session_id = SessionID::from_u128(0x101);
         let session = Arc::new(Session::<flutter::FlutterHandler> {
             server_keyboard_enabled: Arc::new(RwLock::new(true)),
@@ -492,6 +636,101 @@ pub mod client {
         change_grab_status(GrabState::Wait, "legacy", session_id.as_u128());
         flutter::sessions::remove_session_by_session_id(&session_id);
         flutter::set_cur_session_id(previous_session);
+        IS_RDEV_ENABLED.store(previous_enabled, Ordering::SeqCst);
+        set_unicode_input_enabled(previous_packet);
+    }
+
+    #[cfg(all(test, windows, feature = "flutter"))]
+    #[test]
+    fn unicode_text_and_flutter_keys_reach_the_session_in_order_with_input_source_2() {
+        use crate::client::Data;
+        use hbb_common::{rendezvous_proto::ConnType, tokio::sync::mpsc, SessionID};
+        use std::{sync::RwLock, time::SystemTime};
+
+        let _lock = INPUT_SOURCE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        const TAB_HID: i32 = 0x2B;
+        let session_id = SessionID::from_u128(0x201);
+        let session = Arc::new(Session::<flutter::FlutterHandler> {
+            server_keyboard_enabled: Arc::new(RwLock::new(true)),
+            ..Default::default()
+        });
+        session.lc.write().unwrap().initialize(
+            "unicode-source-2-test".into(),
+            ConnType::DEFAULT_CONN,
+            None,
+            false,
+            None,
+            None,
+            None,
+        );
+        let (sender, mut events) = mpsc::unbounded_channel();
+        *session.sender.write().unwrap() = Some(sender);
+        flutter::sessions::insert_session(session_id, ConnType::DEFAULT_CONN, session.clone());
+        let previous_enabled = IS_RDEV_ENABLED.swap(false, Ordering::SeqCst);
+        let previous_packet = rdev::is_unicode_packet_enabled();
+        set_unicode_input_enabled(true);
+
+        let event = |event_type, platform_code, position_code| Event {
+            time: SystemTime::now(),
+            unicode: None,
+            event_type,
+            platform_code,
+            position_code,
+            usb_hid: 0,
+            extra_data: 0,
+        };
+        let packet = |unit: u16| event(EventType::KeyPress(Key::Unknown(0xE7)), 0xE7, unit.into());
+        let tab = |down| {
+            let event_type = if down { EventType::KeyPress(Key::Tab) } else { EventType::KeyRelease(Key::Tab) };
+            event(event_type, 0x09, 0x0F)
+        };
+        let from_flutter = |down| {
+            source_2::flutter_key(&session_id, TAB_HID, down, || {
+                session.handle_flutter_key_event("legacy", "", TAB_HID, 0, down)
+            })
+        };
+        // Text as itself, a pressed Tab as a tab character
+        let mut sent = || {
+            let mut sent = String::new();
+            while let Ok(Data::Message(msg)) = events.try_recv() {
+                let key = msg.key_event();
+                if key.has_seq() {
+                    sent.push_str(key.seq());
+                } else if key.control_key() == ControlKey::Tab && key.down {
+                    sent.push('\t');
+                }
+            }
+            sent
+        };
+
+        // Another field of the window has the focus: the text is its own
+        assert!(filter_grabbed_event(packet('x' as u16)).is_some());
+
+        change_grab_status(GrabState::Run, "legacy", session_id.as_u128());
+        session.lc.write().unwrap().get_config().view_only.v = true;
+        assert!(filter_grabbed_event(packet('x' as u16)).is_some());
+        session.lc.write().unwrap().get_config().view_only.v = false;
+        *session.server_keyboard_enabled.write().unwrap() = false;
+        assert!(filter_grabbed_event(packet('x' as u16)).is_some());
+        *session.server_keyboard_enabled.write().unwrap() = true;
+        assert_eq!(sent(), "");
+
+        for unit in "né😀".encode_utf16() {
+            assert!(filter_grabbed_event(packet(unit)).is_none());
+        }
+        assert_eq!(sent(), "né😀");
+        assert!(filter_grabbed_event(tab(true)).is_some(), "Flutter gets the key");
+        assert!(filter_grabbed_event(tab(false)).is_some());
+        assert!(filter_grabbed_event(packet('p' as u16)).is_none());
+        assert_eq!(sent(), "", "the text waits for the Tab");
+        from_flutter(true);
+        from_flutter(false);
+        assert_eq!(sent(), "\tp");
+
+        change_grab_status(GrabState::Wait, "legacy", session_id.as_u128());
+        assert!(filter_grabbed_event(packet('x' as u16)).is_some());
+        assert_eq!(sent(), "");
+        flutter::sessions::remove_session_by_session_id(&session_id);
         IS_RDEV_ENABLED.store(previous_enabled, Ordering::SeqCst);
         set_unicode_input_enabled(previous_packet);
     }
@@ -848,16 +1087,22 @@ fn filter_grabbed_event(event: Event) -> Option<Event> {
 
     #[cfg(all(windows, feature = "flutter"))]
     if event.platform_code == u32::from(winapi::um::winuser::VK_PACKET as u16) {
-        // Source 2 sends physical keys asynchronously through Flutter.
-        // Source 1 keeps packet text ordered with the following Tab or Enter.
-        return (!(IS_RDEV_ENABLED.load(Ordering::SeqCst)
-            && client::handle_unicode_packet(&event)))
-        .then_some(event);
+        let taken = if IS_RDEV_ENABLED.load(Ordering::SeqCst) {
+            client::handle_unicode_packet(&event)
+        } else {
+            client::source_2::hooked(&event)
+        };
+        return (!taken).then_some(event);
     }
 
     #[cfg(feature = "flutter")]
     if should_block_relative_mouse_shortcut(key, is_press) {
         return None;
+    }
+
+    #[cfg(all(windows, feature = "flutter"))]
+    if !IS_RDEV_ENABLED.load(Ordering::SeqCst) {
+        client::source_2::hooked(&event);
     }
 
     let res = if KEYBOARD_HOOKED.load(Ordering::SeqCst) {
@@ -1833,6 +2078,8 @@ pub mod input_source {
             }
             // It is ok to start grab loop multiple times.
             super::client::start_grab_loop();
+            #[cfg(windows)]
+            crate::flutter_ffi::session_enter_or_leave(session_id, false);
             super::IS_RDEV_ENABLED.store(true, super::Ordering::SeqCst);
             crate::flutter_ffi::session_enter_or_leave(session_id, true);
         } else if input_source == CONFIG_INPUT_SOURCE_2 {

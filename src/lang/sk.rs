@@ -1609,7 +1609,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("sessions_blocked", "Zablokované vaším IT oddelením"),
         ("Remote terminal access requires an active desktop session", "Vzdialený prístup k terminálu vyžaduje aktívnu reláciu pracovnej plochy"),
         ("Enable Unicode input", "Povoliť vstup Unicode"),
-        ("unicode-input-tip", "Zachytávať text Unicode odosielaný nástrojmi, ako je KeePassXC Auto-Type. Vyžaduje sa zdroj vstupu 1."),
+        ("unicode-input-tip", "Zachytávať text Unicode odosielaný nástrojmi, ako je KeePassXC Auto-Type."),
         ("Keyboard mode", "Režim klávesnice"),
     ].iter().cloned().collect();
 }

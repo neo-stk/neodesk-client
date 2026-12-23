@@ -339,6 +339,42 @@ void main() {
         findsOneWidget);
   });
 
+  testWidgets('the request names a confirmed caller with the organization (#1184)',
+      (tester) async {
+    useLanguage('en');
+    Future<void> show({required String name, String namedVia = ''}) {
+      final caller = cmCaller(
+          name: name,
+          peerId: '828416401',
+          vouched: false,
+          namedVia: namedVia,
+          company: 'Fernhill IT',
+          quickSupport: false,
+          offersAllow: true);
+      return pumpScreen(
+          tester,
+          CmRequestBody(
+              key: UniqueKey(),
+              header: CmHeader(name: caller.name, subtitle: caller.line),
+              name: caller.name,
+              organization: caller.organization,
+              permissions: _perms()),
+          size: cmSize);
+    }
+
+    await show(name: 'Olga Operator', namedVia: 'console');
+    expect(
+        find.text(
+            'Olga Operator (Fernhill IT) wants to connect to this computer'),
+        findsOneWidget);
+    expect(find.text('Olga Operator may'), findsOneWidget);
+    // The caller's own claim names no organization
+    await show(name: 'Olga Operator (Fernhill IT)');
+    expect(find.text('Olga Operator wants to connect to this computer'),
+        findsOneWidget);
+    expect(find.textContaining('Fernhill IT'), findsNothing);
+  });
+
   testWidgets('a vouched helper in quick support gets Allow and no warning',
       (tester) async {
     useLanguage('en');

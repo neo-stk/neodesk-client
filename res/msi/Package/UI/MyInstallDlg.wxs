@@ -108,6 +108,7 @@ Patch dialog sequence:
             <ProgressText Action="RemoveAmyuniIdd.SetParam" Message="!(loc.ProgressTextDisplayRemove)" />
             <ProgressText Action="RemoveFirewallRules" Message="!(loc.ProgressTextFirewallRemove)" />
             <ProgressText Action="RemoveLegacyFirewallRules" Message="!(loc.ProgressTextFirewallRemove)" />
+            <ProgressText Action="RemoveLegacyFirewallRulesNow" Message="!(loc.ProgressTextFirewallRemove)" />
             <ProgressText Action="ReleaseRustDeskScheme" Message="!(loc.ProgressTextLinks)" />
             <ProgressText Action="ReleaseUserUriSchemes" Message="!(loc.ProgressTextLinks)" />
             <ProgressText Action="SettleLinks" Message="!(loc.ProgressTextLinks)" />

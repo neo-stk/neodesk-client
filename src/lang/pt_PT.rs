@@ -794,7 +794,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-scam-text-port-forward", "Ninguém de um banco, da Microsoft ou da polícia pede acesso remoto. Se alguém lhe telefonou e pediu para instalar esta aplicação ou para o deixar ligar-se, desligue. Quem se ligar chega aos programas do seu dispositivo e da sua rede."),
         ("Remote terminal access requires an active desktop session", "O acesso remoto ao terminal requer uma sessão ativa do ambiente de trabalho"),
         ("Enable Unicode input", "Ativar entrada Unicode"),
-        ("unicode-input-tip", "Captura texto Unicode enviado por ferramentas como o KeePassXC Auto-Type. Requer a fonte de entrada 1."),
+        ("unicode-input-tip", "Captura texto Unicode enviado por ferramentas como o KeePassXC Auto-Type."),
         ("Keyboard mode", "Modo do teclado"),
         ("nd-sign-in-unavailable", "O início de sessão com palavra-passe está desativado neste servidor e o início de sessão pelo navegador não está disponível. Contacta o teu administrador."),
     ].iter().cloned().collect();
