@@ -1373,11 +1373,14 @@ async fn tcp_proxy_request(
     }
 
     let parsed = url::Url::parse(url)?;
-    let path = if let Some(query) = parsed.query() {
-        format!("{}?{}", parsed.path(), query)
-    } else {
-        parsed.path().to_string()
-    };
+    // The window knows the address from the settings it shows, the server
+    // process from its own
+    let whole = path_on_api_server(&parsed, "");
+    let path = [ui_get_api_server(), configured_api_server()]
+        .iter()
+        .map(|api| path_on_api_server(&parsed, api))
+        .find(|path| *path != whole)
+        .unwrap_or(whole);
 
     log::debug!(
         "Sending {} {} via TCP proxy to {}",
@@ -1663,27 +1666,37 @@ fn neodesk_api_url(url: &str) -> bool {
     .any(|suffix| url.contains(suffix))
 }
 
+fn configured_api_server() -> String {
+    get_api_server(
+        Config::get_option("api-server"),
+        Config::get_option("custom-rendezvous-server"),
+    )
+}
+
+/// The path and query of `url` as the server's own API gets them: without the
+/// path the API address has itself (https://example.com/client-api), which the
+/// proxy or the console in front of the API takes away.
+fn path_on_api_server(url: &url::Url, api: &str) -> String {
+    let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
+    url::Url::parse(api)
+        .ok()
+        .and_then(|api| path.strip_prefix(api.path().trim_end_matches('/')).map(str::to_owned))
+        .filter(|rest| rest.starts_with('/'))
+        .unwrap_or_else(|| path.to_owned())
+}
+
 /// The API call `method` `url` with `headers` as the server sees it, which a
 /// request sealed in format 2 is bound to (telemetry_hybrid.rs). The path is
 /// what reqwest and the TCP proxy send: the parsed URL's, not the text of the
-/// caller, and without the path the API address has itself, which the proxy
-/// in front of the server takes away.
+/// caller ([`path_on_api_server`]).
 #[cfg(not(target_os = "ios"))]
 fn sealed_call(
     url: &str,
     method: &str,
     headers: &[HeaderEntry],
 ) -> ResultType<crate::telemetry_hybrid::Call> {
-    let api = get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    );
-    let prefix = url::Url::parse(&api)
-        .map(|api| api.path().trim_end_matches('/').to_owned())
-        .unwrap_or_default();
     let parsed = url::Url::parse(url)?;
-    let path = &parsed[url::Position::BeforePath..url::Position::AfterQuery];
-    let path = path.strip_prefix(prefix.as_str()).unwrap_or(path);
+    let path = path_on_api_server(&parsed, &configured_api_server());
     if !path.starts_with("/api/") {
         bail!("not a path of the API: {}", parsed.path());
     }
@@ -1694,7 +1707,7 @@ fn sealed_call(
         .unwrap_or_default();
     Ok(crate::telemetry_hybrid::Call {
         method: method.to_uppercase(),
-        path: path.to_owned(),
+        path,
         authorization,
     })
 }
@@ -4916,5 +4929,23 @@ mod kx_tests {
         let mut lowered = ex.clone();
         lowered.version = 0;
         assert!(check_server_kx_version(&lowered, &their_pk, &rs_pk).is_err());
+    }
+
+    /// A sealed request is bound to this path, and the ID server takes no
+    /// other one from the TCP proxy.
+    #[test]
+    fn the_path_of_the_api_address_is_not_part_of_the_call() {
+        for (api, url, want) in [
+            ("https://a.example", "https://a.example/api/peers?current=1", "/api/peers?current=1"),
+            ("https://a.example/client-api", "https://a.example/client-api/api/peers", "/api/peers"),
+            ("https://a.example/desk/client-api/", "https://a.example/desk/client-api/api/ab?x=1", "/api/ab?x=1"),
+            // Only whole segments, and nothing for another address
+            ("https://a.example/api", "https://a.example/apis/api/x", "/apis/api/x"),
+            ("", "https://a.example/api/peers", "/api/peers"),
+            // As it goes over the wire
+            ("https://a.example", "https://a.example/api/peers?name=M\u{fc}ller 100%", "/api/peers?name=M%C3%BCller%20100%"),
+        ] {
+            assert_eq!(path_on_api_server(&url::Url::parse(url).unwrap(), api), want, "{url}");
+        }
     }
 }
