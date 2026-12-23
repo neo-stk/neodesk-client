@@ -1655,7 +1655,8 @@ jobs:
             popd
             export CARGO_INCREMENTAL=0
             export DEB_ARCH=${{ matrix.job.deb_arch }}
-            python3 ./build.py --flutter --skip-cargo
+            # The flags name what the library above was built with
+            python3 ./build.py --flutter --hwcodec --unix-file-copy-paste --skip-cargo
             SO_SHA256="$(cat /workspace/third_party/libdrmtap/build-pkg/libdrmtap.sha256)"
             for name in neodesk*??.deb; do
               python3 scripts/check_drm_package.py "$name" --so-sha256 "${SO_SHA256}"
