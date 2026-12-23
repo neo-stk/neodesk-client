@@ -133,7 +133,7 @@
       "texts": []
     },
     "printer": {
-      "line": "RustDesk printer driver and printer adapter (RustDeskPrinterDriver, printer_driver_adapter.dll), by RustDesk, unchanged from the releases of github.com/rustdesk/hbb_common.",
+      "line": "RustDesk printer driver and printer adapter (RustDeskPrinterDriver, printer_driver_adapter.dll), by RustDesk, from the releases of github.com/rustdesk/hbb_common, unchanged except for the signature our build adds to the DLL.",
       "texts": []
     }
   }
