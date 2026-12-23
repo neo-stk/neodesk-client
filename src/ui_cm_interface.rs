@@ -16,7 +16,7 @@ use hbb_common::{
         keys::{OPTION_ENABLE_PERM_CHANGE_IN_ACCEPT_WINDOW, OPTION_FILE_TRANSFER_MAX_FILES},
         option2bool, Config,
     },
-    fs::{self, get_string, is_write_need_confirmation, new_send_confirm, DigestCheckResult},
+    fs::{self, get_string, new_send_confirm, DigestCheckResult},
     log,
     message_proto::*,
     protobuf::Message as _,
@@ -1213,53 +1213,61 @@ pub(crate) async fn handle_fs(
             last_modified,
             is_upload,
             is_resume,
+            content_hash,
         } => {
             if let Some(job) = fs::get_job(id, write_jobs) {
-                let mut req = FileTransferSendConfirmRequest {
-                    id,
-                    file_num,
-                    union: Some(file_transfer_send_confirm_request::Union::OffsetBlk(0)),
-                    ..Default::default()
-                };
                 let digest = FileTransferDigest {
                     id,
                     file_num,
                     last_modified,
                     file_size,
+                    nd_content_hash: content_hash,
                     ..Default::default()
                 };
-                if let Some(file) = job.files().get(file_num as usize) {
-                    if let fs::DataSource::FilePath(p) = &job.data_source {
-                        let path = get_string(&fs::TransferJob::join(p, &file.name));
-                        match is_write_need_confirmation(is_resume, &path, &digest) {
-                            Ok(digest_result) => {
-                                job.set_digest(file_size, last_modified);
-                                match digest_result {
-                                    DigestCheckResult::IsSame => {
-                                        req.set_skip(true);
-                                        let msg_out = new_send_confirm(req);
-                                        send_raw(msg_out, &tx);
-                                    }
-                                    DigestCheckResult::NeedConfirm(mut digest) => {
-                                        // upload to server, but server has the same file, request
-                                        digest.is_upload = is_upload;
-                                        let mut msg_out = Message::new();
-                                        let mut fr = FileResponse::new();
-                                        fr.set_digest(digest);
-                                        msg_out.set_file_response(fr);
-                                        send_raw(msg_out, &tx);
-                                    }
-                                    DigestCheckResult::NoSuchFile => {
-                                        let msg_out = new_send_confirm(req);
-                                        send_raw(msg_out, &tx);
-                                    }
-                                }
-                            }
-                            Err(err) => {
-                                send_raw(fs::new_error(id, err, file_num), &tx);
-                            }
-                        }
+                let path = match (&job.data_source, job.files().get(file_num as usize)) {
+                    (fs::DataSource::FilePath(p), Some(file)) => {
+                        get_string(&fs::TransferJob::join(p, &file.name))
                     }
+                    _ => return,
+                };
+                let checked = job.check_write(is_resume, &path, &digest);
+                if checked.is_ok() {
+                    job.set_digest(file_size, last_modified);
+                }
+                match checked {
+                    Ok(fs::WriteCheck::Known(found)) => {
+                        send_raw(upload_answer(id, file_num, is_upload, found), tx)
+                    }
+                    Ok(fs::WriteCheck::Ask { request, result }) => {
+                        send_raw(request, tx);
+                        let tx = tx.clone();
+                        tokio::spawn(async move {
+                            match result.await {
+                                Some(Ok(found)) => {
+                                    send_raw(upload_answer(id, file_num, is_upload, found), &tx)
+                                }
+                                Some(Err(err)) => send_raw(fs::new_error(id, err, file_num), &tx),
+                                None => {}
+                            }
+                        });
+                    }
+                    Err(err) => send_raw(fs::new_error(id, err, file_num), tx),
+                }
+            }
+        }
+        ipc::FS::ContentHash(bytes) => {
+            if let Ok(hash) = FileTransferHash::parse_from_bytes(&bytes) {
+                if let Some(job) = fs::get_job(hash.id, write_jobs) {
+                    job.set_content_hash(hash);
+                }
+            }
+        }
+        ipc::FS::ContentHashForRead(bytes) => {
+            if let Ok(r) = FileTransferHashRequest::parse_from_bytes(&bytes) {
+                if let Some(job) = fs::get_job(r.id, read_jobs) {
+                    let answer = job.answer_content_hash(&r);
+                    let tx = tx.clone();
+                    tokio::spawn(async move { send_raw(answer.await, &tx) });
                 }
             }
         }
@@ -1343,6 +1351,30 @@ pub(crate) async fn handle_fs(
         }
         _ => {}
     }
+}
+
+/// What the sender of an upload hears about the file at the path it goes to.
+#[cfg(not(any(target_os = "ios")))]
+fn upload_answer(id: i32, file_num: i32, is_upload: bool, found: DigestCheckResult) -> Message {
+    let answer = match found {
+        DigestCheckResult::NeedConfirm(mut digest) => {
+            // upload to server, but server has the same file, request
+            digest.is_upload = is_upload;
+            let mut fr = FileResponse::new();
+            fr.set_digest(digest);
+            let mut msg_out = Message::new();
+            msg_out.set_file_response(fr);
+            return msg_out;
+        }
+        DigestCheckResult::IsSame => file_transfer_send_confirm_request::Union::Skip(true),
+        DigestCheckResult::NoSuchFile => file_transfer_send_confirm_request::Union::OffsetBlk(0),
+    };
+    new_send_confirm(FileTransferSendConfirmRequest {
+        id,
+        file_num,
+        union: Some(answer),
+        ..Default::default()
+    })
 }
 
 /// Start a read job in CM for file transfer from server to client (Windows only).
@@ -1582,6 +1614,7 @@ async fn init_read_job_for_cm(
                 last_modified,
                 file_size,
                 is_resume: job.is_resume,
+                content_hash: job.offers_content_hash(),
                 conn_id,
             }) {
                 log::error!("error sending FileDigestFromCM via IPC: {}", e);
@@ -1971,5 +2004,89 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    /// A download the connection manager reads and an upload it writes meet:
+    /// what one side asks about the contents, the other answers.
+    #[test]
+    #[cfg(not(any(target_os = "ios")))]
+    fn a_file_counts_as_identical_only_when_the_other_side_has_the_same_contents() {
+        const ID: i32 = 7;
+        let root = std::env::temp_dir().join(format!("nd-cm-contents-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let file = |name: &str, data: &[u8]| {
+            let path = root.join(name);
+            fs::write(&path, data).unwrap();
+            fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+            path.to_string_lossy().to_string()
+        };
+        let from = file("from.txt", b"content");
+        let to = file("to.txt", b"content");
+
+        async fn message(rx: &mut hbb_common::tokio::sync::mpsc::UnboundedReceiver<Data>) -> Message {
+            loop {
+                if let Data::RawMessage(bytes) = rx.recv().await.unwrap() {
+                    return Message::parse_from_bytes(&bytes).unwrap();
+                }
+            }
+        }
+
+        let found = Runtime::new().unwrap().block_on(async {
+            let mut found = Vec::new();
+            for theirs in [&b"content"[..], &b"CONTENT"[..]] {
+                file("to.txt", theirs);
+                let (tx, mut rx) = unbounded_channel();
+                let (mut writes, mut reads) = (Vec::new(), Vec::new());
+                handle_fs(
+                    ipc::FS::ReadFile {
+                        path: from.clone(),
+                        id: ID,
+                        file_num: 0,
+                        include_hidden: false,
+                        conn_id: 1,
+                        overwrite_detection: true,
+                    },
+                    &mut writes, &mut reads, &tx, None, 1,
+                )
+                .await;
+                handle_fs(
+                    ipc::FS::NewWrite {
+                        path: to.clone(),
+                        id: ID,
+                        file_num: 0,
+                        files: vec![(String::new(), 1_700_000_000)],
+                        overwrite_detection: true,
+                        total_size: 7,
+                        conn_id: 1,
+                    },
+                    &mut writes, &mut reads, &tx, None, 1,
+                )
+                .await;
+                handle_read_jobs_tick(&mut reads, &tx, 1).await.unwrap();
+                let check = loop {
+                    if let Data::FileDigestFromCM { id, file_num, last_modified, file_size, is_resume, content_hash, .. } =
+                        rx.recv().await.unwrap()
+                    {
+                        break ipc::FS::CheckDigest {
+                            id, file_num, file_size, last_modified, is_upload: true, is_resume, content_hash,
+                        };
+                    }
+                };
+                handle_fs(check, &mut writes, &mut reads, &tx, None, 1).await;
+                let request = message(&mut rx).await;
+                let request = request.file_action().nd_content_hash().write_to_bytes().unwrap();
+                handle_fs(ipc::FS::ContentHashForRead(request), &mut writes, &mut reads, &tx, None, 1).await;
+                let hash = message(&mut rx).await;
+                let hash = hash.file_response().nd_content_hash().write_to_bytes().unwrap();
+                handle_fs(ipc::FS::ContentHash(hash), &mut writes, &mut reads, &tx, None, 1).await;
+                let answer = message(&mut rx).await;
+                assert!(answer.file_response().digest().is_upload);
+                found.push(answer.file_response().digest().is_identical);
+            }
+            found
+        });
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, [true, false]);
     }
 }

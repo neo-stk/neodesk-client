@@ -850,6 +850,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
             }
+            Data::FileContentChecked((id, file_num, write_path, res)) => {
+                self.confirm_download(id, file_num, write_path, res, peer)
+                    .await;
+            }
             Data::RemoveDirAll((id, path, is_remote, include_hidden)) => {
                 let sep = self.handler.get_path_sep(is_remote);
                 if is_remote {
@@ -1079,6 +1083,57 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             self.last_update_jobs_status.0 = Instant::now();
         }
+    }
+
+    /// Goes on with a file to download, by what is at the path it is written
+    /// to: starts it, resumes it, skips it or asks.
+    async fn confirm_download(
+        &mut self,
+        id: i32,
+        file_num: i32,
+        write_path: String,
+        found: DigestCheckResult,
+        peer: &mut Stream,
+    ) {
+        let Some(job) = fs::get_job(id, &mut self.write_jobs) else {
+            return;
+        };
+        let answer = match found {
+            DigestCheckResult::IsSame => file_transfer_send_confirm_request::Union::Skip(true),
+            DigestCheckResult::NoSuchFile => {
+                file_transfer_send_confirm_request::Union::OffsetBlk(0)
+            }
+            DigestCheckResult::NeedConfirm(digest) => {
+                if digest.is_identical && job.is_resume && digest.transferred_size > 0 {
+                    file_transfer_send_confirm_request::Union::OffsetBlk(
+                        digest.transferred_size as _,
+                    )
+                } else {
+                    match job.default_overwrite_strategy() {
+                        Some(true) => file_transfer_send_confirm_request::Union::OffsetBlk(0),
+                        Some(false) => file_transfer_send_confirm_request::Union::Skip(true),
+                        None => {
+                            self.handler.override_file_confirm(
+                                id,
+                                file_num,
+                                write_path,
+                                false,
+                                digest.is_identical,
+                            );
+                            return;
+                        }
+                    }
+                }
+            }
+        };
+        let req = FileTransferSendConfirmRequest {
+            id,
+            file_num,
+            union: Some(answer),
+            ..Default::default()
+        };
+        job.confirm(&req).await;
+        allow_err!(peer.send(&new_send_confirm(req)).await);
     }
 
     async fn cancel_transfer_job(&mut self, id: i32, peer: &mut Stream) {
@@ -1683,79 +1738,56 @@ impl<T: InvokeUiSession> Remote<T> {
                                                 crate::is_support_file_transfer_resume_num(
                                                     peer_ver,
                                                 );
-                                            match fs::is_write_need_confirmation(
+                                            let checked = job.check_write(
                                                 is_support_resume && job.is_resume,
                                                 &write_path,
                                                 &digest,
-                                            ) {
-                                                Ok(res) => match res {
-                                                    DigestCheckResult::IsSame => {
-                                                        let req = FileTransferSendConfirmRequest {
-                                                            id: digest.id,
-                                                            file_num: digest.file_num,
-                                                            union: Some(file_transfer_send_confirm_request::Union::Skip(true)),
-                                                            ..Default::default()
-                                                        };
-                                                        job.confirm(&req).await;
-                                                        let msg = new_send_confirm(req);
-                                                        allow_err!(peer.send(&msg).await);
-                                                    }
-                                                    DigestCheckResult::NeedConfirm(digest) => {
-                                                        let mut overwrite_strategy =
-                                                            job.default_overwrite_strategy();
-                                                        let mut offset = 0;
-                                                        if digest.is_identical
-                                                            && job.is_resume
-                                                            && digest.transferred_size > 0
-                                                        {
-                                                            overwrite_strategy = Some(true);
-                                                            offset = digest.transferred_size as _;
+                                            );
+                                            match checked {
+                                                Ok(fs::WriteCheck::Known(res)) => {
+                                                    self.confirm_download(
+                                                        digest.id,
+                                                        digest.file_num,
+                                                        write_path,
+                                                        res,
+                                                        peer,
+                                                    )
+                                                    .await;
+                                                }
+                                                Ok(fs::WriteCheck::Ask { request, result }) => {
+                                                    allow_err!(peer.send(&request).await);
+                                                    let sender = self.sender.clone();
+                                                    let (id, file_num) =
+                                                        (digest.id, digest.file_num);
+                                                    tokio::spawn(async move {
+                                                        match result.await {
+                                                            Some(Ok(res)) => {
+                                                                sender
+                                                                    .send(Data::FileContentChecked(
+                                                                        (id, file_num, write_path, res),
+                                                                    ))
+                                                                    .ok();
+                                                            }
+                                                            Some(Err(err)) => log::error!(
+                                                                "error receiving digest: {}",
+                                                                err
+                                                            ),
+                                                            None => {}
                                                         }
-                                                        if let Some(overwrite) = overwrite_strategy
-                                                        {
-                                                            let req =
-                                                                FileTransferSendConfirmRequest {
-                                                                    id: digest.id,
-                                                                    file_num: digest.file_num,
-                                                                    union: Some(if overwrite {
-                                                                        file_transfer_send_confirm_request::Union::OffsetBlk(offset)
-                                                                    } else {
-                                                                        file_transfer_send_confirm_request::Union::Skip(true)
-                                                                    }),
-                                                                    ..Default::default()
-                                                                };
-                                                            job.confirm(&req).await;
-                                                            let msg = new_send_confirm(req);
-                                                            allow_err!(peer.send(&msg).await);
-                                                        } else {
-                                                            self.handler.override_file_confirm(
-                                                                digest.id,
-                                                                digest.file_num,
-                                                                write_path,
-                                                                false,
-                                                                digest.is_identical,
-                                                            );
-                                                        }
-                                                    }
-                                                    DigestCheckResult::NoSuchFile => {
-                                                        let req = FileTransferSendConfirmRequest {
-                                                        id: digest.id,
-                                                        file_num: digest.file_num,
-                                                        union: Some(file_transfer_send_confirm_request::Union::OffsetBlk(0)),
-                                                        ..Default::default()
-                                                    };
-                                                        job.confirm(&req).await;
-                                                        let msg = new_send_confirm(req);
-                                                        allow_err!(peer.send(&msg).await);
-                                                    }
-                                                },
+                                                    });
+                                                }
                                                 Err(err) => {
-                                                    println!("error receiving digest: {}", err);
+                                                    log::error!("error receiving digest: {}", err);
                                                 }
                                             }
                                         }
                                     }
                                 }
+                            }
+                        }
+                        Some(file_response::Union::NdContentHash(hash)) => {
+                            if let Some(job) = fs::get_job(hash.id, &mut self.write_jobs) {
+                                job.set_content_hash(hash);
                             }
                         }
                         Some(file_response::Union::Block(block)) => {
@@ -2099,6 +2131,15 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(file_action::Union::SendConfirm(c)) => {
                         if let Some(job) = fs::get_job(c.id, &mut self.read_jobs) {
                             job.confirm(&c).await;
+                        }
+                    }
+                    Some(file_action::Union::NdContentHash(r)) => {
+                        if let Some(job) = fs::get_job(r.id, &mut self.read_jobs) {
+                            let answer = job.answer_content_hash(&r);
+                            let sender = self.sender.clone();
+                            tokio::spawn(async move {
+                                sender.send(Data::Message(answer.await)).ok();
+                            });
                         }
                     }
                     _ => {}
