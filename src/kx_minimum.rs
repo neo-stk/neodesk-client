@@ -3,7 +3,8 @@
 //! exchange; neodeskapp/neodesk api/kx_minimum.go).
 //!
 //! Version 0 is RustDesk's original scheme with one key for both directions
-//! of a session, version 1 one key per direction (hbb_common tcp.rs). The
+//! of a session, version 1 one key per direction (hbb_common tcp.rs),
+//! version 2 the quantum-safe exchange of NeoDesk's own apps (kx2.rs). The
 //! server hands the minimum only inside the signed, sealed answer to the
 //! device's heartbeat (`min_kx_version`), so nobody between the two can lower
 //! it, and the app keeps it as a service option that the window, another
@@ -29,7 +30,7 @@
 
 use hbb_common::{
     config::{keys::OPTION_KEY, Config},
-    log,
+    kx2, log,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -151,6 +152,11 @@ fn sealed_minimum(value: Option<&Value>) -> u32 {
 /// None.
 pub fn refusal_under(version: u32, minimum: u32) -> Option<String> {
     (version < minimum).then(|| {
+        if minimum >= kx2::VERSION {
+            return format!(
+                "The other computer needs a current NeoDesk app for this server: it uses key exchange version {version}, and versions below {minimum} are not allowed. RustDesk can't be used with this server."
+            );
+        }
         format!(
             "The other computer's app is too old for this server: it uses key exchange version {version}, and versions below {minimum} are not allowed. Update NeoDesk on it and connect again."
         )
@@ -166,6 +172,12 @@ pub fn refusal(version: u32) -> Option<String> {
 /// minimum (the close reason its window shows): the controller's own app is
 /// the old one.
 pub fn controller_told(version: u32, minimum: u32) -> String {
+    // No RustDesk app gets there by an update
+    if minimum >= kx2::VERSION {
+        return format!(
+            "This computer's server needs a current NeoDesk app: yours uses key exchange version {version}, and versions below {minimum} are not allowed. RustDesk can't be used with it."
+        );
+    }
     format!(
         "Your app is too old for this computer's server: it uses key exchange version {version}, and versions below {minimum} are not allowed. Update NeoDesk and connect again."
     )
@@ -213,6 +225,15 @@ mod tests {
         assert!(refusal_under(1, 1).is_none());
         assert!(refusal_under(0, 0).is_none());
         assert!(refusal_under(1, 0).is_none());
+        // At minimum 1 an update helps, at 2 a RustDesk app has to go. "not
+        // allowed" keeps an old app from trying again
+        for text in [refusal_under(0, 1).unwrap(), controller_told(0, 1)] {
+            assert!(text.contains("Update NeoDesk") && text.contains("not allowed"), "{text}");
+        }
+        for text in [refusal_under(1, 2).unwrap(), controller_told(1, 2)] {
+            assert!(!text.contains("Update") && text.contains("RustDesk can't be used"), "{text}");
+            assert!(text.contains("current NeoDesk app") && text.contains("not allowed"), "{text}");
+        }
         // A minimum above what this app speaks refuses every peer
         assert!(refusal_under(
             hbb_common::tcp::KX_VERSION_LATEST,

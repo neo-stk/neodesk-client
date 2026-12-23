@@ -21,7 +21,7 @@ use hbb_common::{
     },
     futures::future::join_all,
     futures_util::future::poll_fn,
-    log,
+    kx2, log,
     message_proto::*,
     protobuf::{Enum, Message as _},
     rendezvous_proto::*,
@@ -2656,7 +2656,26 @@ async fn secure_tcp_impl(conn: &mut Stream, key: &str, log_on_success: bool) -> 
     let their_pk_b = sign::verify(&ex.keys[0], &rs_pk)
         .map_err(|_| anyhow!("Signature mismatch in key exchange"))?;
     let their_pk_b = get_pk(&their_pk_b).context("Wrong their public length in key exchange")?;
-    let picked = check_server_kx_version(&ex, &their_pk_b, &rs_pk)?;
+    let (picked, kem_pk) = check_server_kx_version(&ex, &their_pk_b, &rs_pk)?;
+    if picked == kx2::VERSION {
+        // The hybrid exchange whenever the server offers it, and then no key
+        // of an older version goes out. The server's minimum is its own to
+        // enforce: the app refuses no version here, or it could not reach a
+        // server that was put back to an older one
+        let (ciphertext, keys) = kx2::initiate(&kem_pk, kx2::signed_bytes(&ex.signed_params))
+            .map_err(|err| anyhow!("Handshake failed: the server's key is not usable: {err}"))?;
+        let mut msg_out = RendezvousMessage::new();
+        msg_out.set_key_exchange(KeyExchange {
+            nd_kem_ct: ciphertext.into(),
+            ..Default::default()
+        });
+        timeout(CONNECT_TIMEOUT, conn.send(&msg_out)).await??;
+        conn.set_session_keys(keys)?;
+        if log_on_success {
+            log::info!("Connection secured with key exchange version {picked}");
+        }
+        return Ok(());
+    }
     let (asymmetric_value, symmetric_value, key) = create_symmetric_key_msg(their_pk_b);
     let mut msg_out = RendezvousMessage::new();
     msg_out.set_key_exchange(KeyExchange {
@@ -2682,7 +2701,8 @@ async fn secure_tcp_impl(conn: &mut Stream, key: &str, log_on_success: bool) -> 
 }
 
 /// The key exchange version to run with the signal server, from its `KeyExchange` whose signed
-/// key `their_pk_b` has been verified under `rs_pk`.
+/// key `their_pk_b` has been verified under `rs_pk`, and the server's hybrid key when that is
+/// version 2 (hbb_common's kx2.rs).
 ///
 /// A server that signs its version sets bit 255 of the signed X25519 key; X25519 ignores that
 /// bit, so clients from before versions use the key unchanged, and the bytes stay as signed since
@@ -2694,7 +2714,8 @@ pub(crate) fn check_server_kx_version(
     ex: &KeyExchange,
     their_pk_b: &[u8; 32],
     rs_pk: &sign::PublicKey,
-) -> ResultType<u32> {
+) -> ResultType<(u32, Vec<u8>)> {
+    let mut kem_pk = Vec::new();
     if their_pk_b[31] & 0x80 != 0 || !ex.signed_params.is_empty() {
         let params = sign::verify(&ex.signed_params, rs_pk)
             .ok()
@@ -2706,8 +2727,9 @@ pub(crate) fn check_server_kx_version(
         if params.pk[..] != their_pk_b[..] || params.version != ex.version {
             bail!("Key exchange version or public key does not match its signature");
         }
+        kem_pk = params.nd_kem_pk.to_vec();
     }
-    Ok(hbb_common::tcp::kx_version_for(ex.version))
+    Ok((kx2::offered(ex.version, &kem_pk)?, kem_pk))
 }
 
 pub async fn secure_tcp(conn: &mut Stream, key: &str) -> ResultType<()> {
@@ -2739,22 +2761,23 @@ pub fn get_rs_pk(str_base64: &str) -> Option<sign::PublicKey> {
 }
 
 pub fn decode_id_pk(signed: &[u8], key: &sign::PublicKey) -> ResultType<(String, [u8; 32])> {
-    let (id, pk, _) = decode_id_pk_kx(signed, key)?;
+    let (id, pk, _, _) = decode_id_pk_kx(signed, key)?;
     Ok((id, pk))
 }
 
 /// Like [`decode_id_pk`], and also the newest key exchange version the signer speaks (0, the
-/// original scheme, for a peer from before versions). The version is inside the signature, so a
-/// relay or rendezvous server cannot lower it.
+/// original scheme, for a peer from before versions) and its hybrid key, empty when it offers no
+/// version 2. Both are inside the signature, so a relay or rendezvous server cannot lower or
+/// remove them.
 pub fn decode_id_pk_kx(
     signed: &[u8],
     key: &sign::PublicKey,
-) -> ResultType<(String, [u8; 32], u32)> {
+) -> ResultType<(String, [u8; 32], u32, Vec<u8>)> {
     let res = IdPk::parse_from_bytes(
         &sign::verify(signed, key).map_err(|_| anyhow!("Signature mismatch"))?,
     )?;
     if let Some(pk) = get_pk(&res.pk) {
-        Ok((res.id, pk, res.kx_version))
+        Ok((res.id, pk, res.kx_version, res.nd_kem_pk.to_vec()))
     } else {
         bail!("Wrong their public length");
     }
@@ -4744,6 +4767,54 @@ mod kx_tests {
         }
     }
 
+    /// A server that offers version 2 beside version 1.
+    #[tokio::test]
+    async fn a_server_that_offers_version_2_gets_it() {
+        // The app doesn't enforce the minimum here, whatever it is
+        let _min = crate::kx_minimum::test_minimum(3);
+        let (key, sk) = server_key();
+        let host = rendezvous_stub(move |mut s| async move {
+            let (mut eph_pk, _) = box_::gen_keypair();
+            eph_pk.0[31] |= 0x80;
+            let kem = hbb_common::hybrid::PrivateKey::generate().unwrap();
+            let params = KxParams {
+                pk: eph_pk.0.to_vec().into(),
+                version: 1,
+                nd_kem_pk: kem.public_key().to_vec().into(),
+                ..Default::default()
+            };
+            let payload = [KX_PARAMS_DOMAIN, &params.write_to_bytes().unwrap()].concat();
+            let signed_params = sign::sign(&payload, &sk);
+            let mut msg = RendezvousMessage::new();
+            msg.set_key_exchange(KeyExchange {
+                keys: vec![sign::sign(&eph_pk.0, &sk).into()],
+                version: 1,
+                signed_params: signed_params.clone().into(),
+                ..Default::default()
+            });
+            s.send(&msg).await.unwrap();
+            let reply = s.next_timeout(3000).await.unwrap().unwrap();
+            let Some(rendezvous_message::Union::KeyExchange(ex)) =
+                RendezvousMessage::parse_from_bytes(&reply).unwrap().union
+            else {
+                panic!("expected the client's key exchange");
+            };
+            assert!(ex.keys.is_empty() && ex.version == 0);
+            let keys = kx2::respond(&kem, kx2::signed_bytes(&signed_params), &ex.nd_kem_ct).unwrap();
+            s.set_session_keys(keys);
+            let request = s.next_timeout(3000).await.unwrap().unwrap();
+            assert!(RendezvousMessage::parse_from_bytes(&request).unwrap().has_test_nat_request());
+            let mut msg = RendezvousMessage::new();
+            msg.set_test_nat_response(TestNatResponse { port: 7, ..Default::default() });
+            s.send(&msg).await.unwrap();
+        })
+        .await;
+        let mut conn = connect(&host).await;
+        secure_tcp(&mut conn, &key).await.unwrap();
+        assert!(conn.is_secured());
+        round_trip(&mut conn).await;
+    }
+
     /// The KeyExchange neodesk-server sends for the shared vectors' fixed keys
     /// (libs/hbb_common/src/testdata/kx_vectors.json, made by neodesk-server/crypto) passes this
     /// client's check at version 1.
@@ -4769,7 +4840,7 @@ mod kx_tests {
         };
         let rs_pk = sign::PublicKey(unhex(&h["server_sign_pk"]).try_into().unwrap());
         let their_pk = get_pk(&sign::verify(&ex.keys[0], &rs_pk).unwrap()).unwrap();
-        assert_eq!(check_server_kx_version(&ex, &their_pk, &rs_pk).unwrap(), 1);
+        assert_eq!(check_server_kx_version(&ex, &their_pk, &rs_pk).unwrap(), (1, Vec::new()));
         let mut lowered = ex.clone();
         lowered.version = 0;
         assert!(check_server_kx_version(&lowered, &their_pk, &rs_pk).is_err());

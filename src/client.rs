@@ -43,6 +43,7 @@ pub use file_trait::FileManager;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use hbb_common::tokio::sync::mpsc::UnboundedSender;
 use hbb_common::{
+    kx2,
     allow_err,
     anyhow::{anyhow, Context},
     bail,
@@ -802,7 +803,8 @@ impl Client {
                 bail!(HANDSHAKE_NO_SIGNED_ID);
             }
         };
-        let Ok((id, their_pk_b, kx_version)) = crate::common::decode_id_pk_kx(&si.id, &sign_pk)
+        let Ok((id, their_pk_b, kx_version, kem_pk)) =
+            crate::common::decode_id_pk_kx(&si.id, &sign_pk)
         else {
             log::error!("{}", HANDSHAKE_SIGNATURE_MISMATCH);
             // RustDesk's "update your key" message, so a device whose key changed registers it
@@ -820,12 +822,29 @@ impl Client {
         // signed identity, and the pick goes into the transcript, so a
         // change to either in transit leaves the two sides unable to read
         // each other rather than on an older version.
-        let picked = hbb_common::tcp::kx_version_for(kx_version);
+        // "Handshake failed" keeps the window from trying again
+        // ([`check_if_retry`]): the device would sign the same again
+        let unusable = |err| anyhow!("Handshake failed: the key of the other computer is not usable: {err}");
+        let picked = kx2::offered(kx_version, &kem_pk).map_err(unusable)?;
         // The server's minimum (kx_minimum.rs): a device that offers only
         // older versions gets no session key
         if let Some(refusal) = crate::kx_minimum::refusal(picked) {
             log::error!("{refusal}");
             bail!(refusal);
+        }
+        if picked == kx2::VERSION {
+            // Nothing of an older version goes out beside it
+            let (ciphertext, keys) =
+                kx2::initiate(&kem_pk, kx2::signed_bytes(&si.id)).map_err(unusable)?;
+            let mut msg_out = Message::new();
+            msg_out.set_public_key(PublicKey {
+                nd_kem_ct: ciphertext.into(),
+                ..Default::default()
+            });
+            timeout(CONNECT_TIMEOUT, conn.send(&msg_out)).await??;
+            conn.set_session_keys(keys)?;
+            log::info!("Peer connection secured with key exchange version {picked}");
+            return Ok(option_pk);
         }
         let (asymmetric_value, symmetric_value, key) = create_symmetric_key_msg(their_pk_b);
         let mut msg_out = Message::new();
@@ -5151,6 +5170,105 @@ mod kx_tests {
         let (seen, decrypted) = handshake(0, Some(0)).await;
         assert_eq!(seen.picked, 0);
         assert!(seen.decrypted && decrypted);
+    }
+
+    /// The app as controller against a device that offers version 2: the
+    /// hybrid exchange runs and nothing of an older one goes out.
+    #[tokio::test]
+    async fn a_device_that_offers_version_2_gets_it() {
+        let _min = crate::kx_minimum::test_minimum(2);
+        let (rs_pk, rs_sk) = sign::gen_keypair();
+        let (sign_pk, sign_sk) = sign::gen_keypair();
+        let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false).await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let device = tokio::spawn(async move {
+            let (socket, addr) = listener.accept().await.unwrap();
+            let mut s = Stream::Tcp(FramedStream::from(socket, addr));
+            let kem = hbb_common::hybrid::PrivateKey::generate().unwrap();
+            let id_pk = IdPk {
+                id: PEER_ID.to_owned(),
+                pk: box_::gen_keypair().0.0.to_vec().into(),
+                kx_version: KX_VERSION_LATEST,
+                nd_kem_pk: kem.public_key().to_vec().into(),
+                ..Default::default()
+            };
+            let signed = sign::sign(&id_pk.write_to_bytes().unwrap(), &sign_sk);
+            let mut msg = Message::new();
+            msg.set_signed_id(SignedId { id: signed.clone().into(), ..Default::default() });
+            s.send(&msg).await.unwrap();
+            let bytes = s.next_timeout(3000).await.unwrap().unwrap();
+            let Some(message::Union::PublicKey(pk)) = Message::parse_from_bytes(&bytes).unwrap().union
+            else {
+                panic!("expected the controller's key");
+            };
+            assert!(pk.asymmetric_value.is_empty() && pk.symmetric_value.is_empty() && pk.kx_version == 0);
+            let keys = kx2::respond(&kem, kx2::signed_bytes(&signed), &pk.nd_kem_ct).unwrap();
+            s.set_session_keys(keys).unwrap();
+            let got = s.next_timeout(3000).await.unwrap().unwrap();
+            s.send(&test_delay(2)).await.unwrap();
+            delay_in(&got)
+        });
+        let identity = sign::sign(
+            &IdPk { id: PEER_ID.to_owned(), pk: sign_pk.0.to_vec().into(), ..Default::default() }
+                .write_to_bytes()
+                .unwrap(),
+            &rs_sk,
+        );
+        let mut conn = hbb_common::socket_client::connect_tcp(host, 3000).await.unwrap();
+        Client::secure_connection(PEER_ID, identity, &crate::encode64(rs_pk.0), &mut conn)
+            .await
+            .unwrap();
+        conn.send(&test_delay(1)).await.unwrap();
+        let back = conn.next_timeout(3000).await.unwrap().unwrap();
+        assert_eq!((device.await.unwrap(), delay_in(&back)), (Some(1), Some(2)));
+    }
+
+    /// A device that signs a hybrid key nothing can be sealed to gets no
+    /// answer, and no older version either.
+    #[tokio::test]
+    async fn an_unusable_hybrid_key_ends_the_connection() {
+        let good = hbb_common::hybrid::PrivateKey::generate().unwrap().public_key().to_vec();
+        let mut out_of_range = good.clone();
+        out_of_range[..3].fill(0xff);
+        let mut zeros = good.clone();
+        zeros[1184..].fill(0);
+        for (name, kem_pk) in [
+            ("an ML-KEM coefficient out of range", out_of_range),
+            ("an X25519 key of zeros", zeros),
+            ("another length", good[1..].to_vec()),
+        ] {
+            let (rs_pk, rs_sk) = sign::gen_keypair();
+            let (sign_pk, sign_sk) = sign::gen_keypair();
+            let signed = |pk: Vec<u8>, kx_version: u32, kem_pk: Vec<u8>, key: &sign::SecretKey| {
+                let id_pk = IdPk {
+                    id: PEER_ID.to_owned(),
+                    pk: pk.into(),
+                    kx_version,
+                    nd_kem_pk: kem_pk.into(),
+                    ..Default::default()
+                };
+                sign::sign(&id_pk.write_to_bytes().unwrap(), key)
+            };
+            let identity = signed(sign_pk.0.to_vec(), 0, Vec::new(), &rs_sk);
+            let offer = signed(box_::gen_keypair().0 .0.to_vec(), KX_VERSION_LATEST, kem_pk, &sign_sk);
+            let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false).await.unwrap();
+            let host = listener.local_addr().unwrap().to_string();
+            let device = tokio::spawn(async move {
+                let (socket, addr) = listener.accept().await.unwrap();
+                let mut s = FramedStream::from(socket, addr);
+                let mut msg = Message::new();
+                msg.set_signed_id(SignedId { id: offer.into(), ..Default::default() });
+                s.send(&msg).await.unwrap();
+                matches!(s.next().await, Some(Ok(_)))
+            });
+            let mut conn = hbb_common::socket_client::connect_tcp(host, 3000).await.unwrap();
+            let result = Client::secure_connection(PEER_ID, identity, &crate::encode64(rs_pk.0), &mut conn).await;
+            let err = result.unwrap_err().to_string();
+            assert!(!check_if_retry("error", "Connection Error", &err, false), "{name} is tried again: {err}");
+            assert!(!conn.is_secured(), "{name}");
+            drop(conn);
+            assert!(!device.await.unwrap(), "{name}: something went out");
+        }
     }
 
     // The server's minimum key exchange version (kx_minimum.rs), as controller
