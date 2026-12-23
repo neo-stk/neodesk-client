@@ -11,7 +11,7 @@ fn main() {
     if let Some(code) = librustdesk::resource_screens(&args[1..]) {
         std::process::exit(code);
     }
-    crate::common::init_sodium();
+    crate::common::init_crypto();
     crate::common::load_custom_client();
     if args.len() > 1 && args[1] == "--write-plists" {
         if let Err(e) = librustdesk::platform::write_plists() {

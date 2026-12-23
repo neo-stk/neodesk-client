@@ -48,7 +48,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     // first, because the probe child must not get past it; global_init repeats it.
     #[cfg(all(target_os = "linux", feature = "drm"))]
     crate::platform::linux::dispatch_wayland_display_probe();
-    crate::common::init_sodium();
+    crate::common::init_crypto();
     #[cfg(all(target_os = "linux", feature = "drm"))]
     crate::load_custom_client();
     // NeoDesk Headless for Windows is an app of its own name, set before

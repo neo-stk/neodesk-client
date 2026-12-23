@@ -124,16 +124,20 @@ impl Drop for SimpleCallOnReturn {
     }
 }
 
-// Libsodium selects its implementations during initialization. Do this before
-// any thread uses keys or verifies a signed client profile.
-pub fn init_sodium() {
+// The first thing every process does: the app, the service, --server, the
+// connection manager and the library Flutter loads. Libsodium selects its
+// implementations during initialization, before any thread uses keys or
+// verifies a signed client profile. A TLS client of reqwest panics without a
+// provider.
+pub fn init_crypto() {
+    hbb_common::tls::install_crypto_provider();
     if hbb_common::sodiumoxide::init().is_err() {
         log::error!("Failed to initialize libsodium");
     }
 }
 
 pub fn global_init() -> bool {
-    init_sodium();
+    init_crypto();
     #[cfg(all(target_os = "linux", feature = "drm"))]
     crate::platform::linux::dispatch_wayland_display_probe();
     #[cfg(target_os = "linux")]
