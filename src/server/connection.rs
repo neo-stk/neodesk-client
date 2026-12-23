@@ -722,6 +722,17 @@ fn drm_can_serve_login_screen() -> bool {
     false
 }
 
+/// Whether the caller's sound is played here: only during a voice call the
+/// person at this computer accepted.
+fn plays_callers_sound(sound_off: bool, voice_calling: bool) -> bool {
+    voice_calling && !sound_off
+}
+
+/// Whether a message from the caller names one of the `count` displays.
+fn is_known_display(display: i32, count: usize) -> bool {
+    usize::try_from(display).map_or(false, |display| display < count)
+}
+
 impl Connection {
     pub async fn start(
         addr: SocketAddr,
@@ -5307,7 +5318,7 @@ impl Connection {
                         _ => {}
                     },
                     Some(misc::Union::AudioFormat(format)) => {
-                        if !self.disable_audio {
+                        if plays_callers_sound(self.disable_audio, self.voice_calling) {
                             // Drop the audio sender previously.
                             drop(std::mem::replace(&mut self.audio_sender, None));
                             self.audio_sender = Some(start_audio_thread());
@@ -5408,11 +5419,14 @@ impl Connection {
                     _ => {}
                 },
                 Some(message::Union::AudioFrame(frame)) => {
-                    if !self.disable_audio {
+                    if plays_callers_sound(self.disable_audio, self.voice_calling) {
                         if let Some(sender) = &self.audio_sender {
                             allow_err!(sender.send(MediaData::AudioFrame(Box::new(frame))));
                         } else {
-                            log::warn!(
+                            const MISSING_SENDER_LOG_INTERVAL: Duration = Duration::from_secs(60);
+                            hbb_common::throttled_log!(
+                                MISSING_SENDER_LOG_INTERVAL,
+                                warn,
                                 "Processing audio frame without the voice call audio sender."
                             );
                         }
@@ -5434,6 +5448,21 @@ impl Connection {
                     // TODO: Maybe we can do a voice call from cm directly.
                 }
                 Some(message::Union::ScreenshotRequest(request)) => {
+                    // Requests are kept until their display is captured, so one that names no
+                    // display would stay in the global map for the life of the process.
+                    if !is_known_display(
+                        request.display,
+                        Self::screenshot_source_count(self.video_source()),
+                    ) {
+                        let mut response = ScreenshotResponse::new();
+                        response.sid = request.sid;
+                        response.msg =
+                            "Failed to take screenshot, please try again later.".to_owned();
+                        let mut msg_out = Message::new();
+                        msg_out.set_screenshot_response(response);
+                        self.send(msg_out).await;
+                        return true;
+                    }
                     if let Some(tx) = self.inner.tx.clone() {
                         crate::video_service::set_take_screenshot(
                             self.video_source(),
@@ -6035,6 +6064,14 @@ impl Connection {
             VideoSource::Monitor => display_service::get_sync_displays().len(),
             VideoSource::Camera => camera::Cameras::get_sync_cameras().len(),
         }
+    }
+
+    fn screenshot_source_count(video_source: VideoSource) -> usize {
+        #[cfg(all(target_os = "linux", feature = "drm"))]
+        if video_source == VideoSource::Monitor && !crate::platform::linux::is_x11() {
+            return super::wayland::capture_display_count();
+        }
+        Self::video_source_count(video_source)
     }
 
     fn video_source(&self) -> VideoSource {
@@ -9002,6 +9039,23 @@ fn refusal_at_authorization() -> Option<&'static str> {
 mod test {
     #[allow(unused)]
     use super::*;
+
+    #[test]
+    fn a_callers_sound_plays_only_during_an_accepted_call() {
+        assert!(plays_callers_sound(false, true));
+        assert!(!plays_callers_sound(false, false), "nobody accepted a call");
+        assert!(!plays_callers_sound(true, true), "sound is off for this session");
+    }
+
+    #[test]
+    fn a_display_that_is_not_there_is_unknown() {
+        assert!(is_known_display(0, 1));
+        assert!(is_known_display(1, 2));
+        for display in [-1, 1, i32::MIN, i32::MAX] {
+            assert!(!is_known_display(display, 1), "{display}");
+        }
+        assert!(!is_known_display(0, 0));
+    }
 
     /// neodeskapp/neodesk#1017: the server's decision closes the permanent
     /// password at each place the login reads it, and leaves the one-time
