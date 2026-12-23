@@ -23,7 +23,8 @@ concurrency:
 jobs:
   macos-update:
     name: macOS update scripts
-    runs-on: macos-15
+    # The scripts are the same on both processors, and Intel runners are free sooner
+    runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
       - name: Checkout source code
