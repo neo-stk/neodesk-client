@@ -3,6 +3,7 @@ use crate::server::uinput::session as uinput_session;
 pub(crate) use desktop::Desktop;
 pub use hbb_common::platform::linux::*;
 
+pub(crate) mod account;
 pub(crate) mod terminal;
 use terminal::LOGIND_SESSION_ARG;
 
@@ -434,6 +435,23 @@ fn is_greeter_session(sid: &str) -> bool {
                 .lines()
                 .any(|line| line.trim() == "Class=greeter")
         })
+}
+
+/// Whether the account `uid` of a graphical session is a login screen's,
+/// for a display manager whose session logind classes like a person's
+/// (platform/linux/account.rs). False when the account can't be looked up.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn is_login_screen_account(uid: &str) -> bool {
+    let Some(uid) = uid.parse().ok().filter(|uid| *uid != 0) else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    matches!(crate::response::account_until(uid, deadline), Ok(Some(account)) if account.is_login_screen())
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn is_login_screen_account(_uid: &str) -> bool {
+    false
 }
 
 /// `loginctl show-session -p Class -p Type <sid>`.
@@ -2671,8 +2689,9 @@ mod desktop {
         pub home: String,
         pub dbus: String,
         pub wl_display: String,
-        /// A login screen: logind's `Class=greeter`, or a greeter's account
-        /// (gdm, sddm, lightdm), Wayland or X11. Its server opens no terminal.
+        /// A login screen: logind's `Class=greeter`, or a login screen's
+        /// account (gdm, sddm, lightdm, platform/linux/account.rs), Wayland
+        /// or X11. Its server opens no terminal.
         pub login_screen: bool,
         /// logind's `Class=greeter`, whatever the account is called (`gdm-greeter` on GDM 49+).
         #[cfg(feature = "drm")]
@@ -3147,7 +3166,8 @@ mod desktop {
             self.protocol = get_display_server_of_session(&self.sid).into();
             self.login_screen = super::is_greeter_session(&self.sid)
                 || super::is_gdm_user(&self.username)
-                || self.username == "lightdm";
+                || self.username == "lightdm"
+                || super::is_login_screen_account(&self.uid);
             #[cfg(feature = "drm")]
             if super::drm_capture_enabled() {
                 let props = super::session_props(&self.sid).unwrap_or_default();
