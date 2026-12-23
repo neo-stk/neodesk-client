@@ -342,12 +342,16 @@ pub fn core_main() -> Option<CoreMainAction> {
         // routing to empty-postfix main IPC only.
         let _user_main_ipc_scope = if crate::platform::is_installed()
             && is_root()
-            && is_user_main_ipc_scope_cli_command(&args)
+            && is_service_settings_command(&args)
         {
             Some(crate::ipc::UserMainIpcScope::new())
         } else {
             None
         };
+        #[cfg(windows)]
+        if crate::platform::is_installed() && is_root() && is_service_settings_command(&args) {
+            crate::ipc::command::wait_for_server();
+        }
 
         #[cfg(windows)]
         {
@@ -1118,8 +1122,10 @@ pub(crate) fn is_root() -> bool {
     crate::platform::is_root()
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn is_user_main_ipc_scope_cli_command(args: &[String]) -> bool {
+/// Whether an administrator's command reads or changes the settings of the
+/// service.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn is_service_settings_command(args: &[String]) -> bool {
     matches!(
         args.first().map(String::as_str),
         Some("--password")
@@ -1319,7 +1325,7 @@ mod tests {
             "--assign",
             "--deploy",
         ] {
-            assert!(is_user_main_ipc_scope_cli_command(&args(&[command])));
+            assert!(is_service_settings_command(&args(&[command])));
         }
 
         for command in [
@@ -1330,7 +1336,7 @@ mod tests {
             "--check-hwcodec-config",
             "--connect",
         ] {
-            assert!(!is_user_main_ipc_scope_cli_command(&args(&[command])));
+            assert!(!is_service_settings_command(&args(&[command])));
         }
     }
 
