@@ -13,8 +13,12 @@
 //!   DISPLAY, XAUTHORITY, DBUS_SESSION_BUS_ADDRESS and XDG_RUNTIME_DIR,
 //!   which the desktop exported there when it started. With no display
 //!   there, logind's X11 Display of the session; with neither, no window.
-//!   Another graphical session of the same account, or one logind didn't
-//!   describe, could own those values, so then no window either.
+//!   With another graphical session of the same account (an xrdp login, a
+//!   VNC server) those values can be either's, so only what is the chosen
+//!   session's for certain counts ([`own_display`]): the X11 display logind
+//!   names for it, or the manager's WAYLAND_DISPLAY when every other one
+//!   draws with X11. Otherwise, and when logind didn't describe a session,
+//!   no window opens.
 //! - The tool's environment holds those values, the account's names and
 //!   the session's own UTF-8 locale from the manager (C.UTF-8 when it
 //!   names none: zenity reads its text in the locale's encoding), nothing
@@ -211,8 +215,8 @@ pub fn choose_session(sessions: &[Session]) -> Option<&Session> {
 /// Why no window opens in the chosen session.
 #[derive(Debug, PartialEq, Eq)]
 pub enum NoDisplay {
-    /// Another graphical session of the same account, or a session logind
-    /// didn't describe: the user manager's display may be that one's.
+    /// Another graphical session of the same account whose display the user
+    /// manager's may be, or a session logind didn't describe.
     Ambiguous,
     /// Neither the user manager nor logind names a display.
     NoDisplay,
@@ -299,6 +303,37 @@ pub fn parse_manager_env(text: &str) -> ManagerEnv {
     env
 }
 
+/// What the user manager's values mean for `session` while the account has
+/// the other graphical sessions `others`, which share the manager: the ones
+/// that are this session's for certain. None when that leaves no display.
+///
+/// - X11: logind names each session's display. The manager's X authority
+///   file counts when it names the same display.
+/// - Wayland: logind names no socket. An X11 session has none, so with only
+///   such others the manager's WAYLAND_DISPLAY is this session's; DISPLAY
+///   and XAUTHORITY can be theirs.
+/// - The bus is the account's own one, not one a session started for itself.
+fn own_display(session: &Session, others: &[&Session], manager: &ManagerEnv) -> Option<ManagerEnv> {
+    let mut own = ManagerEnv {
+        runtime: manager.runtime.clone(),
+        locale: manager.locale.clone(),
+        ..Default::default()
+    };
+    match session.kind.as_str() {
+        "x11" if !session.display.is_empty() => {
+            own.display = Some(session.display.clone());
+            if manager.display.as_deref() == Some(&session.display) {
+                own.xauthority = manager.xauthority.clone();
+            }
+        }
+        "wayland" if others.iter().all(|s| s.kind == "x11") => {
+            own.wayland_display = Some(manager.wayland_display.clone()?);
+        }
+        _ => return None,
+    }
+    Some(own)
+}
+
 /// The tool's whole environment for `session` from what its user manager
 /// says (`manager`): nothing of the service and nothing read from other
 /// processes. `all` are the sessions logind described, `unresolved` says
@@ -315,12 +350,20 @@ pub fn session_env(
     runtime: &str,
     gdm_xauth: impl FnOnce() -> Option<String>,
 ) -> Result<Vec<(&'static str, String)>, NoDisplay> {
-    let others = all
+    let others: Vec<&Session> = all
         .iter()
-        .any(|s| s.id != session.id && s.uid == session.uid && matches!(s.kind.as_str(), "x11" | "wayland"));
-    if others || unresolved {
+        .filter(|s| s.id != session.id && s.uid == session.uid && matches!(s.kind.as_str(), "x11" | "wayland"))
+        .collect();
+    if unresolved {
         return Err(NoDisplay::Ambiguous);
     }
+    let own;
+    let manager = if others.is_empty() {
+        manager
+    } else {
+        own = own_display(session, &others, manager).ok_or(NoDisplay::Ambiguous)?;
+        &own
+    };
     if manager.runtime.as_deref().is_some_and(|r| r.trim_end_matches('/') != runtime) {
         return Err(NoDisplay::OtherRuntime);
     }
@@ -562,6 +605,44 @@ mod tests {
         ben.user = "ben".into();
         let ssh = sample("9", "User=1000\nName=anna\nType=tty\nClass=user\nState=active\nRemote=yes\n");
         assert_eq!(env(&wayland, &[wayland.clone(), ben, ssh], false, &with_socket), Ok(()));
+    }
+
+    /// An xrdp login or a VNC server of the same account beside the screen's
+    /// session shares its user manager (#1160): the window still opens at
+    /// the screen, with the display that is certainly that session's.
+    #[test]
+    fn a_second_session_of_the_account_leaves_the_screens_window() {
+        let screen = sample("2", "User=1000\nName=anna\nSeat=seat0\nType=x11\nClass=user\nState=active\nDisplay=:0\n");
+        let wayland = sample("3", "User=1000\nName=anna\nSeat=seat0\nType=wayland\nClass=user\nState=active\n");
+        let xrdp = sample("c5", "User=1000\nName=anna\nType=x11\nClass=user\nState=active\nDisplay=:10\n");
+        // The xrdp login came last and wrote its own display over the first
+        let theirs = manager("DISPLAY=:10\nXAUTHORITY=/home/anna/.xrdp-auth\nDBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/xrdp-bus\nWAYLAND_DISPLAY=wayland-0\n");
+        let env = |s: &Session, others: &[Session], m: &ManagerEnv, gdm: Option<&str>| {
+            let all: Vec<Session> = others.iter().cloned().chain([s.clone()]).collect();
+            session_env(s, &all, false, m, "/home/anna", "/run/user/1000", || gdm.map(str::to_owned))
+        };
+        let get = |env: &[(&'static str, String)], key: &str| env.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone());
+
+        let x11 = env(&screen, &[xrdp.clone()], &theirs, Some("/run/user/1000/gdm/Xauthority")).unwrap();
+        assert_eq!(get(&x11, "DISPLAY").as_deref(), Some(":0"));
+        assert_eq!(get(&x11, "XAUTHORITY").as_deref(), Some("/run/user/1000/gdm/Xauthority"));
+        assert_eq!(get(&x11, "DBUS_SESSION_BUS_ADDRESS").as_deref(), Some("unix:path=/run/user/1000/bus"));
+        assert_eq!(get(&x11, "WAYLAND_DISPLAY"), None);
+        // The manager still names the screen's display: its authority file is that one's
+        let ours = manager("DISPLAY=:0\nXAUTHORITY=/home/anna/.Xauthority-0\n");
+        assert_eq!(get(&env(&screen, &[xrdp.clone()], &ours, None).unwrap(), "XAUTHORITY").as_deref(), Some("/home/anna/.Xauthority-0"));
+
+        let wl = env(&wayland, &[xrdp.clone()], &theirs, None).unwrap();
+        assert_eq!(get(&wl, "WAYLAND_DISPLAY").as_deref(), Some("wayland-0"));
+        assert_eq!((get(&wl, "DISPLAY"), get(&wl, "XAUTHORITY")), (None, None));
+
+        // No telling: two Wayland sessions, no socket named, no display of an X11 session
+        let headless = sample("c6", "User=1000\nName=anna\nType=wayland\nClass=user\nState=active\n");
+        let mut unnamed = screen.clone();
+        unnamed.display.clear();
+        for (session, other, manager) in [(&wayland, &headless, &theirs), (&wayland, &xrdp, &ours), (&unnamed, &xrdp, &theirs)] {
+            assert_eq!(env(session, &[other.clone()], manager, None), Err(NoDisplay::Ambiguous), "{session:?}");
+        }
     }
 
     /// The tool reads its text in the session's own UTF-8 locale, else in
