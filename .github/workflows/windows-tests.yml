@@ -1,5 +1,6 @@
 # The Windows-only unit tests of privacy mode, its registry recovery, the
-# virtual display and the portable service's pipe and shared memory. The
+# virtual display and the portable service's pipe, shared memory and file
+# rights. The
 # Tests workflow runs on Linux and can't run them, and the Headless
 # workflow builds far more than they need. This job builds the library's
 # test binary once, without optimisation, and runs only these modules.
@@ -109,4 +110,4 @@ jobs:
         run: >-
           cargo test --locked --features headless --lib -- --show-output
           "privacy_mode::" "reg_display_settings::" "virtual_display_manager::"
-          "ipc::portable::" "server::portable_service::"
+          "ipc::portable::" "server::portable_service::" "platform::windows::acl::"

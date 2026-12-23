@@ -106,7 +106,7 @@ mod installer_shell;
 mod verified_update;
 mod msi_registry;
 pub(crate) use acl::current_process_user_sid_string;
-pub use acl::set_path_permission;
+pub use acl::{grant_program_files, own_program_files};
 use installer_handoff::run_cmds;
 use installer_shell::{
     embedded_shortcut_commands, embedded_tray_shortcut_commands, escape_nested_cmd_ampersands,
@@ -3931,7 +3931,20 @@ pub fn is_process_administrator(pid: DWORD) -> bool {
     }
 }
 
-pub fn create_process_with_logon(user: &str, pwd: &str, exe: &str, arg: &str) -> ResultType<()> {
+/// Starts `exe arg` as the account `user` and returns its process. It
+/// starts in the system folder: the caller's current folder can be one the
+/// account can't open.
+pub fn create_process_with_logon(
+    user: &str,
+    pwd: &str,
+    exe: &str,
+    arg: &str,
+) -> ResultType<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    let dir = wide_string(&format!(
+        "{}\\System32",
+        std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned())
+    ));
     let last_error_table = HashMap::from([
         (
             ERROR_LOGON_FAILURE,
@@ -3968,7 +3981,7 @@ pub fn create_process_with_logon(user: &str, pwd: &str, exe: &str, arg: &str) ->
                 wcmd.as_mut_ptr(),
                 CREATE_UNICODE_ENVIRONMENT,
                 NULL,
-                NULL as _,
+                dir.as_ptr(),
                 &mut si as *mut STARTUPINFOW,
                 &mut pi as *mut PROCESS_INFORMATION,
             )
@@ -3982,8 +3995,9 @@ pub fn create_process_with_logon(user: &str, pwd: &str, exe: &str, arg: &str) ->
                 io::Error::from_raw_os_error(last_error as _)
             );
         }
+        CloseHandle(pi.hThread);
+        Ok(OwnedHandle::from_raw_handle(pi.hProcess as _))
     }
-    return Ok(());
 }
 
 #[inline]
