@@ -135,11 +135,7 @@ pub fn unencrypted_refused(
     !secured && (companion || support_session || installed)
 }
 
-/// Why the device ended an unencrypted connection, as the close reason the
-/// controller shows (NeoDesk Desktop and RustDesk alike). "not allowed"
-/// keeps the controller from reconnecting by itself (check_if_retry).
-pub const UNENCRYPTED_REFUSED_REASON: &str =
-    "Unencrypted connections are not allowed on this computer, and this one could not be encrypted.";
+pub use crate::kx_minimum::UNENCRYPTED_REFUSED_REASON;
 
 /// What the organization's policy does to session approval on the full
 /// desktop client (not the Companion), whose own settings (password, approve

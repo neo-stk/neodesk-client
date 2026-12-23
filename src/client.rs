@@ -211,6 +211,10 @@ impl Client {
                 }
             }
             Ok(x) => {
+                if !x.0 .0.is_secured() && crate::kx_minimum::requires_encryption() {
+                    log::error!("The connection is not encrypted, and the server requires encryption");
+                    bail!(crate::kx_minimum::UNENCRYPTED_NOT_STARTED);
+                }
                 interface
                     .get_lch()
                     .write()
@@ -4699,8 +4703,8 @@ mod password_changed_tests {
 
     /// Keeps the message boxes it is asked to show.
     #[derive(Clone, Default)]
-    struct Boxes {
-        lc: Arc<RwLock<LoginConfigHandler>>,
+    pub(super) struct Boxes {
+        pub(super) lc: Arc<RwLock<LoginConfigHandler>>,
         shown: Arc<Mutex<Vec<(String, String, String)>>>,
     }
 
@@ -5268,6 +5272,26 @@ mod kx_tests {
             assert!(!conn.is_secured(), "{name}");
             drop(conn);
             assert!(!device.await.unwrap(), "{name}: something went out");
+        }
+    }
+
+    /// Direct access by IP address has no encryption. The person is
+    /// asked at minimum 0, and a server that requires it leaves no choice.
+    #[tokio::test]
+    async fn a_minimum_above_0_starts_no_unencrypted_session() {
+        for (minimum, starts) in [(0, true), (1, false), (2, false)] {
+            let _min = crate::kx_minimum::test_minimum(minimum);
+            let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false).await.unwrap();
+            let peer = listener.local_addr().unwrap().to_string();
+            let ui = super::password_changed_tests::Boxes::default();
+            ui.lc.write().unwrap().id = peer.clone();
+            match Client::start(&peer, "", "", ConnType::DEFAULT_CONN, ui).await {
+                Ok(((stream, ..), _)) => assert!(starts && !stream.is_secured(), "at {minimum}"),
+                Err(err) => {
+                    let err = err.to_string();
+                    assert!(!starts && err == crate::kx_minimum::UNENCRYPTED_NOT_STARTED, "at {minimum}: {err}");
+                }
+            }
         }
     }
 

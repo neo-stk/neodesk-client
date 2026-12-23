@@ -2445,6 +2445,12 @@ impl Connection {
             return true;
         };
         let mut pf = pf.clone();
+        if !pf.nd_frames && crate::kx_minimum::requires_encryption() {
+            log::warn!("Refused a tunnel without encryption: the server requires it");
+            self.send_login_error_before_close(crate::kx_minimum::RAW_TUNNEL_REFUSED)
+                .await;
+            return false;
+        }
         let (mut addr, is_rdp) = Self::normalize_port_forward_target(&mut pf);
         self.port_forward_address = addr.clone();
         match timeout(3000, TcpStream::connect(&addr)).await {
@@ -9632,15 +9638,17 @@ mod test {
     }
 
     /// An app that isn't installed ends an unencrypted connection when its server has a minimum
-    /// key exchange version (kx_minimum.rs), with the words an outdated app gets. At minimum 0,
-    /// which is also an app no NeoDesk server ever answered, the login goes on.
+    /// key exchange version (kx_minimum.rs), and says that the encryption is missing: the
+    /// controller's app may be the newest. At minimum 0, which is also an app no NeoDesk server
+    /// ever answered, the login goes on.
     #[tokio::test]
     async fn test_an_unencrypted_connection_is_below_every_minimum_version() {
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!crate::platform::is_installed());
         assert_eq!(hbb_common::config::Config::get_option(crate::kx_minimum::OPTION), "");
         for (minimum, told) in [
-            (1, crate::kx_minimum::controller_told(0, 1)),
+            (1, crate::kx_minimum::UNENCRYPTED_REFUSED_REASON.to_owned()),
+            (2, crate::kx_minimum::UNENCRYPTED_REFUSED_REASON.to_owned()),
             (0, "Timeout".to_owned()),
         ] {
             let _min = crate::kx_minimum::test_minimum(minimum);
