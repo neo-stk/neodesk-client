@@ -132,11 +132,6 @@
 			     msiexec runs over SSH. The service the install starts brings up the
 			     tray in the signed-in person's session as that person (L528). -->
 
-			<!-- The arm64 package has no printer files (flutter-build.yml) -->
-			<?if $(sys.BUILDARCH) != "arm64" ?>
-			<Custom Action="InstallPrinter" Before="InstallFinalize" Condition="PRINTER = 1 OR PRINTER = &quot;Y&quot; OR PRINTER = &quot;y&quot;" />
-			<Custom Action="InstallPrinter.SetParam" Before="InstallPrinter" />
-			<?endif?>
 
 			<!--Workaround of "fire:FirewallException". If Outbound="Yes" or Outbound="true", the following error occurs.-->
 			<!--ExecFirewallExceptions: Error 0x80070057: failed to add app to the authorized apps list-->
@@ -173,6 +168,7 @@
 			<Custom Action="RemoveFirewallRulesNow_$(var.Folder)_Folder" Before="RemoveFirewallRules_$(var.Folder)_Folder" Condition="RollbackDisabled AND $(var.Folder)_INSTALLFOLDER AND NOT Installed"/>
 <?endforeach?>
 
+			<!-- Also on an install: a printer that an older version set up goes -->
 			<Custom Action="UninstallPrinter" Before="RemoveRuntimeGeneratedFiles" />
 			<Custom Action="UninstallPrinter.SetParam" Before="UninstallPrinter" />
 

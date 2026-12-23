@@ -2045,7 +2045,7 @@ class __PrinterState extends State<_Printer> {
   @override
   Widget build(BuildContext context) {
     return _Card(title: 'nd-sec-printing', children: [
-      // Windows arm64 has no printer to set up, and prints incoming jobs
+      // Without a printer to set up, incoming jobs still print
       if (bind.mainGetCommonSync(key: 'is-support-printer-driver') == 'true')
         outgoing(context),
       incoming(context),

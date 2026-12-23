@@ -124,6 +124,9 @@ fn init(app_name: &str) -> ResultType<()> {
 /// process. Once loaded it stays until the process ends: it has threads of
 /// its own, so it can't be unloaded safely.
 pub fn load_if_set_up() -> bool {
+    if !remote_printer::SUPPORTED {
+        return false;
+    }
     // None: not tried yet. A failed try is not repeated.
     static LOADED: Mutex<Option<bool>> = Mutex::new(None);
     let mut loaded = LOADED.lock().unwrap();
