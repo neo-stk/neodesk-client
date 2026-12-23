@@ -320,8 +320,9 @@ void main() {
     // The full client: a desktop caller keeps its name, the web console's
     // viewer needs the server's word
     expect(cmBarPeople([desktop], quickSupport: false), ['Mara Jensen']);
+    // A managed computer passes on no name the server didn't confirm (#1184)
     expect(cmBarPeople([_client(3, '', '828416401')], quickSupport: false),
-        ['828416401']);
+        ['Someone unknown']);
     expect(cmBarPeople([claims], quickSupport: false), ['Someone unknown']);
     expect(cmBarPeople([_mara], quickSupport: false), ['Mara Jensen']);
     // Ended connections are not on the computer any more

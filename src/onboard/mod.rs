@@ -40,7 +40,7 @@ pub(crate) mod unattended;
 pub(crate) mod unattended_off;
 
 pub use caller::{caller_check_of, CallerCheck, Helper};
-pub use unattended::Unattended;
+pub use unattended::{Outcome as UnattendedOutcome, Unattended};
 pub use named_caller::NamedCaller;
 
 use std::{
@@ -1819,8 +1819,8 @@ pub fn click_may_let_in(vouched: bool) -> bool {
 
 /// The caller of a relayed login on the Companion that gets in without the
 /// person's Allow: the server vouched for it and the device's rule allows
-/// it now (A279, [`unattended`]). None keeps the Allow prompt.
-pub async fn unattended_caller(check: &CallerCheck) -> Option<Unattended> {
+/// it now (A279, [`unattended`]). Any other outcome keeps the Allow prompt.
+pub async fn unattended_caller(check: &CallerCheck) -> UnattendedOutcome {
     unattended::unattended_caller(check).await
 }
 
@@ -1840,6 +1840,23 @@ pub async fn password_caller(
     }
     let check = password_caller::check_of(secured, has_password, secret, relay_session)?;
     password_caller::named_caller(&check).await
+}
+
+/// Who the caller is the person is about to be asked about, when the server
+/// confirms it (#1184): a relayed login with the caller secret, outside a
+/// Get help session. A password the login brought doesn't
+/// matter, the name is about the relay session. Shown, never trusted
+/// ([`named_caller`]).
+pub async fn prompt_caller(
+    secured: bool,
+    secret: &str,
+    relay_session: Option<&str>,
+) -> Option<NamedCaller> {
+    if in_support_session() {
+        return None;
+    }
+    let check = caller::caller_check_of(secured, b"", secret, relay_session, false)?;
+    password_caller::prompt_caller(&check).await
 }
 
 /// Whether a login is let in by click only, whatever the approve mode
