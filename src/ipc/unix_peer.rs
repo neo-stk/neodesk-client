@@ -7,6 +7,12 @@
 //! to a person's main socket, and the person's server process talks to the
 //! root service's sockets, only after checking who answers there.
 //!
+//! The other sockets of an account (`_cm`, `_pa`, `_url`, `_whiteboard`,
+//! [`is_account_channel`]) follow the main socket's rule on both ends. Any
+//! program of the account can still end or debug this one, so the check
+//! keeps the account's other programs from using a socket by mistake and is
+//! no protection from a hostile one (#1147).
+//!
 //! The listener checks a peer's program when it accepts the connection,
 //! which needs the peer still running. A process that sends one message and
 //! exits could be gone by then, so a client of an installed main socket
@@ -28,6 +34,24 @@ pub(crate) fn main_listener_admits(
         Some(uid) if uid == server_uid => !installed || same_program(),
         _ => false,
     }
+}
+
+/// Whether `postfix` is a socket between processes of one account that run
+/// the same program, other than the main one.
+pub(crate) fn is_account_channel(postfix: &str) -> bool {
+    matches!(postfix, "_cm" | "_pa" | "_url" | "_whiteboard")
+}
+
+/// Whether a process running as `euid` talks to the listener it reached on
+/// an account's socket: the same account, and for an `installed` client the
+/// same program.
+pub(crate) fn talks_to_account_listener(
+    peer_uid: Option<u32>,
+    euid: u32,
+    installed: bool,
+    same_program: impl FnOnce() -> bool,
+) -> bool {
+    peer_uid == Some(euid) && (!installed || same_program())
 }
 
 /// Whether a client of the main socket waits for the listener to admit it
@@ -97,6 +121,22 @@ mod tests {
     #[test]
     fn a_portable_client_admits_its_own_account() {
         assert!(main_listener_admits(Some(PERSON), PERSON, false, || false));
+    }
+
+    #[test]
+    fn a_client_talks_only_to_its_own_accounts_program() {
+        assert!(talks_to_account_listener(Some(PERSON), PERSON, true, || true));
+        assert!(!talks_to_account_listener(Some(PERSON), PERSON, true, || false));
+        assert!(talks_to_account_listener(Some(PERSON), PERSON, false, || false));
+        assert!(!talks_to_account_listener(Some(OTHER), PERSON, false, || true));
+        assert!(!talks_to_account_listener(None, PERSON, false, || true));
+        for own in ["_cm", "_pa", "_url", "_whiteboard"] {
+            assert!(is_account_channel(own), "{own}");
+        }
+        // The main socket and the root service's have their own checks
+        for other in ["", "_service", "_uinput_keyboard"] {
+            assert!(!is_account_channel(other), "{other}");
+        }
     }
 
     #[test]

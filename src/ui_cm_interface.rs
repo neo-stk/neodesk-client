@@ -909,11 +909,12 @@ pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
             while let Some(result) = incoming.next().await {
                 match result {
                     Ok(stream) => {
+                        let stream = Connection::new(stream);
+                        if !ipc::authorize_account_ipc_connection(&stream, "_cm") {
+                            continue;
+                        }
                         log::debug!("Got new connection");
-                        tokio::spawn(IpcTaskRunner::<T>::ipc_task(
-                            Connection::new(stream),
-                            cm.clone(),
-                        ));
+                        tokio::spawn(IpcTaskRunner::<T>::ipc_task(stream, cm.clone()));
                     }
                     Err(err) => {
                         log::error!("Couldn't get cm client: {:?}", err);

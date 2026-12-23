@@ -787,6 +787,36 @@ pub(crate) fn authorize_unix_main_ipc_connection(stream: &Connection) -> bool {
 /// `installed` or not.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn authorize_unix_main_ipc_connection_as(stream: &Connection, installed: bool) -> bool {
+    account_listener_admits(stream, "", installed)
+}
+
+/// The check of a peer at accept on one of the account's other sockets
+/// (`_cm`, `_pa`, `_url`, `_whiteboard`), by the main socket's rule. Always
+/// true elsewhere: there a pipe's own access list decides.
+pub(crate) fn authorize_account_ipc_connection(_stream: &Connection, _postfix: &str) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return account_listener_admits(_stream, _postfix, crate::platform::is_installed());
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    true
+}
+
+/// Whether a client of one of these sockets talks to the listener it
+/// reached there.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn is_account_listener<T>(stream: &ConnectionTmpl<T>, postfix: &str) -> bool
+where
+    T: AsyncRead + AsyncWrite + std::marker::Unpin + std::os::unix::io::AsRawFd,
+{
+    super::unix_peer::talks_to_account_listener(
+        stream.peer_uid(),
+        unsafe { libc::geteuid() },
+        crate::platform::is_installed(),
+        || ensure_peer_executable_matches_current_by_pid_opt(stream.peer_pid(), postfix).is_ok(),
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn account_listener_admits(stream: &Connection, postfix: &str, installed: bool) -> bool {
     let peer_uid = stream.peer_uid();
     let peer_pid = stream.peer_pid();
     let server_uid = unsafe { libc::geteuid() };
@@ -794,13 +824,13 @@ fn authorize_unix_main_ipc_connection_as(stream: &Connection, installed: bool) -
         peer_uid,
         server_uid,
         installed,
-        || ensure_peer_executable_matches_current_by_pid_opt(peer_pid, "").is_ok(),
+        || ensure_peer_executable_matches_current_by_pid_opt(peer_pid, postfix).is_ok(),
     );
     if !admitted {
         static LOG_THROTTLE: OnceLock<Mutex<UnauthorizedIpcLogThrottle>> = OnceLock::new();
         throttled_unauthorized_ipc_log(&LOG_THROTTLE, |suppressed| {
             log::warn!(
-                "Rejected main IPC connection: peer_uid={peer_uid:?}, server_uid={server_uid}, peer_pid={peer_pid:?} (suppressed {suppressed} similar events)"
+                "Rejected IPC connection on the account's socket '{postfix}': peer_uid={peer_uid:?}, server_uid={server_uid}, peer_pid={peer_pid:?} (suppressed {suppressed} similar events)"
             );
         });
     }
@@ -1246,6 +1276,23 @@ mod tests {
             let (_client, own) = tokio::join!(Endpoint::connect(&path), incoming.next());
             let own = Connection::new(own.unwrap().unwrap());
             assert!(authorize_unix_main_ipc_connection_as(&own, true));
+            std::fs::remove_file(&path).ok();
+        }
+
+        /// The connection manager's socket, and the account's other ones,
+        /// follow the same rule (#1147).
+        #[tokio::test]
+        async fn an_accounts_other_socket_refuses_another_program() {
+            let (path, mut incoming) = listener("cm-peer");
+            let Some(mut child) = python_client(&path) else {
+                eprintln!("skipped: no python3");
+                return;
+            };
+            let other = Connection::new(incoming.next().await.unwrap().unwrap());
+            assert!(!account_listener_admits(&other, "_cm", true));
+            assert!(account_listener_admits(&other, "_cm", false));
+            child.kill().ok();
+            child.wait().ok();
             std::fs::remove_file(&path).ok();
         }
 
