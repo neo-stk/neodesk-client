@@ -1575,9 +1575,6 @@ impl Connection {
             }
         }
         video_service::notify_video_frame_fetched_by_conn_id(id, None);
-        if conn.authorized {
-            password::update_temporary_password();
-        }
         // The tunnel keeps the connection's own receiver of the device's
         // session ends: a new one would miss an end sent during the switch
         if let Err(err) = conn.try_port_forward_loop(&mut rx_from_cm, &mut hbbs_rx).await {
@@ -2620,6 +2617,10 @@ impl Connection {
         }
         self.authorized = true;
         self.unauthorized_id = None;
+        // One-time means gone once it has let a peer in, not once that peer
+        // leaves. This session's later logins come in on the password the
+        // session remembers, so they are not affected.
+        password::update_temporary_password();
         if !self.server_billing_activity.is_empty() && self.port_forward_socket.is_none() {
             self.idle_tracker = Some(IdleTracker::new(Instant::now()));
         }
