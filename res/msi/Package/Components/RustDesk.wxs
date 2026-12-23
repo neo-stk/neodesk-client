@@ -27,6 +27,12 @@
 		<CustomAction Id="RemoveFirewallRules" Directory="System64Folder" ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="$(var.Product) Service" program="[INSTALLFOLDER_INNER]$(var.Executable)"' Execute="deferred" Impersonate="no" Return="ignore" />
 		<CustomAction Id="RemoveLegacyFirewallRules" Directory="System64Folder" ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="neodesk Service" program="[INSTALLFOLDER_INNER]$(var.Executable)"' Execute="commit" Impersonate="no" Return="ignore" />
 		<CustomAction Id="RemoveLegacyFirewallRulesNow" Directory="System64Folder" ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="neodesk Service" program="[INSTALLFOLDER_INNER]$(var.Executable)"' Execute="deferred" Impersonate="no" Return="ignore" />
+		<!-- The rules of the install this MSI replaces in another folder: under
+		     the app's old name, or moved. Only the exe there, by its path. -->
+<?foreach Folder in LEGACY;PREVIOUS?>
+		<CustomAction Id="RemoveFirewallRules_$(var.Folder)_Folder" Directory="System64Folder" ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="neodesk Service" program="[$(var.Folder)_INSTALLFOLDER]$(var.Executable)"' Execute="commit" Impersonate="no" Return="ignore" />
+		<CustomAction Id="RemoveFirewallRulesNow_$(var.Folder)_Folder" Directory="System64Folder" ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name="neodesk Service" program="[$(var.Folder)_INSTALLFOLDER]$(var.Executable)"' Execute="deferred" Impersonate="no" Return="ignore" />
+<?endforeach?>
 		<CustomAction Id="CreateStartService.SetParam" Return="check" Property="CreateStartService" Value="$(var.Product);&quot;[INSTALLFOLDER_INNER]$(var.Executable)&quot; --service" />
 		<CustomAction Id="TryStopDeleteService.SetParam" Return="check" Property="TryStopDeleteService" Value="$(var.Product)" />
 		<CustomAction Id="TryStopDeleteLegacyService.SetParam" Return="check" Property="TryStopDeleteLegacyService" Value="$(var.LegacyProduct)" />
@@ -157,6 +163,12 @@
 			     actions but never runs them. Without a rollback nothing needs
 			     the old rules any more, so they go at once. -->
 			<Custom Action="RemoveLegacyFirewallRulesNow" Before="RemoveLegacyFirewallRules" Condition="RollbackDisabled AND NOT UPGRADINGPRODUCTCODE"/>
+			<!-- The same two ways for the other folders. The old MSI adds its
+			     rules again while it is removed, and no later one knows them. -->
+<?foreach Folder in LEGACY;PREVIOUS?>
+			<Custom Action="RemoveFirewallRules_$(var.Folder)_Folder" Before="InstallFinalize" Condition="$(var.Folder)_INSTALLFOLDER AND NOT Installed"/>
+			<Custom Action="RemoveFirewallRulesNow_$(var.Folder)_Folder" Before="RemoveFirewallRules_$(var.Folder)_Folder" Condition="RollbackDisabled AND $(var.Folder)_INSTALLFOLDER AND NOT Installed"/>
+<?endforeach?>
 
 			<Custom Action="UninstallPrinter" Before="RemoveRuntimeGeneratedFiles" />
 			<Custom Action="UninstallPrinter.SetParam" Before="UninstallPrinter" />
