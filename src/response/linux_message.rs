@@ -2,7 +2,7 @@
 //! the person at the screen and their display (desktop_message.rs has the
 //! rules), then runs zenity or kdialog there as that person.
 //!
-//! The helpers it runs (loginctl, systemctl, the dialog) each get a
+//! The helpers it runs (loginctl, getent, systemctl, the dialog) each get a
 //! process group of their own: at a deadline the whole group ends, also a
 //! descendant that still holds the output. Their output is read without
 //! blocking, against the same deadline, so nothing is left waiting. The
@@ -15,6 +15,7 @@
 use super::actions::{message_body, window_title, Pressed};
 use super::desktop_message::{self as dm, Session, Tool};
 use super::wire::MessageArgs;
+use crate::platform::linux::account::{self, Account};
 use nix::libc;
 use std::io::Read;
 use std::os::unix::io::AsRawFd;
@@ -24,7 +25,8 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// How long finding the person and their display may take in all: a
-/// stalled loginctl or systemctl must not hold the message worker.
+/// stalled loginctl, directory service or user manager must not hold the
+/// message worker.
 const DISCOVERY_DEADLINE: Duration = Duration::from_secs(5);
 
 /// Whether this desktop can show the window: zenity or kdialog is there.
@@ -172,6 +174,34 @@ fn manager_env(systemctl: &Path, uid: u32, as_root: bool, deadline: Instant) -> 
     out.status.success().then(|| dm::parse_manager_env(&String::from_utf8_lossy(&out.stdout)))
 }
 
+/// The lookup didn't end by its deadline.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TimedOut;
+
+/// The account `uid`, asked for through getent: the directory service that
+/// answers for it (LDAP, SSSD) can stall, and a call into the C library
+/// from this process would wait for as long. None when nothing knows the
+/// account.
+pub(crate) fn account_until(uid: u32, deadline: Instant) -> Result<Option<Account>, TimedOut> {
+    match system_program(account::GETENT) {
+        Some(getent) => account_of(&getent, uid, deadline),
+        // No getent: the accounts of this computer itself
+        None => Ok(account::find(&std::fs::read_to_string("/etc/passwd").unwrap_or_default(), uid)),
+    }
+}
+
+fn account_of(getent: &Path, uid: u32, deadline: Instant) -> Result<Option<Account>, TimedOut> {
+    if Instant::now() >= deadline {
+        return Err(TimedOut);
+    }
+    let mut cmd = Command::new(getent);
+    cmd.args(["passwd", &uid.to_string()]).env_clear();
+    match output_until(cmd, deadline) {
+        Some(out) => Ok(account::find(&String::from_utf8_lossy(&out.stdout), uid)),
+        None => Err(TimedOut),
+    }
+}
+
 /// The person's runtime folder, when it is a real folder of that account
 /// (no symlink, owned by `uid`).
 fn runtime_dir(uid: u32) -> Option<PathBuf> {
@@ -198,10 +228,17 @@ fn find_desk(loginctl: &Path, systemctl: &Path, deadline: Instant) -> Result<Des
     if !me.is_root() && me.as_raw() != session.uid {
         return Err(Pressed::Failed("Another person is signed in at the screen.".to_owned()));
     }
-    let account = match nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(session.uid)) {
-        Ok(Some(user)) => user,
-        _ => return Err(Pressed::Failed(format!("The account of {} was not found.", session.user))),
+    let account = match account_until(session.uid, deadline) {
+        Ok(Some(account)) => account,
+        Ok(None) => return Err(Pressed::Failed(format!("The account of {} was not found.", session.user))),
+        Err(TimedOut) => {
+            return Err(Pressed::Failed(format!("Looking up the account of {} took too long.", session.user)))
+        }
     };
+    if account.is_login_screen() {
+        // A login screen logind doesn't class as one: nobody is signed in
+        return Err(Pressed::NoUser);
+    }
     let Some(runtime) = runtime_dir(session.uid) else {
         return Err(Pressed::Failed(format!("The runtime folder of {} is missing or not theirs.", session.user)));
     };
@@ -209,14 +246,13 @@ fn find_desk(loginctl: &Path, systemctl: &Path, deadline: Instant) -> Result<Des
         hbb_common::log::info!("response: no message window, the user manager of {} didn't answer", session.user);
         return Err(Pressed::NoUser);
     };
-    let home = account.dir.to_string_lossy().into_owned();
     // A regular file only: root follows no link out of the runtime folder
     let gdm = || {
         let path = dm::gdm_xauthority(session.uid);
         std::fs::symlink_metadata(&path).map_or(false, |m| m.file_type().is_file()).then_some(path)
     };
-    match dm::session_env(&session, &all, unresolved, &manager, &home, &runtime.to_string_lossy(), gdm) {
-        Ok(env) => Ok(Desk { env, as_user: me.is_root().then(|| (session.uid, account.gid.as_raw())) }),
+    match dm::session_env(&session, &all, unresolved, &manager, &account.home, &runtime.to_string_lossy(), gdm) {
+        Ok(env) => Ok(Desk { env, as_user: me.is_root().then(|| (session.uid, account.gid)) }),
         Err(why) => {
             hbb_common::log::info!("response: no message window, the session's display is unclear ({why:?})");
             Err(Pressed::NoUser)
@@ -686,6 +722,23 @@ mod tests {
         assert!(std::fs::read_to_string(mdir.join("env")).unwrap().lines().any(|l| l == "XDG_RUNTIME_DIR=/run/user/1000"));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&mdir);
+    }
+
+    /// The account lookup has the same deadline (#1160): a directory
+    /// service that stalls ends it, with whatever getent started.
+    #[test]
+    fn a_stalled_account_lookup_ends_at_the_deadline() {
+        let (dir, getent) = fake_tool("getent", "sleep \"${DELAY:-0}\"; echo 'anna:x:1000:1001:Anna:/home/anna:/bin/bash'");
+        let started = Instant::now();
+        assert_eq!(account_of(&wrapper(&dir, "slow", &getent, "20"), 1000, Instant::now() + Duration::from_millis(400)), Err(TimedOut));
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        let quick = wrapper(&dir, "quick", &getent, "0");
+        let anna = account_of(&quick, 1000, Instant::now() + Duration::from_secs(5)).unwrap().expect("the account");
+        assert_eq!((anna.name.as_str(), anna.gid, anna.home.as_str()), ("anna", 1001, "/home/anna"));
+        assert_eq!(std::fs::read_to_string(dir.join("args")).unwrap().lines().collect::<Vec<_>>(), vec!["passwd", "1000"]);
+        // An answer about another account is none
+        assert_eq!(account_of(&quick, 1002, Instant::now() + Duration::from_secs(5)), Ok(None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Only a runtime folder of the person's own counts, never a symlink.
