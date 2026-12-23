@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kursoro"),
         ("nd-tb-sound-clipboard", "Sono kaj poŝo"),
         ("nd-tb-their-computer", "Ilia komputilo"),
+        ("nd-privacy-mode-off-there", "Privateca reĝimo estas malŝaltita en tiu komputilo. La persono tie povas permesi ĝin en Agordoj › Sekureco › Ebligi privatan reĝimon."),
         ("nd-tb-open-as", "Malfermi kiel"),
         ("nd-tb-refresh", "Refreŝigi la ekranon"),
         ("nd-tb-keep-open", "Teni la ilobreton malfermita"),
@@ -1499,6 +1500,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Ĉi tiu konto havas paŝon por fini en la retkonzolo. Ensalutu tie unufoje, poste reprovu."),
         ("nd-sign-in-error-directory", "La uzantokatalogo de la servilo tro longe respondis. Reprovu post momento."),
         ("nd-sign-in-options-failed", "La servilo ne sendis siajn ensalutajn opciojn. Alklaku Reprovi, aŭ demandu vian administranton, se tio daŭre okazas."),
+        ("nd-sign-in-unavailable", "Ensaluto per pasvorto estas malŝaltita en ĉi tiu servilo kaj ensaluto per retumilo ne disponeblas. Demandu vian administranton."),
         ("nd-server-error-bad-answer", "La servilo sendis respondon, kiun NeoDesk ne povas legi. Reprovu, aŭ demandu vian administranton, se tio daŭre okazas."),
         ("nd-server-error-http", "La servilo respondis per eraro {}. Reprovu poste."),
         ("nd-server-error-unreachable", "NeoDesk ne povis atingi la servilon. Kontrolu vian interretan konekton kaj reprovu."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Fora aliro al la terminalo postulas aktivan labortablan seancon"),
         ("Enable Unicode input", "Ebligi Unicode-enigon"),
         ("unicode-input-tip", "Kapti Unicode-tekston senditan de iloj kiel KeePassXC Auto-Type. Postulas enigfonton 1."),
+        ("Keyboard mode", "Klavara reĝimo"),
     ].iter().cloned().collect();
 }

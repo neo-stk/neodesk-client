@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kurzor"),
         ("nd-tb-sound-clipboard", "Zvuk a schránka"),
         ("nd-tb-their-computer", "Druhý počítač"),
+        ("nd-privacy-mode-off-there", "Režim soukromí je na tom počítači vypnutý. Osoba u něj ho může povolit v Nastavení › Zabezpečení › Povolit režim ochrany soukromí."),
         ("nd-tb-open-as", "Otevřít jako"),
         ("nd-tb-refresh", "Obnovit obrazovku"),
         ("nd-tb-keep-open", "Ponechat panel nástrojů otevřený"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Tento účet má ve webové konzoli nedokončený krok. Jednou se tam přihlaste a pak to zkuste znovu."),
         ("nd-sign-in-error-directory", "Adresář uživatelů serveru odpovídal příliš dlouho. Zkuste to za chvíli znovu."),
         ("nd-sign-in-options-failed", "Server neposlal možnosti přihlášení. Klikněte na Zkusit znovu, nebo se obraťte na správce, pokud se to opakuje."),
+        ("nd-sign-in-unavailable", "Přihlašování heslem je na tomto serveru vypnuté a přihlášení přes prohlížeč není dostupné. Obraťte se na správce."),
         ("nd-server-error-bad-answer", "Server poslal odpověď, které NeoDesk nerozumí. Zkuste to znovu, nebo se obraťte na správce, pokud se to opakuje."),
         ("nd-server-error-http", "Server odpověděl chybou {}. Zkuste to později."),
         ("nd-server-error-unreachable", "NeoDesk se nemohl spojit se serverem. Zkontrolujte připojení k internetu a zkuste to znovu."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Pro vzdálený přístup k terminálu je potřeba aktivní relace pracovní plochy"),
         ("Enable Unicode input", "Povolit vstup Unicode"),
         ("unicode-input-tip", "Zachytávat text Unicode odesílaný nástroji, jako je KeePassXC Auto-Type. Vyžaduje zdroj vstupu 1."),
+        ("Keyboard mode", "Režim klávesnice"),
     ].iter().cloned().collect();
 }

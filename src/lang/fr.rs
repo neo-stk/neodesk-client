@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Curseur"),
         ("nd-tb-sound-clipboard", "Son et presse-papiers"),
         ("nd-tb-their-computer", "Ordinateur distant"),
+        ("nd-privacy-mode-off-there", "Le mode de confidentialité est désactivé sur cet ordinateur. La personne qui l'utilise peut l'autoriser dans Paramètres › Sécurité › Activer le mode de confidentialité."),
         ("nd-tb-open-as", "Ouvrir en tant que"),
         ("nd-tb-refresh", "Rafraîchir l’écran"),
         ("nd-tb-keep-open", "Garder la barre d’outils ouverte"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Une étape reste à faire pour ce compte dans la console web. Connectez-vous-y une fois, puis réessayez."),
         ("nd-sign-in-error-directory", "L'annuaire des utilisateurs du serveur a mis trop de temps à répondre. Réessayez dans un instant."),
         ("nd-sign-in-options-failed", "Le serveur n’a pas envoyé ses options de connexion. Cliquez sur Réessayer, ou demandez à votre administrateur si le problème persiste."),
+        ("nd-sign-in-unavailable", "La connexion par mot de passe est désactivée sur ce serveur et la connexion dans le navigateur est indisponible. Contactez votre administrateur."),
         ("nd-server-error-bad-answer", "Le serveur a envoyé une réponse que NeoDesk ne peut pas lire. Réessayez, ou demandez à votre administrateur si le problème persiste."),
         ("nd-server-error-http", "Le serveur a répondu avec l’erreur {}. Réessayez plus tard."),
         ("nd-server-error-unreachable", "NeoDesk n’a pas pu joindre le serveur. Vérifiez votre connexion Internet et réessayez."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "L’accès à distance au terminal nécessite une session de bureau active"),
         ("Enable Unicode input", "Activer la saisie Unicode"),
         ("unicode-input-tip", "Capturer le texte Unicode envoyé par des outils tels que KeePassXC Auto-Type. Nécessite la source d'entrée 1."),
+        ("Keyboard mode", "Mode du clavier"),
     ].iter().cloned().collect();
 }

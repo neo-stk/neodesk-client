@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "カーソル"),
         ("nd-tb-sound-clipboard", "音声とクリップボード"),
         ("nd-tb-their-computer", "相手のコンピューター"),
+        ("nd-privacy-mode-off-there", "相手のコンピューターではプライバシーモードがオフです。相手は 設定 › セキュリティ › プライバシーモードを有効化する で許可できます。"),
         ("nd-tb-open-as", "次の形式で開く"),
         ("nd-tb-refresh", "画面を更新"),
         ("nd-tb-keep-open", "ツールバーを開いたままにする"),
@@ -1499,6 +1500,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "このアカウントには Web コンソールで済ませる手順が残っています。一度そこでサインインしてから、もう一度お試しください。"),
         ("nd-sign-in-error-directory", "サーバーのユーザーディレクトリの応答に時間がかかりすぎました。少ししてからもう一度お試しください。"),
         ("nd-sign-in-options-failed", "サーバーからサインイン方法が届きませんでした。「再試行」をクリックしてください。何度も起きる場合は、管理者に問い合わせてください。"),
+        ("nd-sign-in-unavailable", "このサーバーではパスワードによるサインインが無効で、ブラウザーからのサインインも利用できません。管理者にお問い合わせください。"),
         ("nd-server-error-bad-answer", "サーバーから、NeoDesk が読み取れない応答が届きました。もう一度試すか、何度も起きる場合は管理者に問い合わせてください。"),
         ("nd-server-error-http", "サーバーがエラー {} を返しました。後でもう一度お試しください。"),
         ("nd-server-error-unreachable", "NeoDesk がサーバーに接続できませんでした。インターネット接続を確認して、もう一度お試しください。"),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "ターミナルへのリモートアクセスには、アクティブなデスクトップセッションが必要です"),
         ("Enable Unicode input", "Unicode 入力を有効にする"),
         ("unicode-input-tip", "KeePassXC Auto-Type などのツールが送信する Unicode テキストを取り込みます。入力ソース 1 が必要です。"),
+        ("Keyboard mode", "キーボードモード"),
     ].iter().cloned().collect();
 }

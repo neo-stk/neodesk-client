@@ -17,6 +17,12 @@ import 'platform_model.dart';
 
 bool refreshingUser = false;
 
+typedef LoginOptions = ({
+  bool password,
+  List<dynamic> providers,
+  String? reason,
+});
+
 class UserModel {
   final RxString userName = ''.obs;
   final RxString displayName = ''.obs;
@@ -289,11 +295,9 @@ class UserModel {
   }
 
   /// Throws on network failures, non-success responses, and invalid response
-  /// data. Returns an empty list when no API server is configured or a
-  /// successful response contains no third-party login options.
-  static Future<List<dynamic>> queryOidcLoginOptions() async {
-    final url = await bind.mainGetApiServer();
-    if (url.trim().isEmpty) return [];
+  /// data. Without an API server, only the password form is available.
+  static Future<LoginOptions> queryLoginOptions(String url) async {
+    if (url.isEmpty) return (password: true, providers: const [], reason: null);
     final resp = await http.get(Uri.parse('$url/api/login-options'));
     const successStatusCodeStart = 200;
     const successStatusCodeEnd = 300;
@@ -302,18 +306,33 @@ class UserModel {
       throw RequestException(
           resp.statusCode, resp.reasonPhrase ?? 'Request failed');
     }
-    final List<String> ops = [];
-    for (final item in jsonDecode(resp.body)) {
-      ops.add(item as String);
+    final data = jsonDecode(resp.body);
+    if (data is Map &&
+        data['reason'] == 'password_signin_off' &&
+        data['methods'] is List &&
+        (data['methods'] as List).isEmpty) {
+      return (
+        password: false,
+        providers: const [],
+        reason: 'password_signin_off',
+      );
     }
+    final ops = (data as List).cast<String>();
+    final password = ops.contains('');
     for (final item in ops) {
       if (item.startsWith('common-oidc/')) {
-        return jsonDecode(item.substring('common-oidc/'.length));
+        final providers = jsonDecode(item.substring('common-oidc/'.length));
+        return (
+          password: password,
+          providers: providers as List<dynamic>,
+          reason: null,
+        );
       }
     }
-    return ops
+    final providers = ops
         .where((item) => item.startsWith('oidc/'))
         .map((item) => {'name': item.substring('oidc/'.length)})
         .toList();
+    return (password: password, providers: providers, reason: null);
   }
 }

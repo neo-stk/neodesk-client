@@ -98,6 +98,7 @@ use winreg::{enums::*, RegKey};
 mod acl;
 pub mod app_links;
 mod install_commands;
+pub(crate) use install_commands::firewall_rules_override;
 mod link_schemes;
 mod installer_handoff;
 pub mod install_progress;
@@ -105,7 +106,7 @@ mod installer_shell;
 mod verified_update;
 mod msi_registry;
 pub(crate) use acl::current_process_user_sid_string;
-pub use acl::set_path_permission;
+pub use acl::{grant_program_files, own_program_files};
 use installer_handoff::run_cmds;
 use installer_shell::{
     embedded_shortcut_commands, embedded_tray_shortcut_commands, escape_nested_cmd_ampersands,
@@ -1797,6 +1798,44 @@ pub fn copy_raw_cmd(src_raw: &str, _raw: &str, _path: &str) -> ResultType<String
     return Ok(main_raw);
 }
 
+/// The lines that check that the install to `path` replaced the files next
+/// to `src_exe` the program can't run without (#1161).
+fn compare_program_files_cmd(src_exe: &str, path: &str) -> ResultType<String> {
+    let src = PathBuf::from(src_exe);
+    let dir = src
+        .parent()
+        .ok_or_else(|| anyhow!("Can't get parent directory of {src_exe}"))?;
+    let mut files = Vec::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder)? {
+            let entry = entry?;
+            let entry_path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                folders.push(entry_path);
+                continue;
+            }
+            if !kind.is_file() || entry_path == src {
+                continue;
+            }
+            let file = entry_path
+                .strip_prefix(dir)?
+                .to_str()
+                .ok_or_else(|| anyhow!("A file name in {} is not valid Unicode", dir.display()))?;
+            if install_commands::is_program_file(file, win_topmost_window::INJECTED_PROCESS_EXE) {
+                validate_install_value(file)?;
+                files.push(file.to_owned());
+            }
+        }
+    }
+    Ok(install_commands::compare_program_files(
+        &files,
+        &dir.to_string_lossy(),
+        path,
+    ))
+}
+
 pub fn copy_exe_cmd(src_exe: &str, exe: &str, path: &str) -> ResultType<String> {
     let main_exe = copy_raw_cmd(src_exe, exe, path)?;
     Ok(format!(
@@ -1841,11 +1880,32 @@ pub fn remove_meta_toml_cmd(is_msi: bool, path: &str) -> String {
     }
 }
 
+fn saved_firewall_rules(app_name: &str) -> ResultType<Option<bool>> {
+    let value = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            install_commands::version_subkey(app_name),
+            KEY_READ | KEY_WOW64_64KEY,
+        )
+        .and_then(|key| key.get_value::<String, _>(install_commands::FIREWALL_RULES_VALUE));
+    match value {
+        Ok(value) => Ok(match value.as_str() {
+            "0" => Some(false),
+            "1" => Some(true),
+            _ => None,
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(anyhow!("Can't read the saved Windows firewall option: {error}")),
+    }
+}
+
 fn get_after_install(
     exe: &str,
     reg_value_start_menu_shortcuts: Option<String>,
     reg_value_desktop_shortcuts: Option<String>,
     reg_value_printer: Option<String>,
+    firewall_rules: bool,
+    previous_firewall_rules: Option<bool>,
+    previous_exe: Option<&str>,
 ) -> String {
     let app_name = crate::get_app_name();
     let ext = app_name.to_lowercase();
@@ -1876,12 +1936,14 @@ fn get_after_install(
     {reg_printer}
     {uri_scheme}
     {legacy_uri_scheme}
-    netsh advfirewall firewall add rule name=\"{app_name} Service\" dir=out action=allow program=\"{exe}\" enable=yes
-    netsh advfirewall firewall add rule name=\"{app_name} Service\" dir=in action=allow program=\"{exe}\" enable=yes
     {create_service}
+    {firewall}
     reg add HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System /f /v SoftwareSASGeneration /t REG_DWORD /d 1
     ",
         app_classes = install_commands::add_app_classes(&ext, exe),
+        firewall = install_commands::install_firewall_rules(
+            &app_name, exe, firewall_rules, previous_firewall_rules, previous_exe,
+        ),
         create_service = get_create_service(&exe),
         // Desktop keeps neodesk:// next to the Companion (neodesk#812)
         uri_scheme = app_links::install_commands(&nested_exe, exe),
@@ -2018,7 +2080,13 @@ fn announce_marker_font() {
     }
 }
 
-pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> ResultType<()> {
+pub fn install_me(
+    options: &str,
+    path: String,
+    silent: bool,
+    debug: bool,
+    firewall_rules: Option<bool>,
+) -> ResultType<()> {
     // A Companion build installs as the Companion with its own server, as
     // Install in its window does (neodeskapp/neodesk#805); a setup file with
     // a join invite hands on the invite's server as the MSI's SERVER= does
@@ -2027,7 +2095,7 @@ pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> Res
         .map(|file| (crate::onboard::install_file::FILE_NAME, file.render()))
         .into_iter()
         .collect();
-    install_me_with(options, path, silent, debug, &files)
+    install_me_with(options, path, silent, debug, firewall_rules, &files)
 }
 
 /// The commands that write `files` (name and text) into the install folder
@@ -2061,14 +2129,15 @@ fn install_me_with(
     path: String,
     silent: bool,
     debug: bool,
+    firewall_rules: Option<bool>,
     files: &[(&str, String)],
 ) -> ResultType<()> {
     // MSI and EXE installations use different registry layouts, so MSI-to-EXE upgrades are not supported.
-    let (installed_subkey, _, _, _) = get_install_info();
+    let (installed_subkey, _, _, previous_exe) = get_install_info();
     if get_windows_installer_state(&installed_subkey)? == Some(true) {
         bail!(crate::lang::translate("nd-install-error-msi".to_owned()));
     }
-    let uninstall_str = get_uninstall(false, false)?;
+    let uninstall_str = get_uninstall(false, true)?;
     let mut path = path.trim_end_matches('\\').to_owned();
     let (subkey, _path, start_menu, exe) = get_default_install_info();
     let mut exe = exe;
@@ -2097,6 +2166,9 @@ fn install_me_with(
         version_build = versions[2];
     }
     let app_name = crate::get_app_name();
+    // The reinstall removes the previous registry key before copying the app.
+    let previous_firewall_rules = saved_firewall_rules(&app_name)?;
+    let firewall_rules = firewall_rules.or(previous_firewall_rules).unwrap_or(true);
 
     let current_exe = std::env::current_exe()?;
     let cur_exe = current_exe
@@ -2222,8 +2294,13 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
     // The one key every install keeps its version in (#1018), written only
     // when the installed program is the new one: a copy that failed (the
     // old program still locked, a failed fresh install) names no version
-    let write_version =
-        install_commands::write_version_if_replaced(&app_name, &reported_version(), &src_exe, &exe);
+    let write_version = install_commands::write_version_if_replaced(
+        &app_name,
+        &reported_version(),
+        &src_exe,
+        &exe,
+        &compare_program_files_cmd(&src_exe, &path)?,
+    );
     let display_icon = shortcut_icon_location.as_deref().unwrap_or(exe.as_str()).to_owned();
     let nested_exe = escape_nested_cmd_ampersands(&exe);
     let version = crate::VERSION.replace("-", ".");
@@ -2232,6 +2309,9 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
         Some(reg_value_start_menu_shortcuts),
         Some(reg_value_desktop_shortcuts),
         Some(reg_value_printer),
+        firewall_rules,
+        previous_firewall_rules,
+        Some(&previous_exe),
     );
     let copy_exe = copy_exe_cmd(&src_exe, &exe, &path)?;
     let marker_font = add_marker_font_commands();
@@ -2267,7 +2347,14 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
         sleep: if debug { "timeout 300" } else { "" },
     });
     install_progress::begin(&path, size);
-    run_cmds(cmds, debug, "install")?;
+    // A silent install's caller waits for its exit status: a script that
+    // hangs fails it instead of holding the caller
+    installer_handoff::run_cmds_within(
+        cmds,
+        debug,
+        "install",
+        silent.then_some(ELEVATED_SILENT_INSTALL_LIMIT),
+    )?;
     install_progress::script_done();
     announce_marker_font();
     run_after_run_cmds(silent);
@@ -2350,18 +2437,19 @@ fn renamed_install_options(old: &str) -> String {
 
 pub fn run_after_install() -> ResultType<()> {
     let (_, _, _, exe) = get_install_info();
+    let firewall_rules = saved_firewall_rules(&crate::get_app_name())?.unwrap_or(true);
     run_cmds(
-        get_after_install(&exe, None, None, None),
+        get_after_install(&exe, None, None, None, firewall_rules, None, None),
         true,
         "after_install",
     )
 }
 
 pub fn run_before_uninstall() -> ResultType<()> {
-    run_cmds(get_before_uninstall(true), true, "before_install")
+    run_cmds(get_before_uninstall(true, true), true, "before_install")
 }
 
-fn get_before_uninstall(kill_self: bool) -> String {
+fn get_before_uninstall(kill_self: bool, remove_firewall: bool) -> String {
     let app_name = crate::get_app_name();
     let ext = app_name.to_lowercase();
     let (_, path, _, installed_exe) = get_install_info();
@@ -2384,13 +2472,19 @@ fn get_before_uninstall(kill_self: bool) -> String {
     {delete_app_classes}
     {uri_scheme}
     {delete_legacy_uri_scheme}
-    netsh advfirewall firewall delete rule name=\"{app_name} Service\"
+    {remove_firewall}
     ",
         stop_service = install_commands::stop_service(&app_name),
         delete_service = install_commands::delete_service(&app_name),
         broker_exe = WIN_TOPMOST_INJECTED_PROCESS_EXE,
         kill_processes = install_commands::kill_processes(&crate::get_exe_name(), &filter),
         delete_app_classes = install_commands::delete_app_classes(&ext),
+        remove_firewall = if remove_firewall {
+            install_commands::remove_firewall_rules(&app_name, &installed_exe)
+        } else {
+            // The replacement reconciles the rules once the new service starts.
+            String::new()
+        },
         // neodesk:// goes to the other NeoDesk app if one stays (neodesk#812)
         uri_scheme = app_links::uninstall_commands(&installed_exe),
     )
@@ -2567,7 +2661,7 @@ fn note_installed_version() {
     }
 }
 
-fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String> {
+fn get_uninstall(kill_self: bool, for_reinstall: bool) -> ResultType<String> {
     let (subkey, path, start_menu, installed_exe) = get_install_info();
     let installer_state = get_windows_installer_state(&subkey)?;
     if let Some(product_code) = get_msi_product_code(&subkey, installer_state)? {
@@ -2584,7 +2678,7 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
             uninstall_cert_cmd = format!(
                 "\"{exe_path}\" --lift-resource-rules\n    \"{exe_path}\" --uninstall-cert"
             );
-            if uninstall_printer {
+            if !for_reinstall {
                 uninstall_printer_cmd = format!("\"{}\" --uninstall-remote-printer", &exe_path);
             }
         }
@@ -2603,7 +2697,7 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
     if exist \"%PUBLIC%\\Desktop\\{app_name}.lnk\" del /f /q \"%PUBLIC%\\Desktop\\{app_name}.lnk\"
     if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\" del /f /q \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\"
     ",
-        before_uninstall=get_before_uninstall(kill_self),
+        before_uninstall=get_before_uninstall(kill_self, !for_reinstall),
         subkey = install_commands::quoted(&subkey),
         uninstall_amyuni_idd=get_uninstall_amyuni_idd(),
         remove_version = install_commands::remove_version(&crate::get_app_name()),
@@ -2619,7 +2713,7 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
 
 pub fn uninstall_me(kill_self: bool) -> ResultType<()> {
     remove_own_user_uri_schemes();
-    run_cmds(get_uninstall(kill_self, true)?, true, "uninstall")
+    run_cmds(get_uninstall(kill_self, false)?, true, "uninstall")
 }
 
 fn write_vbs(cmds: String, tip: &str) -> ResultType<PathBuf> {
@@ -3139,7 +3233,7 @@ pub fn run_uac(exe: &str, arg: &str) -> ResultType<bool> {
 pub fn check_super_user_permission() -> ResultType<bool> {
     let exe = std::env::current_exe()?;
     let arguments = format!("--unlock-settings {}", std::process::id());
-    Ok(installer_shell::run_elevated_and_wait(&exe, &arguments, false)? == 0)
+    Ok(installer_shell::run_elevated_and_wait(&exe, &arguments, false, None)? == 0)
 }
 
 pub fn elevate(arg: &str) -> ResultType<bool> {
@@ -3353,6 +3447,41 @@ pub fn is_process_running_as_system(process_id: DWORD) -> ResultType<bool> {
             let _ = WinCloseHandle(token);
         }
         let _ = WinCloseHandle(process);
+        result
+    }
+}
+
+/// Whether the client of the named pipe `pipe` (this process's end of it)
+/// runs as LocalSystem, read from the client's own token by impersonating
+/// it. Unlike opening the client's process, this works when this process
+/// isn't elevated: the Identification level, which needs no privilege, is
+/// enough to read the token. An error when the client allows no
+/// impersonation (anonymous) or the token can't be read.
+pub fn pipe_client_is_local_system(pipe: WinHANDLE) -> ResultType<bool> {
+    use windows::Win32::{
+        Security::RevertToSelf,
+        System::{
+            Pipes::ImpersonateNamedPipeClient,
+            Threading::{GetCurrentThread, OpenThreadToken},
+        },
+    };
+    unsafe {
+        ImpersonateNamedPipeClient(pipe)
+            .map_err(|e| anyhow!("Failed to impersonate the pipe client: {}", e))?;
+        let mut token = WinHANDLE::default();
+        let opened = OpenThreadToken(GetCurrentThread(), WIN_TOKEN_QUERY, true, &mut token);
+        if RevertToSelf().is_err() {
+            // This thread would go on as the client
+            std::process::abort();
+        }
+        opened.map_err(|e| anyhow!("Failed to open the pipe client's token: {}", e))?;
+        let result = (|| -> ResultType<bool> {
+            let buffer = read_token_user_buffer(token, "the pipe client")?;
+            let token_user: TOKEN_USER =
+                std::ptr::read_unaligned(buffer.as_ptr() as *const TOKEN_USER);
+            Ok(IsWellKnownSid(token_user.User.Sid, WinLocalSystemSid).as_bool())
+        })();
+        let _ = WinCloseHandle(token);
         result
     }
 }
@@ -3802,7 +3931,20 @@ pub fn is_process_administrator(pid: DWORD) -> bool {
     }
 }
 
-pub fn create_process_with_logon(user: &str, pwd: &str, exe: &str, arg: &str) -> ResultType<()> {
+/// Starts `exe arg` as the account `user` and returns its process. It
+/// starts in the system folder: the caller's current folder can be one the
+/// account can't open.
+pub fn create_process_with_logon(
+    user: &str,
+    pwd: &str,
+    exe: &str,
+    arg: &str,
+) -> ResultType<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    let dir = wide_string(&format!(
+        "{}\\System32",
+        std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned())
+    ));
     let last_error_table = HashMap::from([
         (
             ERROR_LOGON_FAILURE,
@@ -3839,7 +3981,7 @@ pub fn create_process_with_logon(user: &str, pwd: &str, exe: &str, arg: &str) ->
                 wcmd.as_mut_ptr(),
                 CREATE_UNICODE_ENVIRONMENT,
                 NULL,
-                NULL as _,
+                dir.as_ptr(),
                 &mut si as *mut STARTUPINFOW,
                 &mut pi as *mut PROCESS_INFORMATION,
             )
@@ -3853,8 +3995,9 @@ pub fn create_process_with_logon(user: &str, pwd: &str, exe: &str, arg: &str) ->
                 io::Error::from_raw_os_error(last_error as _)
             );
         }
+        CloseHandle(pi.hThread);
+        Ok(OwnedHandle::from_raw_handle(pi.hProcess as _))
     }
-    return Ok(());
 }
 
 #[inline]
@@ -4287,7 +4430,7 @@ pub fn update_me(debug: bool) -> ResultType<()> {
         // installs it under the new name, which removes the old install
         if let Some((old, old_path, _)) = renamed_install() {
             log::info!("{app_name} is installed as {old} in {old_path}, the update installs it anew");
-            return install_me(&renamed_install_options(old), "".to_owned(), true, debug);
+            return install_me(&renamed_install_options(old), "".to_owned(), true, debug, None);
         }
         bail!(crate::lang::translate_with("nd-update-error-not-installed", &[app_name.as_str()]));
     }
@@ -4420,7 +4563,7 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
     // The one key every install keeps its version in (#1018), written once
     // the program was replaced
     let write_version =
-        install_commands::write_version_if_replaced(&crate::get_app_name(), &reported_version(), &src_exe, &exe);
+        install_commands::write_version_if_replaced(&crate::get_app_name(), &reported_version(), &src_exe, &exe, "");
 
     // An install of a Companion build from before neodeskapp/neodesk#805
     // (`--silent-install` of an embedded build) has no install-time file:
@@ -4445,7 +4588,7 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
 
     let filter = kill_filter(&[path.as_str()], false);
     let restore_service_cmd = if is_service_running {
-        install_commands::start_service(&app_name)
+        install_commands::start_service_or_fail(&app_name)
     } else {
         "".to_owned()
     };
@@ -5505,16 +5648,73 @@ fn other_apps_pids(own: &[&str]) -> Vec<u32> {
         .collect()
 }
 
+/// The process that started this one, from the process list.
+fn parent_pid() -> Option<u32> {
+    let me = get_current_pid();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        if snapshot == WinHANDLE::default() {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut parent = None;
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                if entry.th32ProcessID == me {
+                    parent = Some(entry.th32ParentProcessID);
+                    break;
+                }
+                if !Process32NextW(snapshot, &mut entry).is_ok() {
+                    break;
+                }
+            }
+        }
+        let _ = WinCloseHandle(snapshot);
+        parent
+    }
+}
+
+/// The portable launcher that started this process and waits for it, as
+/// [`install_commands::launcher_to_spare`] checks it.
+fn waiting_launcher(own: &[&str]) -> Option<u32> {
+    let said = std::env::var(crate::common::PORTABLE_LAUNCHER_PID_ENV_KEY).ok()?;
+    install_commands::launcher_to_spare(
+        Some(&said),
+        parent_pid(),
+        |pid| get_process_executable_path(pid).ok().map(|path| path.to_string_lossy().into_owned()),
+        own,
+    )
+}
+
 /// The taskkill filters for the commands that end this app's processes in
-/// the folders `own`: all but this process and those of
-/// [`other_apps_pids`].
+/// the folders `own`: all but this process, those of [`other_apps_pids`]
+/// and the portable launcher that waits for this one, which a roll-out
+/// tool reads the exit status of (#1018).
 fn kill_filter(own: &[&str], kill_self: bool) -> String {
     let own_pid = if kill_self {
         String::new()
     } else {
         format!(" /FI \"PID ne {}\"", get_current_pid())
     };
-    format!("{own_pid}{}", install_commands::spare_filter(&other_apps_pids(own)))
+    let mut spared = other_apps_pids(own);
+    spared.extend(waiting_launcher(own));
+    format!("{own_pid}{}", install_commands::spare_filter(&spared))
+}
+
+/// How long a silent install's elevated script may run; the portable
+/// launcher waits a few minutes more (libs/portable).
+const ELEVATED_SILENT_INSTALL_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// Whether core_main relaunches the portable app elevated or as SYSTEM
+/// ([`install_commands::takes_portable_elevation`]).
+pub fn takes_portable_elevation(installed: bool, elevate: bool, command: Option<&str>) -> bool {
+    install_commands::takes_portable_elevation(installed, elevate, command)
+}
+
+/// The exit status of `--silent-install` (core_main).
+pub fn silent_install_status(allowed: bool, installed: bool) -> i32 {
+    install_commands::silent_install_status(allowed, installed)
 }
 
 pub fn is_msi_installed() -> std::io::Result<bool> {
@@ -5854,6 +6054,7 @@ pub fn install_companion_from(request: &str) -> ResultType<()> {
         "".to_owned(),
         true,
         false,
+        None,
         &[(crate::onboard::install_file::FILE_NAME, file.render())],
     )
 }

@@ -1058,6 +1058,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kursor"),
         ("nd-tb-sound-clipboard", "Suara dan papan klip"),
         ("nd-tb-their-computer", "Komputer mereka"),
+        ("nd-privacy-mode-off-there", "Mode privasi mati di komputer itu. Orang di sana dapat mengizinkannya di Pengaturan › Keamanan › Aktifkan mode privasi."),
         ("nd-tb-open-as", "Buka sebagai"),
         ("nd-tb-refresh", "Segarkan layar"),
         ("nd-tb-keep-open", "Biarkan bilah alat tetap terbuka"),
@@ -1499,6 +1500,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Akun ini punya satu langkah yang harus diselesaikan di konsol web. Masuk di sana sekali, lalu coba lagi."),
         ("nd-sign-in-error-directory", "Direktori pengguna server terlalu lama menjawab. Coba lagi sebentar lagi."),
         ("nd-sign-in-options-failed", "Server tidak mengirim opsi masuknya. Klik Coba lagi, atau tanyakan kepada admin Anda jika ini terus terjadi."),
+        ("nd-sign-in-unavailable", "Masuk dengan kata sandi dinonaktifkan di server ini dan masuk melalui browser tidak tersedia. Hubungi administrator Anda."),
         ("nd-server-error-bad-answer", "Server mengirim jawaban yang tidak dapat dibaca NeoDesk. Coba lagi, atau tanyakan kepada admin Anda jika ini terus terjadi."),
         ("nd-server-error-http", "Server menjawab dengan kesalahan {}. Coba lagi nanti."),
         ("nd-server-error-unreachable", "NeoDesk tidak dapat menghubungi server. Periksa koneksi internet Anda, lalu coba lagi."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Akses terminal jarak jauh memerlukan sesi desktop yang aktif"),
         ("Enable Unicode input", "Aktifkan input Unicode"),
         ("unicode-input-tip", "Tangkap teks Unicode yang dikirim oleh alat seperti KeePassXC Auto-Type. Memerlukan sumber input 1."),
+        ("Keyboard mode", "Mode papan ketik"),
     ].iter().cloned().collect();
 }

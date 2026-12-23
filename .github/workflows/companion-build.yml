@@ -113,8 +113,9 @@ jobs:
         run: |
           [[ -z "$REQUEST_ID" || "$REQUEST_ID" =~ ^[A-Za-z0-9._-]{1,160}$ ]] || {
             echo "::error::request_id may hold letters, digits, dot, dash and underscore only"; exit 1; }
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ inputs.client_commit }}
       - name: Read the update protocol supported by this source
         id: rollout
@@ -131,9 +132,16 @@ jobs:
         env:
           SIGNING_PUBLIC_KEY: ${{ inputs.signing_public_key }}
         run: python3 scripts/set_custom_client_signing_key.py "$SIGNING_PUBLIC_KEY"
+      - name: Read the signing dependency pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -H 'Accept: application/vnd.github.raw' \
+            "repos/$GITHUB_REPOSITORY/contents/.github/requirements/companion-signing.txt?ref=$GITHUB_SHA" \
+            > "$RUNNER_TEMP/companion-signing.txt"
       - name: Validate incoming-only payload
         run: |
-          python3 -m pip install --disable-pip-version-check PyNaCl
+          python3 -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/companion-signing.txt"
           python3 scripts/validate_embedded_support_config.py
 
       # Turns the server's targets into the platforms of flutter-build.yml.
@@ -197,7 +205,7 @@ jobs:
     steps:
       - name: Download Windows builds
         if: contains(needs.validate.outputs.platforms, 'windows-')
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: rustdesk-unsigned-windows-*
           path: raw/windows
@@ -205,7 +213,7 @@ jobs:
 
       - name: Download macOS builds
         if: contains(needs.validate.outputs.platforms, 'macos-')
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: neodesk-unsigned-macos-*
           path: raw/macos
@@ -213,7 +221,7 @@ jobs:
 
       - name: Download Linux x86_64 build
         if: contains(needs.validate.outputs.platforms, 'linux-x86_64')
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: neodesk-*-x86_64.deb
           path: raw/linux-x86_64
@@ -221,7 +229,7 @@ jobs:
 
       - name: Download Linux aarch64 build
         if: contains(needs.validate.outputs.platforms, 'linux-aarch64')
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: neodesk-*-aarch64.deb
           path: raw/linux-aarch64
@@ -325,7 +333,7 @@ jobs:
           ! find out -iname custom.txt -o -name .custom-txt-here | grep -q .
 
       - name: Upload the embedded Companion
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ env.NAME_PREFIX }}-${{ inputs.generation_id }}
           path: out

@@ -15,9 +15,13 @@ heartbeat and opens the sealed answer:
 |---|---|---|
 | Windows Desktop, the installed Companion, Windows Headless | the service's, as LocalSystem | all six |
 | Linux Headless | root | nudge, end sessions, block, lock, isolate (with working nftables) |
-| Linux Desktop | the signed-in person's (root at the sign-in screen) | nudge, end sessions; lock while it runs as root |
-| macOS Desktop and Companion | the signed-in person's | nudge, end sessions |
-| An incoming-only app that isn't the installed Companion | the person's | nudge only |
+| Linux Desktop | the signed-in person's (root at the sign-in screen) | nudge, end sessions; message with zenity or kdialog installed; lock while it runs as root |
+| macOS Desktop | the signed-in person's | nudge, end sessions |
+| macOS and Linux Companion, and any other incoming-only app that isn't the installed Windows Companion | the person's | nudge only |
+
+The installed Windows Companion is the one whose installer wrote
+`companion=Y` (the MSI with `SERVER`). Nothing writes it on macOS and Linux,
+so the Companion takes no response action there.
 
 A lasting state (block, isolation) is taken only where the privileged
 process owns it. On Linux and macOS desktops the server process runs as the
@@ -25,9 +29,9 @@ signed-in person, who could edit the state file, the servers and the
 ledger, and it changes between root and the person when someone signs in:
 they list neither the block nor the isolation, and the server blocks on its
 side alone and says so. macOS isolation (a pf anchor of the root service)
-and the message window outside Windows aren't built yet: the rules for pf
-are written and tested as text (`rules.rs`), but the root service doesn't
-take the sealed answer.
+isn't built yet: the rules for pf are written and tested as text
+(`rules.rs`), but the root service doesn't take the sealed answer. macOS has
+no message window either.
 
 The capabilities are `heartbeat_nudge_v1`, `response_end_sessions_v1`,
 `response_block_sessions_v1`, `response_lock_screen_v1`,
@@ -74,6 +78,10 @@ hours, and a command sent again gets that result.
   `wait_seconds`. A second message waits for the first; more than five
   waiting are refused `busy`. The window's close box counts as OK:
   Windows has no message box without one.
+- The message window (Linux Desktop): zenity, or else kdialog, run in the
+  session of the person at the screen (`desktop_message.rs` and
+  `linux_message.rs`), with the same results. Nobody signed in, or a
+  display that can't be told for certain, is `no_user_session`.
 
 ## Lasting state
 

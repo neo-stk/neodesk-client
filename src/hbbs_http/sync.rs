@@ -1107,11 +1107,7 @@ pub fn is_pro() -> bool {
     *PRO.lock().unwrap() || crate::common::is_custom_client()
 }
 
-#[cfg(all(
-    test,
-    feature = "flutter",
-    not(any(target_os = "android", target_os = "ios"))
-))]
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod tests {
     use std::time::Duration;
 
@@ -1278,43 +1274,6 @@ mod tests {
             k == OPTION_SERVER_MANAGED || k == "update-channel"
         });
         assert!(options.is_empty(), "{options:?}");
-    }
-
-    /// A strategy neither sets nor clears the service's privacy recovery
-    /// record: it is written back beneath HKLM.
-    #[test]
-    fn a_strategy_cannot_write_the_privacy_recovery_record() {
-        let key = config::keys::OPTION_REG_RECOVERY;
-        assert!(super::strategy_option_locked(key));
-        let own = r#"{"path":"own","key":"Recent"}"#;
-        for current in [map(&[]), map(&[(key, own)])] {
-            let mut options = current.clone();
-            let strategy = map(&[(key, r#"{"path":"planted","key":"Run"}"#)]);
-            apply_strategy_options(&mut options, &strategy, &HashMap::new(), super::strategy_option_locked);
-            assert_eq!(options.get(key), current.get(key), "{options:?}");
-        }
-    }
-
-    /// Privacy mode writing or clearing the record while a strategy is
-    /// applied: the strategy's store neither undoes nor loses that change.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn a_strategy_keeps_a_record_written_while_it_is_applied() {
-        use crate::ipc::device_key_tests::{ConfigFilesGuard, DEVICE_KEY_TEST_LOCK};
-        use hbb_common::config::{self, Config};
-        let _lock = DEVICE_KEY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _files = ConfigFilesGuard::new();
-        let key = config::keys::OPTION_REG_RECOVERY;
-        let fresh = r#"{"path":"fresh","key":"Recent"}"#;
-        for (before, meanwhile) in [("", fresh), (fresh, "")] {
-            Config::set_option(key.to_owned(), before.to_owned());
-            super::store_strategy_options(map(&[("enable-audio", "N")]), || {
-                Config::set_option(key.to_owned(), meanwhile.to_owned());
-            });
-            assert_eq!(Config::get_option(key), meanwhile, "record before: {before:?}");
-            assert_eq!(Config::get_option("enable-audio"), "N");
-        }
-        Config::set_option(key.to_owned(), String::new());
     }
 
     /// Only the client says whether it follows its organization's device
@@ -1572,6 +1531,56 @@ mod pause_tests {
             paused_heartbeat("123456789", "dXVpZA", 1_004_002),
             json!({"id": "123456789", "uuid": "dXVpZA", "ver": 1_004_002, "paused": true})
         );
+    }
+}
+
+/// The host-owned privacy recovery record and the server's strategy. Not
+/// behind the flutter feature: the pull requests' tests build without it.
+#[cfg(all(test, not(target_os = "ios")))]
+mod host_option_tests {
+    use super::{apply_strategy_options, config, Config, HashMap};
+
+    fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    /// A strategy neither sets nor clears the service's privacy recovery
+    /// record: it is written back beneath HKLM.
+    #[test]
+    fn a_strategy_cannot_write_the_privacy_recovery_record() {
+        let key = config::keys::OPTION_REG_RECOVERY;
+        assert!(super::strategy_option_locked(key));
+        let own = r#"{"path":"own","key":"Recent"}"#;
+        for current in [map(&[]), map(&[(key, own)])] {
+            let mut options = current.clone();
+            let strategy = map(&[(key, r#"{"path":"planted","key":"Run"}"#)]);
+            apply_strategy_options(&mut options, &strategy, &HashMap::new(), super::strategy_option_locked);
+            assert_eq!(options.get(key), current.get(key), "{options:?}");
+        }
+    }
+
+    /// Privacy mode writing or clearing the record while a strategy is
+    /// applied: the strategy's store neither undoes nor loses that change.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_strategy_keeps_a_record_written_while_it_is_applied() {
+        use crate::ipc::device_key_tests::{ConfigFilesGuard, DEVICE_KEY_TEST_LOCK};
+        let _lock = DEVICE_KEY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _files = ConfigFilesGuard::new();
+        let key = config::keys::OPTION_REG_RECOVERY;
+        let fresh = r#"{"path":"fresh","key":"Recent"}"#;
+        for (before, meanwhile) in [("", fresh), (fresh, "")] {
+            Config::set_option(key.to_owned(), before.to_owned());
+            super::store_strategy_options(map(&[("enable-audio", "N")]), || {
+                Config::set_option(key.to_owned(), meanwhile.to_owned());
+            });
+            assert_eq!(Config::get_option(key), meanwhile, "record before: {before:?}");
+            assert_eq!(Config::get_option("enable-audio"), "N");
+        }
+        Config::set_option(key.to_owned(), String::new());
     }
 }
 

@@ -741,6 +741,7 @@ class FfiModel with ChangeNotifier {
       parent.target?.inputModel.updateKeyboardMode();
     } else if (k == 'input_source') {
       stateGlobal.getInputSource(force: true);
+      parent.target?.inputModel.updateKeyboardMode();
     }
   }
 
@@ -960,6 +961,9 @@ class FfiModel with ChangeNotifier {
       showRelayHintDialog(sessionId, type, title, text, dialogManager, peerId);
     } else if (text == kMsgboxTextWaitingForImage) {
       showConnectedWaitingForImage(dialogManager, sessionId, type, title, text);
+    } else if (title == 'Privacy mode' && isPrivacyModeDecline(text)) {
+      // Nothing changed on the other side: say it at once
+      showMsgBox(sessionId, type, title, text, link, false, dialogManager);
     } else if (title == 'Privacy mode') {
       final hasRetry = evt['hasRetry'] == 'true';
       showPrivacyFailedDialog(
@@ -1237,11 +1241,6 @@ class FfiModel with ChangeNotifier {
     // Note: Relative mouse mode is NOT auto-enabled on connect.
     // Users must manually enable it via toolbar or keyboard shortcut (Ctrl+Alt+Shift+M).
     //
-    // For desktop/webDesktop, keyboard mode initialization is handled later by
-    // checkDesktopKeyboardMode() which may change the mode if not supported,
-    // followed by updateKeyboardMode() to sync InputModel.keyboardMode.
-    // For mobile, updateKeyboardMode() is currently a no-op (only executes on desktop/web),
-    // but we call it here for consistency and future-proofing.
     if (isMobile) {
       parent.target?.inputModel.updateKeyboardMode();
     }
@@ -1367,10 +1366,6 @@ class FfiModel with ChangeNotifier {
     stateGlobal.resetLastResolutionGroupValues(peerId);
 
     if (isDesktop || isWebDesktop) {
-      // checkDesktopKeyboardMode may change the keyboard mode if the current
-      // mode is not supported. Re-sync InputModel.keyboardMode afterwards.
-      // Note: updateKeyboardMode() is a no-op on mobile (early-returns).
-      await checkDesktopKeyboardMode();
       await parent.target?.inputModel.updateKeyboardMode();
     }
 
@@ -1381,35 +1376,24 @@ class FfiModel with ChangeNotifier {
     }
   }
 
-  checkDesktopKeyboardMode() async {
-    if (isInputSourceFlutter) {
-      // Local side, flutter keyboard input source
-      // Currently only map mode is supported, legacy mode is used for compatibility.
-      for (final mode in [kKeyMapMode, kKeyLegacyMode]) {
-        if (bind.sessionIsKeyboardModeSupported(
-            sessionId: sessionId, mode: mode)) {
-          await bind.sessionSetKeyboardMode(sessionId: sessionId, value: mode);
-          break;
-        }
-      }
-    } else {
-      final curMode = await bind.sessionGetKeyboardMode(sessionId: sessionId);
-      if (curMode != null) {
-        if (bind.sessionIsKeyboardModeSupported(
-            sessionId: sessionId, mode: curMode)) {
-          return;
-        }
-      }
-
-      // If current keyboard mode is not supported, change to another one.
-      for (final mode in [kKeyMapMode, kKeyTranslateMode, kKeyLegacyMode]) {
-        if (bind.sessionIsKeyboardModeSupported(
-            sessionId: sessionId, mode: mode)) {
-          bind.sessionSetKeyboardMode(sessionId: sessionId, value: mode);
-          break;
-        }
+  Future<String> resolveDesktopKeyboardMode() async {
+    final current = await bind.sessionGetKeyboardMode(sessionId: sessionId);
+    // Flutter input on the native desktop and on Wayland uses Map or Legacy.
+    final flutterModesOnly = isInputSourceFlutter && (!isWeb || pi.isWayland);
+    final modes = flutterModesOnly
+        ? [kKeyMapMode, kKeyLegacyMode]
+        : [kKeyMapMode, kKeyTranslateMode, kKeyLegacyMode];
+    if (current != null &&
+        (!flutterModesOnly || modes.contains(current)) &&
+        bind.sessionIsKeyboardModeSupported(sessionId: sessionId, mode: current)) {
+      return current;
+    }
+    for (final mode in modes) {
+      if (bind.sessionIsKeyboardModeSupported(sessionId: sessionId, mode: mode)) {
+        return mode;
       }
     }
+    return kKeyLegacyMode;
   }
 
   tryUseAllMyDisplaysForTheRemoteSession(String peerId) async {

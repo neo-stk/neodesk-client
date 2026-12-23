@@ -1,9 +1,9 @@
 # Builds the desktop client on main to fill the build caches, and publishes
 # nothing.
 #
-# Every run of flutter-build.yml reads the Rust and vcpkg caches that a run
-# of main saved: release runs of a tag, builds of a branch, embedded
-# Companion builds. Only main saves the Rust caches. A cache that is missing
+# Branch builds and embedded Companion builds read the Rust and vcpkg caches
+# that a run of main saved. Published releases build from scratch. Only
+# main saves the Rust caches. A cache that is missing
 # costs such a run 10 to 40 minutes per job. It goes missing when
 #   - Cargo.lock changes: the Rust cache is keyed by it, and a run with the
 #     old cache builds every crate that depends on a changed one again,

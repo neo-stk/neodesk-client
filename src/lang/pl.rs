@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kursor"),
         ("nd-tb-sound-clipboard", "Dźwięk i schowek"),
         ("nd-tb-their-computer", "Drugi komputer"),
+        ("nd-privacy-mode-off-there", "Tryb prywatności jest wyłączony na tamtym komputerze. Osoba przy nim może go zezwolić w Ustawienia › Zabezpieczenia › Włącz tryb prywatny."),
         ("nd-tb-open-as", "Otwórz jako"),
         ("nd-tb-refresh", "Odśwież ekran"),
         ("nd-tb-keep-open", "Nie zwijaj paska narzędzi"),
@@ -1499,6 +1500,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "To konto ma krok do dokończenia w konsoli internetowej. Zaloguj się tam raz, a potem spróbuj ponownie."),
         ("nd-sign-in-error-directory", "Katalog użytkowników serwera odpowiadał zbyt długo. Spróbuj ponownie za chwilę."),
         ("nd-sign-in-options-failed", "Serwer nie przesłał opcji logowania. Kliknij Ponów lub zapytaj administratora, jeśli problem się powtarza."),
+        ("nd-sign-in-unavailable", "Logowanie hasłem jest wyłączone na tym serwerze, a logowanie przez przeglądarkę jest niedostępne. Skontaktuj się z administratorem."),
         ("nd-server-error-bad-answer", "Serwer wysłał odpowiedź, której NeoDesk nie potrafi odczytać. Spróbuj ponownie lub zapytaj administratora, jeśli problem się powtarza."),
         ("nd-server-error-http", "Serwer zwrócił błąd {}. Spróbuj ponownie później."),
         ("nd-server-error-unreachable", "NeoDesk nie mógł połączyć się z serwerem. Sprawdź połączenie z internetem i spróbuj ponownie."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Zdalny dostęp do terminala wymaga aktywnej sesji pulpitu"),
         ("Enable Unicode input", "Włącz wprowadzanie Unicode"),
         ("unicode-input-tip", "Przechwytuj tekst Unicode wysyłany przez narzędzia takie jak KeePassXC Auto-Type. Wymaga źródła wejścia 1."),
+        ("Keyboard mode", "Tryb klawiatury"),
     ].iter().cloned().collect();
 }

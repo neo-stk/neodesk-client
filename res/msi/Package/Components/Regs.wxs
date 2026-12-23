@@ -3,6 +3,23 @@
 	<?include ../Includes.wxi?>
 
 	<Fragment>
+		<Property Id="FIREWALLRULES" Secure="yes" />
+		<Property Id="PREVIOUSFIREWALLRULES" Secure="yes">
+			<RegistrySearch Id="FirewallRulesSearch" Root="HKLM" Key="SOFTWARE\NeoDesk\$(var.Product)" Name="FIREWALLRULES" Type="raw" Bitness="always64" />
+		</Property>
+		<SetProperty Action="UseSavedFirewallRules" Id="FIREWALLRULES" Value="[PREVIOUSFIREWALLRULES]" After="AppSearch" Sequence="first" Condition="NOT FIREWALLRULES AND (PREVIOUSFIREWALLRULES = &quot;0&quot; OR PREVIOUSFIREWALLRULES = &quot;1&quot;)" />
+		<SetProperty Action="UseDefaultFirewallRules" Id="FIREWALLRULES" Value="1" After="UseSavedFirewallRules" Sequence="first" Condition="NOT FIREWALLRULES" />
+		<Launch Condition="NOT FIREWALLRULES OR FIREWALLRULES = &quot;0&quot; OR FIREWALLRULES = &quot;1&quot;" Message="FIREWALLRULES must be 0 or 1." />
+		<!-- Windows Installer may leave the registry component alone during maintenance. -->
+		<CustomAction Id="PersistFirewallRules" Directory="System64Folder" ExeCommand='"[System64Folder]reg.exe" add "HKLM\SOFTWARE\NeoDesk\$(var.Product)" /v FIREWALLRULES /t REG_SZ /d [FIREWALLRULES] /f /reg:64' Execute="deferred" Impersonate="no" Return="ignore" />
+		<CustomAction Id="RestoreFirewallRules" Directory="System64Folder" ExeCommand='"[System64Folder]reg.exe" add "HKLM\SOFTWARE\NeoDesk\$(var.Product)" /v FIREWALLRULES /t REG_SZ /d [PREVIOUSFIREWALLRULES] /f /reg:64' Execute="rollback" Impersonate="no" Return="ignore" />
+		<CustomAction Id="ForgetFirewallRules" Directory="System64Folder" ExeCommand='"[System64Folder]reg.exe" delete "HKLM\SOFTWARE\NeoDesk\$(var.Product)" /v FIREWALLRULES /f /reg:64' Execute="rollback" Impersonate="no" Return="ignore" />
+		<InstallExecuteSequence>
+			<Custom Action="RestoreFirewallRules" After="WriteRegistryValues" Condition="Installed AND NOT REMOVE AND (PREVIOUSFIREWALLRULES = &quot;0&quot; OR PREVIOUSFIREWALLRULES = &quot;1&quot;)" />
+			<Custom Action="ForgetFirewallRules" After="RestoreFirewallRules" Condition="Installed AND NOT REMOVE AND NOT (PREVIOUSFIREWALLRULES = &quot;0&quot; OR PREVIOUSFIREWALLRULES = &quot;1&quot;)" />
+			<Custom Action="PersistFirewallRules" After="ForgetFirewallRules" Condition="Installed AND NOT REMOVE" />
+		</InstallExecuteSequence>
+
 		<!-- Regs for shortcuts are defined in "Fragments/ShortcutProperties.wxs" -->
 		<!-- Component that persists the property values to the registry so they are available during an upgrade/modify -->
 		<Property Id="CURRENT_SHARE_RDP" Secure="yes">
@@ -93,6 +110,7 @@
 			<Component Id="Product.Registry.InstalledVersion" Guid="*" Bitness="always64">
 				<RegistryKey Root="HKLM" Key="SOFTWARE\NeoDesk\$(var.Product)" ForceDeleteOnUninstall="yes">
 					<RegistryValue Type="string" Name="MsiProductCode" Value="[ProductCode]" KeyPath="yes" />
+					<RegistryValue Type="string" Name="FIREWALLRULES" Value="[FIREWALLRULES]" />
 				</RegistryKey>
 			</Component>
 

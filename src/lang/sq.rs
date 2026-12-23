@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kursori"),
         ("nd-tb-sound-clipboard", "Zëri dhe clipboard-i"),
         ("nd-tb-their-computer", "Kompjuteri i tyre"),
+        ("nd-privacy-mode-off-there", "Modaliteti i privatësisë është i fikur në atë kompjuter. Personi atje mund ta lejojë te Cilësimet › Siguria › Aktivizo modalitetin e privatësisë."),
         ("nd-tb-open-as", "Hap si"),
         ("nd-tb-refresh", "Rifresko ekranin"),
         ("nd-tb-keep-open", "Mbaj shiritin e veglave të hapur"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Kjo llogari ka një hap për të përfunduar në konsolën web. Hyr atje një herë, pastaj provo sërish."),
         ("nd-sign-in-error-directory", "Direktoria e përdoruesve të serverit vonoi shumë të përgjigjej. Provo sërish pas pak."),
         ("nd-sign-in-options-failed", "Serveri nuk dërgoi opsionet e hyrjes. Klikoni Riprovo ose pyesni administratorin tuaj nëse kjo vazhdon."),
+        ("nd-sign-in-unavailable", "Hyrja me fjalëkalim është çaktivizuar në këtë server dhe hyrja nga shfletuesi nuk është e disponueshme. Kontakto administratorin."),
         ("nd-server-error-bad-answer", "Serveri dërgoi një përgjigje që NeoDesk nuk mund ta lexojë. Provoni përsëri ose pyesni administratorin tuaj nëse kjo vazhdon."),
         ("nd-server-error-http", "Serveri u përgjigj me gabimin {}. Provoni përsëri më vonë."),
         ("nd-server-error-unreachable", "NeoDesk nuk arriti dot serverin. Kontrolloni lidhjen me internetin dhe provoni përsëri."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Për të hyrë në terminal nga larg, nevojitet një sesion aktiv i desktopit"),
         ("Enable Unicode input", "Aktivizo hyrjen Unicode"),
         ("unicode-input-tip", "Kap tekstin Unicode të dërguar nga mjete si KeePassXC Auto-Type. Kërkon burimin e hyrjes 1."),
+        ("Keyboard mode", "Modaliteti i tastierës"),
     ].iter().cloned().collect();
 }

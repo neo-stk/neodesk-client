@@ -292,6 +292,19 @@ lazy_static::lazy_static! {
 }
 pub static CLICK_TIME: AtomicI64 = AtomicI64::new(0);
 
+/// What a caller hears when this computer turns privacy mode down: for a
+/// session that may control it, that the person here hasn't allowed it and
+/// where they can (the caller's app shows the text in its language). The
+/// session's own settings, the organization's policy or the rule for
+/// callers nobody vouched for can have turned it off.
+fn privacy_denied_details(authed_remote: bool) -> &'static str {
+    if authed_remote {
+        "nd-privacy-mode-off-there"
+    } else {
+        ""
+    }
+}
+
 /// The click time the connection manager's check compares a local click
 /// with (checkClickTime): now while remote input is being typed, so no
 /// click counts as the local person's.
@@ -464,6 +477,9 @@ pub struct Connection {
     recording: bool,
     block_input: bool,
     privacy_mode: bool,
+    // Dropping the receiver cancels the pending activation.
+    #[cfg(windows)]
+    privacy_preparation: Option<(String, privacy_mode::preparation::Preparation)>,
     control_permissions: Option<ControlPermissions>,
     last_test_delay: Option<Instant>,
     network_delay: u32,
@@ -571,9 +587,10 @@ pub struct Connection {
     nd_unattended: Option<crate::onboard::Unattended>,
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     nd_unattended_asked: bool,
-    // A caller let in with the device password whom the server named
-    // afterwards (#673), and whether the server was asked: shown by name,
-    // never vouched (onboard/named_caller.rs)
+    // A caller the server named without vouching for it: let in with the
+    // device password (#673), or waiting for the person's Allow (#1184),
+    // and whether the server was asked: shown by name, never vouched
+    // (onboard/named_caller.rs)
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     nd_named_caller: Option<crate::onboard::NamedCaller>,
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
@@ -786,6 +803,8 @@ impl Connection {
             recording: Self::permission(keys::OPTION_ENABLE_RECORD_SESSION, &control_permissions),
             block_input: Self::permission(keys::OPTION_ENABLE_BLOCK_INPUT, &control_permissions),
             privacy_mode: Self::permission(keys::OPTION_ENABLE_PRIVACY_MODE, &control_permissions),
+            #[cfg(windows)]
+            privacy_preparation: None,
             control_permissions,
             last_test_delay: None,
             network_delay: 0,
@@ -1116,6 +1135,10 @@ impl Connection {
                                 conn.block_input = enabled;
                                 conn.send_permission(Permission::BlockInput, enabled).await;
                             } else if &name == "privacy_mode" {
+                                #[cfg(windows)]
+                                if !enabled {
+                                    conn.privacy_preparation = None;
+                                }
                                 // Keep permission state and runtime state consistent:
                                 // when revoking the permission, try to leave privacy mode first.
                                 // Otherwise we could end up in an inconsistent state where
@@ -1188,6 +1211,8 @@ impl Connection {
                             }
                         }
                         ipc::Data::PrivacyModeState((_, state, impl_key)) => {
+                            #[cfg(windows)]
+                            conn.privacy_preparation.take();
                             let msg_out = match state {
                                 privacy_mode::PrivacyModeState::OffSucceeded => {
                                     crate::common::make_privacy_mode_msg(
@@ -1416,6 +1441,16 @@ impl Connection {
                 },
                 Some(data) = rx_from_authed.recv() => {
                     match data {
+                        #[cfg(windows)]
+                        ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffUnknown, impl_key)) => {
+                            if privacy_mode::get_cur_impl_key().as_deref() == Some(impl_key.as_str()) {
+                                conn.privacy_preparation = None;
+                                conn.send(crate::common::make_privacy_mode_msg(
+                                    back_notification::PrivacyModeState::PrvOffUnknown,
+                                    impl_key,
+                                )).await;
+                            }
+                        }
                         #[cfg(all(target_os = "windows", feature = "flutter"))]
                         ipc::Data::PrinterData(data) => {
                             if Self::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &conn.control_permissions) {
@@ -1450,6 +1485,11 @@ impl Connection {
                     conn.portable_check();
                     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
                     conn.nd_send_logon_state().await;
+                    #[cfg(windows)]
+                    if let Some((impl_key, _)) = conn.privacy_preparation.as_ref() {
+                        let impl_key = impl_key.clone();
+                        conn.turn_on_privacy(impl_key).await;
+                    }
                     raii::AuthedConnID::check_wake_lock_on_setting_changed();
                     if !conn.read_jobs.is_empty() || !conn.cm_read_job_ids.is_empty() {
                         conn.note_remote_activity();
@@ -1683,6 +1723,7 @@ impl Connection {
                 socket: &mut self.port_forward_socket,
                 timer: &mut self.timer,
                 authorized: self.authorized,
+                frames: self.lr.port_forward().nd_frames,
                 id,
                 admitted_by_permanent_password: admitted_by_permanent_password(id),
             },
@@ -2684,6 +2725,11 @@ impl Connection {
         }
 
         if self.port_forward_socket.is_some() {
+            pi.features = Some(Features {
+                nd_tunnel_frames: self.lr.port_forward().nd_frames,
+                ..Default::default()
+            })
+            .into();
             let mut msg_out = Message::new();
             res.set_peer_info(pi);
             msg_out.set_login_response(res);
@@ -3080,9 +3126,18 @@ impl Connection {
     async fn nd_unattended_let_in(&mut self, check: &crate::onboard::CallerCheck) -> bool {
         if !self.nd_unattended_asked {
             self.nd_unattended_asked = true;
-            self.nd_unattended = crate::onboard::unattended_caller(check).await;
-            if let Some(unattended) = &self.nd_unattended {
-                self.nd_caller = Some(unattended.helper.clone());
+            use crate::onboard::UnattendedOutcome;
+            match crate::onboard::unattended_caller(check).await {
+                UnattendedOutcome::LetIn(unattended) => {
+                    self.nd_caller = Some(unattended.helper.clone());
+                    self.nd_unattended = Some(unattended);
+                }
+                UnattendedOutcome::AskPerson(named) => {
+                    // The server answers once per relay session
+                    self.nd_named_asked = true;
+                    self.nd_named_caller = named;
+                }
+                UnattendedOutcome::NotAsked => {}
             }
         }
         self.nd_unattended.is_some()
@@ -3105,6 +3160,33 @@ impl Connection {
             self.nd_relay_uuid.as_deref(),
         )
         .await;
+    }
+
+    /// The person is about to be asked for Allow (#1184): asks the server
+    /// once per connection who the caller is, so the prompt and the window
+    /// after it name the person the server knows. Like a password caller's
+    /// the name decides nothing.
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    async fn nd_name_prompt_caller(&mut self, secret: &str) {
+        if self.nd_named_asked || self.nd_caller.is_some() {
+            return;
+        }
+        self.nd_named_asked = true;
+        self.nd_named_caller = crate::onboard::prompt_caller(
+            self.stream.is_secured(),
+            secret,
+            self.nd_relay_uuid.as_deref(),
+        )
+        .await;
+    }
+
+    /// Shows the connection window's Allow prompt for a login by `my_id`,
+    /// with the caller's name when the server confirms it by the login's
+    /// caller secret.
+    async fn nd_ask_person(&mut self, my_id: String, my_name: String, _secret: &str) {
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+        self.nd_name_prompt_caller(_secret).await;
+        self.try_start_cm(my_id, my_name, false);
     }
 
     /// Privacy mode and blocking the person's input (onboard/scam_guard.rs):
@@ -3149,8 +3231,10 @@ impl Connection {
         // The connection manager names the caller only when the server
         // vouched for it, with the server's name for the helper (A271) and
         // its picture from the console, not the one the caller sent; or,
-        // for a password login, when the server named it afterwards (#673),
-        // which vouches for nothing (onboard/named_caller.rs shown)
+        // when the server named it for a password login (#673) or for the
+        // Allow prompt (#1184), which vouches for nothing. On a computer an
+        // organization's server manages, the name and the picture a caller
+        // gives itself never show (onboard/named_caller.rs shown)
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         let (name, vouched, avatar, named_via) = {
             let vouched = match &self.nd_caller {
@@ -3173,6 +3257,7 @@ impl Connection {
                 self.nd_named_caller.as_ref(),
                 name,
                 self.lr.avatar.clone(),
+                crate::onboard::device_managed(),
             );
             (shown.name, shown.vouched, shown.avatar, shown.named_via)
         };
@@ -3748,6 +3833,8 @@ impl Connection {
                 let PortForward {
                     host,
                     port,
+                    // How the bytes travel, not where to
+                    nd_frames: _,
                     special_fields: _,
                 } = pf;
                 push(b"port_forward");
@@ -4161,7 +4248,8 @@ impl Connection {
                             return keep_alive;
                         }
                     }
-                    self.try_start_cm(lr.my_id, lr.my_name, false);
+                    self.nd_ask_person(lr.my_id, lr.my_name, &lr.nd_caller_secret)
+                    .await;
                     if hbb_common::get_version_number(&lr.version)
                         >= hbb_common::get_version_number("1.2.0")
                     {
@@ -4195,7 +4283,8 @@ impl Connection {
                         return keep_alive;
                     }
                 }
-                self.try_start_cm(lr.my_id, lr.my_name, false);
+                self.nd_ask_person(lr.my_id, lr.my_name, &lr.nd_caller_secret)
+                    .await;
                 if hbb_common::get_version_number(&lr.version)
                     >= hbb_common::get_version_number("1.2.0")
                 {
@@ -4221,7 +4310,8 @@ impl Connection {
                 // and name prove nothing
                 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
                 if self.nd_ask_for_caller(&lr.password, &lr.nd_caller_secret).await {
-                    self.try_start_cm(lr.my_id, lr.my_name, false);
+                    self.nd_ask_person(lr.my_id, lr.my_name, &lr.nd_caller_secret)
+                    .await;
                     if hbb_common::get_version_number(&lr.version)
                         >= hbb_common::get_version_number("1.2.0")
                     {
@@ -4230,7 +4320,8 @@ impl Connection {
                     }
                     return true;
                 }
-                self.try_start_cm(lr.my_id, lr.my_name, false);
+                self.nd_ask_person(lr.my_id, lr.my_name, &lr.nd_caller_secret)
+                    .await;
             } else {
                 let (failure, res) = self.check_failure(0).await;
                 if !res {
@@ -4246,7 +4337,8 @@ impl Connection {
                         password::permanent_enabled() || allow_logon_screen_password,
                     ))
                     .await;
-                    self.try_start_cm(lr.my_id, lr.my_name, false);
+                    self.nd_ask_person(lr.my_id, lr.my_name, &lr.nd_caller_secret)
+                    .await;
                 } else {
                     self.update_failure_with_scope(failure, true, 0, FailureScope::Default);
                     // The password was right: who the caller is, for the
@@ -6421,17 +6513,76 @@ impl Connection {
         }
     }
 
+    // Return while pending instead of awaiting here: the connection must keep
+    // processing remote input and video while its timer polls for completion.
+    #[cfg(windows)]
+    fn poll_privacy_preparation(
+        &mut self,
+        impl_key: &str,
+    ) -> ResultType<std::task::Poll<Option<privacy_mode::preparation::PreparedMonitor>>> {
+        use hbb_common::tokio::sync::oneshot::error::TryRecvError;
+        use std::task::Poll;
+        if matches!(&self.privacy_preparation, Some((key, _)) if key != impl_key) {
+            self.privacy_preparation = None;
+        }
+        if let Some((_, receiver)) = self.privacy_preparation.as_mut() {
+            let result = match receiver.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return Ok(Poll::Pending),
+                Err(error) => Err(error.into()),
+            };
+            self.privacy_preparation = None;
+            return result.map(Poll::Ready);
+        }
+        self.privacy_preparation = privacy_mode::prepare_virtual_display(impl_key, self.inner.id)?
+            .map(|receiver| (impl_key.to_owned(), receiver));
+        Ok(if self.privacy_preparation.is_some() {
+            Poll::Pending
+        } else {
+            Poll::Ready(None)
+        })
+    }
+
     async fn turn_on_privacy(&mut self, impl_key: String) {
         if !self.is_authed_remote_conn() || !self.privacy_mode {
-            let msg_out = crate::common::make_privacy_mode_msg(
+            #[cfg(windows)]
+            self.privacy_preparation.take();
+            let msg_out = crate::common::make_privacy_mode_msg_with_details(
                 back_notification::PrivacyModeState::PrvOnFailedDenied,
+                privacy_denied_details(self.is_authed_remote_conn()).to_owned(),
                 impl_key,
             );
             self.send(msg_out).await;
             return;
         }
 
+        #[cfg(windows)]
+        let prepared_display = match self.poll_privacy_preparation(&impl_key) {
+            Ok(std::task::Poll::Pending) => return,
+            Ok(std::task::Poll::Ready(display)) => display,
+            Err(error) => {
+                const LOG_INTERVAL: Duration = Duration::from_secs(1);
+                hbb_common::throttled_log!(
+                    LOG_INTERVAL,
+                    error,
+                    "Failed to prepare privacy mode: {}",
+                    error
+                );
+                self.send(crate::common::make_privacy_mode_msg_with_details(
+                    back_notification::PrivacyModeState::PrvOnFailed,
+                    error.to_string(),
+                    impl_key,
+                ))
+                .await;
+                return;
+            }
+        };
+
         let msg_out = if !privacy_mode::is_privacy_mode_supported() {
+            #[cfg(windows)]
+            if let Some(display) = prepared_display {
+                privacy_mode::give_back_prepared_display(display);
+            }
             crate::common::make_privacy_mode_msg_with_details(
                 back_notification::PrivacyModeState::PrvNotSupported,
                 "Unsupported. 1 Multi-screen is not supported. 2 Please confirm the license is activated.".to_string(),
@@ -6453,7 +6604,13 @@ impl Connection {
                 }
             }
 
-            let turn_on_res = privacy_mode::turn_on_privacy(&impl_key, self.inner.id).await;
+            let turn_on_res = privacy_mode::turn_on_privacy(
+                &impl_key,
+                self.inner.id,
+                #[cfg(windows)]
+                prepared_display,
+            )
+            .await;
             match turn_on_res {
                 Some(Ok(res)) => {
                     if res {
@@ -6488,12 +6645,9 @@ impl Connection {
                 }
                 Some(Err(e)) => {
                     log::error!("Failed to turn on privacy mode. {}", e);
-                    if privacy_mode::is_in_privacy_mode() {
-                        let _ = Self::turn_off_privacy_to_msg(
-                            privacy_mode::INVALID_PRIVACY_MODE_CONN_ID,
-                            String::new(),
-                        );
-                    }
+                    // Only this session's own attempt: a request that found
+                    // privacy mode occupied leaves the holder's on
+                    let _ = privacy_mode::turn_off_after_failed_turn_on(self.inner.id);
                     crate::common::make_privacy_mode_msg_with_details(
                         back_notification::PrivacyModeState::PrvOnFailed,
                         e.to_string(),
@@ -6511,6 +6665,17 @@ impl Connection {
     }
 
     async fn turn_off_privacy(&mut self, impl_key: String) {
+        #[cfg(windows)]
+        if self.privacy_preparation.take().is_some() && !privacy_mode::is_in_privacy_mode() {
+            // The worker cleans up preparation. Restoring an inactive Mode 2 here
+            // would unplug all virtual displays and race that cleanup.
+            self.send(crate::common::make_privacy_mode_msg(
+                back_notification::PrivacyModeState::PrvOffSucceeded,
+                impl_key,
+            ))
+            .await;
+            return;
+        }
         let msg_out = if !privacy_mode::is_privacy_mode_supported() {
             crate::common::make_privacy_mode_msg_with_details(
                 back_notification::PrivacyModeState::PrvNotSupported,
@@ -6562,6 +6727,8 @@ impl Connection {
         }
         self.closed = true;
         self.nd_audit_closed(reason);
+        #[cfg(windows)]
+        self.privacy_preparation.take();
         // If voice A,B -> C, and A,B has voice call
         // B disconnects, C will reset the voice call input.
         //
@@ -8353,6 +8520,8 @@ mod raii {
                 display_service::restore_resolutions();
                 #[cfg(windows)]
                 let _ = virtual_display_manager::reset_all();
+                #[cfg(windows)]
+                crate::privacy_mode::drain_pending_displays();
                 #[cfg(target_os = "linux")]
                 scrap::wayland::pipewire::try_close_session();
             }
@@ -8555,87 +8724,147 @@ struct Tunnel<'a> {
     socket: &'a mut Option<Framed<TcpStream, BytesCodec>>,
     timer: &'a mut crate::RustDeskInterval,
     authorized: bool,
+    /// The caller does frames, and heard that this side does (tunnel_frames.rs)
+    frames: bool,
     id: i32,
     /// The way in recorded when the session was admitted (#1040)
     admitted_by_permanent_password: bool,
 }
 
-/// The hand-over of a TCP or RDP tunnel to raw forwarding and the
-/// forwarding itself: only an authorized login gets its target socket
-/// (a refused one's is dropped here), and the connection's own receiver of
-/// session ends goes on into raw mode. `refused_now` reads the server's
-/// decision after lost messages.
+/// Why this side ends a tunnel.
+struct TunnelEnd {
+    /// The reason the connection closes with (device_audit end_reason_of).
+    reason: String,
+    /// What the caller hears, when this side ends the tunnel on purpose.
+    told: Option<&'static str>,
+}
+
+impl TunnelEnd {
+    fn told(reason: &str, told: &'static str) -> Self {
+        Self { reason: reason.to_owned(), told: Some(told) }
+    }
+
+    /// The caller only sees the tunnel drop, and may try again.
+    fn dropped(reason: impl ToString) -> Self {
+        Self { reason: reason.to_string(), told: None }
+    }
+}
+
+/// The hand-over of a TCP or RDP tunnel to forwarding and the forwarding
+/// itself: only an authorized login gets its target socket (a refused one's
+/// is dropped here), and the connection's own receiver of session ends goes
+/// on into it. A caller that does frames hears why this side ended the
+/// tunnel (#1141). `refused_now` reads the server's decision after lost
+/// messages.
 async fn run_tunnel(
     t: Tunnel<'_>,
     rx_from_cm: &mut mpsc::UnboundedReceiver<Data>,
     hbbs_rx: &mut broadcast::Receiver<(Vec<i32>, crate::hbbs_http::sync::EndWhy)>,
     refused_now: impl Fn() -> bool,
 ) -> ResultType<()> {
-    let mut last_recv_time = Instant::now();
-    let mut hbbs_open = true;
     // Only an authorized login forwards: a login refused after its
     // target socket opened drops the socket here (#1040)
-    if let Some(mut forward) = socket_for_raw_mode(t.authorized, t.socket) {
-        log::info!("Running port forwarding loop");
-        t.stream.set_raw();
-        loop {
-            tokio::select! {
-                Some(data) = rx_from_cm.recv() => {
-                    match data {
-                        ipc::Data::Close => {
-                            bail!("Close requested from connection manager");
-                        }
-                        // Same end as above: a tunnel must not outlive the window either.
-                        // Only the reason differs, and a port forward carries none - the
-                        // peer sees the tunnel drop and decides for itself.
-                        #[cfg(target_os = "linux")]
-                        ipc::Data::CmWindowClosed => {
-                            bail!("Connection manager window closed");
-                        }
-                        ipc::Data::CmErr(e) => {
-                            log::error!("Connection manager error: {e}");
-                            bail!("{e}");
-                        }
-                        _ => {}
+    let Some(mut forward) = socket_for_raw_mode(t.authorized, t.socket) else {
+        return Ok(());
+    };
+    log::info!("Running port forwarding loop");
+    let mut stream = crate::tunnel_frames::TunnelStream::new(t.stream, t.frames);
+    let end = forward_until_end(
+        &mut stream,
+        &mut forward,
+        t.timer,
+        (t.id, t.admitted_by_permanent_password),
+        rx_from_cm,
+        hbbs_rx,
+        refused_now,
+    )
+    .await;
+    // The target is done at once, the caller gets the reason
+    drop(forward);
+    if let Some(told) = end.told {
+        stream.end(told).await;
+    }
+    bail!(end.reason)
+}
+
+/// Forwards between the caller and the target until one of them closes or
+/// this side ends the tunnel. `session` is its ID and whether the
+/// permanent password let it in.
+async fn forward_until_end(
+    stream: &mut crate::tunnel_frames::TunnelStream<'_>,
+    forward: &mut Framed<TcpStream, BytesCodec>,
+    timer: &mut crate::RustDeskInterval,
+    (id, by_permanent_password): (i32, bool),
+    rx_from_cm: &mut mpsc::UnboundedReceiver<Data>,
+    hbbs_rx: &mut broadcast::Receiver<(Vec<i32>, crate::hbbs_http::sync::EndWhy)>,
+    refused_now: impl Fn() -> bool,
+) -> TunnelEnd {
+    use crate::tunnel_frames::Received;
+    let mut last_recv_time = Instant::now();
+    let mut hbbs_open = true;
+    loop {
+        tokio::select! {
+            Some(data) = rx_from_cm.recv() => {
+                match data {
+                    ipc::Data::Close => {
+                        return TunnelEnd::told("connection manager", "Closed manually by the peer");
                     }
+                    // Same end as above: a tunnel must not outlive the window either.
+                    // The caller isn't told, as in a session: it may try again.
+                    #[cfg(target_os = "linux")]
+                    ipc::Data::CmWindowClosed => {
+                        return TunnelEnd::dropped("connection manager window closed");
+                    }
+                    ipc::Data::CmErr(e) => {
+                        log::error!("Connection manager error: {e}");
+                        return TunnelEnd::dropped(e);
+                    }
+                    _ => {}
                 }
-                res = forward.next() => {
-                    if let Some(res) = res {
-                        last_recv_time = Instant::now();
-                        t.stream.send_bytes(res?.into()).await?;
-                    } else {
-                        bail!("Forward reset by the peer");
-                    }
-                },
-                res = t.stream.next() => {
-                    if let Some(res) = res {
-                        last_recv_time = Instant::now();
-                        timeout(SEND_TIMEOUT_OTHER, forward.send(res?)).await??;
-                    } else {
-                        bail!("Stream reset by the peer");
-                    }
-                },
-                _ = t.timer.tick() => {
-                    if last_recv_time.elapsed() >= H1 {
-                        bail!("Timeout");
-                    }
+            }
+            res = forward.next() => {
+                let sent = match res {
+                    Some(Ok(bytes)) => stream.send(bytes).await,
+                    Some(Err(err)) => return TunnelEnd::dropped(err),
+                    None => return TunnelEnd::dropped("Forward reset by the peer"),
+                };
+                last_recv_time = Instant::now();
+                if let Err(err) = sent {
+                    return TunnelEnd::dropped(err);
                 }
-                received = hbbs_rx.recv(), if hbbs_open => {
-                    if matches!(received, Err(broadcast::error::RecvError::Closed)) {
-                        hbbs_open = false;
-                    }
-                    if let Some(why) = end_after_receive(received, t.id, t.admitted_by_permanent_password, refused_now()) {
-                        // todo: check reconnect
-                        match why {
-                            crate::hbbs_http::sync::EndWhy::Server => bail!("Closed manually by the web console"),
-                            crate::hbbs_http::sync::EndWhy::UnattendedOff => bail!("{}", end_texts(why).1),
-                        }
-                    }
+            },
+            res = stream.next() => {
+                let bytes = match res {
+                    Some(Ok(Received::Data(bytes))) => bytes,
+                    // Only this side ends a tunnel with a reason
+                    Some(Ok(Received::Ended(_))) => continue,
+                    Some(Err(err)) => return TunnelEnd::dropped(err),
+                    None => return TunnelEnd::dropped("Stream reset by the peer"),
+                };
+                last_recv_time = Instant::now();
+                match timeout(SEND_TIMEOUT_OTHER, forward.send(bytes)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => return TunnelEnd::dropped(err),
+                    Err(err) => return TunnelEnd::dropped(err),
+                }
+            },
+            _ = timer.tick() => {
+                if last_recv_time.elapsed() >= H1 {
+                    return TunnelEnd::told("Timeout", "Connection failed due to inactivity");
+                }
+            }
+            received = hbbs_rx.recv(), if hbbs_open => {
+                if matches!(received, Err(broadcast::error::RecvError::Closed)) {
+                    hbbs_open = false;
+                }
+                if let Some(why) = end_after_receive(received, id, by_permanent_password, refused_now()) {
+                    // todo: check reconnect
+                    let (told, reason) = end_texts(why);
+                    return TunnelEnd::told(reason, told);
                 }
             }
         }
     }
-    Ok(())
 }
 
 /// The tunnel's target socket for raw forwarding: only for an authorized
@@ -8774,7 +9003,7 @@ mod test {
 
         // Refused: the hand-over drops the socket and forwards nothing
         let (mut stream, mut socket, mut target, _client) = tunnel_ends().await;
-        let t = Tunnel { stream: &mut stream, socket: &mut socket, timer: &mut timer, authorized: false, id: 41, admitted_by_permanent_password: true };
+        let t = Tunnel { stream: &mut stream, socket: &mut socket, timer: &mut timer, authorized: false, frames: false, id: 41, admitted_by_permanent_password: true };
         time::timeout(Duration::from_secs(2), run_tunnel(t, &mut cm_rx, &mut rx, || true)).await.expect("no forwarding").unwrap();
         assert!(socket.is_none());
         let mut buf = [0u8; 16];
@@ -8784,7 +9013,7 @@ mod test {
         // Authorized: bytes go through, then the server's end stops it
         let (mut stream, mut socket, mut target, mut client) = tunnel_ends().await;
         let forwarding = async {
-            let t = Tunnel { stream: &mut stream, socket: &mut socket, timer: &mut timer, authorized: true, id: 42, admitted_by_permanent_password: true };
+            let t = Tunnel { stream: &mut stream, socket: &mut socket, timer: &mut timer, authorized: true, frames: false, id: 42, admitted_by_permanent_password: true };
             run_tunnel(t, &mut cm_rx, &mut rx, || true).await
         };
         let driver = async {
@@ -8797,6 +9026,48 @@ mod test {
         let (ended, ()) = hbb_common::tokio::join!(time::timeout(Duration::from_secs(5), forwarding), driver);
         let err = ended.expect("the end reached the tunnel").unwrap_err();
         assert!(err.to_string().contains(end_texts(EndWhy::UnattendedOff).1), "{err}");
+    }
+
+    /// A caller that does frames hears why the device ended its tunnel: the
+    /// console's disconnect, unattended access switched off, the person's
+    /// Stop. The target closes at once and the device doesn't wait for a
+    /// caller that closed (#1141).
+    #[tokio::test]
+    async fn a_tunnels_caller_hears_why_the_device_ended_it() {
+        use crate::hbbs_http::sync::EndWhy;
+        use crate::tunnel_frames::{Received, TunnelStream};
+        use hbb_common::tokio::io::AsyncReadExt;
+        let mut timer = crate::rustdesk_interval(time::interval(Duration::from_secs(30)));
+        for (why, told, reason) in [
+            (Some(EndWhy::Server), "Closed manually by web console", "web console"),
+            (Some(EndWhy::UnattendedOff), end_texts(EndWhy::UnattendedOff).0, end_texts(EndWhy::UnattendedOff).1),
+            (None, "Closed manually by the peer", "connection manager"),
+        ] {
+            let (tx, mut rx) = broadcast::channel::<(Vec<i32>, EndWhy)>(16);
+            let (cm_tx, mut cm_rx) = mpsc::unbounded_channel::<Data>();
+            let (_, mut socket, mut target, _) = tunnel_ends().await;
+            let (mut caller, mut device) = crate::tunnel_frames::tests::encrypted_ends().await;
+            let t = Tunnel { stream: &mut device, socket: &mut socket, timer: &mut timer, authorized: true, frames: true, id: 44, admitted_by_permanent_password: true };
+            let started = Instant::now();
+            let caller = async move {
+                let mut tunnel = TunnelStream::new(&mut caller, true);
+                tunnel.send(b"ping"[..].into()).await.unwrap();
+                let mut got = [0u8; 4];
+                time::timeout(Duration::from_secs(2), target.read_exact(&mut got)).await.expect("forwarded").unwrap();
+                match why {
+                    Some(why) => tx.send((vec![44], why)).map(|_| ()).unwrap(),
+                    None => cm_tx.send(Data::Close).unwrap(),
+                }
+                let ended = time::timeout(Duration::from_secs(2), tunnel.next()).await.expect("told");
+                assert_eq!(ended.unwrap().unwrap(), Received::Ended(told.to_owned()));
+                assert_eq!(target.read(&mut got).await.unwrap(), 0, "the target closed");
+                // Keeps the channels until the end was read
+                drop((tx, cm_tx));
+            };
+            let (ended, ()) = hbb_common::tokio::join!(run_tunnel(t, &mut cm_rx, &mut rx, || true), caller);
+            assert_eq!(ended.unwrap_err().to_string(), reason);
+            assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        }
     }
 
     /// A tunnel that lost messages reads the decision for the way in
@@ -8813,7 +9084,7 @@ mod test {
             }
             let (cm_tx, mut cm_rx) = mpsc::unbounded_channel::<Data>();
             let (mut stream, mut socket, _target, _client) = tunnel_ends().await;
-            let t = Tunnel { stream: &mut stream, socket: &mut socket, timer: &mut timer, authorized: true, id: 43, admitted_by_permanent_password: admitted };
+            let t = Tunnel { stream: &mut stream, socket: &mut socket, timer: &mut timer, authorized: true, frames: false, id: 43, admitted_by_permanent_password: admitted };
             let run = time::timeout(Duration::from_secs(2), run_tunnel(t, &mut cm_rx, &mut rx, || true));
             if admitted {
                 let err = run.await.expect("ended").unwrap_err();
@@ -9138,6 +9409,15 @@ mod test {
                 .await
                 .unwrap();
         }
+    }
+
+    /// A session that may control this computer hears why privacy mode was
+    /// turned down and where the person here allows it; others hear only
+    /// the decline.
+    #[test]
+    fn a_privacy_decline_says_where_to_allow_it() {
+        assert_eq!(privacy_denied_details(true), "nd-privacy-mode-off-there");
+        assert_eq!(privacy_denied_details(false), "");
     }
 
     // The click tests share the click time and the typing count.

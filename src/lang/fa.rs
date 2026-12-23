@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "نشانگر"),
         ("nd-tb-sound-clipboard", "صدا و کلیپ‌بورد"),
         ("nd-tb-their-computer", "رایانه طرف مقابل"),
+        ("nd-privacy-mode-off-there", "حالت حریم خصوصی در آن رایانه خاموش است. فردی که آنجاست می‌تواند آن را در تنظیمات › امنیت › فعال‌سازی حالت حریم خصوصی مجاز کند."),
         ("nd-tb-open-as", "باز کردن به صورت"),
         ("nd-tb-refresh", "تازه‌سازی صفحه"),
         ("nd-tb-keep-open", "باز نگه داشتن نوار ابزار"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "این حساب مرحله‌ای دارد که باید در کنسول وب تمام شود. یک بار آنجا وارد شوید، سپس دوباره تلاش کنید."),
         ("nd-sign-in-error-directory", "پاسخ فهرست کاربران سرور بیش از حد طول کشید. کمی بعد دوباره تلاش کنید."),
         ("nd-sign-in-options-failed", "سرور گزینه‌های ورود را نفرستاد. روی «تلاش مجدد» کلیک کنید، یا اگر این مشکل ادامه داشت از مدیرتان بپرسید."),
+        ("nd-sign-in-unavailable", "ورود با گذرواژه در این سرور غیرفعال است و ورود از طریق مرورگر در دسترس نیست. با مدیر سامانه تماس بگیرید."),
         ("nd-server-error-bad-answer", "سرور پاسخی فرستاد که NeoDesk نمی‌تواند بخواند. دوباره تلاش کنید، یا اگر این مشکل ادامه داشت از مدیرتان بپرسید."),
         ("nd-server-error-http", "سرور با خطای {} پاسخ داد. بعداً دوباره تلاش کنید."),
         ("nd-server-error-unreachable", "NeoDesk نتوانست به سرور وصل شود. اتصال اینترنت خود را بررسی کنید و دوباره تلاش کنید."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "دسترسی از راه دور به ترمینال به یک نشست فعال دسکتاپ نیاز دارد"),
         ("Enable Unicode input", "فعال‌سازی ورودی Unicode"),
         ("unicode-input-tip", "متن Unicode ارسال‌شده توسط ابزارهایی مانند KeePassXC Auto-Type را دریافت می‌کند. به منبع ورودی 1 نیاز دارد."),
+        ("Keyboard mode", "حالت صفحه کلید"),
     ].iter().cloned().collect();
 }

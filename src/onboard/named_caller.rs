@@ -5,16 +5,19 @@
 //!   the app acts on that. The caller may be let in by click or without
 //!   Allow, the scam warning stays away, and privacy mode and blocking
 //!   input keep their defaults ([`super::scam_guard`]).
-//! - A named caller ([`NamedCaller`]): the caller got in with the device
-//!   password, and the server only says afterwards who it is
-//!   (`POST /api/nd/session/caller`, [`super::password_caller`]). The
+//! - A named caller ([`NamedCaller`]): the server says who it is without
+//!   letting it in. The caller got in with the device password (#673), or
+//!   waits for the person's Allow (#1184)
+//!   (`POST /api/nd/session/caller`, [`super::password_caller`], or a
+//!   refusal of the unattended check, [`super::unattended`]). The
 //!   connection window shows that name instead of "Someone unknown", and
 //!   nothing else changes: for everything that asks whether the server
 //!   vouched, a named caller counts as nobody vouched.
 //!
 //! The connection keeps the two in different fields of different types, and
 //! [`shown`] is the one place that turns either into what the window
-//! shows.
+//! shows. A name the caller gives itself is no third kind: on a computer an
+//! organization's server manages it isn't shown at all.
 //!
 //! This file uses nothing but std, so its tests also run on their own:
 //! `rustc --edition 2021 --test src/onboard/named_caller.rs`.
@@ -47,8 +50,8 @@ impl Via {
     }
 }
 
-/// A caller let in with the device password whom the server named
-/// afterwards. Never a vouched caller.
+/// A caller the server named without letting it in: one with the device
+/// password, or one that waits for Allow. Never a vouched caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamedCaller {
     pub name: String,
@@ -71,12 +74,14 @@ pub struct Shown {
 
 /// What the window shows: the vouched caller's name and picture when the
 /// server vouched (`vouched`), else a named caller's, else the caller's
-/// own. Only `vouched` makes the result vouched.
+/// own, and on a `managed` computer no name: there the person expects a name
+/// to come from the server. Only `vouched` makes the result vouched.
 pub fn shown(
     vouched: Option<(String, String)>,
     named: Option<&NamedCaller>,
     own_name: String,
     own_avatar: String,
+    managed: bool,
 ) -> Shown {
     if let Some((name, avatar)) = vouched {
         return Shown {
@@ -92,6 +97,12 @@ pub fn shown(
             avatar: named.avatar.clone().unwrap_or_default(),
             vouched: false,
             named_via: named.via.wire().to_owned(),
+        },
+        None if managed => Shown {
+            name: String::new(),
+            avatar: String::new(),
+            vouched: false,
+            named_via: String::new(),
         },
         None => Shown {
             name: own_name,
@@ -121,11 +132,18 @@ mod tests {
             Some(&olga(Via::Console)),
             "neodesk-web".to_owned(),
             String::new(),
+            true,
         );
         assert_eq!(shown.name, "Olga Operator");
         assert_eq!(shown.avatar, "data:image/png;base64,iVBORw0K");
         assert_eq!(shown.named_via, "console");
         assert!(!shown.vouched, "a name the server gave after a password login is not a vouch");
+    }
+
+    #[test]
+    fn a_managed_computer_never_shows_the_name_a_caller_gives_itself() {
+        let shown = shown(None, None, "IT Support".to_owned(), "own.png".to_owned(), true);
+        assert_eq!((shown.name.as_str(), shown.avatar.as_str(), shown.vouched), ("", "", false));
     }
 
     #[test]
@@ -135,6 +153,7 @@ mod tests {
             Some(&olga(Via::Desktop)),
             "x".to_owned(),
             String::new(),
+            true,
         );
         assert_eq!(
             shown,
@@ -150,7 +169,7 @@ mod tests {
     #[test]
     fn without_a_name_the_window_says_what_it_says_today() {
         let own = |named: Option<&NamedCaller>| {
-            shown(None, named, "Laptop".to_owned(), "own.png".to_owned())
+            shown(None, named, "Laptop".to_owned(), "own.png".to_owned(), false)
         };
         let today = Shown {
             name: "Laptop".to_owned(),
@@ -164,7 +183,7 @@ mod tests {
             ..olga(Via::Console)
         };
         assert_eq!(own(Some(&blank)), today);
-        assert_eq!(shown(None, Some(&olga(Via::Desktop)), String::new(), String::new()).named_via, "desktop");
+        assert_eq!(shown(None, Some(&olga(Via::Desktop)), String::new(), String::new(), false).named_via, "desktop");
     }
 
     #[test]

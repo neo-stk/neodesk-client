@@ -64,9 +64,14 @@ class _AddressBookState extends State<AddressBook> {
                   retry: null, // remove retry
                   close: () => gFFI.abModel.currentAbPushError.value = ''),
               Expanded(
-                child: Obx(() => stateGlobal.isPortrait.isTrue
-                    ? _buildAddressBookPortrait()
-                    : _buildAddressBookLandscape()),
+                child: LayoutBuilder(
+                  builder: (context, constraints) => Obx(() =>
+                      stateGlobal.isPortrait.isTrue ||
+                              constraints.maxWidth <
+                                  ResizableSidePanel.minWidthForOneCard
+                          ? _buildAddressBookPortrait()
+                          : _buildAddressBookLandscape()),
+                ),
               ),
             ],
           );
@@ -85,12 +90,12 @@ class _AddressBookState extends State<AddressBook> {
         height: double.infinity,
         child: Column(
           children: [
-            _buildAbDropdown(),
+            _buildAbDropdown(portrait: false),
             _buildTagHeader().marginOnly(
                 left: 8.0,
                 right: gFFI.abModel.legacyMode.value ? 8.0 : 0,
                 top: gFFI.abModel.legacyMode.value ? 8.0 : 0),
-            Expanded(child: _buildTags()),
+            Expanded(child: _buildTags(portrait: false)),
             _buildAbPermission(),
           ],
         ),
@@ -116,11 +121,11 @@ class _AddressBookState extends State<AddressBook> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    _buildAbDropdown(),
+                    _buildAbDropdown(portrait: true),
                     _buildTagHeader().marginOnly(left: 8.0, right: 0),
                     Container(
                       width: double.infinity,
-                      child: _buildTags(),
+                      child: _buildTags(portrait: true),
                     ),
                   ],
                 ),
@@ -173,7 +178,7 @@ class _AddressBookState extends State<AddressBook> {
     });
   }
 
-  Widget _buildAbDropdown() {
+  Widget _buildAbDropdown({required bool portrait}) {
     if (gFFI.abModel.legacyMode.value) {
       return Offstage();
     }
@@ -233,7 +238,7 @@ class _AddressBookState extends State<AddressBook> {
               }
             },
       customButton: Obx(() => Container(
-            height: stateGlobal.isPortrait.isFalse ? 48 : 40,
+            height: portrait ? 40 : 48,
             child: Row(children: [
               Expanded(
                   child:
@@ -305,7 +310,7 @@ class _AddressBookState extends State<AddressBook> {
     );
   }
 
-  Widget _buildTags() {
+  Widget _buildTags({required bool portrait}) {
     return Obx(() {
       List tags;
       if (gFFI.abModel.sortTags.value) {
@@ -339,9 +344,9 @@ class _AddressBookState extends State<AddressBook> {
             return tagBuilder(e);
           });
       final maxHeight = max(MediaQuery.of(context).size.height / 6, 100.0);
-      return Obx(() => stateGlobal.isPortrait.isFalse
-          ? gridView(false)
-          : LimitedBox(maxHeight: maxHeight, child: gridView(true)));
+      return portrait
+          ? LimitedBox(maxHeight: maxHeight, child: gridView(true))
+          : gridView(false);
     });
   }
 

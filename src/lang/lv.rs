@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kursors"),
         ("nd-tb-sound-clipboard", "Skaņa un starpliktuve"),
         ("nd-tb-their-computer", "Otrs dators"),
+        ("nd-privacy-mode-off-there", "Privātuma režīms tajā datorā ir izslēgts. Persona pie tā to var atļaut sadaļā Iestatījumi › Drošība › Iespējot privātuma režīmu."),
         ("nd-tb-open-as", "Atvērt kā"),
         ("nd-tb-refresh", "Atsvaidzināt ekrānu"),
         ("nd-tb-keep-open", "Turēt rīkjoslu atvērtu"),
@@ -1499,6 +1500,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Šim kontam tīmekļa konsolē ir jāpabeidz kāds solis. Vienreiz pierakstieties tur un pēc tam mēģiniet vēlreiz."),
         ("nd-sign-in-error-directory", "Servera lietotāju katalogs atbildēja pārāk ilgi. Mēģiniet vēlreiz pēc brīža."),
         ("nd-sign-in-options-failed", "Serveris neatsūtīja savas pierakstīšanās iespējas. Noklikšķiniet uz Mēģināt vēlreiz vai, ja tas atkārtojas, pajautājiet administratoram."),
+        ("nd-sign-in-unavailable", "Šajā serverī pierakstīšanās ar paroli ir izslēgta, un pierakstīšanās pārlūkā nav pieejama. Sazinieties ar administratoru."),
         ("nd-server-error-bad-answer", "Serveris atsūtīja atbildi, ko NeoDesk nevar nolasīt. Mēģiniet vēlreiz vai, ja tas atkārtojas, pajautājiet administratoram."),
         ("nd-server-error-http", "Serveris atbildēja ar kļūdu {}. Mēģiniet vēlreiz vēlāk."),
         ("nd-server-error-unreachable", "NeoDesk nevarēja sazināties ar serveri. Pārbaudiet interneta savienojumu un mēģiniet vēlreiz."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Lai attālināti piekļūtu terminālim, ir nepieciešama aktīva darbvirsmas sesija"),
         ("Enable Unicode input", "Iespējot Unicode ievadi"),
         ("unicode-input-tip", "Pārtvert Unicode tekstu, ko nosūta tādi rīki kā KeePassXC Auto-Type. Nepieciešams ievades avots 1."),
+        ("Keyboard mode", "Tastatūras režīms"),
     ].iter().cloned().collect();
 }

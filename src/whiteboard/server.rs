@@ -56,8 +56,12 @@ pub(super) async fn start_ipc(mut rx_exit: UnboundedReceiver<()>) {
                 res = incoming.next() => match res {
                     Some(result) => match result {
                         Ok(stream) => {
+                            let stream = Connection::new(stream);
+                            if !crate::ipc::authorize_account_ipc_connection(&stream, "_whiteboard") {
+                                continue;
+                            }
                             log::debug!("Got new connection");
-                            tokio::spawn(handle_new_stream(Connection::new(stream)));
+                            tokio::spawn(handle_new_stream(stream));
                         }
                         Err(err) => {
                             log::error!("Couldn't get whiteboard client: {:?}", err);

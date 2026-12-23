@@ -2675,8 +2675,7 @@ class _KeyboardMenu extends StatelessWidget {
 
   keyboardMode() {
     return futureBuilder(future: () async {
-      return await bind.sessionGetKeyboardMode(sessionId: ffi.sessionId) ??
-          kKeyLegacyMode;
+      return ffi.ffiModel.resolveDesktopKeyboardMode();
     }(), hasData: (data) {
       final groupValue = data as String;
       List<InputModeMenu> modes = [
@@ -2783,7 +2782,6 @@ class _KeyboardMenu extends StatelessWidget {
                   await stateGlobal.setInputSource(ffi.sessionId, v);
                   // Release native input; see the macOS trade-offs in RemotePage.
                   if (isMacOS) ffi.inputModel.enterOrLeave(false);
-                  await ffi.ffiModel.checkDesktopKeyboardMode();
                   await ffi.inputModel.updateKeyboardMode();
                 }
               }
@@ -3117,10 +3115,19 @@ bool _isLabel(Widget child, List<String> keys) {
 
 TTextMenu? _findControl(List<TTextMenu> controls, List<String> keys) {
   for (final c in controls) {
-    if (!c.divider && _isLabel(c.child, keys)) return c;
+    if (c.divider) continue;
+    final matches =
+        c.label != null ? keys.contains(c.label) : _isLabel(c.child, keys);
+    if (matches) return c;
   }
   return null;
 }
+
+/// [_findControl] for tests: which session control the More menu puts
+/// under the group of [keys].
+@visibleForTesting
+TTextMenu? findToolbarControl(List<TTextMenu> controls, List<String> keys) =>
+    _findControl(controls, keys);
 
 /// A toolbar button that opens a menu (Keyboard, More), with expand_more.
 class _NdToolbarSubmenu extends StatefulWidget {

@@ -51,27 +51,38 @@ pub fn delete_service(name: &str) -> String {
     format!("sc delete {}", quoted(name))
 }
 
-pub fn start_service(name: &str) -> String {
-    format!("sc start {}", quoted(name))
+/// Starts the service `name`; when it doesn't start and isn't running,
+/// the script fails at its end ([`replaced_check`]).
+pub fn start_service_or_fail(name: &str) -> String {
+    let name = quoted(name);
+    format!("sc start {name} || sc query {name} | findstr /C:\"RUNNING\" >nul || set \"{NOT_REPLACED}=1\"")
 }
 
 /// Creates the service `name` that runs `exe --service`, or points an
-/// existing one at `exe`, and starts it. Two lines instead of an
-/// `if (...) else (...)` block, which a `)` in the unquoted `exe` would end.
+/// existing one at `exe`, and starts it; when any of these fails the
+/// script fails at its end ([`replaced_check`]), so an install whose
+/// service is missing or doesn't run never reports success. One line per
+/// step instead of an `if (...) else (...)` block, which a `)` in the
+/// unquoted `exe` would end.
 pub fn create_service(name: &str, exe: &str) -> String {
     let display = quoted(&format!("{name} Service"));
+    let start = start_service_or_fail(name);
     let name = quoted(name);
     let exe = nested(exe);
     format!(
         "
-sc query {name} >nul 2>&1 && sc config {name} binpath= \"\\\"{exe}\\\" --service\" start= auto
-sc query {name} >nul 2>&1 || sc create {name} binpath= \"\\\"{exe}\\\" --service\" start= auto DisplayName= {display}
+set \"{FOUND}=\" & sc query {name} >nul 2>&1 && set \"{FOUND}=1\"
+if defined {FOUND} sc config {name} binpath= \"\\\"{exe}\\\" --service\" start= auto || set \"{NOT_REPLACED}=1\"
+if not defined {FOUND} sc create {name} binpath= \"\\\"{exe}\\\" --service\" start= auto DisplayName= {display} || set \"{NOT_REPLACED}=1\"
 sc failure {name} reset= 86400 actions= restart/5000/restart/10000/restart/30000
 sc failureflag {name} 1
-sc start {name}
+{start}
 "
     )
 }
+
+/// The variable [`create_service`] sets while the service exists.
+const FOUND: &str = "ND_SERVICE_FOUND";
 
 /// Runs `exe --import-config config_path` once as the service `name`, which
 /// copies the user's settings into the service's profile.
@@ -171,6 +182,66 @@ pub fn add_install_option(ext: &str, option: &str, value: &str) -> String {
         "reg add {} /f /v {option} /t REG_SZ /d \"{value}\"",
         quoted(&format!("HKEY_CLASSES_ROOT\\.{ext}"))
     )
+}
+
+#[path = "firewall_rules_option.rs"]
+mod firewall_rules_option;
+#[cfg(windows)]
+pub(crate) use firewall_rules_option::firewall_rules_override;
+pub(crate) use firewall_rules_option::FIREWALL_RULES_VALUE;
+
+pub fn install_firewall_rules(
+    app_name: &str,
+    exe: &str,
+    enabled: bool,
+    previous: Option<bool>,
+    previous_exe: Option<&str>,
+) -> String {
+    let key = quoted(&version_key(app_name));
+    let rule = quoted(&format!("{app_name} Service"));
+    let save = |enabled| {
+        let value = u8::from(enabled);
+        format!("reg add {key} /f /reg:64 /v {FIREWALL_RULES_VALUE} /t REG_SZ /d {value}")
+    };
+    let mut commands = String::new();
+    if let Some(previous) = previous {
+        // The uninstaller deleted the key before the replacement was tried.
+        commands.push_str(&format!("if defined {NOT_REPLACED} {}\n", save(previous)));
+    }
+    commands.push_str(&format!(
+        "if not defined {NOT_REPLACED} ({} || set \"{NOT_REPLACED}=1\")",
+        save(enabled),
+    ));
+    if let Some(previous_exe) = previous_exe {
+        let remove = remove_firewall_rules(app_name, previous_exe);
+        if !remove.is_empty() {
+            commands.push_str(&format!("\nif not defined {NOT_REPLACED} (\n{remove}\n)"));
+        }
+    }
+    if enabled {
+        for direction in ["out", "in"] {
+            commands.push_str(&format!(
+                "\nif not defined {NOT_REPLACED} netsh advfirewall firewall add rule name={rule} dir={direction} action=allow program={exe} enable=yes",
+                exe = quoted(exe),
+            ));
+        }
+    }
+    commands
+}
+
+pub fn remove_firewall_rules(app_name: &str, exe: &str) -> String {
+    if !safe_in_script(exe) {
+        return String::new();
+    }
+    let exe = quoted(exe);
+    [format!("{app_name} Service"), "neodesk Service".to_owned()]
+        .map(|rule| {
+            let rule = quoted(&rule);
+            format!(
+                "netsh advfirewall firewall show rule name={rule} | findstr /L /C:{rule} >nul\nif not errorlevel 1 netsh advfirewall firewall delete rule name={rule} program={exe}"
+            )
+        })
+        .join("\n")
 }
 
 pub fn delete_app_classes(ext: &str) -> String {
@@ -353,24 +424,127 @@ pub fn write_version(app_name: &str, version: &str) -> String {
     )
 }
 
-/// The variable the script sets when the program wasn't replaced.
+/// The variable the script sets when a step failed: the program wasn't
+/// replaced, its version couldn't be written, or the service couldn't be
+/// created or started.
 const NOT_REPLACED: &str = "ND_PROGRAM_NOT_REPLACED";
+
+/// Whether a copy of the program's folder that left `name` behind leaves a
+/// program that can't run: its libraries, other programs and the
+/// runtime's data (`flutter_windows.dll`, `data\app.so`,
+/// `data\icudtl.dat`). The privacy mode's broker, `broker_exe`, is no file
+/// of the package: the install copies it from Windows.
+pub fn is_program_file(name: &str, broker_exe: &str) -> bool {
+    let file = name.rsplit(['\\', '/']).next().unwrap_or(name);
+    if file.eq_ignore_ascii_case(broker_exe) {
+        return false;
+    }
+    let extension = file.rsplit_once('.').map_or("", |(_, extension)| extension);
+    ["dll", "exe", "so", "dat"].iter().any(|e| extension.eq_ignore_ascii_case(e))
+}
+
+/// Compares `files`, paths below the new program's folder `new_dir`, with
+/// the installed ones in `installed_dir`. XCOPY goes on past a file it
+/// can't replace and says nothing in its exit status, so one that differs
+/// sets the script's failure flag ([`replaced_check`]).
+pub fn compare_program_files(files: &[String], new_dir: &str, installed_dir: &str) -> String {
+    let below = |dir: &str, file: &str| quoted(&format!("{}\\{file}", dir.trim_end_matches('\\')));
+    files
+        .iter()
+        .map(|file| {
+            format!(
+                "fc /b {} {} >nul 2>&1 || set \"{NOT_REPLACED}=1\"",
+                below(new_dir, file),
+                below(installed_dir, file)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 /// [`write_version`] for an install or an update: only when the installed
 /// program `installed_exe` is now the same file as the new one `new_exe`,
-/// so a copy that failed never names a version the computer doesn't run.
-/// Otherwise the script notes it and [`replaced_check`] ends it with a
-/// failure.
-pub fn write_version_if_replaced(app_name: &str, version: &str, new_exe: &str, installed_exe: &str) -> String {
-    let write = write_version(app_name, version);
-    if write.is_empty() {
-        return write;
-    }
-    format!(
-        "set \"{NOT_REPLACED}=\" & fc /b {} {} >nul 2>&1 && {write} || set \"{NOT_REPLACED}=1\"",
+/// and `compare_files` ([`compare_program_files`]) finds the files next to
+/// it replaced too, so a copy that failed never names a version the
+/// computer doesn't run. Otherwise, and when the registry refuses the
+/// write, the script notes it and [`replaced_check`] ends it with a failure.
+pub fn write_version_if_replaced(
+    app_name: &str,
+    version: &str,
+    new_exe: &str,
+    installed_exe: &str,
+    compare_files: &str,
+) -> String {
+    // The files are always compared, so a copy that failed fails the
+    // script whatever the version looks like; only the registry write
+    // depends on the version's form ([`valid_version`])
+    let mut compare = format!(
+        "set \"{NOT_REPLACED}=\" & fc /b {} {} >nul 2>&1 || set \"{NOT_REPLACED}=1\"",
         quoted(new_exe),
         quoted(installed_exe)
-    )
+    );
+    if !compare_files.is_empty() {
+        compare.push('\n');
+        compare.push_str(compare_files);
+    }
+    let write = write_version(app_name, version);
+    if write.is_empty() {
+        return compare;
+    }
+    format!("{compare}\nif not defined {NOT_REPLACED} ({write} || set \"{NOT_REPLACED}=1\")")
+}
+
+/// The portable launcher that waits for this install, which the commands
+/// that end the app's processes spare: `said` is the process ID the
+/// launcher passed down, `parent` the process that started this one. It
+/// counts only when the two agree and the launcher isn't a program in the
+/// app's folders `own`, which the install must end to replace it (#1018).
+pub fn launcher_to_spare(
+    said: Option<&str>,
+    parent: Option<u32>,
+    exe_of: impl FnOnce(u32) -> Option<String>,
+    own: &[&str],
+) -> Option<u32> {
+    let pid: u32 = said?.trim().parse().ok().filter(|pid| *pid != 0)?;
+    if parent != Some(pid) {
+        return None;
+    }
+    let exe = exe_of(pid)?;
+    let norm = |path: &str| path.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let exe = norm(&exe);
+    let (dir, _) = exe.rsplit_once('\\')?;
+    if own.iter().any(|own| !own.is_empty() && norm(own) == dir) {
+        return None;
+    }
+    Some(pid)
+}
+
+/// The milliseconds an elevated command is waited for: `limit`, or
+/// INFINITE without one. A limit never turns into INFINITE.
+pub fn wait_millis(limit: Option<std::time::Duration>) -> u32 {
+    match limit {
+        None => u32::MAX,
+        Some(limit) => limit.as_millis().min(u128::from(u32::MAX - 1)) as u32,
+    }
+}
+
+/// Whether `--elevate` or `--run-as-system` (`elevate`) relaunches the
+/// portable app elevated or as SYSTEM: only for an app not `installed`,
+/// and never for a silent install (`command` is the app's first argument),
+/// whose script elevates itself and whose caller waits for its status;
+/// the relaunch would end with 0 at once and drop the install (#1018).
+pub fn takes_portable_elevation(installed: bool, elevate: bool, command: Option<&str>) -> bool {
+    !installed && elevate && command != Some("--silent-install")
+}
+
+/// The exit status of `--silent-install`, which roll-out tools read: 0
+/// only when installing is allowed and the install succeeded (#1018).
+pub fn silent_install_status(allowed: bool, installed: bool) -> i32 {
+    if allowed && installed {
+        0
+    } else {
+        1
+    }
 }
 
 /// The script's last line: it fails when the program wasn't replaced, after
@@ -557,6 +731,83 @@ pub fn version_needs_writing(found: Option<&str>, version: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// #1161: XCOPY /C says nothing about a library it
+    /// couldn't replace.
+    #[test]
+    fn a_library_that_was_not_replaced_fails_the_install() {
+        let broker = "RuntimeBroker_neodesk.exe";
+        for name in ["flutter_windows.dll", "librustdesk.DLL", r"data\app.so", r"data\icudtl.dat", "rustdesk.exe"] {
+            assert!(is_program_file(name, broker), "{name}");
+        }
+        for name in [broker, "runtimebroker_NEODESK.exe", r"data\flutter_assets\icon.svg", "meta.toml", "dll"] {
+            assert!(!is_program_file(name, broker), "{name}");
+        }
+        let files = ["flutter_windows.dll".to_owned(), r"data\app.so".to_owned()];
+        let compare = compare_program_files(&files, r"C:\Temp\nd\", r"C:\Program Files\NeoDesk Desktop");
+        assert_eq!(
+            compare,
+            "fc /b \"C:\\Temp\\nd\\flutter_windows.dll\" \"C:\\Program Files\\NeoDesk Desktop\\flutter_windows.dll\" >nul 2>&1 || set \"ND_PROGRAM_NOT_REPLACED=1\"\n\
+             fc /b \"C:\\Temp\\nd\\data\\app.so\" \"C:\\Program Files\\NeoDesk Desktop\\data\\app.so\" >nul 2>&1 || set \"ND_PROGRAM_NOT_REPLACED=1\""
+        );
+        // After the program's own compare, which clears the flag, and before
+        // the version is written
+        let write = write_version_if_replaced("NeoDesk Desktop", "1.6.1", "new.exe", "old.exe", &compare);
+        let at = |part: &str| write.find(part).unwrap_or_else(|| panic!("{part} missing in {write}"));
+        assert!(at("set \"ND_PROGRAM_NOT_REPLACED=\"") < at("flutter_windows.dll"));
+        assert!(at("app.so") < at("if not defined ND_PROGRAM_NOT_REPLACED (reg add"));
+    }
+
+    #[test]
+    fn a_failed_reinstall_restores_the_saved_choice() {
+        let exe = exe_of("NeoDesk Companion");
+        let commands = install_firewall_rules("NeoDesk Companion", &exe, true, Some(false), None);
+        let (restore, next) = commands.split_once('\n').unwrap();
+        assert!(restore.starts_with("if defined ND_PROGRAM_NOT_REPLACED reg add"));
+        assert!(restore.ends_with("/d 0"));
+        assert!(next.starts_with("if not defined ND_PROGRAM_NOT_REPLACED"));
+        assert_eq!(next.matches("firewall add rule").count(), 2);
+    }
+
+    #[test]
+    fn reinstall_changes_firewall_rules_only_after_replacement() {
+        let app = "NeoDesk Desktop";
+        let old_exe = exe_of(app);
+        let new_exe = r"D:\NeoDesk Desktop\neodesk.exe";
+        let commands = install_firewall_rules(app, new_exe, false, Some(true), Some(&old_exe));
+        let cleanup = remove_firewall_rules(app, &old_exe);
+        let guarded_cleanup = format!("if not defined {NOT_REPLACED} (\n{cleanup}\n)");
+        assert!(commands.contains(&guarded_cleanup), "{commands}");
+        assert!(commands.contains(&format!("if defined {NOT_REPLACED} reg add")));
+        assert!(commands.contains("/v FIREWALLRULES /t REG_SZ /d 1"));
+        assert!(!commands.contains("firewall add rule"));
+
+        let commands = install_firewall_rules(app, new_exe, true, Some(false), Some(&old_exe));
+        let at = |part: &str| commands.find(part).unwrap_or_else(|| panic!("{part} missing"));
+        let add = format!("firewall add rule name=\"{app} Service\" dir=out action=allow program=\"{new_exe}\"");
+        assert!(at(&guarded_cleanup) < at(&add));
+    }
+
+    #[test]
+    fn the_install_script_saves_an_opt_out_and_adds_no_firewall_rule() {
+        let exe = exe_of("NeoDesk Companion");
+        let skipped = install_firewall_rules("NeoDesk Companion", &exe, false, None, None);
+        assert!(skipped.contains(r#""HKEY_LOCAL_MACHINE\SOFTWARE\NeoDesk\NeoDesk Companion" /f /reg:64 /v FIREWALLRULES /t REG_SZ /d 0"#));
+        assert!(!skipped.contains("firewall add rule"));
+        let enabled = install_firewall_rules("NeoDesk Companion", &exe, true, None, None);
+        assert_eq!(enabled.matches("firewall add rule").count(), 2);
+        assert!(enabled.contains("/v FIREWALLRULES /t REG_SZ /d 1"));
+    }
+
+    #[test]
+    fn uninstall_filters_both_firewall_rule_names_by_program() {
+        let exe = exe_of("NeoDesk Companion");
+        let commands = remove_firewall_rules("NeoDesk Companion", &exe);
+        let deletes: Vec<_> = commands.lines().filter(|line| line.contains("delete rule")).collect();
+        assert_eq!(deletes.len(), 2);
+        assert!(deletes[0].ends_with(&format!(r#"name="NeoDesk Companion Service" program="{exe}""#)));
+        assert!(deletes[1].ends_with(&format!(r#"name="neodesk Service" program="{exe}""#)));
+    }
+
     /// neodeskapp/neodesk#1018: one fixed key per app, written and removed
     /// in the 64-bit view, which the Wazuh agent's configuration check reads.
     #[test]
@@ -587,7 +838,7 @@ mod tests {
         for bad in ["", "1.6", "1.6.1.2", "1.6.x", "1.6.1-", "1.6.1-%TEMP%", "1.6.1-rc&calc", "1.6.1\"1", "1.6.1 ", "%TEMP%", "1.6.1-rc^2", "1.6.1-ü"] {
             assert!(!valid_version(bad), "{bad}");
             assert_eq!(write_version("NeoDesk Desktop", bad), "", "{bad}");
-            assert_eq!(write_version_if_replaced("NeoDesk Desktop", bad, "a.exe", "b.exe"), "", "{bad}");
+            assert!(!write_version_if_replaced("NeoDesk Desktop", bad, "a.exe", "b.exe", "").contains("reg add"), "{bad}");
         }
     }
 
@@ -601,10 +852,11 @@ mod tests {
             "1.6.1",
             r"C:\Users\me\AppData\Local\Temp\nd-update\neodesk.exe",
             r"C:\Program Files\NeoDesk Desktop\neodesk.exe",
+            "",
         );
         assert!(write.starts_with("set \"ND_PROGRAM_NOT_REPLACED=\" & fc /b "), "{write}");
         assert!(
-            write.contains(" >nul 2>&1 && reg add \"HKEY_LOCAL_MACHINE\\SOFTWARE\\NeoDesk\\NeoDesk Desktop\" /f /reg:64 /v Version /t REG_SZ /d \"1.6.1\" || set \"ND_PROGRAM_NOT_REPLACED=1\""),
+            write.contains(" >nul 2>&1 || set \"ND_PROGRAM_NOT_REPLACED=1\"\nif not defined ND_PROGRAM_NOT_REPLACED (reg add \"HKEY_LOCAL_MACHINE\\SOFTWARE\\NeoDesk\\NeoDesk Desktop\" /f /reg:64 /v Version /t REG_SZ /d \"1.6.1\" || set \"ND_PROGRAM_NOT_REPLACED=1\")"),
             "{write}"
         );
         let script = update_script(&UpdateSteps {
@@ -636,9 +888,9 @@ mod tests {
     /// failed fresh install) names no version (#1018).
     #[test]
     fn the_installer_names_its_version_only_once_the_program_is_copied() {
-        let write = write_version_if_replaced("NeoDesk Desktop", "1.6.1", r"C:\Temp\nd\neodesk.exe", r"C:\Program Files\NeoDesk Desktop\neodesk.exe");
+        let write = write_version_if_replaced("NeoDesk Desktop", "1.6.1", r"C:\Temp\nd\neodesk.exe", r"C:\Program Files\NeoDesk Desktop\neodesk.exe", "");
         assert!(write.starts_with("set \"ND_PROGRAM_NOT_REPLACED=\" & fc /b "), "{write}");
-        assert!(write.ends_with("|| set \"ND_PROGRAM_NOT_REPLACED=1\""), "{write}");
+        assert!(write.contains("|| set \"ND_PROGRAM_NOT_REPLACED=1\""), "{write}");
         let script = install_script(&InstallSteps {
             uninstall_str: "UNINSTALL-OLD",
             path: r"C:\Program Files\NeoDesk Desktop",
@@ -879,7 +1131,6 @@ mod tests {
             for (script, verb) in [
                 (stop_service(name), "stop"),
                 (delete_service(name), "delete"),
-                (start_service(name), "start"),
             ] {
                 let commands = script_commands(&script);
                 assert_eq!(
@@ -890,12 +1141,21 @@ mod tests {
         }
     }
 
+    /// A command as it runs: without its `if [not] defined VAR` guard.
+    fn unguarded(args: &[String]) -> Vec<String> {
+        match args {
+            [i, d, _, rest @ ..] if i == "if" && d == "defined" => rest.to_vec(),
+            [i, n, d, _, rest @ ..] if i == "if" && n == "not" && d == "defined" => rest.to_vec(),
+            _ => args.to_vec(),
+        }
+    }
+
     #[test]
     fn the_service_is_created_under_the_whole_name() {
         for name in NAMES {
             let exe = exe_of(name);
-            let commands = script_commands(&create_service(name, &exe));
-            assert_only_programs(&commands, &["sc"]);
+            let commands: Vec<Vec<String>> = script_commands(&create_service(name, &exe)).iter().map(|c| unguarded(c)).collect();
+            assert_only_programs(&commands, &["sc", "set", "findstr"]);
             let binpath = format!("\"{exe}\" --service");
             let display = format!("{name} Service");
             let create = find(&commands, &["sc", "create"]);
@@ -927,6 +1187,63 @@ mod tests {
                 assert_eq!(find(&commands, &["sc", verb])[2], *name, "sc {verb}");
             }
         }
+    }
+
+    /// A service that can't be created, pointed at the new program or
+    /// started fails the script after a good copy, at its end like a
+    /// failed copy (#1018); one already running doesn't.
+    #[test]
+    fn a_service_that_cannot_be_set_up_fails_the_script() {
+        let lines: Vec<String> = create_service("NeoDesk Desktop", r"C:\Program Files (x86)\NeoDesk Desktop\neodesk.exe")
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+        let line = |start: &str| lines.iter().find(|l| l.starts_with(start)).unwrap_or_else(|| panic!("{start} in {lines:?}")).clone();
+        assert_eq!(line("set \"ND_SERVICE_FOUND=\""), "set \"ND_SERVICE_FOUND=\" & sc query \"NeoDesk Desktop\" >nul 2>&1 && set \"ND_SERVICE_FOUND=1\"");
+        for step in ["if defined ND_SERVICE_FOUND sc config ", "if not defined ND_SERVICE_FOUND sc create "] {
+            assert!(line(step).ends_with(" || set \"ND_PROGRAM_NOT_REPLACED=1\""), "{}", line(step));
+            // No ( ) block: the ) of "(x86)" stands outside cmd.exe's quotes
+            assert!(!line(step).contains("ND_SERVICE_FOUND ("), "{}", line(step));
+        }
+        let start = line("sc start ");
+        assert_eq!(start, start_service_or_fail("NeoDesk Desktop"));
+        assert_eq!(
+            start,
+            "sc start \"NeoDesk Desktop\" || sc query \"NeoDesk Desktop\" | findstr /C:\"RUNNING\" >nul || set \"ND_PROGRAM_NOT_REPLACED=1\""
+        );
+        // In the install script the service comes before the final check
+        let script = install_script(&InstallSteps {
+            uninstall_str: "",
+            path: r"C:\Program Files\NeoDesk Desktop",
+            remove_renamed: "",
+            copy_exe: "XCOPY",
+            extra_files: "",
+            subkey: "\"HKLM\\X\"",
+            display_icon: "icon",
+            app_name: "NeoDesk Desktop",
+            version: "1.6.1",
+            build_date: "",
+            version_major: "1",
+            version_minor: "6",
+            version_build: "1",
+            nested_exe: "neodesk.exe",
+            size: 1,
+            write_version: "",
+            mk_shortcut_commands: "",
+            uninstall_shortcut_commands: "",
+            tray_shortcuts: "",
+            shortcuts: "",
+            tmp_path: "%RUSTDESK_OUTPUT_DIR%",
+            dels: "",
+            marker_font: "",
+            import_config: "",
+            after_install: &create_service("NeoDesk Desktop", r"C:\Program Files\NeoDesk Desktop\neodesk.exe"),
+            install_remote_printer: "",
+            sleep: "",
+        });
+        let at = |part: &str| script.find(part).unwrap_or_else(|| panic!("{part} missing"));
+        assert!(at("sc start ") < at("if defined ND_PROGRAM_NOT_REPLACED exit /b 1"));
     }
 
     #[test]
@@ -1186,5 +1503,99 @@ mod tests {
         assert!(!script.contains(r#"rd /s /q "D:\Apps\NeoDesk""#), "{script}");
         assert!(!script.contains(INSTALL_FILE_NAME), "{script}");
         assert!(script.contains("sc delete \"NeoDesk Support Agent\""), "{script}");
+    }
+
+    /// The files are compared whatever the version looks like: a version
+    /// the script can't take (build metadata) skips only the registry
+    /// write, and a copy that failed still fails the script (#1018).
+    #[test]
+    fn the_files_are_compared_for_any_version() {
+        for version in ["1.6.1", "1.6.1+build.5", "1.6.1-rc.1+x", "%TEMP%"] {
+            let line = write_version_if_replaced("NeoDesk Desktop", version, r"C:\Temp\nd\neodesk.exe", r"C:\Program Files\NeoDesk Desktop\neodesk.exe", "");
+            assert!(line.starts_with("set \"ND_PROGRAM_NOT_REPLACED=\" & fc /b "), "{version}: {line}");
+            assert!(line.contains("|| set \"ND_PROGRAM_NOT_REPLACED=1\""), "{version}: {line}");
+            assert_eq!(line.contains("reg add"), valid_version(version), "{version}: {line}");
+            if valid_version(version) {
+                assert!(line.contains("\nif not defined ND_PROGRAM_NOT_REPLACED (reg add "), "{line}");
+            }
+            assert!(!line.contains("%TEMP%"), "{line}");
+        }
+    }
+
+    /// A registry that refuses the version after a good copy fails the
+    /// script like a failed copy, after the service is started again
+    /// (#1018).
+    #[test]
+    fn a_refused_version_write_fails_the_script() {
+        let write = write_version_if_replaced("NeoDesk Desktop", "1.6.1", r"C:\Temp\nd\neodesk.exe", r"C:\Program Files\NeoDesk Desktop\neodesk.exe", "");
+        let (_, line) = write.split_once('\n').expect("the compare, then the write");
+        assert!(line.starts_with("if not defined ND_PROGRAM_NOT_REPLACED (reg add "), "{line}");
+        assert!(line.ends_with(" || set \"ND_PROGRAM_NOT_REPLACED=1\")"), "{line}");
+        let script = update_script(&UpdateSteps {
+            stop_service: "STOP",
+            kill_processes: "KILL",
+            reg_cmd: "REG",
+            copy_exe: "XCOPY",
+            rename_exe: "MOVE",
+            write_version: &write,
+            install_file: "FILE",
+            remove_meta_toml: "META",
+            marker_font: "FONT",
+            restore_service: "START",
+            uninstall_printer: "",
+            install_printer: "",
+            sleep: "",
+        });
+        let at = |part: &str| script.find(part).unwrap_or_else(|| panic!("{part} missing"));
+        assert!(at("|| set \"ND_PROGRAM_NOT_REPLACED=1\")") < at("START"));
+        assert!(at("START") < at("if defined ND_PROGRAM_NOT_REPLACED exit /b 1"));
+    }
+
+    /// The install spares only the launcher that started this process and
+    /// said so, and never a program in the app's own folder (#1018).
+    #[test]
+    fn the_install_spares_the_launcher_that_waits_for_it() {
+        let own = [r"C:\Program Files\NeoDesk Desktop"];
+        let launcher = |_| Some(r"C:\Users\me\Downloads\neodesk.exe".to_owned());
+        assert_eq!(launcher_to_spare(Some("4242"), Some(4242), launcher, &own), Some(4242));
+        assert_eq!(launcher_to_spare(Some(" 4242\r\n"), Some(4242), launcher, &own), Some(4242));
+        assert_eq!(launcher_to_spare(None, Some(4242), launcher, &own), None, "not started by a launcher");
+        assert_eq!(launcher_to_spare(Some("4242"), Some(77), launcher, &own), None, "inherited from a launcher further up");
+        assert_eq!(launcher_to_spare(Some("4242"), None, launcher, &own), None, "parent unknown");
+        assert_eq!(launcher_to_spare(Some("0"), Some(0), launcher, &own), None);
+        assert_eq!(launcher_to_spare(Some("x"), Some(4242), launcher, &own), None);
+        assert_eq!(launcher_to_spare(Some("4242"), Some(4242), |_| None, &own), None, "its program unknown");
+        let installed = |_| Some(r"c:/program files/neodesk desktop/neodesk.exe".to_owned());
+        assert_eq!(launcher_to_spare(Some("4242"), Some(4242), installed, &own), None, "an installed copy");
+    }
+
+    /// A silent install's elevated script is waited for within its limit,
+    /// the other elevated commands without one (#1018).
+    #[test]
+    fn an_elevated_command_is_waited_for_within_its_limit() {
+        use std::time::Duration;
+        assert_eq!(wait_millis(None), 0xFFFF_FFFF, "INFINITE");
+        assert_eq!(wait_millis(Some(Duration::from_secs(600))), 600_000);
+        assert_eq!(wait_millis(Some(Duration::from_secs(60 * 60 * 24 * 365))), 0xFFFF_FFFE);
+    }
+
+    /// `--elevate --silent-install` on a computer without the app installs
+    /// it and ends with its status instead of relaunching the portable app
+    /// elevated, which ended with 0 and dropped the install (#1018).
+    #[test]
+    fn a_silent_install_never_takes_the_portable_elevation() {
+        assert!(takes_portable_elevation(false, true, None), "--elevate alone");
+        assert!(takes_portable_elevation(false, true, Some("--quick_support")));
+        assert!(!takes_portable_elevation(false, true, Some("--silent-install")));
+        assert!(!takes_portable_elevation(true, true, None), "installed");
+        assert!(!takes_portable_elevation(false, false, None), "no --elevate");
+    }
+
+    /// A silent install that installs nothing tells its caller so (#1018).
+    #[test]
+    fn a_silent_install_that_installs_nothing_fails() {
+        assert_eq!(silent_install_status(true, true), 0);
+        assert_eq!(silent_install_status(true, false), 1);
+        assert_eq!(silent_install_status(false, false), 1, "installing switched off");
     }
 }

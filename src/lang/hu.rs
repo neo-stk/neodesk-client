@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kurzor"),
         ("nd-tb-sound-clipboard", "Hang és vágólap"),
         ("nd-tb-their-computer", "A másik számítógép"),
+        ("nd-privacy-mode-off-there", "Az adatvédelmi mód ki van kapcsolva azon a számítógépen. Az ott ülő személy engedélyezheti itt: Beállítások › Biztonság › Adatvédelmi mód aktiválása."),
         ("nd-tb-open-as", "Megnyitás mint"),
         ("nd-tb-refresh", "Képernyő frissítése"),
         ("nd-tb-keep-open", "Eszköztár nyitva tartása"),
@@ -1491,6 +1492,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Ennél a fióknál egy lépés még hátravan a webkonzolon. Jelentkezzen be ott egyszer, majd próbálja újra."),
         ("nd-sign-in-error-directory", "A szerver felhasználói címtára túl sokáig nem válaszolt. Próbálja újra egy pillanat múlva."),
         ("nd-sign-in-options-failed", "A kiszolgáló nem küldte el a bejelentkezési lehetőségeit. Kattintson az Újra gombra, vagy ha ez továbbra is előfordul, forduljon a rendszergazdához."),
+        ("nd-sign-in-unavailable", "Ezen a kiszolgálón a jelszavas bejelentkezés ki van kapcsolva, és a böngészős bejelentkezés sem érhető el. Fordulj a rendszergazdádhoz."),
         ("nd-server-error-bad-answer", "A kiszolgáló olyan választ küldött, amelyet a NeoDesk nem tud értelmezni. Próbálja újra, vagy ha ez továbbra is előfordul, forduljon a rendszergazdához."),
         ("nd-server-error-http", "A kiszolgáló {} hibakóddal válaszolt. Próbálja újra később."),
         ("nd-server-error-unreachable", "A NeoDesk nem érte el a kiszolgálót. Ellenőrizze az internetkapcsolatot, és próbálja újra."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "A terminál távoli eléréséhez aktív asztali munkamenet szükséges"),
         ("Enable Unicode input", "Unicode-bevitel engedélyezése"),
         ("unicode-input-tip", "Az olyan eszközök által küldött Unicode-szöveg rögzítése, mint a KeePassXC Auto-Type. Az 1. bemeneti forrást igényli."),
+        ("Keyboard mode", "Billentyűzetmód"),
     ].iter().cloned().collect();
 }

@@ -14,6 +14,10 @@ class ResizableSidePanel extends StatefulWidget {
     this.panelVisible = true,
   });
 
+  static const minWidthForOneCard = _ResizableSidePanelState._minWidth +
+      _ResizableSidePanelState._dividerWidth +
+      _ResizableSidePanelState._peerCardSpace;
+
   final String optionKey;
   final double defaultWidth;
   final Widget panel;

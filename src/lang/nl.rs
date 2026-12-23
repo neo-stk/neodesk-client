@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Cursor"),
         ("nd-tb-sound-clipboard", "Geluid en klembord"),
         ("nd-tb-their-computer", "Andere computer"),
+        ("nd-privacy-mode-off-there", "De privacymodus staat uit op die computer. De persoon daar kan hem toestaan via Instellingen › Beveiliging › Privémodus inschakelen."),
         ("nd-tb-open-as", "Openen als"),
         ("nd-tb-refresh", "Scherm vernieuwen"),
         ("nd-tb-keep-open", "Werkbalk open houden"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Voor dit account staat nog een stap open in de webconsole. Meld je daar één keer aan en probeer het dan opnieuw."),
         ("nd-sign-in-error-directory", "De gebruikersmap van de server deed er te lang over om te antwoorden. Probeer het zo opnieuw."),
         ("nd-sign-in-options-failed", "De server heeft zijn inlogopties niet gestuurd. Klik op Opnieuw proberen, of vraag het uw beheerder als dit blijft gebeuren."),
+        ("nd-sign-in-unavailable", "Aanmelden met een wachtwoord is uitgeschakeld op deze server en aanmelden via de browser is niet beschikbaar. Neem contact op met je beheerder."),
         ("nd-server-error-bad-answer", "De server stuurde een antwoord dat NeoDesk niet kan lezen. Probeer het opnieuw, of vraag het uw beheerder als dit blijft gebeuren."),
         ("nd-server-error-http", "De server antwoordde met fout {}. Probeer het later opnieuw."),
         ("nd-server-error-unreachable", "NeoDesk kon de server niet bereiken. Controleer uw internetverbinding en probeer het opnieuw."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Voor toegang op afstand tot de terminal is een actieve bureaubladsessie vereist"),
         ("Enable Unicode input", "Unicode-invoer inschakelen"),
         ("unicode-input-tip", "Unicode-tekst opvangen die wordt verzonden door hulpmiddelen zoals KeePassXC Auto-Type. Vereist invoerbron 1."),
+        ("Keyboard mode", "Toetsenbordmodus"),
     ].iter().cloned().collect();
 }

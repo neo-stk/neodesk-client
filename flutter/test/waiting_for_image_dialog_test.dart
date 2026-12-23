@@ -34,6 +34,21 @@ class _Binding extends Fake implements RustdeskImpl {
       {required SessionID sessionId, dynamic hint}) async {}
 
   @override
+  Future<String?> sessionGetViewStyle(
+          {required SessionID sessionId, dynamic hint}) async =>
+      null;
+
+  @override
+  Future<String?> sessionGetScrollStyle(
+          {required SessionID sessionId, dynamic hint}) async =>
+      null;
+
+  @override
+  Future<int?> sessionGetEdgeScrollEdgeThickness(
+          {required SessionID sessionId, dynamic hint}) async =>
+      null;
+
+  @override
   Future<void> sessionInputOsPassword(
       {required SessionID sessionId,
       required String value,
@@ -51,7 +66,7 @@ void main() {
   });
 
   // A reconnect to an already selected Windows session reports the wait twice.
-  testWidgets('no waiting dialog is left after a repeated wait is dismissed',
+  testWidgets('a repeated wait shows one dialog until the first frame',
       (tester) async {
     final overlay = OverlayKeyState();
     gFFI.dialogManager.setOverlayState(overlay);
@@ -66,12 +81,11 @@ void main() {
           'success', 'Successful', kMsgboxTextWaitingForImage);
     }
     await tester.pump();
-    expect(find.text(kMsgboxTextWaitingForImage), findsWidgets);
+    expect(find.text(kMsgboxTextWaitingForImage), findsOneWidget);
 
-    // Both the first frame and leaving the remote page end in dismissAll().
-    gFFI.dialogManager.dismissAll();
+    await gFFI.onEvent2UIRgba();
     await tester.pump(const Duration(seconds: 2));
     expect(find.text(kMsgboxTextWaitingForImage), findsNothing);
-    expect(binding.osPasswordRequests, 1);
+    expect(binding.osPasswordRequests, 0);
   });
 }

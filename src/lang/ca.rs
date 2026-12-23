@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Cursor"),
         ("nd-tb-sound-clipboard", "So i porta-retalls"),
         ("nd-tb-their-computer", "El seu ordinador"),
+        ("nd-privacy-mode-off-there", "El mode de privadesa està desactivat en aquell ordinador. La persona que l'utilitza el pot permetre a Configuració › Seguretat › Habilita el Mode privat."),
         ("nd-tb-open-as", "Obre com a"),
         ("nd-tb-refresh", "Actualitza la pantalla"),
         ("nd-tb-keep-open", "Mantén oberta la barra d'eines"),
@@ -1499,6 +1500,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Aquest compte té un pas pendent a la consola web. Inicia-hi la sessió una vegada i torna-ho a provar."),
         ("nd-sign-in-error-directory", "El directori d'usuaris del servidor ha trigat massa a respondre. Torna-ho a provar d'aquí a un moment."),
         ("nd-sign-in-options-failed", "El servidor no ha enviat les seves opcions d'inici de sessió. Feu clic a Torna a provar o, si continua passant, pregunteu al vostre administrador."),
+        ("nd-sign-in-unavailable", "L'inici de sessió amb contrasenya està desactivat en aquest servidor i l'inici de sessió amb el navegador no està disponible. Demana-ho a l'administrador."),
         ("nd-server-error-bad-answer", "El servidor ha enviat una resposta que NeoDesk no pot llegir. Torneu-ho a provar o, si continua passant, pregunteu al vostre administrador."),
         ("nd-server-error-http", "El servidor ha respost amb l'error {}. Torneu-ho a provar més tard."),
         ("nd-server-error-unreachable", "NeoDesk no ha pogut connectar amb el servidor. Comproveu la connexió a Internet i torneu-ho a provar."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Per accedir al terminal de manera remota cal una sessió d’escriptori activa"),
         ("Enable Unicode input", "Habilita l'entrada Unicode"),
         ("unicode-input-tip", "Captura el text Unicode enviat per eines com ara KeePassXC Auto-Type. Requereix la font d'entrada 1."),
+        ("Keyboard mode", "Mode de teclat"),
     ].iter().cloned().collect();
 }

@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "കർസർ"),
         ("nd-tb-sound-clipboard", "ശബ്ദവും ക്ലിപ്പ്ബോർഡും"),
         ("nd-tb-their-computer", "അവരുടെ കമ്പ്യൂട്ടർ"),
+        ("nd-privacy-mode-off-there", "ആ കമ്പ്യൂട്ടറിൽ സ്വകാര്യതാ മോഡ് ഓഫാണ്. അവിടെയുള്ള ആൾക്ക് അത് ക്രമീകരണങ്ങൾ › സുരക്ഷ › സ്വകാര്യ മോഡ് പ്രവർത്തനക്ഷമമാക്കുക എന്നതിൽ അനുവദിക്കാം."),
         ("nd-tb-open-as", "ഇങ്ങനെ തുറക്കുക"),
         ("nd-tb-refresh", "സ്ക്രീൻ പുതുക്കുക"),
         ("nd-tb-keep-open", "ടൂൾബാർ തുറന്നുവെക്കുക"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "ഈ അക്കൗണ്ടിന് വെബ് കൺസോളിൽ പൂർത്തിയാക്കാൻ ഒരു ഘട്ടമുണ്ട്. അവിടെ ഒരിക്കൽ സൈൻ ഇൻ ചെയ്ത് വീണ്ടും ശ്രമിക്കുക."),
         ("nd-sign-in-error-directory", "സെർവറിന്റെ ഉപയോക്തൃ ഡയറക്ടറി മറുപടി നൽകാൻ വളരെ സമയമെടുത്തു. അൽപ്പസമയത്തിനു ശേഷം വീണ്ടും ശ്രമിക്കുക."),
         ("nd-sign-in-options-failed", "സെർവർ സൈൻ-ഇൻ ഓപ്ഷനുകൾ അയച്ചില്ല. വീണ്ടും ശ്രമിക്കുക ക്ലിക്ക് ചെയ്യുക, ഇത് തുടർന്നാൽ നിങ്ങളുടെ അഡ്മിനോട് ചോദിക്കുക."),
+        ("nd-sign-in-unavailable", "ഈ സെർവറിൽ പാസ്‌വേഡ് ഉപയോഗിച്ചുള്ള സൈൻ ഇൻ ഓഫാണ്. ബ്രൗസർ വഴിയുള്ള സൈൻ ഇൻ ലഭ്യമല്ല. നിങ്ങളുടെ അഡ്മിനിസ്ട്രേറ്ററെ സമീപിക്കുക."),
         ("nd-server-error-bad-answer", "NeoDesk-ന് വായിക്കാൻ കഴിയാത്ത മറുപടിയാണ് സെർവർ അയച്ചത്. വീണ്ടും ശ്രമിക്കുക, ഇത് തുടർന്നാൽ നിങ്ങളുടെ അഡ്മിനോട് ചോദിക്കുക."),
         ("nd-server-error-http", "സെർവർ പിശക് {} നൽകി. പിന്നീട് വീണ്ടും ശ്രമിക്കുക."),
         ("nd-server-error-unreachable", "NeoDesk-ന് സെർവറിൽ എത്താൻ കഴിഞ്ഞില്ല. ഇന്റർനെറ്റ് കണക്ഷൻ പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "ടെർമിനൽ വിദൂരമായി ആക്‌സസ് ചെയ്യാൻ സജീവമായ ഒരു ഡെസ്ക്ടോപ്പ് സെഷൻ ആവശ്യമാണ്"),
         ("Enable Unicode input", "Unicode ഇൻപുട്ട് പ്രവർത്തനക്ഷമമാക്കുക"),
         ("unicode-input-tip", "KeePassXC Auto-Type പോലുള്ള ഉപകരണങ്ങൾ അയയ്ക്കുന്ന Unicode ടെക്സ്റ്റ് ക്യാപ്‌ചർ ചെയ്യുക. ഇൻപുട്ട് ഉറവിടം 1 ആവശ്യമാണ്."),
+        ("Keyboard mode", "കീബോർഡ് മോഡ്"),
     ].iter().cloned().collect();
 }

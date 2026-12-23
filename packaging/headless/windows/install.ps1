@@ -11,11 +11,14 @@ join allows it. Run it in an elevated PowerShell; running it again updates
 the program and keeps the ID and the join.
 
   .\install.ps1                                      install or update
+  .\install.ps1 -FirewallRules 1                     add Windows firewall rules
   .\install.ps1 -Join "<invite link or code>" [-ShellUser <account>] [-AllowRootShell]
   .\install.ps1 -Enroll -Server <host[:port]> -Key <key> -Token <token> [-Api <url>] [-Group <folder>] [-ShellUser <account>]
   .\install.ps1 -Uninstall [-KeepData]
 
 Without -ShellUser the shell runs as the account that runs this script.
+Headless creates no firewall rules by default. On an update, leaving
+-FirewallRules out keeps the previous choice. Use 0 to skip or remove the rules.
 -Uninstall also removes ProgramData\NeoDesk Headless with the ID, the join
 and the logs, so a reinstall starts as a new device. With -KeepData they
 stay, and a reinstall comes back with the same ID.
@@ -31,6 +34,8 @@ param(
     [Parameter(ParameterSetName = 'Enroll')][string]$Group,
     [Parameter(ParameterSetName = 'Join')][Parameter(ParameterSetName = 'Enroll')][string]$ShellUser,
     [Parameter(ParameterSetName = 'Join')][Parameter(ParameterSetName = 'Enroll')][switch]$AllowRootShell,
+    [Parameter(ParameterSetName = 'Install')][Parameter(ParameterSetName = 'Join')][Parameter(ParameterSetName = 'Enroll')]
+    [ValidateSet('0', '1')][string]$FirewallRules,
     [Parameter(ParameterSetName = 'Uninstall', Mandatory = $true)][switch]$Uninstall,
     [Parameter(ParameterSetName = 'Uninstall')][switch]$KeepData
 )
@@ -44,6 +49,8 @@ $dir = Join-Path $programFiles 'NeoDesk Headless'
 $exe = Join-Path $dir 'neodesk.exe'
 # The service's config (ID, join), install-time file and logs
 $data = Join-Path $env:ProgramData 'NeoDesk Headless'
+$installKey = "SOFTWARE\NeoDesk\$service"
+$ruleDisplayName = "$service Service"
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -65,6 +72,22 @@ function Stop-NeoDesk {
         Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
+function Open-InstallRegistry {
+    [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+}
+
+function Set-NeoDeskFirewallRules([bool]$Enable) {
+    foreach ($direction in 'Inbound', 'Outbound') {
+        $name = "$service $direction"
+        $rule = Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue
+        if ($Enable -and -not $rule) {
+            New-NetFirewallRule -Name $name -DisplayName $ruleDisplayName -Direction $direction -Program $exe -Action Allow | Out-Null
+        } elseif (-not $Enable -and $rule) {
+            $rule | Remove-NetFirewallRule
+        }
+    }
+}
+
 if ($Uninstall) {
     Stop-NeoDesk
     # What the server's resource rules changed (policies, quotas, job
@@ -75,8 +98,9 @@ if ($Uninstall) {
     }
     # The installed version the service keeps for configuration checks, in
     # the 64-bit view the service writes, also from a 32-bit PowerShell
-    $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
-    try { $hklm.DeleteSubKeyTree("SOFTWARE\NeoDesk\$service", $false) } finally { $hklm.Dispose() }
+    Set-NeoDeskFirewallRules $false
+    $hklm = Open-InstallRegistry
+    try { $hklm.DeleteSubKeyTree($installKey, $false) } finally { $hklm.Dispose() }
     if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
     if ($KeepData) {
         Write-Output "NeoDesk Headless is removed. Its ID and join stay in $data for a reinstall."
@@ -142,6 +166,21 @@ if ((Get-Service -Name $service).Status -ne 'Running') {
 # The service starts its server process, which takes the join
 Start-Sleep -Seconds 3
 Write-Output "NeoDesk Headless runs as the service '$service' ($exe)."
+
+$hklm = Open-InstallRegistry
+try {
+    $firewallKey = $hklm.CreateSubKey($installKey)
+    try {
+        $savedFirewallRules = $firewallKey.GetValue('FIREWALLRULES', '0')
+        if (-not $PSBoundParameters.ContainsKey('FirewallRules')) {
+            $FirewallRules = if ($savedFirewallRules -eq '1') { '1' } else { '0' }
+        }
+        if ($FirewallRules -eq '1' -or $savedFirewallRules -eq '1') {
+            Set-NeoDeskFirewallRules ($FirewallRules -eq '1')
+        }
+        $firewallKey.SetValue('FIREWALLRULES', $FirewallRules)
+    } finally { $firewallKey.Dispose() }
+} finally { $hklm.Dispose() }
 
 $shell = @()
 if ($ShellUser) { $shell += @('--shell-user', $ShellUser) }

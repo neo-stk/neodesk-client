@@ -5,6 +5,10 @@ name: Build flutter-rust-bridge
 on:
   workflow_call:
     inputs:
+      release-build:
+        description: "Build a published artifact without restoring build caches"
+        type: boolean
+        default: false
       matrix:
         description: "JSON list of bridges to generate (see the plan job in flutter-build.yml)"
         type: string
@@ -31,6 +35,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ inputs.source-ref || github.sha }}
           submodules: recursive
 
@@ -46,6 +51,7 @@ jobs:
       # small; every branch may save them.
       - name: Restore the generated bridge
         id: generated
+        if: ${{ !inputs.release-build }}
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
@@ -60,9 +66,9 @@ jobs:
       - name: Install prerequisites
         if: steps.generated.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get install ca-certificates -y
-          sudo apt-get update -y
-          sudo apt-get install -y \
+          sudo apt-get -o Acquire::Retries=3 install ca-certificates -y
+          sudo apt-get -o Acquire::Retries=3 update -y
+          sudo apt-get -o Acquire::Retries=3 install -y \
             clang \
             cmake \
             curl \
@@ -90,7 +96,7 @@ jobs:
       # of 0.9 GB per branch.
       - name: Restore the bridge tools
         id: tools
-        if: steps.generated.outputs.cache-hit != 'true'
+        if: ${{ !inputs.release-build && steps.generated.outputs.cache-hit != 'true' }}
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
@@ -112,21 +118,29 @@ jobs:
       - name: Install flutter rust bridge deps
         if: steps.generated.outputs.cache-hit != 'true'
         shell: bash
+        env:
+          HISTORICAL_SOURCE: ${{ inputs.source-ref != '' && !inputs.release-build }}
         run: |
-          if [ ! -x ~/.cargo/bin/cargo-expand ] || [ ! -x ~/.cargo/bin/flutter_rust_bridge_codegen ]; then
+          if [[ "${{ inputs.release-build }}" == true || ! -x ~/.cargo/bin/cargo-expand || ! -x ~/.cargo/bin/flutter_rust_bridge_codegen ]]; then
             cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
             cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_RUST_BRIDGE_VERSION }} --features "uuid" --locked
           fi
           cargo expand --version
+          pub_flags=(--enforce-lockfile)
+          if [[ "$HISTORICAL_SOURCE" == true && ! -f .github/patches/flutter_3.22_bridge_pubspec.lock.diff ]]; then
+            # A historical source requested by the embedded build predates the lock patches.
+            pub_flags=()
+          fi
           if [[ "${{ matrix.job.flutter-version }}" == "3.22.3" ]]; then
-            # Default Flutter 3.22.3: extended_text 14 needs a newer Dart, so downgrade for resolution.
+            # The lock patch also tracks the Flutter 3.22.3 SDK dependency pins.
+            if ((${#pub_flags[@]})); then git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff; fi
             sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
           else
             # Flutter 3.44 bridge for Windows arm64: match that build's source/pubspec state so the
             # generated *.freezed.dart compiles against the same Flutter/freezed it resolves.
             bash .github/patches/apply_flutter_3.44_source_patches.sh
           fi
-          pushd flutter && flutter pub get && popd
+          pushd flutter && ${{ inputs.release-build && 'bash ../.github/scripts/retry-fetch.sh' || '' }} flutter pub get "${pub_flags[@]}" && popd
 
       - name: Run flutter rust bridge
         if: steps.generated.outputs.cache-hit != 'true'

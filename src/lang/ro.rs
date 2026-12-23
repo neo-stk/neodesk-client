@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Cursor"),
         ("nd-tb-sound-clipboard", "Sunet și clipboard"),
         ("nd-tb-their-computer", "Celălalt computer"),
+        ("nd-privacy-mode-off-there", "Modul de confidențialitate este oprit pe acel computer. Persoana de acolo îl poate permite în Setări › Securitate › Activează modul privat."),
         ("nd-tb-open-as", "Deschide ca"),
         ("nd-tb-refresh", "Reîmprospătează ecranul"),
         ("nd-tb-keep-open", "Ține bara de instrumente deschisă"),
@@ -1499,6 +1500,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Acest cont are un pas de terminat în consola web. Conectează-te acolo o dată, apoi încearcă din nou."),
         ("nd-sign-in-error-directory", "Directorul de utilizatori al serverului a răspuns prea greu. Încearcă din nou peste câteva momente."),
         ("nd-sign-in-options-failed", "Serverul nu a trimis opțiunile de autentificare. Dă clic pe Reîncearcă sau întreabă-l pe administratorul tău dacă problema persistă."),
+        ("nd-sign-in-unavailable", "Autentificarea cu parolă este dezactivată pe acest server, iar autentificarea din browser nu este disponibilă. Contactează administratorul."),
         ("nd-server-error-bad-answer", "Serverul a trimis un răspuns pe care NeoDesk nu îl poate citi. Încearcă din nou sau întreabă-l pe administratorul tău dacă problema persistă."),
         ("nd-server-error-http", "Serverul a răspuns cu eroarea {}. Încearcă din nou mai târziu."),
         ("nd-server-error-unreachable", "NeoDesk nu a putut contacta serverul. Verifică conexiunea la internet și încearcă din nou."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Accesul de la distanță la terminal necesită o sesiune desktop activă"),
         ("Enable Unicode input", "Activează introducerea Unicode"),
         ("unicode-input-tip", "Capturează textul Unicode trimis de instrumente precum KeePassXC Auto-Type. Necesită sursa de intrare 1."),
+        ("Keyboard mode", "Mod tastatură"),
     ].iter().cloned().collect();
 }

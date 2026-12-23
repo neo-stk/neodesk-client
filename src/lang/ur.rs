@@ -1086,6 +1086,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "کرسر"),
         ("nd-tb-sound-clipboard", "آواز اور کلپ بورڈ"),
         ("nd-tb-their-computer", "ان کا کمپیوٹر"),
+        ("nd-privacy-mode-off-there", "اس کمپیوٹر پر پرائیویسی موڈ بند ہے۔ وہاں موجود شخص اسے ترتیبات › سیکورٹی › اپنی سکرین سیاہ کریں میں اجازت دے سکتا ہے۔"),
         ("nd-tb-open-as", "اس طرح کھولیں"),
         ("nd-tb-refresh", "سکرین ریفریش کریں"),
         ("nd-tb-keep-open", "ٹول بار کھلا رکھیں"),
@@ -1519,6 +1520,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "اس اکاؤنٹ کا ایک مرحلہ ویب کنسول میں مکمل ہونا باقی ہے۔ وہاں ایک بار سائن اِن کریں، پھر دوبارہ کوشش کریں۔"),
         ("nd-sign-in-error-directory", "سرور کی صارف ڈائریکٹری نے جواب دینے میں بہت دیر لگائی۔ تھوڑی دیر بعد دوبارہ کوشش کریں۔"),
         ("nd-sign-in-options-failed", "سرور نے سائن ان کے اختیارات نہیں بھیجے۔ \"دوبارہ کوشش کریں\" پر کلک کریں، یا اگر ایسا بار بار ہو تو اپنے ایڈمن سے پوچھیں۔"),
+        ("nd-sign-in-unavailable", "اس سرور پر پاس ورڈ سے سائن ان بند ہے اور براؤزر کے ذریعے بھی سائن ان دستیاب نہیں۔ اپنے منتظم سے رابطہ کریں۔"),
         ("nd-server-error-bad-answer", "سرور نے ایسا جواب بھیجا جو NeoDesk پڑھ نہیں سکتا۔ دوبارہ کوشش کریں، یا اگر ایسا بار بار ہو تو اپنے ایڈمن سے پوچھیں۔"),
         ("nd-server-error-http", "سرور نے خرابی {} کے ساتھ جواب دیا۔ بعد میں دوبارہ کوشش کریں۔"),
         ("nd-server-error-unreachable", "NeoDesk سرور تک نہیں پہنچ سکا۔ اپنا انٹرنیٹ کنکشن چیک کریں اور دوبارہ کوشش کریں۔"),
@@ -1628,6 +1630,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "ٹرمینل تک ریموٹ رسائی کے لیے ایک فعال ڈیسک ٹاپ سیشن درکار ہے"),
         ("Enable Unicode input", "Unicode ان پٹ کو فعال کریں"),
         ("unicode-input-tip", "KeePassXC Auto-Type جیسے ٹولز کے بھیجے گئے Unicode متن کو کیپچر کریں۔ ان پٹ کا ماخذ 1 درکار ہے۔"),
+        ("Keyboard mode", "کی بورڈ موڈ"),
     ].iter().cloned().collect();
 }
 

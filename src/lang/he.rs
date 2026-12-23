@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "סמן"),
         ("nd-tb-sound-clipboard", "שמע ולוח גזירים"),
         ("nd-tb-their-computer", "המחשב השני"),
+        ("nd-privacy-mode-off-there", "מצב פרטיות כבוי במחשב ההוא. האדם שליד המחשב יכול לאפשר אותו בהגדרות › אבטחה › אפשר מצב פרטיות."),
         ("nd-tb-open-as", "פתח בתור"),
         ("nd-tb-refresh", "רענן את המסך"),
         ("nd-tb-keep-open", "השאר את סרגל הכלים פתוח"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "לחשבון הזה יש שלב שצריך להשלים במסוף האינטרנט. היכנס לשם פעם אחת ונסה שוב."),
         ("nd-sign-in-error-directory", "ספריית המשתמשים של השרת התעכבה יותר מדי בתשובה. נסה שוב בעוד רגע."),
         ("nd-sign-in-options-failed", "השרת לא שלח את אפשרויות הכניסה שלו. לחץ על נסה שוב, או פנה למנהל המערכת אם זה ממשיך לקרות."),
+        ("nd-sign-in-unavailable", "כניסה באמצעות סיסמה כבויה בשרת הזה, וכניסה דרך הדפדפן אינה זמינה. יש לפנות למנהל המערכת."),
         ("nd-server-error-bad-answer", "השרת שלח תשובה ש-NeoDesk לא יכול לקרוא. נסה שוב, או פנה למנהל המערכת אם זה ממשיך לקרות."),
         ("nd-server-error-http", "השרת החזיר שגיאה {}. נסה שוב מאוחר יותר."),
         ("nd-server-error-unreachable", "NeoDesk לא הצליח להתחבר לשרת. בדוק את החיבור לאינטרנט ונסה שוב."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "כדי לגשת למסוף מרחוק נדרשת הפעלת שולחן עבודה פעילה"),
         ("Enable Unicode input", "אפשר קלט Unicode"),
         ("unicode-input-tip", "לכידת טקסט Unicode שנשלח מכלים כגון KeePassXC Auto-Type. נדרש מקור קלט 1."),
+        ("Keyboard mode", "מצב מקלדת"),
     ].iter().cloned().collect();
 }

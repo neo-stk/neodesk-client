@@ -59,6 +59,8 @@ use hbb_common::{
     tokio_util::codec::Framed,
     ResultType,
 };
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) use ipc_auth::authorize_account_ipc_connection;
 #[cfg(windows)]
 pub(crate) use ipc_auth::authorize_windows_portable_service_ipc_connection;
 #[cfg(windows)]
@@ -780,7 +782,13 @@ pub enum Data {
     // (drmtap_open_render failed, e.g. no /dev/dri/renderD* access). The service then streams the
     // CPU-converted `DrmFrame` path for this connection instead of a dma-buf fd the consumer cannot
     // detile, so a render-node-less seat still captures instead of losing the stream.
-    DrmStart { display: i32, need_cpu: bool },
+    // `accept_packet` is opt-in. An older client can read only one descriptor per frame.
+    DrmStart {
+        display: i32,
+        need_cpu: bool,
+        #[serde(default)]
+        accept_packet: bool,
+    },
     /// Service -> client: the enumerated DRM displays (sent once, before frames).
     #[cfg(all(target_os = "linux", feature = "drm"))]
     DrmDisplayList(Vec<DrmDisplayInfo>),
@@ -1228,7 +1236,9 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                 #[cfg(not(target_os = "android"))]
                 crate::server::input_service::fix_key_down_timeout_at_exit();
                 if is_server() {
+                    // Its turn-off also drains the displays given back
                     let _ = privacy_mode::turn_off_privacy(0, Some(PrivacyModeState::OffByPeer));
+                    privacy_mode::drain_pending_displays();
                 }
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if crate::is_main() {
@@ -2052,6 +2062,10 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
         {
             conn.wait_for_main_admission(ms_timeout).await?;
         }
+        if unix_peer::is_account_channel(postfix) && !ipc_auth::is_account_listener(&conn, postfix)
+        {
+            bail!("Another program answers on this account's IPC socket {postfix}");
+        }
         return Ok(conn);
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -2117,6 +2131,9 @@ pub async fn start_pa() {
                     match result {
                         Ok(stream) => {
                             let mut stream = Connection::new(stream);
+                            if !authorize_account_ipc_connection(&stream, "_pa") {
+                                continue;
+                            }
                             let mut device: String = "".to_owned();
                             if let Some(Ok(Some(Data::Config((_, Some(x)))))) =
                                 stream.next_timeout2(1000).await
@@ -2983,11 +3000,14 @@ pub async fn notify_deployed() -> ResultType<()> {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn send_url_scheme(url: String) -> ResultType<()> {
-    connect(1_000, "_url")
-        .await?
-        .send(&Data::UrlLink(url))
-        .await?;
-    Ok(())
+    let mut conn = connect(1_000, "_url").await?;
+    conn.send(&Data::UrlLink(url)).await?;
+    // The listener looks at this process when it accepts, so it has to run
+    // until then; a listener that refuses it closes without an answer
+    match conn.next_timeout(1_000).await? {
+        Some(Data::UrlLink(_)) => Ok(()),
+        _ => bail!("The running app didn't take the link"),
+    }
 }
 
 // Emit `close` events to ipc.
@@ -3521,12 +3541,14 @@ mod test {
             has_fd: false,
             plane_rotation: Some(4),
             cursor_pos: None,
+            packet: Box::default(),
         };
         let mut value = serde_json::to_value(&desc).unwrap();
         assert!(value.as_object_mut().unwrap().remove("plane_rotation").is_some());
         let legacy: DmabufDesc =
             serde_json::from_value(value).expect("legacy DmabufDesc must deserialize");
         assert_eq!(legacy.plane_rotation, None);
+        assert!(legacy.packet.is_empty());
     }
 
     /// A frame header from a producer that predates the cursor plane position reads as `None`;

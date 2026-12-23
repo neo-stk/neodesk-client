@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kursor"),
         ("nd-tb-sound-clipboard", "Heli ja lõikelaud"),
         ("nd-tb-their-computer", "Tema arvuti"),
+        ("nd-privacy-mode-off-there", "Privaatsusrežiim on selles arvutis välja lülitatud. Sealne inimene saab selle lubada siin: Seaded › Turvalisus › Luba privaatsusrežiim."),
         ("nd-tb-open-as", "Ava kui"),
         ("nd-tb-refresh", "Värskenda ekraani"),
         ("nd-tb-keep-open", "Hoia tööriistariba avatud"),
@@ -1491,6 +1492,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Sellel kontol on veebikonsoolis üks samm lõpetamata. Logi seal korra sisse ja proovi siis uuesti."),
         ("nd-sign-in-error-directory", "Serveri kasutajakataloog vastas liiga kaua. Proovi hetke pärast uuesti."),
         ("nd-sign-in-options-failed", "Server ei saatnud oma sisselogimisvalikuid. Klõpsa Proovi uuesti või küsi administraatorilt, kui see kordub."),
+        ("nd-sign-in-unavailable", "Parooliga sisselogimine on selles serveris välja lülitatud ja brauseri kaudu ei saa sisse logida. Pöördu oma administraatori poole."),
         ("nd-server-error-bad-answer", "Server saatis vastuse, mida NeoDesk ei suuda lugeda. Proovi uuesti või küsi administraatorilt, kui see kordub."),
         ("nd-server-error-http", "Server vastas veaga {}. Proovi hiljem uuesti."),
         ("nd-server-error-unreachable", "NeoDesk ei saanud serveriga ühendust. Kontrolli internetiühendust ja proovi uuesti."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Kaugjuurdepääs terminalile nõuab aktiivset töölauaseanssi"),
         ("Enable Unicode input", "Luba Unicode'i sisestus"),
         ("unicode-input-tip", "Püüa kinni selliste tööriistade nagu KeePassXC Auto-Type saadetud Unicode'i tekst. Nõuab sisendallikat 1."),
+        ("Keyboard mode", "Klaviatuurirežiim"),
     ].iter().cloned().collect();
 }

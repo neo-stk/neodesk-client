@@ -159,7 +159,7 @@ class ConfigOP {
 /// outside identity provider.
 const kNeoDeskOp = 'NeoDesk';
 
-/// Splits the server's sign-in options (UserModel.queryOidcLoginOptions)
+/// Splits the browser providers advertised by the server
 /// into the web console's own sign-in and the other providers, which keep
 /// the server's order. Entries without a name are left out.
 ({ConfigOP? neodesk, List<ConfigOP> others}) splitLoginOptions(
@@ -169,7 +169,7 @@ const kNeoDeskOp = 'NeoDesk';
   for (final e in options) {
     if (e is! Map) continue;
     final name = e['name'];
-    if (name is! String || name.isEmpty) continue;
+    if (name is! String || name.trim().isEmpty) continue;
     final icon = e['icon'];
     final config = ConfigOP(op: name, icon: icon is String ? icon : null);
     if (name == kNeoDeskOp) {
@@ -793,6 +793,7 @@ class NdLoginDialog extends StatefulWidget {
     this.usernameError,
     this.passwordError,
     this.busy = false,
+    this.showPassword = true,
     this.userFocusNode,
     this.above,
     this.below,
@@ -807,6 +808,7 @@ class NdLoginDialog extends StatefulWidget {
 
   /// A sign-in is running: Sign in is off and a bar runs under the fields.
   final bool busy;
+  final bool showPassword;
   final FocusNode? userFocusNode;
   final Widget? above;
   final Widget? below;
@@ -838,36 +840,37 @@ class _NdLoginDialogState extends State<NdLoginDialog> {
       onClose: widget.onCancel,
       closeTooltip: translate('Close'),
       children: [
-        if (widget.above != null) ...[
-          widget.above!,
-          Center(
-            key: const ValueKey('nd-sign-in-or'),
-            child: Text(translate('or'),
-                style: context.ndText.small.copyWith(color: c.textMuted)),
+        if (widget.above != null) widget.above!,
+        if (widget.showPassword) ...[
+          if (widget.above != null)
+            Center(
+              key: const ValueKey('nd-sign-in-or'),
+              child: Text(translate('or'),
+                  style: context.ndText.small.copyWith(color: c.textMuted)),
+            ),
+          NdField(
+            label: translate('Username'),
+            controller: widget.username,
+            focusNode: widget.userFocusNode,
+            error: widget.usernameError,
+            onSubmitted: (_) => _passwordFocus.requestFocus(),
+          ),
+          NdField(
+            label: translate('Password'),
+            controller: widget.password,
+            focusNode: _passwordFocus,
+            obscureText: _hidden,
+            error: widget.passwordError,
+            onSubmitted: (_) => _submit(),
+            trailing: NdIconButton(
+              icon: _hidden ? NdIcons.view : NdIcons.hide,
+              tooltip:
+                  translate(_hidden ? 'nd-show-password' : 'nd-hide-password'),
+              size: 28,
+              onPressed: () => setState(() => _hidden = !_hidden),
+            ),
           ),
         ],
-        NdField(
-          label: translate('Username'),
-          controller: widget.username,
-          focusNode: widget.userFocusNode,
-          error: widget.usernameError,
-          onSubmitted: (_) => _passwordFocus.requestFocus(),
-        ),
-        NdField(
-          label: translate('Password'),
-          controller: widget.password,
-          focusNode: _passwordFocus,
-          obscureText: _hidden,
-          error: widget.passwordError,
-          onSubmitted: (_) => _submit(),
-          trailing: NdIconButton(
-            icon: _hidden ? NdIcons.view : NdIcons.hide,
-            tooltip:
-                translate(_hidden ? 'nd-show-password' : 'nd-hide-password'),
-            size: 28,
-            onPressed: () => setState(() => _hidden = !_hidden),
-          ),
-        ),
         if (widget.busy)
           LinearProgressIndicator(
               minHeight: 2, color: c.accent, backgroundColor: c.rule),
@@ -875,9 +878,10 @@ class _NdLoginDialogState extends State<NdLoginDialog> {
       ],
       actions: [
         NdButton(label: translate('Cancel'), onPressed: widget.onCancel),
-        NdButton.primary(
-            label: translate('nd-sign-in'),
-            onPressed: widget.busy ? null : _submit),
+        if (widget.showPassword)
+          NdButton.primary(
+              label: translate('nd-sign-in'),
+              onPressed: widget.busy ? null : _submit),
       ],
     );
   }
@@ -886,6 +890,7 @@ class _NdLoginDialogState extends State<NdLoginDialog> {
 const kAuthReqTypeOidc = 'oidc/';
 
 Future<bool?>? _activeLoginDialog;
+final _loginOptionsByServer = <String, LoginOptions>{};
 
 // call this directly
 Future<bool?> loginDialog() {
@@ -907,6 +912,13 @@ Future<bool?> _openLoginDialogOnce() async {
 }
 
 Future<bool?> _openLoginDialog() async {
+  String? server;
+  Object? serverError;
+  try {
+    server = (await bind.mainGetApiServer()).trim();
+  } catch (e) {
+    serverError = e;
+  }
   var username =
       TextEditingController(text: UserModel.getLocalUserInfo()?['name'] ?? '');
   var password = TextEditingController();
@@ -920,16 +932,20 @@ Future<bool?> _openLoginDialog() async {
   final curOP = oidcAuth.curOP;
   var listening = false;
 
-  final loginOptions = [].obs;
-  final loginOptionsError = Rxn<Object>();
+  final loginOptions = Rxn<LoginOptions>(_loginOptionsByServer[server]);
+  final loginOptionsError = Rxn<Object>(serverError);
   final loginOptionsInProgress = false.obs;
   fetchLoginOptions() async {
     loginOptionsInProgress.value = true;
     try {
-      loginOptions.value = await UserModel.queryOidcLoginOptions();
+      final url = server ??= (await bind.mainGetApiServer()).trim();
+      final options = await UserModel.queryLoginOptions(url);
+      _loginOptionsByServer[url] = options;
+      loginOptions.value = options;
       loginOptionsError.value = null;
     } catch (e) {
-      debugPrint("queryOidcLoginOptions failed: $e");
+      debugPrint("queryLoginOptions failed: $e");
+      loginOptions.value = null;
       loginOptionsError.value = e;
     } finally {
       loginOptionsInProgress.value = false;
@@ -1063,9 +1079,7 @@ Future<bool?> _openLoginDialog() async {
         }
 
         // "Sign in with NeoDesk" at the top when the server offers it.
-        Widget? neodeskAuthWidget() {
-          if (loginOptionsError.value != null) return null;
-          final neodesk = splitLoginOptions(loginOptions).neodesk;
+        Widget? neodeskAuthWidget(ConfigOP? neodesk) {
           if (neodesk == null) return null;
           return WidgetOP(
             key: const ValueKey('nd-neodesk-op'),
@@ -1078,7 +1092,7 @@ Future<bool?> _openLoginDialog() async {
           );
         }
 
-        thirdAuthWidget() => Obx(() {
+        thirdAuthWidget(List<ConfigOP> others, bool showSeparator) => Obx(() {
               final error = loginOptionsError.value;
               final inProgress = loginOptionsInProgress.value;
               if (error != null) {
@@ -1107,23 +1121,21 @@ Future<bool?> _openLoginDialog() async {
                   ],
                 );
               }
-              final others = splitLoginOptions(loginOptions).others;
               return Offstage(
                 offstage: others.isEmpty,
                 child: Column(
                   children: [
-                    const SizedBox(
-                      height: 8.0,
-                    ),
-                    Center(
+                    if (showSeparator) ...[
+                      const SizedBox(height: 8.0),
+                      Center(
                         child: Text(
-                      translate('or'),
-                      style: context.ndText.small
-                          .copyWith(color: context.nd.textMuted),
-                    )),
-                    const SizedBox(
-                      height: 8.0,
-                    ),
+                          translate('or'),
+                          style: context.ndText.small
+                              .copyWith(color: context.nd.textMuted),
+                        ),
+                      ),
+                      const SizedBox(height: 8.0),
+                    ],
                     LoginWidgetOP(
                       ops: others,
                       curOP: curOP,
@@ -1140,18 +1152,37 @@ Future<bool?> _openLoginDialog() async {
         // Padding keeps the dialog off the window edges on a narrow screen.
         return Padding(
           padding: const EdgeInsets.all(16),
-          child: Obx(() => NdLoginDialog(
-                username: username,
-                password: password,
-                usernameError: usernameMsg,
-                passwordError: passwordMsg,
-                busy: isInProgress || curOP.value.isNotEmpty,
-                userFocusNode: userFocusNode,
-                onSignIn: onLogin,
-                onCancel: onDialogCancel,
-                above: neodeskAuthWidget(),
-                below: thirdAuthWidget(),
-              )),
+          child: Obx(() {
+            final options = loginOptions.value;
+            final error = loginOptionsError.value;
+            final loading = options == null && error == null;
+            final providers = splitLoginOptions(options?.providers ?? const []);
+            final hasBrowser =
+                providers.neodesk != null || providers.others.isNotEmpty;
+            final blocked = options?.reason == 'password_signin_off';
+            final showPassword =
+                !loading && !blocked && (options?.password != false || !hasBrowser);
+            return NdLoginDialog(
+              username: username,
+              password: password,
+              usernameError: usernameMsg,
+              passwordError: passwordMsg,
+              busy: loading || isInProgress || curOP.value.isNotEmpty,
+              showPassword: showPassword,
+              userFocusNode: userFocusNode,
+              onSignIn: onLogin,
+              onCancel: onDialogCancel,
+              above: neodeskAuthWidget(providers.neodesk),
+              below: blocked
+                  ? Text(
+                      translate('nd-sign-in-unavailable'),
+                      style: const TextStyle(fontSize: 12),
+                      textAlign: TextAlign.center,
+                    )
+                  : thirdAuthWidget(providers.others,
+                      showPassword || providers.neodesk != null),
+            );
+          }),
         );
       })).whenComplete(oidcAuth.close);
 

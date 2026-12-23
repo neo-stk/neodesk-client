@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Con trỏ"),
         ("nd-tb-sound-clipboard", "Âm thanh và clipboard"),
         ("nd-tb-their-computer", "Máy tính của họ"),
+        ("nd-privacy-mode-off-there", "Chế độ riêng tư đang tắt trên máy tính đó. Người ở máy đó có thể cho phép trong Cài đặt › Bảo mật › Bật chế độ riêng tư."),
         ("nd-tb-open-as", "Mở dưới dạng"),
         ("nd-tb-refresh", "Làm mới màn hình"),
         ("nd-tb-keep-open", "Giữ thanh công cụ luôn mở"),
@@ -1499,6 +1500,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Tài khoản này còn một bước cần hoàn tất trong bảng điều khiển web. Hãy đăng nhập ở đó một lần rồi thử lại."),
         ("nd-sign-in-error-directory", "Thư mục người dùng của máy chủ phản hồi quá lâu. Hãy thử lại sau giây lát."),
         ("nd-sign-in-options-failed", "Máy chủ không gửi các tùy chọn đăng nhập. Nhấn Thử lại, hoặc hỏi quản trị viên nếu lỗi này cứ lặp lại."),
+        ("nd-sign-in-unavailable", "Máy chủ này đã tắt đăng nhập bằng mật khẩu và không hỗ trợ đăng nhập qua trình duyệt. Hãy liên hệ với quản trị viên của bạn."),
         ("nd-server-error-bad-answer", "Máy chủ gửi một câu trả lời mà NeoDesk không đọc được. Hãy thử lại, hoặc hỏi quản trị viên nếu lỗi này cứ lặp lại."),
         ("nd-server-error-http", "Máy chủ trả về lỗi {}. Hãy thử lại sau."),
         ("nd-server-error-unreachable", "NeoDesk không kết nối được tới máy chủ. Kiểm tra kết nối internet rồi thử lại."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Cần có một phiên màn hình nền đang hoạt động để truy cập terminal từ xa"),
         ("Enable Unicode input", "Bật đầu vào Unicode"),
         ("unicode-input-tip", "Thu nhận văn bản Unicode do các công cụ như KeePassXC Auto-Type gửi đến. Yêu cầu nguồn đầu vào 1."),
+        ("Keyboard mode", "Chế độ bàn phím"),
     ].iter().cloned().collect();
 }

@@ -594,7 +594,7 @@ class InputModel {
   updateKeyboardMode() async {
     // * Currently mobile does not enable map mode
     if (isDesktop || isWebDesktop) {
-      keyboardMode = await bind.sessionGetKeyboardMode(sessionId: sessionId) ??
+      keyboardMode = await parent.target?.ffiModel.resolveDesktopKeyboardMode() ??
           kKeyLegacyMode;
     }
   }

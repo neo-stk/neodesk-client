@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Osoitin"),
         ("nd-tb-sound-clipboard", "Ääni ja leikepöytä"),
         ("nd-tb-their-computer", "Etätietokone"),
+        ("nd-privacy-mode-off-there", "Yksityisyystila on pois päältä siinä tietokoneessa. Sen käyttäjä voi sallia sen kohdassa Asetukset › Turvallisuus › Ota yksityisyystila käyttöön."),
         ("nd-tb-open-as", "Avaa tilassa"),
         ("nd-tb-refresh", "Päivitä näyttö"),
         ("nd-tb-keep-open", "Pidä työkalupalkki auki"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Tällä tilillä on vaihe kesken verkkokonsolissa. Kirjaudu sinne kerran ja yritä sitten uudelleen."),
         ("nd-sign-in-error-directory", "Palvelimen käyttäjähakemisto vastasi liian hitaasti. Yritä hetken päästä uudelleen."),
         ("nd-sign-in-options-failed", "Palvelin ei lähettänyt kirjautumisvaihtoehtojaan. Napsauta Yritä uudelleen tai kysy ylläpitäjältäsi, jos tämä toistuu."),
+        ("nd-sign-in-unavailable", "Salasanalla kirjautuminen on poistettu käytöstä tällä palvelimella, eikä selaimella kirjautuminen ole käytettävissä. Ota yhteyttä ylläpitäjään."),
         ("nd-server-error-bad-answer", "Palvelin lähetti vastauksen, jota NeoDesk ei pysty lukemaan. Yritä uudelleen tai kysy ylläpitäjältäsi, jos tämä toistuu."),
         ("nd-server-error-http", "Palvelin vastasi virheellä {}. Yritä myöhemmin uudelleen."),
         ("nd-server-error-unreachable", "NeoDesk ei saanut yhteyttä palvelimeen. Tarkista internetyhteys ja yritä uudelleen."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Päätteen etäkäyttö edellyttää aktiivista työpöytäistuntoa"),
         ("Enable Unicode input", "Ota Unicode-syöte käyttöön"),
         ("unicode-input-tip", "Sieppaa työkalujen (esimerkiksi KeePassXC Auto-Type) lähettämää Unicode-tekstiä. Vaatii syötelähteen 1."),
+        ("Keyboard mode", "Näppäimistötila"),
     ].iter().cloned().collect();
 }

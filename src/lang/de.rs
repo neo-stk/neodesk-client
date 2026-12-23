@@ -1006,6 +1006,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Mauszeiger"),
         ("nd-tb-sound-clipboard", "Ton und Zwischenablage"),
         ("nd-tb-their-computer", "Der andere Computer"),
+        ("nd-privacy-mode-off-there", "Der Datenschutzmodus ist auf diesem Computer aus. Die Person dort kann ihn unter Einstellungen › Sicherheit › Deinen Bildschirm abdunkeln erlauben."),
         ("nd-tb-open-as", "Öffnen als"),
         ("nd-tb-refresh", "Bildschirm aktualisieren"),
         ("nd-tb-keep-open", "Leiste offen lassen"),
@@ -1524,6 +1525,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Für dieses Konto ist in der Webkonsole noch ein Schritt offen. Melde dich dort einmal an und versuch es dann erneut."),
         ("nd-sign-in-error-directory", "Das Benutzerverzeichnis des Servers hat zu lange nicht geantwortet. Versuch es gleich noch einmal."),
         ("nd-sign-in-options-failed", "Der Server hat seine Anmeldeoptionen nicht geschickt. Klick auf Erneut versuchen oder frag deinen Admin, wenn das so bleibt."),
+        ("nd-sign-in-unavailable", "Die Anmeldung mit Passwort ist auf diesem Server ausgeschaltet, und die Anmeldung im Browser ist nicht verfügbar. Frag deinen Admin."),
         ("nd-server-error-bad-answer", "Der Server hat eine Antwort geschickt, die NeoDesk nicht lesen kann. Versuch es noch einmal oder frag deinen Admin, wenn das so bleibt."),
         ("nd-server-error-http", "Der Server hat mit Fehler {} geantwortet. Versuch es später noch einmal."),
         ("nd-server-error-unreachable", "NeoDesk hat den Server nicht erreicht. Prüfe deine Internetverbindung und versuche es erneut."),
@@ -1611,5 +1613,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Für den Fernzugriff aufs Terminal muss eine Desktop-Sitzung aktiv sein"),
         ("Enable Unicode input", "Unicode-Eingabe aktivieren"),
         ("unicode-input-tip", "Unicode-Text von Werkzeugen wie KeePassXC Auto-Type erfassen. Dafür brauchst du Eingabequelle 1."),
+        ("Keyboard mode", "Tastaturmodus"),
     ].iter().cloned().collect();
 }

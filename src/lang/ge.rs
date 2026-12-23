@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "კურსორი"),
         ("nd-tb-sound-clipboard", "ხმა და გაცვლის ბუფერი"),
         ("nd-tb-their-computer", "მეორე კომპიუტერი"),
+        ("nd-privacy-mode-off-there", "კონფიდენციალურობის რეჟიმი იმ კომპიუტერზე გამორთულია. იქ მყოფ ადამიანს შეუძლია მისი დაშვება აქ: პარამეტრები › უსაფრთხოება › კონფიდენციალურობის რეჟიმის ჩართვა."),
         ("nd-tb-open-as", "გახსნა როგორც"),
         ("nd-tb-refresh", "ეკრანის განახლება"),
         ("nd-tb-keep-open", "ხელსაწყოთა პანელის ღიად დატოვება"),
@@ -1491,6 +1492,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "ამ ანგარიშს ვებ-კონსოლში დასასრულებელი ნაბიჯი აქვს. ერთხელ შედით იქ და შემდეგ სცადეთ ხელახლა."),
         ("nd-sign-in-error-directory", "სერვერის მომხმარებელთა კატალოგმა პასუხს ძალიან დიდხანს მოანდომა. ცოტა ხანში სცადეთ ხელახლა."),
         ("nd-sign-in-options-failed", "სერვერმა შესვლის ვარიანტები არ გამოგზავნა. დააჭირეთ ღილაკს \"ხელახლა ცდა\" ან, თუ ეს გაგრძელდება, ჰკითხეთ ადმინისტრატორს."),
+        ("nd-sign-in-unavailable", "ამ სერვერზე პაროლით შესვლა გამორთულია, ბრაუზერით შესვლა კი მიუწვდომელია. მიმართეთ ადმინისტრატორს."),
         ("nd-server-error-bad-answer", "სერვერმა გამოგზავნა პასუხი, რომელსაც NeoDesk ვერ კითხულობს. სცადეთ ხელახლა ან, თუ ეს გაგრძელდება, ჰკითხეთ ადმინისტრატორს."),
         ("nd-server-error-http", "სერვერმა უპასუხა შეცდომით {}. სცადეთ მოგვიანებით."),
         ("nd-server-error-unreachable", "NeoDesk ვერ დაუკავშირდა სერვერს. შეამოწმეთ ინტერნეტთან კავშირი და სცადეთ ხელახლა."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "ტერმინალზე დისტანციური წვდომისთვის საჭიროა სამუშაო მაგიდის აქტიური სესია"),
         ("Enable Unicode input", "Unicode შეყვანის ჩართვა"),
         ("unicode-input-tip", "Unicode ტექსტის მიღება, რომელსაც აგზავნიან ისეთი ხელსაწყოები, როგორიცაა KeePassXC Auto-Type. საჭიროა შეყვანის წყარო 1."),
+        ("Keyboard mode", "კლავიატურის რეჟიმი"),
     ].iter().cloned().collect();
 }

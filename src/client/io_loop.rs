@@ -2317,8 +2317,12 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.update_privacy_mode(impl_key, true);
             }
             back_notification::PrivacyModeState::PrvOnFailedDenied => {
-                self.handler
-                    .msgbox("custom-error", "Privacy mode", "Peer denied", "");
+                self.handler.msgbox(
+                    "custom-error",
+                    "Privacy mode",
+                    privacy_denied_text(&details),
+                    "",
+                );
                 self.update_privacy_mode(impl_key, false);
             }
             back_notification::PrivacyModeState::PrvOnFailedPlugin
@@ -2647,5 +2651,30 @@ mod tests {
             arrives(&mut far).await,
             "a clipboard after the login was held back"
         );
+    }
+}
+
+/// What the caller reads when the other computer turned privacy mode down:
+/// its reason (where the person there allows it), or the plain decline an
+/// older version sends.
+fn privacy_denied_text(details: &str) -> &str {
+    if details.is_empty() {
+        "Peer denied"
+    } else {
+        details
+    }
+}
+
+#[cfg(test)]
+mod privacy_denied_tests {
+    /// A decline that says why is shown as it is; an older version's plain
+    /// decline still reads as declined.
+    #[test]
+    fn a_privacy_decline_shows_its_reason() {
+        assert_eq!(
+            super::privacy_denied_text("nd-privacy-mode-off-there"),
+            "nd-privacy-mode-off-there"
+        );
+        assert_eq!(super::privacy_denied_text(""), "Peer denied");
     }
 }

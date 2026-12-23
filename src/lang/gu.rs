@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "કર્સર"),
         ("nd-tb-sound-clipboard", "અવાજ અને ક્લિપબોર્ડ"),
         ("nd-tb-their-computer", "તેમનું કમ્પ્યુટર"),
+        ("nd-privacy-mode-off-there", "તે કમ્પ્યુટર પર ગોપનીયતા મોડ બંધ છે. ત્યાં રહેલી વ્યક્તિ તેને સેટિંગ્સ › સુરક્ષા › પ્રાઇવસી મોડ સક્ષમ કરો માં મંજૂરી આપી શકે છે."),
         ("nd-tb-open-as", "આ રીતે ખોલો"),
         ("nd-tb-refresh", "સ્ક્રીન રિફ્રેશ કરો"),
         ("nd-tb-keep-open", "ટૂલબાર ખુલ્લું રાખો"),
@@ -1499,6 +1500,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "આ એકાઉન્ટનું એક પગલું વેબ કન્સોલમાં પૂરું કરવાનું બાકી છે. ત્યાં એક વાર સાઇન ઇન કરો, પછી ફરી પ્રયાસ કરો."),
         ("nd-sign-in-error-directory", "સર્વરની વપરાશકર્તા ડિરેક્ટરીએ જવાબ આપવામાં ઘણો સમય લીધો. થોડી વાર પછી ફરી પ્રયાસ કરો."),
         ("nd-sign-in-options-failed", "સર્વરે તેના સાઇન ઇન વિકલ્પો મોકલ્યા નથી. ફરી પ્રયાસ કરો પર ક્લિક કરો, અથવા આવું વારંવાર થાય તો તમારા એડમિનને પૂછો."),
+        ("nd-sign-in-unavailable", "આ સર્વર પર પાસવર્ડથી સાઇન ઇન કરવાનું બંધ છે અને બ્રાઉઝરથી સાઇન ઇન પણ ઉપલબ્ધ નથી. તમારા વ્યવસ્થાપકનો સંપર્ક કરો."),
         ("nd-server-error-bad-answer", "સર્વરે એવો જવાબ મોકલ્યો જે NeoDesk વાંચી શકતું નથી. ફરી પ્રયાસ કરો, અથવા આવું વારંવાર થાય તો તમારા એડમિનને પૂછો."),
         ("nd-server-error-http", "સર્વરે ભૂલ {} સાથે જવાબ આપ્યો. પછીથી ફરી પ્રયાસ કરો."),
         ("nd-server-error-unreachable", "NeoDesk સર્વર સુધી પહોંચી શક્યું નથી. તમારું ઇન્ટરનેટ કનેક્શન તપાસો અને ફરી પ્રયાસ કરો."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "ટર્મિનલને રિમોટ રીતે ઍક્સેસ કરવા માટે સક્રિય ડેસ્કટોપ સત્ર જરૂરી છે"),
         ("Enable Unicode input", "Unicode ઇનપુટ સક્ષમ કરો"),
         ("unicode-input-tip", "KeePassXC Auto-Type જેવા સાધનો દ્વારા મોકલાયેલ Unicode લખાણ કૅપ્ચર કરો. ઇનપુટ સ્રોત 1 જરૂરી છે."),
+        ("Keyboard mode", "કીબોર્ડ મોડ"),
     ].iter().cloned().collect();
 }

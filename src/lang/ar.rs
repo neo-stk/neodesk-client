@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "المؤشر"),
         ("nd-tb-sound-clipboard", "الصوت والحافظة"),
         ("nd-tb-their-computer", "الكمبيوتر الآخر"),
+        ("nd-privacy-mode-off-there", "وضع الخصوصية متوقف على ذلك الحاسوب. يمكن للشخص الموجود هناك السماح به من الاعدادات › الأمان › تفعيل وضع الخصوصية."),
         ("nd-tb-open-as", "فتح كـ"),
         ("nd-tb-refresh", "تحديث الشاشة"),
         ("nd-tb-keep-open", "إبقاء شريط الأدوات مفتوحًا"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "لدى هذا الحساب خطوة يجب إكمالها في وحدة تحكم الويب. سجّل الدخول هناك مرة واحدة، ثم حاول مرة أخرى."),
         ("nd-sign-in-error-directory", "استغرق دليل مستخدمي الخادم وقتًا طويلًا للرد. حاول مرة أخرى بعد قليل."),
         ("nd-sign-in-options-failed", "لم يرسل الخادم خيارات تسجيل الدخول. انقر «إعادة المحاولة»، أو اسأل المسؤول إذا تكرر ذلك."),
+        ("nd-sign-in-unavailable", "تسجيل الدخول بكلمة مرور معطّل على هذا الخادم، وتسجيل الدخول عبر المتصفح غير متاح. اسأل المسؤول."),
         ("nd-server-error-bad-answer", "أرسل الخادم ردًا لا يستطيع NeoDesk قراءته. حاول مرة أخرى، أو اسأل المسؤول إذا تكرر ذلك."),
         ("nd-server-error-http", "ردّ الخادم بالخطأ {}. حاول مرة أخرى لاحقًا."),
         ("nd-server-error-unreachable", "تعذّر على NeoDesk الوصول إلى الخادم. تحقق من اتصالك بالإنترنت وحاول مرة أخرى."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "يتطلب الوصول إلى الطرفية عن بُعد جلسة سطح مكتب نشطة"),
         ("Enable Unicode input", "تفعيل إدخال Unicode"),
         ("unicode-input-tip", "التقاط نص Unicode الذي ترسله أدوات مثل KeePassXC Auto-Type. يتطلب استخدام مصدر الإدخال 1."),
+        ("Keyboard mode", "وضع لوحة المفاتيح"),
     ].iter().cloned().collect();
 }

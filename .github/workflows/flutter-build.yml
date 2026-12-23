@@ -7,6 +7,10 @@ name: Build NeoDesk desktop
 on:
   workflow_call:
     inputs:
+      release-build:
+        description: "Build a published artifact without restoring build caches"
+        type: boolean
+        default: false
       upload-artifact:
         type: boolean
         default: true
@@ -66,11 +70,12 @@ env:
   FLUTTER_VERSION: "3.24.5"
   # Windows arm64 only: first stable Flutter with native arm64 Windows engine.
   FLUTTER_WINDOWS_ARM_VERSION: "3.44.9"
+  HISTORICAL_SOURCE: ${{ inputs.source-ref != '' && !inputs.release-build }}
   TAG_NAME: "${{ inputs.upload-tag }}"
   # vcpkg keeps built ports as zip files in VCPKG_BINCACHE; actions/cache
   # carries that folder from run to run (vcpkg's own x-gha backend is gone).
   VCPKG_BINCACHE: "${{ github.workspace }}/vcpkg-bincache"
-  VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-bincache,readwrite"
+  VCPKG_BINARY_SOURCES: ${{ inputs.release-build && 'clear' || format('clear;files,{0}/vcpkg-bincache,readwrite', github.workspace) }}
   # vcpkg version: 2026.07.29 — if changed, run `$VCPKG_ROOT/vcpkg x-update-baseline`.
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_CMAKE_VERSION: "4.3.0"
@@ -78,8 +83,8 @@ env:
   # other branches and of tags read them and save none of their own. The
   # name must not start with RUST or CARGO: the Rust cache puts such
   # variables into its key, and a branch would never find main's entry.
-  SAVE_BUILD_CACHES: ${{ github.ref_name == github.event.repository.default_branch }}
-  VERSION: "1.6.0"
+  SAVE_BUILD_CACHES: ${{ !inputs.release-build && github.ref_name == github.event.repository.default_branch }}
+  VERSION: "1.6.1"
   UPLOAD_ARTIFACT: "${{ inputs.upload-artifact }}"
   NEODESK_SUPPORT_CONFIG_B64: "${{ inputs.support-config-b64 }}"
   NEODESK_GENERIC_SUPPORT: "${{ inputs.generic-support && '1' || '' }}"
@@ -276,6 +281,7 @@ jobs:
       matrix: ${{ needs.plan.outputs.bridge }}
       # The bridge has to come from the sources the build jobs compile.
       source-ref: ${{ inputs.source-ref }}
+      release-build: ${{ inputs.release-build }}
 
   build-RustDeskTempTopMostWindow:
     needs: [plan]
@@ -318,6 +324,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ inputs.source-ref || github.sha }}
           submodules: recursive
 
@@ -425,7 +432,9 @@ jobs:
         run: |
           flutter doctor -v
           flutter precache --windows
-          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          curl.exe --fail --location --retry 2 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 300 --output windows-x64-release.zip https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download windows-x64-release.zip' }
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
           Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
           mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
 
@@ -441,13 +450,28 @@ jobs:
             git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
           fi
 
-      - name: Patch RustDesk sources for Flutter 3.44 (arm64)
+      - name: Patch NeoDesk sources for Flutter 3.44 (Arm64)
         # arm64 is the only target on Flutter 3.44; apply its source/pubspec deltas on the fly
         # (shared with the 3.44 bridge job) so the committed sources stay on Flutter 3.24.5.
-        # `flutter build` then runs `pub get`, regenerating pubspec.lock for the bumped deps.
         if: ${{ matrix.job.arch == 'aarch64' }}
         shell: bash
         run: bash .github/patches/apply_flutter_3.44_source_patches.sh
+
+      - name: Verify the Flutter dependencies
+        shell: bash
+        run: |
+          if [[ "$HISTORICAL_SOURCE" == true && ! -f .github/patches/flutter_3.22_bridge_pubspec.lock.diff ]]; then
+            (cd flutter && flutter pub get)
+          else
+            (cd flutter && ${{ inputs.release-build && 'bash ../.github/scripts/retry-fetch.sh' || '' }} flutter pub get --enforce-lockfile)
+            echo 'NEODESK_FLUTTER_LOCKED=1' >> "$GITHUB_ENV"
+          fi
+
+      - name: Test caret placement with Flutter 3.44
+        if: matrix.job.arch == 'aarch64'
+        working-directory: flutter
+        shell: bash
+        run: flutter test --no-pub test/dialog_text_field_focus_test.dart test/remote_id_autocomplete_test.dart
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
@@ -490,7 +514,7 @@ jobs:
       # Without a target cache there is no Rust cache at all: the crate
       # sources alone took 1.3 GB and saved a minute of downloads.
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-        if: matrix.job.rust-target-cache
+        if: ${{ !inputs.release-build && (matrix.job.rust-target-cache) }}
         with:
           prefix-key: ${{ matrix.job.os }}
           cache-targets: true
@@ -507,6 +531,7 @@ jobs:
       - name: Restore vcpkg binary cache
         id: vcpkg-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: ${{ !inputs.release-build }}
         with:
           path: ${{ env.VCPKG_BINCACHE }}
           key: vcpkg-${{ matrix.job.os }}-${{ matrix.job.vcpkg-triplet }}-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}-${{ github.run_id }}
@@ -516,11 +541,21 @@ jobs:
             vcpkg-${{ matrix.job.os }}-${{ matrix.job.vcpkg-triplet }}-
 
       - name: Setup vcpkg
+        id: setup-vcpkg
+        continue-on-error: ${{ inputs.release-build }}
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: C:\vcpkg
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: false
+          doNotCache: ${{ inputs.release-build }}
+
+      - name: Retry vcpkg setup
+        if: ${{ inputs.release-build && steps.setup-vcpkg.outcome == 'failure' }}
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: ${{ inputs.release-build }}
 
       - name: Install vcpkg dependencies
         id: vcpkg-install
@@ -531,7 +566,7 @@ jobs:
           if command -v cygpath >/dev/null; then bincache="$(cygpath -u "${bincache}")"; fi
           cached_before="$({ find "${bincache}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
           status=0
-          $VCPKG_ROOT/vcpkg \
+          ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} "$VCPKG_ROOT/vcpkg" \
             install \
             --triplet ${{ matrix.job.vcpkg-triplet }} \
             --x-install-root="$VCPKG_ROOT/installed" || status=$?
@@ -576,7 +611,7 @@ jobs:
       # Saved right away whenever vcpkg built something, also when a port
       # failed, so the next run starts from the ports that did build.
       - name: Save vcpkg binary cache
-        if: ${{ !cancelled() && steps.vcpkg-install.outputs.built == 'true' }}
+        if: ${{ !inputs.release-build && (!cancelled() && steps.vcpkg-install.outputs.built == 'true') }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ env.VCPKG_BINCACHE }}
@@ -616,7 +651,9 @@ jobs:
           }
 
           # Download usbmmidd_v2.zip and extract it to ./rustdesk
-          Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
+          curl.exe --fail --location --retry 2 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 300 --output usbmmidd_v2.zip https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download usbmmidd_v2.zip' }
+          if ((Get-FileHash usbmmidd_v2.zip -Algorithm SHA256).Hash -ne '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51') { throw 'usbmmidd_v2.zip: SHA-256 mismatch' }
           Expand-Archive usbmmidd_v2.zip -DestinationPath .
           Remove-Item -Path usbmmidd_v2\Win32 -Recurse
           Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
@@ -624,30 +661,23 @@ jobs:
 
           # Download printer driver files and extract them to ./rustdesk
           try {
-            Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/rustdesk_printer_driver_v4-1.4.zip -OutFile rustdesk_printer_driver_v4-1.4.zip
-            Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/printer_driver_adapter.zip -OutFile printer_driver_adapter.zip
-            Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/sha256sums -OutFile sha256sums
-
-            # Check and move the files
-            $checksum_driver = (Select-String -Path .\sha256sums -Pattern '^([a-fA-F0-9]{64}) \*rustdesk_printer_driver_v4-1.4\.zip$').Matches.Groups[1].Value
-            $downloadsum_driver = Get-FileHash -Path rustdesk_printer_driver_v4-1.4.zip -Algorithm SHA256
-            $checksum_adapter = (Select-String -Path .\sha256sums -Pattern '^([a-fA-F0-9]{64}) \*printer_driver_adapter\.zip$').Matches.Groups[1].Value
-            $downloadsum_adapter = Get-FileHash -Path printer_driver_adapter.zip -Algorithm SHA256
-            if ($checksum_driver -eq $downloadsum_driver.Hash -and $checksum_adapter -eq $downloadsum_adapter.Hash) {
-                Write-Output "rustdesk_printer_driver_v4-1.4, checksums match, extract the file."
-                Expand-Archive rustdesk_printer_driver_v4-1.4.zip -DestinationPath .
-                mkdir ./rustdesk/drivers
-                mv -Force .\rustdesk_printer_driver_v4-1.4 ./rustdesk/drivers/RustDeskPrinterDriver
-                Expand-Archive printer_driver_adapter.zip -DestinationPath .
-                mv -Force .\printer_driver_adapter.dll ./rustdesk
-            } elseif ($checksum_driver -ne $downloadsum_driver.Hash) {
-                Write-Output "rustdesk_printer_driver_v4-1.4, checksums do not match, ignore the file."
-            } else {
-                Write-Output "printer_driver_adapter.dll, checksums do not match, ignore the file."
-            }
+            curl.exe --fail --location --retry 2 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 300 --output rustdesk_printer_driver_v4-1.4.zip https://github.com/rustdesk/hbb_common/releases/download/driver/rustdesk_printer_driver_v4-1.4.zip
+            if ($LASTEXITCODE -ne 0) { throw 'Could not download rustdesk_printer_driver_v4-1.4.zip' }
+            curl.exe --fail --location --retry 2 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 300 --output printer_driver_adapter.zip https://github.com/rustdesk/hbb_common/releases/download/driver/printer_driver_adapter.zip
+            if ($LASTEXITCODE -ne 0) { throw 'Could not download printer_driver_adapter.zip' }
           } catch {
-              Write-Host "Ingore the printer driver error."
+            if ("${{ inputs.release-build }}" -eq "true") { throw }
+            Write-Warning "Could not download the optional printer driver: $_"
+            $global:LASTEXITCODE = 0
+            return
           }
+          if ((Get-FileHash rustdesk_printer_driver_v4-1.4.zip -Algorithm SHA256).Hash -ne 'c4cf4d3b48c4d9079b243edc43bb1db03b076282bc259c9f49883e9db20fa8b5') { throw 'rustdesk_printer_driver_v4-1.4.zip: SHA-256 mismatch' }
+          if ((Get-FileHash printer_driver_adapter.zip -Algorithm SHA256).Hash -ne 'e90e5d52c8807b4c6293c78a52479338715e0bf396b1b34802777b8c452e6781') { throw 'printer_driver_adapter.zip: SHA-256 mismatch' }
+          Expand-Archive rustdesk_printer_driver_v4-1.4.zip -DestinationPath .
+          mkdir ./rustdesk/drivers
+          mv -Force .\rustdesk_printer_driver_v4-1.4 ./rustdesk/drivers/RustDeskPrinterDriver
+          Expand-Archive printer_driver_adapter.zip -DestinationPath .
+          mv -Force .\printer_driver_adapter.dll ./rustdesk
 
       - name: find Runner.res
         # Windows: find Runner.res (compiled from ./flutter/windows/runner/Runner.rc), copy to ./Runner.res
@@ -700,7 +730,11 @@ jobs:
         run: |
           sed -i '/dpiAware/d' res/manifest.xml
           pushd ./libs/portable
-          pip3 install -r requirements.txt
+          if [[ "$HISTORICAL_SOURCE" == true && ! -f ../../.github/requirements/portable.txt ]]; then
+            python3 -m pip install -r requirements.txt
+          else
+            python3 -m pip install --only-binary=:all: --require-hashes -r ../../.github/requirements/portable.txt
+          fi
           # Prefer NeoDesk exe name when packing portable
           EXE=../../rustdesk/neodesk.exe
           if [ ! -f "$EXE" ]; then EXE=../../rustdesk/rustdesk.exe; fi
@@ -799,6 +833,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ inputs.source-ref || github.sha }}
           submodules: recursive
 
@@ -849,7 +884,7 @@ jobs:
           version=0.29.0
           sha256=d98372d5524226ccf9dc0eda03d4e4f5826182dabb2fc3f2bd303ed9113a748d
           cd "${RUNNER_TEMP}"
-          curl -fsSL --retry 3 -o rcodesign.tar.gz \
+          curl -fsSL --retry 2 --retry-all-errors --connect-timeout 20 --max-time 180 -o rcodesign.tar.gz \
             "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${version}/apple-codesign-${version}-macos-universal.tar.gz"
           echo "${sha256}  rcodesign.tar.gz" | shasum -a 256 -c -
           tar -xzf rcodesign.tar.gz
@@ -863,9 +898,9 @@ jobs:
           # compiled there for hours. bindgen finds a libclang without it: the
           # runner image's llvm@18 or Xcode's.
           if [ "$(uname -m)" = arm64 ]; then
-            brew install llvm create-dmg
+            ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} brew install llvm create-dmg
           else
-            brew install create-dmg
+            ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} brew install create-dmg
             found=""
             for lib in /usr/local/opt/llvm*/lib/libclang.dylib \
               "$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/libclang.dylib"; do
@@ -877,7 +912,7 @@ jobs:
           if command -v pkg-config &>/dev/null; then
               echo "pkg-config is already installed"
           else
-              brew install pkg-config
+              ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} brew install pkg-config
           fi
 
       - name: Install NASM
@@ -886,7 +921,8 @@ jobs:
           # Do NOT use `brew install nasm` which installs NASM 3.x.
           # NASM 3.x is a complete rewrite with incompatible CLI options and removed features.
           # aom and other multimedia libraries require NASM 2.x for x86/x86_64 assembly.
-          wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} wget --tries=3 --timeout=30 -O nasm-2.16.03-macosx.zip https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
           unzip nasm-2.16.03-macosx.zip
           sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
           nasm --version
@@ -902,6 +938,16 @@ jobs:
           cd $(dirname $(dirname $(which flutter)))
           if [[ "3.24.5" == ${{env.FLUTTER_VERSION}} ]]; then
             git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+          fi
+
+      - name: Verify the Flutter dependencies
+        shell: bash
+        run: |
+          if [[ "$HISTORICAL_SOURCE" == true && ! -f .github/patches/flutter_3.22_bridge_pubspec.lock.diff ]]; then
+            (cd flutter && flutter pub get)
+          else
+            (cd flutter && ${{ inputs.release-build && 'bash ../.github/scripts/retry-fetch.sh' || '' }} flutter pub get --enforce-lockfile)
+            echo 'NEODESK_FLUTTER_LOCKED=1' >> "$GITHUB_ENV"
           fi
 
       - name: Workaround for flutter issue
@@ -935,7 +981,7 @@ jobs:
       # Without a target cache there is no Rust cache at all: the crate
       # sources alone took 1.3 GB and saved a minute of downloads.
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-        if: matrix.job.rust-target-cache
+        if: ${{ !inputs.release-build && (matrix.job.rust-target-cache) }}
         with:
           prefix-key: ${{ matrix.job.os }}
           cache-targets: true
@@ -958,6 +1004,7 @@ jobs:
       - name: Restore vcpkg binary cache
         id: vcpkg-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: ${{ !inputs.release-build }}
         with:
           path: ${{ env.VCPKG_BINCACHE }}
           key: vcpkg-${{ matrix.job.os }}-${{ matrix.job.vcpkg-triplet }}-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}-${{ github.run_id }}
@@ -967,10 +1014,19 @@ jobs:
             vcpkg-${{ matrix.job.os }}-${{ matrix.job.vcpkg-triplet }}-
 
       - name: Setup vcpkg
+        id: setup-vcpkg
+        continue-on-error: ${{ inputs.release-build }}
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: false
+          doNotCache: ${{ inputs.release-build }}
+
+      - name: Retry vcpkg setup
+        if: ${{ inputs.release-build && steps.setup-vcpkg.outcome == 'failure' }}
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: ${{ inputs.release-build }}
 
       - name: Install vcpkg dependencies
         id: vcpkg-install
@@ -979,7 +1035,7 @@ jobs:
           if command -v cygpath >/dev/null; then bincache="$(cygpath -u "${bincache}")"; fi
           cached_before="$({ find "${bincache}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
           status=0
-          $VCPKG_ROOT/vcpkg \
+          ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} "$VCPKG_ROOT/vcpkg" \
             install \
             --x-install-root="$VCPKG_ROOT/installed" || status=$?
           cached_after="$({ find "${bincache}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
@@ -1022,7 +1078,7 @@ jobs:
       # Saved right away whenever vcpkg built something, also when a port
       # failed, so the next run starts from the ports that did build.
       - name: Save vcpkg binary cache
-        if: ${{ !cancelled() && steps.vcpkg-install.outputs.built == 'true' }}
+        if: ${{ !inputs.release-build && (!cancelled() && steps.vcpkg-install.outputs.built == 'true') }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ env.VCPKG_BINCACHE }}
@@ -1057,6 +1113,8 @@ jobs:
           grep -q "PRODUCT_NAME = ${APP_DISPLAY_NAME}$" flutter/macos/Runner/Configs/AppInfo.xcconfig
 
       - name: Build rustdesk
+        env:
+          NEODESK_RELEASE_BUILD: ${{ inputs.release-build }}
         run: |
           if [ "${{ matrix.job.target }}" = "aarch64-apple-darwin" ]; then
             MIN_MACOS_VERSION="12.3"
@@ -1168,15 +1226,16 @@ jobs:
       - name: Maximize build space
         run: |
           nohup sudo rm -rf /opt/ghc /usr/local/lib/android /usr/share/dotnet >/dev/null 2>&1 &
-          sudo apt-get update -y
-          sudo apt-get install -y nasm
+          sudo apt-get -o Acquire::Retries=3 update -y
+          sudo apt-get -o Acquire::Retries=3 install -y nasm
           if [[ "${{ matrix.job.arch }}" == "x86_64" ]]; then
-            sudo apt-get install -y qemu-user-static
+            sudo apt-get -o Acquire::Retries=3 install -y qemu-user-static
           fi
 
       - name: Checkout source code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ inputs.source-ref || github.sha }}
           submodules: recursive
 
@@ -1224,7 +1283,7 @@ jobs:
       # crate and git checkout when it saved, was half of each entry.
       - name: Restore the Rust build
         id: rust-cache
-        if: matrix.job.rust-target-cache && (matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true')
+        if: ${{ !inputs.release-build && (matrix.job.rust-target-cache && (matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true')) }}
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target
@@ -1249,8 +1308,12 @@ jobs:
         if: matrix.job.arch == 'aarch64' && (env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true')
         run: |
           # PyPI times out now and then, which failed the whole job
+          cmake_args=(--only-binary=:all: --require-hashes -r .github/requirements/vcpkg-cmake.txt)
+          if [[ "$HISTORICAL_SOURCE" == true && ! -f .github/requirements/vcpkg-cmake.txt ]]; then
+            cmake_args=("cmake==${VCPKG_CMAKE_VERSION}")
+          fi
           for attempt in 1 2 3; do
-            python3 -m pip install --user "cmake==${VCPKG_CMAKE_VERSION}" && break
+            python3 -m pip install --user "${cmake_args[@]}" && break
             [ "${attempt}" -lt 3 ] || exit 1
             sleep 10
           done
@@ -1260,7 +1323,7 @@ jobs:
 
       - name: Restore vcpkg binary cache
         id: vcpkg-cache
-        if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true'
+        if: ${{ !inputs.release-build && (matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true') }}
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ env.VCPKG_BINCACHE }}
@@ -1271,23 +1334,33 @@ jobs:
             vcpkg-${{ matrix.job.on }}-${{ matrix.job.vcpkg-triplet }}-
 
       - name: Setup vcpkg
+        id: setup-vcpkg
         if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true'
+        continue-on-error: ${{ inputs.release-build }}
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: /opt/artifacts/vcpkg
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: false
+          doNotCache: ${{ inputs.release-build }}
+
+      - name: Retry vcpkg setup
+        if: ${{ inputs.release-build && steps.setup-vcpkg.outcome == 'failure' }}
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: /opt/artifacts/vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: ${{ inputs.release-build }}
 
       - name: Install vcpkg dependencies
         id: vcpkg-install
         if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true'
         run: |
-          sudo apt install -y libva-dev && apt show libva-dev
+          sudo apt -o Acquire::Retries=3 install -y libva-dev && apt show libva-dev
           bincache="${VCPKG_BINCACHE}"
           if command -v cygpath >/dev/null; then bincache="$(cygpath -u "${bincache}")"; fi
           cached_before="$({ find "${bincache}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
           status=0
-          $VCPKG_ROOT/vcpkg \
+          ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} "$VCPKG_ROOT/vcpkg" \
             install \
             --triplet ${{ matrix.job.vcpkg-triplet }} \
             --x-install-root="$VCPKG_ROOT/installed" || status=$?
@@ -1332,7 +1405,7 @@ jobs:
       # Saved right away whenever vcpkg built something, also when a port
       # failed, so the next run starts from the ports that did build.
       - name: Save vcpkg binary cache
-        if: ${{ !cancelled() && steps.vcpkg-install.outputs.built == 'true' }}
+        if: ${{ !inputs.release-build && (!cancelled() && steps.vcpkg-install.outputs.built == 'true') }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ env.VCPKG_BINCACHE }}
@@ -1350,11 +1423,13 @@ jobs:
       # there) and hand the .so to the container via DRMTAP_PREBUILT_DIR. Its SHA-256 goes along,
       # so every package can be checked to carry this very file.
       - name: Build libdrmtap
+        env:
+          NEODESK_RELEASE_BUILD: ${{ inputs.release-build }}
         if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get install -y meson ninja-build pkg-config \
+          sudo apt-get -o Acquire::Retries=3 install -y meson ninja-build pkg-config \
             libdrm-dev libegl1-mesa-dev libgles2-mesa-dev
           python3 scripts/test_check_drm_package.py
           python3 - <<'PY'
@@ -1388,7 +1463,7 @@ jobs:
         with:
           arch: ${{ matrix.job.arch }}
           distro: ${{ matrix.job.distro }}
-          githubToken: ${{ github.token }}
+          githubToken: ${{ !inputs.release-build && github.token || '' }}
           setup: |
             ls -l "${PWD}"
             ls -l /opt/artifacts/vcpkg/installed
@@ -1397,9 +1472,9 @@ jobs:
             --volume "/opt/artifacts:/opt/artifacts"
           shell: /bin/bash
           install: |
-            apt-get update -y
+            apt-get -o Acquire::Retries=3 update -y
             echo -e "installing deps"
-            apt-get install -y \
+            apt-get -o Acquire::Retries=3 install -y \
                build-essential \
                clang \
                cmake \
@@ -1443,10 +1518,15 @@ jobs:
             # rust
             pushd /opt
             # do not use rustup, because memory overflow in qemu
-            wget -O rust.tar.gz https://static.rust-lang.org/dist/rust-${{env.RUST_TOOLCHAIN_VERSION}}-${{ matrix.job.target }}.tar.gz
-            tar -zxvf rust.tar.gz > /dev/null && rm rust.tar.gz
-            cd rust-${{env.RUST_TOOLCHAIN_VERSION}}-${{ matrix.job.target }} && ./install.sh
-            rm -rf rust-${{env.RUST_TOOLCHAIN_VERSION}}-${{ matrix.job.target }}
+            if [[ "${{ env.HISTORICAL_SOURCE }}" == true && ! -f /workspace/.github/scripts/install-rust-dist.sh ]]; then
+              archive="rust-${{ env.RUST_TOOLCHAIN_VERSION }}-${{ matrix.job.target }}"
+              curl -fsSL --retry 3 -o "$archive.tar.gz" "https://static.rust-lang.org/dist/$archive.tar.gz" || exit 1
+              curl -fsSL --retry 3 "https://static.rust-lang.org/dist/$archive.tar.gz.sha256" | sha256sum -c - || exit 1
+              tar -zxf "$archive.tar.gz" && (cd "$archive" && ./install.sh >/dev/null) || exit 1
+              rm -rf "$archive" "$archive.tar.gz"
+            else
+              bash /workspace/.github/scripts/install-rust-dist.sh "${{ env.RUST_TOOLCHAIN_VERSION }}" "${{ matrix.job.target }}" || exit 1
+            fi
             # edit config
             mkdir -p ~/.cargo/
             echo """
@@ -1491,23 +1571,24 @@ jobs:
             esac
             popd
             pushd /opt
-            wget https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz
+            flutter_sdk="flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz"
+            ${{ inputs.release-build && 'bash /workspace/.github/scripts/retry-fetch.sh' || '' }} wget --tries=3 --timeout=30 -O "$flutter_sdk" "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/$flutter_sdk" || exit 1
+            echo "a7c82f551a9eae018e078f6bb186171e5a77920d35a3d75a61d9a593d0a9e4ae  flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz" | sha256sum -c - || exit 1
             tar xf flutter_linux_${{ env.FLUTTER_VERSION }}-stable.tar.xz
             case ${{ matrix.job.arch }} in
               aarch64)
-                # clone repo and reset to flutter ${{ env.FLUTTER_VERSION }}
-                git clone https://github.com/sony/flutter-elinux.git || true
+                # flutter-elinux 3.24.5
+                ${{ inputs.release-build && 'bash /workspace/.github/scripts/retry-fetch.sh' || '' }} git clone https://github.com/sony/flutter-elinux.git || exit 1
                 pushd flutter-elinux
-                  git fetch
-                  git reset --hard ${{ env.FLUTTER_VERSION }}
-                  bin/flutter-elinux doctor -v
-                  bin/flutter-elinux precache --linux
+                  git reset --hard ac5e8387cdeadece7ed747d99da24d02adb354a6 || exit 1
+                  ${{ inputs.release-build && 'bash /workspace/.github/scripts/retry-fetch.sh' || '' }} bin/flutter-elinux doctor -v || exit 1
+                  ${{ inputs.release-build && 'bash /workspace/.github/scripts/retry-fetch.sh' || '' }} bin/flutter-elinux precache --linux || exit 1
                 popd
                 cp -R flutter/bin/cache/artifacts/engine/linux-x64/shader_lib flutter-elinux/flutter/bin/cache/artifacts/engine/linux-arm64
                 rm -rf flutter
               ;;
               x86_64)
-                flutter doctor -v
+                ${{ inputs.release-build && 'bash /workspace/.github/scripts/retry-fetch.sh' || '' }} flutter doctor -v || exit 1
               ;;
             esac
 
@@ -1526,6 +1607,19 @@ jobs:
 
             # build flutter
             pushd /workspace
+            pub_flags=(--enforce-lockfile)
+            if [[ "${{ env.HISTORICAL_SOURCE }}" == true && ! -f .github/patches/flutter_3.22_bridge_pubspec.lock.diff ]]; then
+              pub_flags=()
+            else
+              export NEODESK_FLUTTER_LOCKED=1
+            fi
+            pushd flutter
+            if [[ "${{ matrix.job.arch }}" == "aarch64" ]]; then
+              ${{ inputs.release-build && 'bash /workspace/.github/scripts/retry-fetch.sh' || '' }} flutter-elinux pub get "${pub_flags[@]}" || exit 1
+            else
+              ${{ inputs.release-build && 'bash /workspace/.github/scripts/retry-fetch.sh' || '' }} flutter pub get "${pub_flags[@]}" || exit 1
+            fi
+            popd
             export CARGO_INCREMENTAL=0
             export DEB_ARCH=${{ matrix.job.deb_arch }}
             python3 ./build.py --flutter --skip-cargo
@@ -1577,7 +1671,7 @@ jobs:
       # Saved only by a build of the default branch that got through, as on
       # Windows and macOS, and only when no entry has this key yet.
       - name: Save the Rust build
-        if: matrix.job.rust-target-cache && env.SAVE_BUILD_CACHES == 'true' && steps.rust-cache.outputs.cache-hit != 'true'
+        if: ${{ !inputs.release-build && (matrix.job.rust-target-cache && env.SAVE_BUILD_CACHES == 'true' && steps.rust-cache.outputs.cache-hit != 'true') }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target

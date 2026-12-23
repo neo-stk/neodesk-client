@@ -145,13 +145,23 @@ fn verified_install_parameters(script: &InstallCommandScript) -> ResultType<Stri
 }
 
 pub(super) fn run_cmds(cmds: String, show: bool, tip: &str) -> ResultType<()> {
+    run_cmds_within(cmds, show, tip, None)
+}
+
+/// [`run_cmds`] that fails once the script runs longer than `limit`.
+pub(super) fn run_cmds_within(
+    cmds: String,
+    show: bool,
+    tip: &str,
+    limit: Option<std::time::Duration>,
+) -> ResultType<()> {
     if let Err(err) = validate_app_name(&crate::get_app_name()) {
         bail!(err);
     }
     let script = write_install_script(cmds)?;
     let cmd_path = get_system_executable(CMD_RELATIVE_PATH)?;
     let parameters = verified_install_parameters(&script)?;
-    let exit_code = run_elevated_and_wait(&cmd_path, &parameters, show)?;
+    let exit_code = run_elevated_and_wait(&cmd_path, &parameters, show, limit)?;
     if exit_code != 0 {
         // The words first, the detail for a report after them (the install
         // page shows it as "Installation failed: …").

@@ -56,6 +56,26 @@ static PRIVILEGES_SCRIPTS_DIR: Dir =
     include_dir!("$CARGO_MANIFEST_DIR/src/platform/privileges_scripts");
 static mut LATEST_SEED: i32 = 0;
 const UPDATE_CLEANUP_FAILED_AFTER_COMMIT: &str = "UPDATE_CLEANUP_FAILED_AFTER_COMMIT";
+const UPDATE_DMG_FALLBACK: &str = "UPDATE_DMG_FALLBACK";
+// Keep the app-only and launchd transactions on the same attach and eject commands.
+const PRIVILEGED_DMG_TOOLS: &str = r#"
+    set detach_dmg to "/usr/bin/hdiutil detach \"$dmg_mount\" -force >/dev/null"
+    set attach_dmg to "/usr/bin/hdiutil attach -readonly -nobrowse -mountpoint \"$dmg_mount\" \"$verified_dmg\" >/dev/null"
+    if expected_sha256 is not "" then
+        -- macOS 27.0 deprecates hdiutil; this is not diskutil's minimum supported version.
+        -- Source: hdiutil(1), WHAT'S NEW: https://keith.github.io/xcode-man-pages/hdiutil.1.html
+        set hdiutil_deprecated_macos_version to 27
+        set macos_major to do shell script "set -e; macos_version=$(/usr/bin/sw_vers -productVersion); printf '%s' \"${macos_version%%.*}\""
+        if (macos_major as integer) >= hdiutil_deprecated_macos_version then
+            -- Preserve command-not-found status despite the parent shell's set -e.
+            set detach_dmg to "( set +e; if /usr/sbin/diskutil eject force \"$dmg_mount\" >/dev/null; then exit 0; else detach_status=$?; fi; command_not_found=127; if [ \"$detach_status\" -eq \"$command_not_found\" ] && [ ! -e /usr/sbin/diskutil ]; then echo 'UPDATE_DMG_FALLBACK'; " & detach_dmg & "; else exit \"$detach_status\"; fi )"
+            set attach_dmg to "( set +e; if /usr/sbin/diskutil image attach --readOnly --nobrowse --mountPoint \"$dmg_mount\" \"$verified_dmg\" >/dev/null; then exit 0; else attach_status=$?; fi; command_not_found=127; if [ \"$attach_status\" -eq \"$command_not_found\" ] && [ ! -e /usr/sbin/diskutil ]; then echo 'UPDATE_DMG_FALLBACK'; " & attach_dmg & "; else exit \"$attach_status\"; fi )"
+        end if
+    end if
+    set validate_candidate to "validate_candidate() { candidate_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$1/Contents/Info.plist\") || return 1; if [ -z \"$expected_bundle_id\" ] || [ \"$candidate_bundle_id\" != \"$expected_bundle_id\" ]; then echo 'Update app bundle identifier mismatch' >&2; return 1; fi; };"
+    set cleanup_verified to "if [ \"${dmg_attached:-0}\" -eq 1 ]; then " & detach_dmg & " || cleanup_status=1; fi; if [ -n \"${temp_bundle:-}\" ]; then rm -rf \"$temp_bundle\" || cleanup_status=1; fi; if [ -n \"${verified_dir:-}\" ]; then if [ -n \"${dmg_mount:-}\" ] && [ -e \"$dmg_mount\" ] && { ! mount_dev=$(/usr/bin/stat -f %d \"$dmg_mount\") || ! staging_dev=$(/usr/bin/stat -f %d \"$verified_dir\") || [ \"$mount_dev\" != \"$staging_dev\" ]; }; then printf 'Update image may still be mounted at %s\\n' \"$dmg_mount\" >&2; cleanup_status=1; else rm -rf \"$verified_dir\" || cleanup_status=1; fi; fi;"
+"#;
+
 // `kill -9` may not work without administrator privileges.
 // App-only update transaction used when launchd jobs are absent or intentionally stopped.
 // Keep its verification, staging, bundle rollback, and cleanup aligned with update.scpt.
@@ -69,11 +89,13 @@ const PRIVILEGED_UPDATE_BODY: &str = r#"
 	    set expected_sha256_q to quoted form of expected_sha256
 	    set expected_bundle_id_q to quoted form of expected_bundle_id
 
+	    ND_DMG_TOOLS
+
 	    set check_source to "if [ -n " & expected_sha256_q & " ]; then test -f " & source_path_q & "; else test -d " & source_path_q & "; fi;"
 	    set kill_others to "pids=$(pgrep -x '" & app_name & "' | grep -vx " & cur_pid & " || true); if [ -n \"$pids\" ]; then echo \"$pids\" | xargs kill -9 || true; fi;"
 	    -- Rehash the root-owned copy in a clean environment before staging bytes.
-	    set prepare_verified to "verified_dir=$(/usr/bin/mktemp -d /tmp/.rustdeskupdate-verified.XXXXXX); /bin/chmod 0700 \"$verified_dir\"; verified_app=\"$verified_dir/" & app_name & ".app\"; dmg_attached=0; if [ -n " & expected_sha256_q & " ]; then verified_dmg=\"$verified_dir/update.dmg\"; /bin/cp " & source_path_q & " \"$verified_dmg\"; /usr/sbin/chown root:wheel \"$verified_dmg\"; /bin/chmod 0400 \"$verified_dmg\"; actual_sha256=$(/usr/bin/env -i /usr/bin/shasum -a 256 \"$verified_dmg\"); actual_sha256=${actual_sha256%% *}; if [ \"$actual_sha256\" != " & expected_sha256_q & " ]; then echo 'Update DMG SHA256 mismatch' >&2; exit 1; fi; dmg_mount=\"$verified_dir/mount\"; /bin/mkdir \"$dmg_mount\"; dmg_attached=1; /usr/bin/hdiutil attach -readonly -nobrowse -mountpoint \"$dmg_mount\" \"$verified_dmg\" >/dev/null; /usr/bin/ditto \"$dmg_mount/" & app_name & ".app\" \"$verified_app\"; /usr/bin/hdiutil detach \"$dmg_mount\" -force >/dev/null; dmg_attached=0; /bin/rm -f \"$verified_dmg\"; else /usr/bin/ditto " & source_path_q & " \"$verified_app\"; fi; /usr/sbin/chown -R root:wheel \"$verified_app\"; /bin/chmod -R go-w \"$verified_app\";"
-	    set validate_verified_app to "candidate_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$verified_app/Contents/Info.plist\"); if [ -z " & expected_bundle_id_q & " ] || [ \"$candidate_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Update app bundle identifier mismatch' >&2; exit 1; fi; if [ -e " & app_bundle_q & " ]; then installed_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' " & installed_info_q & "); if [ \"$installed_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Installed app bundle identifier mismatch' >&2; exit 1; fi; fi;"
+	    set prepare_verified to validate_candidate & "expected_bundle_id=" & expected_bundle_id_q & "; verified_dir=$(/usr/bin/mktemp -d /tmp/.rustdeskupdate-verified.XXXXXX); /bin/chmod 0700 \"$verified_dir\"; verified_app=\"$verified_dir/" & app_name & ".app\"; dmg_attached=0; if [ -n " & expected_sha256_q & " ]; then verified_dmg=\"$verified_dir/update.dmg\"; /bin/cp " & source_path_q & " \"$verified_dmg\"; /usr/sbin/chown root:wheel \"$verified_dmg\"; /bin/chmod 0400 \"$verified_dmg\"; actual_sha256=$(/usr/bin/env -i /usr/bin/shasum -a 256 \"$verified_dmg\"); actual_sha256=${actual_sha256%% *}; if [ \"$actual_sha256\" != " & expected_sha256_q & " ]; then echo 'Update DMG SHA256 mismatch' >&2; exit 1; fi; dmg_mount=\"$verified_dir/mount\"; /bin/mkdir \"$dmg_mount\"; dmg_attached=1; " & attach_dmg & "; mounted_app=\"$dmg_mount/" & app_name & ".app\"; validate_candidate \"$mounted_app\"; /usr/bin/ditto \"$mounted_app\" \"$verified_app\"; " & detach_dmg & "; dmg_attached=0; /bin/rm -f \"$verified_dmg\"; else validate_candidate " & source_path_q & "; /usr/bin/ditto " & source_path_q & " \"$verified_app\"; fi; /usr/sbin/chown -R root:wheel \"$verified_app\"; /bin/chmod -R go-w \"$verified_app\";"
+	    set validate_verified_app to "validate_candidate \"$verified_app\"; if [ -e " & app_bundle_q & " ]; then installed_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' " & installed_info_q & "); if [ \"$installed_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Installed app bundle identifier mismatch' >&2; exit 1; fi; fi;"
 	    set prepare_swap_paths to "temp_bundle=" & app_bundle_q & ".new.$$; old_bundle=" & app_bundle_q & ".old.$$;"
 	    set cleanup_swap_paths to "rm -rf \"$temp_bundle\" \"$old_bundle\";"
 	    set stage_bundle to "ditto \"$verified_app\" \"$temp_bundle\";"
@@ -82,7 +104,6 @@ const PRIVILEGED_UPDATE_BODY: &str = r#"
 	    set install_staged_bundle to "mv \"$temp_bundle\" " & app_bundle_q & "; bundle_swapped=1;"
 	    set restore_installed_owner to "if [ " & quoted form of restore_owner & " = '1' ]; then chown -R " & user_name_q & ":staff " & app_bundle_q & "; fi;"
 	    set rollback_bundle to "if [ \"${bundle_backed_up:-0}\" -eq 1 ]; then if [ ! -e \"$old_bundle\" ]; then rollback_status=1; elif ! rm -rf " & app_bundle_q & "; then rollback_status=1; elif ! mv \"$old_bundle\" " & app_bundle_q & "; then rollback_status=1; fi; elif [ \"${bundle_swapped:-0}\" -eq 1 ]; then rm -rf " & app_bundle_q & " || rollback_status=1; fi;"
-	    set cleanup_verified to "if [ \"${dmg_attached:-0}\" -eq 1 ]; then /usr/bin/hdiutil detach \"$dmg_mount\" -force >/dev/null 2>&1 || cleanup_status=1; fi; if [ -n \"${temp_bundle:-}\" ]; then rm -rf \"$temp_bundle\" || cleanup_status=1; fi; if [ -n \"${verified_dir:-}\" ]; then rm -rf \"$verified_dir\" || cleanup_status=1; fi;"
 	    set rollback_update to "status=$?; trap - EXIT; set +e; cleanup_status=0; if [ \"${transaction_started:-0}\" -eq 1 ] && [ \"${transaction_committed:-0}\" -ne 1 ]; then rollback_status=0;" & rollback_bundle & "if [ \"$rollback_status\" -ne 0 ]; then status=1; fi; fi; if [ \"${rollback_status:-0}\" -eq 0 ]; then " & cleanup_verified & "fi; if [ \"$cleanup_status\" -ne 0 ] && [ \"${transaction_committed:-0}\" -ne 1 ]; then status=1; elif [ \"$cleanup_status\" -ne 0 ]; then echo 'UPDATE_CLEANUP_FAILED_AFTER_COMMIT'; fi; exit \"$status\";"
 	    set commit_update to "transaction_committed=1; if ! rm -rf \"$old_bundle\"; then echo 'UPDATE_CLEANUP_FAILED_AFTER_COMMIT'; fi;"
 	    set copy_files to prepare_swap_paths & cleanup_swap_paths & stage_bundle & protect_staged_bundle & "transaction_started=1;" & move_current_bundle & install_staged_bundle & restore_installed_owner & commit_update
@@ -144,10 +165,19 @@ pub fn major_version() -> u32 {
 }
 
 pub(crate) fn is_host_unreachable_error(error: &hbb_common::anyhow::Error) -> bool {
-    error.chain().any(|cause| {
+    fn is_unreachable(cause: &(dyn std::error::Error + 'static)) -> bool {
         cause
             .downcast_ref::<std::io::Error>()
             .is_some_and(|error| error.raw_os_error() == Some(hbb_common::libc::EHOSTUNREACH))
+    }
+
+    error.chain().any(|cause| {
+        is_unreachable(cause)
+            || cause
+                .downcast_ref::<hbb_common::tcp::TcpConnectError>()
+                .is_some_and(|error| {
+                    error.attempts().iter().any(|(_, cause)| cause.chain().any(is_unreachable))
+                })
     })
 }
 
@@ -413,6 +443,9 @@ fn log_update_cleanup_warning(output: &std::process::Output) {
     if String::from_utf8_lossy(&output.stdout).contains(UPDATE_CLEANUP_FAILED_AFTER_COMMIT) {
         log::warn!("Update committed, but temporary update cleanup failed");
     }
+    if String::from_utf8_lossy(&output.stdout).contains(UPDATE_DMG_FALLBACK) {
+        log::warn!("/usr/sbin/diskutil not found; fell back to hdiutil for DMG operations");
+    }
 }
 
 impl UpdateSource {
@@ -435,7 +468,7 @@ fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) ->
     let Some(update_script_body) = update_script
         .contents_utf8()
         .map(correct_app_name)
-        .map(|s| with_admin_prompt(&s, "nd-mac-prompt-update"))
+        .map(|s| prepare_privileged_update_script(&s))
     else {
         bail!("Failed to read {}", update_script_file);
     };
@@ -478,6 +511,13 @@ fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) ->
         Ok(())
     };
     func()
+}
+
+fn prepare_privileged_update_script(script: &str) -> String {
+    with_admin_prompt(
+        &script.replace("ND_DMG_TOOLS", PRIVILEGED_DMG_TOOLS),
+        "nd-mac-prompt-update",
+    )
 }
 
 /// The placeholder of the password prompt in the privileged scripts:
@@ -1224,7 +1264,7 @@ fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {
             .ok_or_else(|| anyhow!("client bundle identifier is missing"))?;
         let output = Command::new("osascript")
             .arg("-e")
-            .arg(with_admin_prompt(PRIVILEGED_UPDATE_BODY, "nd-mac-prompt-update"))
+            .arg(prepare_privileged_update_script(PRIVILEGED_UPDATE_BODY))
             .arg(app_name.to_string())
             .arg(std::process::id().to_string())
             .arg(update_source_path)
@@ -1278,15 +1318,32 @@ pub fn update_from_dmg(dmg_path: &str) -> ResultType<()> {
     let update_result = (|| {
         let copied_dmg = copy_dmg_to_update_temp_file(dmg_path)?;
         let guard = attach_dmg(&copied_dmg.to_string_lossy())?;
-        update_me_from_app_dir(format!(
-            "{}/{}.app",
-            guard.mount_point(),
-            crate::get_app_name()
-        ))
+        install_legacy_dmg_app(
+            guard,
+            update_me_from_app_dir,
+            verified_dmg::DmgGuard::eject,
+        )
     })();
     try_remove_temp_update_dir(Some(&update_temp_dir));
     update_result?;
     println!("Update process started");
+    Ok(())
+}
+
+fn install_legacy_dmg_app(
+    mut guard: verified_dmg::DmgGuard,
+    install: impl FnOnce(String) -> ResultType<()>,
+    eject: impl FnOnce(&mut verified_dmg::DmgGuard) -> ResultType<()>,
+) -> ResultType<()> {
+    install(format!(
+        "{}/{}.app",
+        guard.mount_point(),
+        crate::get_app_name()
+    ))?;
+    // The app has been replaced and relaunched. The guard can still retry cleanup.
+    if let Err(error) = eject(&mut guard) {
+        log::warn!("Failed to eject the update image after installing: {error}");
+    }
     Ok(())
 }
 
@@ -1439,6 +1496,21 @@ fn extract_app_tar_gz_into(archive: &str, target_dir: &str, app_name: &str) -> R
     Ok(())
 }
 
+struct UpdateStagingDir(String);
+
+impl Drop for UpdateStagingDir {
+    fn drop(&mut self) {
+        if self.0.is_empty() {
+            return;
+        }
+        if let Err(err) = std::fs::remove_dir_all(&self.0) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("[root-update] Failed to remove temp dir {}: {}", self.0, err);
+            }
+        }
+    }
+}
+
 fn update_as_root(package_path: &str, tar_gz: bool, expected_version: Option<&str>) -> ResultType<()> {
     let dmg_path = package_path;
     let app_name = crate::get_app_name();
@@ -1447,6 +1519,9 @@ fn update_as_root(package_path: &str, tar_gz: bool, expected_version: Option<&st
     let tmp_dir_output = std::process::Command::new("/usr/bin/mktemp")
         .args(&["-d", "/tmp/.rustdeskupdate-root-XXXXXX"])
         .output()?;
+    if !tmp_dir_output.status.success() {
+        bail!("[root-update] Failed to create temp directory: {}", tmp_dir_output.status);
+    }
     let tmp_dir = String::from_utf8(tmp_dir_output.stdout)
         .map_err(|e| anyhow!("[root-update] mktemp output error: {}", e))?
         .trim()
@@ -1454,9 +1529,11 @@ fn update_as_root(package_path: &str, tar_gz: bool, expected_version: Option<&st
     if tmp_dir.is_empty() {
         bail!("[root-update] Failed to create temp directory");
     }
+    let mut staging_dir = UpdateStagingDir(tmp_dir);
+    let tmp_dir = staging_dir.0.as_str();
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(tmp_dir, std::fs::Permissions::from_mode(0o700))?;
     }
     let stem = job_stem();
     let agent_plist = job_names::agent_plist(&stem);
@@ -1469,9 +1546,9 @@ fn update_as_root(package_path: &str, tar_gz: bool, expected_version: Option<&st
     }
     // Extract DMG (or a Companion build's tar.gz) to temp dir
     if tar_gz {
-        extract_app_tar_gz_into(dmg_path, &tmp_dir, &app_name)?;
+        extract_app_tar_gz_into(dmg_path, tmp_dir, &app_name)?;
     } else {
-        extract_dmg_into_existing_dir(dmg_path, &tmp_dir)?;
+        extract_dmg_inner(dmg_path, tmp_dir, Path::new(&app_bundle))?;
     }
     let src_app = format!("{}/{}.app", tmp_dir, app_name);
     log::info!("[root-update] DMG extracted to {}", tmp_dir);
@@ -1483,46 +1560,10 @@ fn update_as_root(package_path: &str, tar_gz: bool, expected_version: Option<&st
     // bundle. A release asset with the right filename but the wrong bundle
     // must not be allowed to replace the installed application.
     let info_plist = format!("{}/Contents/Info.plist", src_app);
-    let staged_version_result = (|| -> ResultType<String> {
-        let output = Command::new("/usr/libexec/PlistBuddy")
-            .args(["-c", "Print :CFBundleShortVersionString", &info_plist])
-            .output()?;
-        if !output.status.success() {
-            bail!(
-                "[root-update] failed to read staged bundle version: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        let version = String::from_utf8(output.stdout)
-            .map_err(|err| anyhow!("[root-update] staged bundle version is not UTF-8: {}", err))?;
-        if version.trim().is_empty() {
-            bail!("[root-update] staged bundle version is empty");
-        }
-        Ok(version.trim().to_owned())
-    })();
-    let staged_version = match staged_version_result {
-        Ok(version) => version,
-        Err(err) => {
-            if let Err(cleanup_err) = std::fs::remove_dir_all(&tmp_dir) {
-                log::warn!(
-                    "[root-update] Failed to remove temp dir {}: {}",
-                    tmp_dir,
-                    cleanup_err
-                );
-            }
-            return Err(err);
-        }
-    };
+    let staged_version = read_bundle_plist_value(Path::new(&src_app), "CFBundleShortVersionString")?;
     if expected_version
         .is_some_and(|expected| !crate::updater::release::bundle_version_matches(&staged_version, expected))
     {
-        if let Err(err) = std::fs::remove_dir_all(&tmp_dir) {
-            log::warn!(
-                "[root-update] Failed to remove temp dir {}: {}",
-                tmp_dir,
-                err
-            );
-        }
         bail!(
             "[root-update] staged bundle version mismatch: expected {:?}, found {:?}",
             expected_version,
@@ -1539,7 +1580,6 @@ fn update_as_root(package_path: &str, tar_gz: bool, expected_version: Option<&st
     for recovery_path in [&app_backup, &failed_bundle] {
         match std::fs::symlink_metadata(recovery_path) {
             Ok(_) => {
-                let _ = std::fs::remove_dir_all(&tmp_dir);
                 bail!(
                     "[root-update] stale application recovery path requires inspection: {}",
                     recovery_path
@@ -1547,7 +1587,6 @@ fn update_as_root(package_path: &str, tar_gz: bool, expected_version: Option<&st
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                let _ = std::fs::remove_dir_all(&tmp_dir);
                 return Err(err.into());
             }
         }
@@ -1575,7 +1614,6 @@ fn update_as_root(package_path: &str, tar_gz: bool, expected_version: Option<&st
 
     // Final session check after extraction — minimize race window
     if !crate::updater::has_no_active_conns_ipc() {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
         bail!("[root-update] Active session detected after extraction, deferring update.");
     }
 
@@ -1898,18 +1936,18 @@ write_new_plists() {{
 restore_old_bundle() {{
     [ "$bundle_swapped" -eq 1 ] || return 0
     if [ ! -d "{app_bundle}.bak" ] || [ -L "{app_bundle}.bak" ]; then
-        echo "[root-update] CRITICAL: valid application backup is unavailable" >> {tmp_dir}/rustdesk_root_update.log
+        echo "[root-update] CRITICAL: valid application backup is unavailable" >> "{tmp_dir}/rustdesk_root_update.log"
         return 1
     fi
     if [ -e "{app_bundle}" ] || [ -L "{app_bundle}" ]; then
         if [ -e "{app_bundle}.failed-update" ] || [ -L "{app_bundle}.failed-update" ] || \
            ! mv "{app_bundle}" "{app_bundle}.failed-update"; then
-            echo "[root-update] CRITICAL: could not vacate failed bundle safely" >> {tmp_dir}/rustdesk_root_update.log
+            echo "[root-update] CRITICAL: could not vacate failed bundle safely" >> "{tmp_dir}/rustdesk_root_update.log"
             return 1
         fi
     fi
     if ! mv "{app_bundle}.bak" "{app_bundle}"; then
-        echo "[root-update] CRITICAL: failed to restore application bundle" >> {tmp_dir}/rustdesk_root_update.log
+        echo "[root-update] CRITICAL: failed to restore application bundle" >> "{tmp_dir}/rustdesk_root_update.log"
         if [ ! -e "{app_bundle}" ] && [ ! -L "{app_bundle}" ]; then
             mv "{app_bundle}.failed-update" "{app_bundle}" 2>/dev/null || true
         fi
@@ -1944,9 +1982,9 @@ rollback_transaction() {{
         restore_failed=1
     fi
     if [ "$restore_failed" -ne 0 ]; then
-        echo "[root-update] CRITICAL: rollback restoration failed" >> {tmp_dir}/rustdesk_root_update.log
+        echo "[root-update] CRITICAL: rollback restoration failed" >> "{tmp_dir}/rustdesk_root_update.log"
     else
-        echo "[root-update] Rollback daemon and agents verified healthy" >> {tmp_dir}/rustdesk_root_update.log
+        echo "[root-update] Rollback daemon and agents verified healthy" >> "{tmp_dir}/rustdesk_root_update.log"
     fi
 }}
 trap rollback_transaction EXIT
@@ -1962,31 +2000,31 @@ for agent_uid in {uid_list}; do
     done
 done
 if ! capture_agent_snapshot; then
-    echo "[root-update] old LaunchAgent readiness check failed before shutdown" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] old LaunchAgent readiness check failed before shutdown" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
 capture_stopping_agent_pids
 if ! stop_daemon; then
-    echo "[root-update] daemon did not stop before bundle swap" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] daemon did not stop before bundle swap" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
 if ! stop_agents; then
-    echo "[root-update] old LaunchAgent did not stop before bundle swap" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] old LaunchAgent did not stop before bundle swap" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
 # Agents have already been verified absent. Stop and verify any remaining GUI
 # processes as well so no process keeps the old bundle mapped across the swap.
 if ! stop_user_bundle_processes; then
-    echo "[root-update] RustDesk GUI process did not stop before bundle swap" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] RustDesk GUI process did not stop before bundle swap" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
 staged_bundle="{tmp_dir}/staged.app"
 if [ -e "$staged_bundle" ] || [ -L "$staged_bundle" ]; then
-    echo "[root-update] staged bundle path already exists, aborting" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] staged bundle path already exists, aborting" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
 if ! ditto "{src_app}" "$staged_bundle" 2>/dev/null; then
-    echo "[root-update] ditto failed, aborting update" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] ditto failed, aborting update" >> "{tmp_dir}/rustdesk_root_update.log"
     rm -rf "$staged_bundle"
     exit 1
 fi
@@ -1995,25 +2033,25 @@ if [ ! -d "$staged_bundle/Contents/MacOS" ] || \
    [ ! -f "$staged_bundle/Contents/MacOS/{app_name}" ] || \
    [ ! -f "$staged_bundle/Contents/MacOS/service" ] || \
    [ ! -f "$staged_bundle/Contents/Info.plist" ]; then
-    echo "[root-update] staged bundle validation failed, aborting" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] staged bundle validation failed, aborting" >> "{tmp_dir}/rustdesk_root_update.log"
     rm -rf "$staged_bundle"
     exit 1
 fi
 if ! mv "{app_bundle}" "{app_bundle}.bak"; then
-    echo "[root-update] backup mv failed, aborting" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] backup mv failed, aborting" >> "{tmp_dir}/rustdesk_root_update.log"
     rm -rf "$staged_bundle"
     exit 1
 fi
 bundle_swapped=1
 if ! mv "$staged_bundle" "{app_bundle}"; then
-    echo "[root-update] replacement mv failed, restoring backup" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] replacement mv failed, restoring backup" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
 # Install the entire bundle as root-owned.  The LaunchDaemon executes code
 # from this bundle, so no nested framework, helper, or resource may remain
 # user-writable.
 if ! chown -R root:wheel "{app_bundle}" || ! chmod -R go-w "{app_bundle}"; then
-    echo "[root-update] chown failed, restoring backup" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] chown failed, restoring backup" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
 xattr -r -d com.apple.quarantine "{app_bundle}" || true
@@ -2028,52 +2066,52 @@ if ! chown root:wheel "{app_bundle}" || \
    ! chmod 755 "{app_bundle}/Contents/MacOS/service" || \
    ! chown root:wheel "{app_bundle}/Contents/MacOS/{app_name}" || \
    ! chmod 755 "{app_bundle}/Contents/MacOS/{app_name}"; then
-    echo "[root-update] hardening failed, restoring backup" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] hardening failed, restoring backup" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
 # Generate launchd definitions from the new, final-location binary.  The
 # subprocess is bounded and its output is retained for diagnosis; failure
 # causes the existing bundle/plists to be restored by the EXIT trap.
 if ! write_new_plists; then
-    echo "[root-update] CRITICAL: new binary failed to write plists" >> {tmp_dir}/rustdesk_root_update.log
-    cat "{tmp_dir}/write-plists.log" >> {tmp_dir}/rustdesk_root_update.log 2>/dev/null || true
+    echo "[root-update] CRITICAL: new binary failed to write plists" >> "{tmp_dir}/rustdesk_root_update.log"
+    cat "{tmp_dir}/write-plists.log" >> "{tmp_dir}/rustdesk_root_update.log" 2>/dev/null || true
     exit 1
 fi
-echo "[root-update] Plist definitions written by new binary" >> {tmp_dir}/rustdesk_root_update.log
+echo "[root-update] Plist definitions written by new binary" >> "{tmp_dir}/rustdesk_root_update.log"
 # Check daemon registration and readiness BEFORE removing backup.  launchctl
 # load/bootstrap only registers the job; the service can still exit immediately.
-if ! launchctl load -w {daemon_plist} 2>/dev/null && \
-   ! launchctl bootstrap system {daemon_plist} 2>/dev/null; then
-    echo "[root-update] CRITICAL: daemon reload failed, restoring backup" >> {tmp_dir}/rustdesk_root_update.log
+if ! launchctl load -w "{daemon_plist}" 2>/dev/null && \
+   ! launchctl bootstrap system "{daemon_plist}" 2>/dev/null; then
+    echo "[root-update] CRITICAL: daemon reload failed, restoring backup" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
 if ! daemon_ready; then
-    echo "[root-update] CRITICAL: daemon failed readiness check, restoring" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] CRITICAL: daemon failed readiness check, restoring" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
 # Bootstrap agent BEFORE removing backup — needed for rollback on failure.
 # This also uses launchctl load for the login-window/no-console-user case.
 if ! bootstrap_agents || ! agent_ready; then
-    echo "[root-update] CRITICAL: agent bootstrap failed, rolling back" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] CRITICAL: agent bootstrap failed, rolling back" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
 # Recheck daemon liveness after the agent is restored and immediately before
 # deleting the only rollback bundle.
 if ! daemon_snapshot_stable || ! agent_snapshot_stable; then
-    echo "[root-update] CRITICAL: daemon or agent stopped before commit, restoring" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] CRITICAL: daemon or agent stopped before commit, restoring" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
 # Only remove backup after BOTH daemon AND agent confirmed running
 rollback_done=1
 bundle_swapped=0
 if ! rm -rf "{app_bundle}.bak"; then
-    echo "[root-update] WARNING: committed update but could not remove backup" >> {tmp_dir}/rustdesk_root_update.log
+    echo "[root-update] WARNING: committed update but could not remove backup" >> "{tmp_dir}/rustdesk_root_update.log"
 fi
 for gui_uid in $gui_uids; do
     launchctl asuser "$gui_uid" open -a "{app_bundle}" || true
 done
-echo "[root-update] Done!" >> {tmp_dir}/rustdesk_root_update.log
-rm -rf {tmp_dir}
+echo "[root-update] Done!" >> "{tmp_dir}/rustdesk_root_update.log"
+rm -rf "{tmp_dir}"
 "#,
         app_name = app_name,
         app_bundle = app_bundle,
@@ -2134,19 +2172,10 @@ rm -rf {tmp_dir}
         return Err(err.into());
     }
 
+    // The detached script owns the staging directory and rollback backups now.
+    staging_dir.0.clear();
     log::info!("[root-update] Update script launched.");
     Ok(())
-}
-
-fn extract_dmg_into_existing_dir(dmg_path: &str, target_dir: &str) -> ResultType<()> {
-    let target_path = Path::new(target_dir);
-    if !target_path.exists() {
-        bail!(
-            "[root-update] Temp directory does not exist: {:?}",
-            target_path
-        );
-    }
-    extract_dmg_inner(dmg_path, target_dir)
 }
 
 fn verified_dmg_update_source(verified_dmg: &VerifiedDmg) -> ResultType<UpdateSource> {

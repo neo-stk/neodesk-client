@@ -11,6 +11,12 @@
 //! ([`capabilities`]).
 
 pub mod actions;
+#[cfg(any(target_os = "linux", test))]
+mod desktop_message;
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod linux_message;
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(crate) use linux_message::account_until;
 mod firewall;
 mod ledger;
 pub mod rules;
@@ -144,6 +150,8 @@ struct Host {
     headless: bool,
     takes_actions: bool,
     firewall: bool,
+    /// The message window can be shown (actions::can_message)
+    message: bool,
 }
 
 /// The capabilities a device lists (wire format section 2). A lasting
@@ -165,7 +173,7 @@ fn capabilities_of(h: Host) -> Vec<&'static str> {
     if h.elevated && matches!(h.os, "windows" | "linux") {
         out.push(CAP_LOCK_SCREEN);
     }
-    if h.elevated && h.os == "windows" {
+    if h.message {
         out.push(CAP_MESSAGE);
     }
     if owner && h.firewall {
@@ -182,6 +190,7 @@ pub fn capabilities() -> Vec<&'static str> {
         headless: crate::headless::ENABLED,
         takes_actions: takes_actions(),
         firewall: firewall::available(),
+        message: actions::can_message(),
     })
 }
 
@@ -824,7 +833,14 @@ mod tests {
 
     #[test]
     fn capabilities_follow_who_owns_the_state() {
-        let host = |os, elevated, headless| Host { os, elevated, headless, takes_actions: true, firewall: true };
+        let host = |os, elevated, headless| Host {
+            os,
+            elevated,
+            headless,
+            takes_actions: true,
+            firewall: true,
+            message: os == "windows" && elevated,
+        };
         let all = vec![CAP_NUDGE, CAP_END_SESSIONS, CAP_BLOCK_SESSIONS, CAP_LOCK_SCREEN, CAP_MESSAGE, CAP_ISOLATE];
         // The Windows service (Desktop, Companion, Headless)
         assert_eq!(capabilities_of(host("windows", true, false)), all);
@@ -835,6 +851,14 @@ mod tests {
         );
         // Linux and macOS desktops: the person owns the state, no block
         assert_eq!(capabilities_of(host("linux", false, false)), vec![CAP_NUDGE, CAP_END_SESSIONS]);
+        // A Linux desktop with zenity or kdialog shows the message
+        // window (#977), whether its server process runs as the person or
+        // as root
+        for elevated in [false, true] {
+            let mut h = host("linux", elevated, false);
+            h.message = true;
+            assert!(capabilities_of(h).contains(&CAP_MESSAGE), "elevated {elevated}");
+        }
         assert_eq!(capabilities_of(host("macos", false, false)), vec![CAP_NUDGE, CAP_END_SESSIONS]);
         // A Linux desktop at the sign-in screen runs as root with another
         // config: it locks, but takes no lasting state

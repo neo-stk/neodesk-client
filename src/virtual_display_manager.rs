@@ -384,6 +384,7 @@ pub mod rustdesk_idd {
 pub mod amyuni_idd {
     use super::windows;
     use crate::platform::{reg_display_settings, win_device};
+    use crate::privacy_mode::preparation::{unplug_decision, PendingReleases, PreparedMonitor, Unplug};
     use hbb_common::{bail, lazy_static, log, tokio::time::Instant, ResultType};
     use std::{
         ptr::null_mut,
@@ -405,6 +406,16 @@ pub mod amyuni_idd {
     const HARDWARE_ID: &str = "usbmmidd";
     const PLUG_MONITOR_IO_CONTROL_CDOE: u32 = 2307084;
     const INSTALLER_EXE_FILE: &str = "deviceinstaller64.exe";
+    const DIAGNOSTIC_LOG_INTERVAL: Duration = Duration::from_secs(1);
+    const PRIVACY_INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(20);
+    // First-install traces show resets after PnP is idle and the monitor is visible.
+    // This quiet interval is an empirical margin, not an initialization-complete signal.
+    const PRIVACY_DISPLAY_STABLE_FOR: Duration = Duration::from_secs(5);
+    const PRIVACY_INITIALIZATION_POLL: Duration = Duration::from_millis(300);
+    const PRIVACY_MONITOR_TIMEOUT: Duration = Duration::from_secs(6);
+    const PRIVACY_MONITOR_INDEX: u32 = 0;
+    // Accessed under PREPARATION_LOCK; failed first-install work must survive retries.
+    static PRIVACY_INITIALIZATION_PENDING: atomic::AtomicBool = atomic::AtomicBool::new(false);
 
     lazy_static::lazy_static! {
         static ref LOCK: Arc<Mutex<()>> = Default::default();
@@ -485,7 +496,8 @@ pub mod amyuni_idd {
 
     // If the driver is installed by "deviceinstaller64.exe", the driver will be installed asynchronously.
     // The caller must wait some time before using the driver.
-    fn check_install_driver(is_async: &mut bool) -> ResultType<()> {
+    // Returns whether this call started driver installation.
+    fn check_install_driver(is_async: &mut bool) -> ResultType<bool> {
         let _l = LOCK.lock().unwrap();
         let drivers = windows::get_display_drivers();
         if drivers
@@ -493,7 +505,7 @@ pub mod amyuni_idd {
             .any(|(s, c)| s == super::AMYUNI_IDD_DEVICE_STRING && *c == 0)
         {
             *is_async = false;
-            return Ok(());
+            return Ok(false);
         }
 
         if let Ok(Some(work_dir)) = get_deviceinstaller64_work_dir() {
@@ -501,7 +513,7 @@ pub mod amyuni_idd {
                 log::info!("Installing driver by deviceinstaller64.exe");
                 install_if_x86_on_x64(&work_dir, "install usbmmidd.inf usbmmidd")?;
                 *is_async = true;
-                return Ok(());
+                return Ok(true);
             }
         }
 
@@ -520,12 +532,14 @@ pub mod amyuni_idd {
         let _ =
             unsafe { win_device::install_driver(&inf_path, HARDWARE_ID, &mut reboot_required)? };
         *is_async = false;
-        Ok(())
+        Ok(true)
     }
 
     pub fn reset_all() -> ResultType<()> {
         let _ = crate::privacy_mode::turn_off_privacy(0, None);
         let _ = plug_out_monitor(super::IDD_PLUG_OUT_ALL_INDEX, true, false);
+        // Every Amyuni monitor is gone, a prepared one too
+        forget_prepared();
         *LAST_PLUG_IN_HEADLESS_TIME.lock().unwrap() = None;
         Ok(())
     }
@@ -539,6 +553,9 @@ pub mod amyuni_idd {
         let cmd = [cmd, 0x00, 0x00, 0x00];
         let now = Instant::now();
         let c1 = get_monitor_count();
+        if add {
+            forget_prepared_if_gone();
+        }
         unsafe {
             win_device::device_io_control(&INTERFACE_GUID, PLUG_MONITOR_IO_CONTROL_CDOE, &cmd, 0)?;
         }
@@ -549,6 +566,10 @@ pub mod amyuni_idd {
                 }
                 std::thread::sleep(Duration::from_millis(30));
             }
+        }
+        if !add {
+            // Whichever monitor the driver took, the prepared one may be it
+            forget_prepared_if_gone();
         }
         // No need to consider concurrency here.
         if add {
@@ -658,6 +679,275 @@ pub mod amyuni_idd {
         plug_in_monitor_(true, is_async, None)
     }
 
+    fn privacy_initialization_capturer(reason: &str) -> ResultType<scrap::Capturer> {
+        use scrap::TraitCapturer;
+
+        let started = Instant::now();
+        // DXGI allows one duplication per output per process. The video service
+        // may already own the physical output; observe the monitor we just created.
+        let display = scrap::Display::all()?
+            .into_iter()
+            .find(|display| is_my_display(&display.name()))
+            .ok_or_else(|| {
+                hbb_common::anyhow::anyhow!("No active Amyuni display during initialization.")
+            })?;
+        let display_name = display.name();
+        let capturer = scrap::Capturer::new(display)?;
+        hbb_common::throttled_log!(
+            DIAGNOSTIC_LOG_INTERVAL,
+            info,
+            "First-use DXGI probe created: display={}, reason={}, elapsed={:?}, gdi={}, pixel_readback=false",
+            display_name,
+            reason,
+            started.elapsed(),
+            capturer.is_gdi()
+        );
+        Ok(capturer)
+    }
+
+    // Observe independently: session capture may fall back to GDI during initialization.
+    fn wait_for_privacy_display_stability() -> ResultType<()> {
+        use scrap::TraitCapturer;
+        use std::io::ErrorKind;
+
+        let started = Instant::now();
+        let mut capturer = privacy_initialization_capturer("initial");
+        let mut stable_since = Instant::now();
+        while started.elapsed() < PRIVACY_INITIALIZATION_TIMEOUT {
+            let capture = match capturer.as_mut() {
+                Ok(capture) if !capture.is_gdi() => capture,
+                _ => {
+                    hbb_common::throttled_log!(
+                        DIAGNOSTIC_LOG_INTERVAL, warn,
+                        "Cannot observe DXGI initialization (GDI or error: {:?}); retrying within {:?} first-install wait",
+                        capturer.as_ref().err(), PRIVACY_INITIALIZATION_TIMEOUT
+                    );
+                    drop(capturer);
+                    std::thread::sleep(PRIVACY_INITIALIZATION_POLL);
+                    capturer = privacy_initialization_capturer("retry");
+                    stable_since = Instant::now();
+                    continue;
+                }
+            };
+            // A static desktop can time out without losing the duplication interface.
+            match capture.probe_frame() {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                Err(error) if error.kind() == ErrorKind::ConnectionReset => {
+                    drop(capturer);
+                    capturer = privacy_initialization_capturer("access_lost");
+                    stable_since = Instant::now();
+                }
+                Err(error) => {
+                    capturer = Err(error.into());
+                    continue;
+                }
+            }
+            if stable_since.elapsed() >= PRIVACY_DISPLAY_STABLE_FOR {
+                hbb_common::throttled_log!(
+                    DIAGNOSTIC_LOG_INTERVAL,
+                    info,
+                    "First-use display capture stable for {:?} after {:?}",
+                    PRIVACY_DISPLAY_STABLE_FOR,
+                    started.elapsed()
+                );
+                return Ok(());
+            }
+            std::thread::sleep(PRIVACY_INITIALIZATION_POLL);
+        }
+        privacy_display_stability_timeout(&capturer)
+    }
+
+    fn privacy_display_stability_timeout(capturer: &ResultType<scrap::Capturer>) -> ResultType<()> {
+        use scrap::TraitCapturer;
+
+        if matches!(capturer, Ok(capture) if !capture.is_gdi()) {
+            bail!("Timed out waiting for display initialization to stabilize.");
+        }
+        // GDI cannot establish readiness; retain the full-wait fallback only at the deadline.
+        hbb_common::throttled_log!(
+            DIAGNOSTIC_LOG_INTERVAL, warn,
+            "Cannot observe DXGI initialization (GDI or error: {:?}); proceeding after {:?} first-install wait",
+            capturer.as_ref().err(), PRIVACY_INITIALIZATION_TIMEOUT
+        );
+        Ok(())
+    }
+
+    fn finish_privacy_initialization() -> ResultType<()> {
+        if PRIVACY_INITIALIZATION_PENDING.load(atomic::Ordering::Relaxed) {
+            wait_for_privacy_display_stability()?;
+            // The full-wait fallback can finish after reset_all removed the output.
+            if get_monitor_count() == 0 {
+                bail!("No active virtual displays after privacy mode preparation.");
+            }
+            PRIVACY_INITIALIZATION_PENDING.store(false, atomic::Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn lock_privacy_preparation<'a>(
+        lock: &'a Mutex<()>,
+        cancelled: impl Fn() -> bool,
+    ) -> ResultType<std::sync::MutexGuard<'a, ()>> {
+        // A cancelled first-install worker still finishes initialization. Let retries
+        // wait for it, but release cancelled waiters without waiting for the lock.
+        loop {
+            if cancelled() {
+                bail!("Privacy mode preparation cancelled.");
+            }
+            match lock.try_lock() {
+                Ok(preparation) => return Ok(preparation),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(PRIVACY_INITIALIZATION_POLL);
+                }
+                Err(error) => bail!("Privacy mode preparation is unavailable: {}", error),
+            }
+        }
+    }
+
+    fn cleanup_prepared_monitor() -> ResultType<()> {
+        let monitor_count = get_monitor_count();
+        if monitor_count == 0 {
+            // The driver can create an inactive monitor that enumeration misses.
+            // Undo its request directly; normal unplug may reject a physical-only layout.
+            plug_monitor_(false, None)?;
+            return Ok(());
+        }
+        // Keep single-monitor safety checks here because plug_out_monitor
+        // discards driver errors in its bulk-removal loop.
+        if VIRTUAL_DISPLAY_COUNT.load(atomic::Ordering::Relaxed) == 0 {
+            bail!("The virtual display is managed by other processes.");
+        }
+        match windows::get_device_names(None).len() {
+            0 => return Ok(()),
+            1 => bail!("This only virtual display cannot be plugged out."),
+            _ => {}
+        }
+        // Keep preparation serialized until removal is visible to the next attempt.
+        plug_monitor_(false, Some(PRIVACY_MONITOR_TIMEOUT))?;
+        if get_monitor_count() >= monitor_count {
+            bail!("Virtual display count did not decrease after preparation cleanup.");
+        }
+        Ok(())
+    }
+
+    /// Serializes preparing a privacy monitor and unplugging given-back ones.
+    static PREPARATION_LOCK: Mutex<()> = Mutex::new(());
+    /// The serial and device name of the last preparation's monitor while
+    /// it is attached, and the next serial.
+    static PREPARED: Mutex<Option<(u64, String)>> = Mutex::new(None);
+    static NEXT_SERIAL: atomic::AtomicU64 = atomic::AtomicU64::new(1);
+
+    fn prepared_serial() -> Option<u64> {
+        PREPARED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(serial, _)| *serial)
+    }
+
+    fn forget_prepared() {
+        *PREPARED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Forgets the prepared monitor once it is no longer attached, so a
+    /// later monitor that gets its name never counts as it.
+    fn forget_prepared_if_gone() {
+        let mut prepared = PREPARED.lock().unwrap_or_else(|e| e.into_inner());
+        if prepared.as_ref().is_some_and(|(_, name)| !is_my_display(name)) {
+            *prepared = None;
+        }
+    }
+
+    /// Unplugs one given-back monitor, by its identity: only while it is
+    /// the one active Amyuni display and not the only output. Call with
+    /// PREPARATION_LOCK held.
+    fn unplug_prepared_locked(monitor: &PreparedMonitor) -> Unplug {
+        let amyuni = windows::get_device_names(Some(super::AMYUNI_IDD_DEVICE_STRING));
+        let outputs = windows::get_device_names(None).len();
+        match unplug_decision(monitor, prepared_serial(), &amyuni, outputs) {
+            Unplug::Done => {}
+            other => return other,
+        }
+        if let Err(error) = plug_monitor_(false, Some(PRIVACY_MONITOR_TIMEOUT)) {
+            log::warn!("Failed to unplug the display prepared for privacy mode: {error}");
+            return Unplug::Later;
+        }
+        if is_my_display(&monitor.name) {
+            log::warn!("The display prepared for privacy mode is still attached");
+            return Unplug::Later;
+        }
+        forget_prepared();
+        Unplug::Done
+    }
+
+    /// Unplugs the given-back monitors that can go now and keeps the rest.
+    /// While a preparation runs it does nothing: that one can take up to
+    /// half a minute on a first install, and drains before it plugs in.
+    pub fn drain_prepared_monitors(pending: &PendingReleases) {
+        let _preparation = match PREPARATION_LOCK.try_lock() {
+            Ok(preparation) => preparation,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        pending.drain(unplug_prepared_locked);
+    }
+
+    pub fn prepare_privacy_monitor(
+        cancelled: impl Fn() -> bool,
+        pending: &PendingReleases,
+    ) -> ResultType<Option<PreparedMonitor>> {
+        let _preparation = lock_privacy_preparation(&PREPARATION_LOCK, &cancelled)?;
+        // A display given back earlier goes before a new one is plugged in
+        pending.drain(unplug_prepared_locked);
+        if cancelled() {
+            bail!("Privacy mode preparation cancelled.");
+        }
+        if get_monitor_count() > 0 {
+            finish_privacy_initialization()?;
+            return Ok(None);
+        }
+        if windows::get_device_names(None).is_empty() {
+            bail!(crate::privacy_mode::NO_PHYSICAL_DISPLAYS);
+        }
+        let mut is_async = false;
+        if check_install_driver(&mut is_async)? {
+            PRIVACY_INITIALIZATION_PENDING.store(true, atomic::Ordering::Relaxed);
+        }
+        if get_monitor_count() == VIRTUAL_DISPLAY_MAX_COUNT {
+            bail!("There are already {VIRTUAL_DISPLAY_MAX_COUNT} monitors plugged in.");
+        }
+        plug_in_monitor_(true, is_async, Some(PRIVACY_MONITOR_TIMEOUT))?;
+        // Complete observation even if cancelled, so a retry can reuse the result.
+        if let Err(error) = finish_privacy_initialization() {
+            let cleanup = cleanup_prepared_monitor();
+            hbb_common::throttled_log!(
+                DIAGNOSTIC_LOG_INTERVAL,
+                error,
+                "First-use display initialization failed: {}; cleanup: {:?}",
+                error,
+                cleanup
+            );
+            return Err(error);
+        }
+        if cancelled() {
+            cleanup_prepared_monitor()?;
+            bail!("Privacy mode preparation cancelled.");
+        }
+        let active = windows::get_device_names(Some(super::AMYUNI_IDD_DEVICE_STRING));
+        let [name] = active.as_slice() else {
+            let cleanup = cleanup_prepared_monitor();
+            bail!(
+                "Expected one active virtual display after privacy mode preparation, found {}; cleanup: {:?}",
+                active.len(),
+                cleanup
+            );
+        };
+        let serial = NEXT_SERIAL.fetch_add(1, atomic::Ordering::SeqCst);
+        *PREPARED.lock().unwrap_or_else(|e| e.into_inner()) = Some((serial, name.clone()));
+        Ok(Some(PreparedMonitor {
+            index: PRIVACY_MONITOR_INDEX,
+            name: name.clone(),
+            serial,
+        }))
+    }
+
     // `index` the display index to plug out. -1 means plug out all.
     // `force_all` is used to forcibly plug out all virtual displays.
     // `force_one` is used to forcibly plug out one virtual display managed by other processes
@@ -724,6 +1014,29 @@ pub mod amyuni_idd {
         Ok(())
     }
 
+    fn should_unplug_privacy_monitor(name: &str, active: &[String]) -> ResultType<bool> {
+        let found = active
+            .iter()
+            .any(|device| windows::is_device_name(device, name));
+        // The Amyuni unplug request takes no monitor identifier.
+        if found && active.len() > 1 {
+            bail!("Cannot select {name} among multiple active Amyuni displays");
+        }
+        Ok(found)
+    }
+
+    pub(crate) fn recover_privacy_monitor(name: &str) -> ResultType<()> {
+        let active = windows::get_device_names(Some(super::AMYUNI_IDD_DEVICE_STRING));
+        if !should_unplug_privacy_monitor(name, &active)? {
+            return Ok(());
+        }
+        plug_monitor_(false, Some(PRIVACY_MONITOR_TIMEOUT))?;
+        if is_my_display(name) {
+            bail!("Privacy mode display {name} is still attached");
+        }
+        Ok(())
+    }
+
     #[inline]
     pub fn get_monitor_count() -> usize {
         windows::get_device_names(Some(super::AMYUNI_IDD_DEVICE_STRING)).len()
@@ -734,6 +1047,70 @@ pub mod amyuni_idd {
         windows::get_device_names(Some(super::AMYUNI_IDD_DEVICE_STRING))
             .iter()
             .any(|s| windows::is_device_name(s, name))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+
+        /// A device name compared with a shorter name that ends inside one
+        /// of its characters is no match, not a panic.
+        #[test]
+        fn a_name_that_ends_inside_a_character_is_no_match() {
+            assert!(!windows::is_device_name("\u{e4}\0", "a"));
+            assert!(windows::is_device_name("\\\\.\\DISPLAY2\0\0", "\\\\.\\DISPLAY2"));
+            assert!(!windows::is_device_name("\\\\.\\DISPLAY21\0", "\\\\.\\DISPLAY2"));
+        }
+
+        #[test]
+        fn restart_unplugs_only_the_recorded_amyuni_display() {
+            let saved = r"\\.\DISPLAY2";
+            let display = format!("{saved}\0");
+            let other = String::from("\\\\.\\DISPLAY3\0");
+            let should_unplug = |active: &[String]| should_unplug_privacy_monitor(saved, active);
+            assert!(should_unplug(std::slice::from_ref(&display)).unwrap());
+            assert!(!should_unplug(&[]).unwrap());
+            assert!(!should_unplug(std::slice::from_ref(&other)).unwrap());
+            assert!(!should_unplug(&[other.clone(), String::from("\\\\.\\DISPLAY4\0")]).unwrap());
+            assert!(should_unplug(&[display, other]).is_err());
+        }
+
+        #[test]
+        fn privacy_preparation_waits_and_can_be_cancelled() {
+            const PENDING_CHECK: Duration = Duration::from_millis(100);
+            const COMPLETION_TIMEOUT: Duration = Duration::from_secs(2);
+            for cancel in [false, true] {
+                let lock = Mutex::new(());
+                let mut held = Some(lock.lock().unwrap());
+                let cancelled = atomic::AtomicBool::new(false);
+                let (sender, receiver) = channel();
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        let result = lock_privacy_preparation(&lock, || {
+                            cancelled.load(atomic::Ordering::Relaxed)
+                        })
+                        .map(|_| ());
+                        sender.send(result).unwrap();
+                    });
+                    assert!(matches!(
+                        receiver.recv_timeout(PENDING_CHECK),
+                        Err(RecvTimeoutError::Timeout)
+                    ));
+                    if cancel {
+                        cancelled.store(true, atomic::Ordering::Relaxed);
+                    } else {
+                        drop(held.take());
+                    }
+                    let result = receiver.recv_timeout(COMPLETION_TIMEOUT).unwrap();
+                    if cancel {
+                        assert!(result.unwrap_err().to_string().contains("cancelled"));
+                    } else {
+                        result.unwrap();
+                    }
+                });
+            }
+        }
     }
 }
 
@@ -771,7 +1148,8 @@ mod windows {
         } else if name.len() > device_name.len() {
             false
         } else {
-            &device_name[..name.len()] == name && device_name.as_bytes()[name.len() as usize] == 0
+            device_name.as_bytes().starts_with(name.as_bytes())
+                && device_name.as_bytes()[name.len()] == 0
         }
     }
 
@@ -816,7 +1194,7 @@ mod windows {
                 String::from_utf16(&dd.DeviceString),
             ) {
                 if let Some(s) = device_string {
-                    if ds.len() >= s.len() && &ds[..s.len()] == s {
+                    if ds.starts_with(s) {
                         device_names.push(device_name);
                     }
                 } else {

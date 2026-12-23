@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "เคอร์เซอร์"),
         ("nd-tb-sound-clipboard", "เสียงและคลิปบอร์ด"),
         ("nd-tb-their-computer", "คอมพิวเตอร์ปลายทาง"),
+        ("nd-privacy-mode-off-there", "โหมดความเป็นส่วนตัวปิดอยู่บนคอมพิวเตอร์เครื่องนั้น ผู้ที่อยู่ที่เครื่องนั้นอนุญาตได้ที่ ตั้งค่า › ความปลอดภัย › เปิดใช้งานโหมดความเป็นส่วนตัว"),
         ("nd-tb-open-as", "เปิดเป็น"),
         ("nd-tb-refresh", "รีเฟรชหน้าจอ"),
         ("nd-tb-keep-open", "เปิดแถบเครื่องมือค้างไว้"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "บัญชีนี้มีขั้นตอนที่ต้องทำให้เสร็จในเว็บคอนโซล ลงชื่อเข้าใช้ที่นั่นหนึ่งครั้งแล้วลองอีกครั้ง"),
         ("nd-sign-in-error-directory", "ไดเรกทอรีผู้ใช้ของเซิร์ฟเวอร์ตอบกลับช้าเกินไป ลองอีกครั้งในอีกสักครู่"),
         ("nd-sign-in-options-failed", "เซิร์ฟเวอร์ไม่ได้ส่งตัวเลือกการเข้าสู่ระบบมา คลิก ลองใหม่อีกครั้ง หรือสอบถามผู้ดูแลระบบของคุณหากยังเกิดขึ้นอยู่"),
+        ("nd-sign-in-unavailable", "เซิร์ฟเวอร์นี้ปิดการลงชื่อเข้าใช้ด้วยรหัสผ่าน และไม่สามารถลงชื่อเข้าใช้ผ่านเบราว์เซอร์ได้ โปรดติดต่อผู้ดูแลระบบของคุณ"),
         ("nd-server-error-bad-answer", "เซิร์ฟเวอร์ส่งคำตอบที่ NeoDesk อ่านไม่ได้ ลองอีกครั้ง หรือสอบถามผู้ดูแลระบบของคุณหากยังเกิดขึ้นอยู่"),
         ("nd-server-error-http", "เซิร์ฟเวอร์ตอบกลับด้วยข้อผิดพลาด {} ลองอีกครั้งภายหลัง"),
         ("nd-server-error-unreachable", "NeoDesk ติดต่อเซิร์ฟเวอร์ไม่ได้ ตรวจสอบการเชื่อมต่ออินเทอร์เน็ตแล้วลองอีกครั้ง"),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "การเข้าถึงเทอร์มินัลจากระยะไกลต้องใช้เซสชันเดสก์ท็อปที่กำลังใช้งานอยู่"),
         ("Enable Unicode input", "เปิดใช้งานการป้อนข้อมูล Unicode"),
         ("unicode-input-tip", "จับข้อความ Unicode ที่ส่งจากเครื่องมือ เช่น KeePassXC Auto-Type โดยต้องใช้แหล่งป้อนข้อมูล 1"),
+        ("Keyboard mode", "โหมดคีย์บอร์ด"),
     ].iter().cloned().collect();
 }

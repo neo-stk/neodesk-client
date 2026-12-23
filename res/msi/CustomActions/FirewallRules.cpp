@@ -24,16 +24,13 @@ Abstract:
 // Forward declarations
 HRESULT    WFCOMInitialize(INetFwPolicy2** ppNetFwPolicy2);
 void       WFCOMCleanup(INetFwPolicy2* pNetFwPolicy2);
-HRESULT    RemoveFirewallRule(
-    __in INetFwPolicy2* pNetFwPolicy2,
-    __in LPWSTR exeName);
 HRESULT    AddFirewallRuleWithEdgeTraversal(__in INetFwPolicy2* pNetFwPolicy2,
                                             __in bool in,
                                             __in LPWSTR exeName,
                                             __in LPWSTR exeFile);
 
 
-bool AddFirewallRule(bool add, LPWSTR exeName, LPWSTR exeFile)
+bool AddFirewallRulesForProgram(LPWSTR exeName, LPWSTR exeFile)
 {
     bool result = false;
     HRESULT hrComInit = S_OK;
@@ -65,16 +62,10 @@ bool AddFirewallRule(bool add, LPWSTR exeName, LPWSTR exeFile)
         goto Cleanup;
     }
 
-    if (add) {
-        // Add firewall rule with EdgeTraversalOption=DeferApp (Windows7+) if available 
-        //   else add with Edge=True (Vista and Server 2008).
-        hr = AddFirewallRuleWithEdgeTraversal(pNetFwPolicy2, true, exeName, exeFile);
-        hr = AddFirewallRuleWithEdgeTraversal(pNetFwPolicy2, false, exeName, exeFile);
-    }
-    else {
-        hr = RemoveFirewallRule(pNetFwPolicy2, exeName);
-    }
+    hr = AddFirewallRuleWithEdgeTraversal(pNetFwPolicy2, true, exeName, exeFile);
     result = SUCCEEDED(hr);
+    hr = AddFirewallRuleWithEdgeTraversal(pNetFwPolicy2, false, exeName, exeFile);
+    result = result && SUCCEEDED(hr);
 
 Cleanup:
 
@@ -100,54 +91,6 @@ BSTR MakeRuleName(__in LPWSTR exeName)
         return NULL;
     }
     return SysAllocString(pwszTemp);
-}
-
-HRESULT    RemoveFirewallRule(
-    __in INetFwPolicy2* pNetFwPolicy2,
-    __in LPWSTR exeName)
-{
-    HRESULT hr = S_OK;
-    INetFwRules* pNetFwRules = NULL;
-
-    WCHAR pwszTemp[STRING_BUFFER_SIZE] = L"";
-
-    BSTR RuleName = NULL;
-
-    RuleName = MakeRuleName(exeName);
-    if (NULL == RuleName)
-    {
-        WcaLog(LOGMSG_STANDARD, "\nERROR: Insufficient memory\n");
-        goto Cleanup;
-    }
-
-    hr = pNetFwPolicy2->get_Rules(&pNetFwRules);
-    if (FAILED(hr))
-    {
-        WcaLog(LOGMSG_STANDARD, "Failed to retrieve firewall rules collection : 0x%08lx\n", hr);
-        goto Cleanup;
-    }
-
-    // We need to "Remove()" twice, because both "in" and "out" rules are added?
-    // There's no remarks for this case https://learn.microsoft.com/en-us/windows/win32/api/netfw/nf-netfw-inetfwrules-remove
-    hr = pNetFwRules->Remove(RuleName);
-    hr = pNetFwRules->Remove(RuleName);
-    if (FAILED(hr)) {
-        WcaLog(LOGMSG_STANDARD, "Failed to remove firewall rule \"%ls\" : 0x%08lx\n", exeName, hr);
-    }
-    else {
-        WcaLog(LOGMSG_STANDARD, "Firewall rule \"%ls\" is removed\n", exeName);
-    }
-
-Cleanup:
-
-    SysFreeString(RuleName);
-
-    if (pNetFwRules != NULL)
-    {
-        pNetFwRules->Release();
-    }
-
-    return hr;
 }
 
 // Add firewall rule with EdgeTraversalOption=DeferApp (Windows7+) if available 

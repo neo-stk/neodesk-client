@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Markør"),
         ("nd-tb-sound-clipboard", "Lyd og udklipsholder"),
         ("nd-tb-their-computer", "Den anden computer"),
+        ("nd-privacy-mode-off-there", "Privatlivstilstand er slået fra på den computer. Personen der kan tillade det under Indstillinger › Sikkerhed › Aktivér privatlivstilstand."),
         ("nd-tb-open-as", "Åbn som"),
         ("nd-tb-refresh", "Opdatér skærmen"),
         ("nd-tb-keep-open", "Hold værktøjslinjen åben"),
@@ -1499,6 +1500,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Denne konto har et trin, der skal gøres færdigt i webkonsollen. Log ind der én gang, og prøv så igen."),
         ("nd-sign-in-error-directory", "Serverens brugerkatalog var for længe om at svare. Prøv igen om et øjeblik."),
         ("nd-sign-in-options-failed", "Serveren sendte ikke sine loginmuligheder. Klik på Prøv igen, eller spørg din administrator, hvis det bliver ved."),
+        ("nd-sign-in-unavailable", "Login med adgangskode er slået fra på denne server, og login via browseren er ikke tilgængeligt. Spørg din administrator."),
         ("nd-server-error-bad-answer", "Serveren sendte et svar, som NeoDesk ikke kan læse. Prøv igen, eller spørg din administrator, hvis det bliver ved."),
         ("nd-server-error-http", "Serveren svarede med fejl {}. Prøv igen senere."),
         ("nd-server-error-unreachable", "NeoDesk kunne ikke nå serveren. Tjek din internetforbindelse, og prøv igen."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Fjernadgang til terminalen kræver en aktiv skrivebordssession"),
         ("Enable Unicode input", "Aktivér Unicode-input"),
         ("unicode-input-tip", "Opfang Unicode-tekst sendt af værktøjer som KeePassXC Auto-Type. Kræver inputkilde 1."),
+        ("Keyboard mode", "Tastaturtilstand"),
     ].iter().cloned().collect();
 }

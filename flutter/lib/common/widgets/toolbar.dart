@@ -98,11 +98,16 @@ class TTextMenu {
   final VoidCallback? onPressed;
   Widget? trailingIcon;
   bool divider;
+
+  /// The untranslated label, for an entry whose text the menus can't read
+  /// from [child] (a label that changes with its state).
+  final String? label;
   TTextMenu(
       {required this.child,
       required this.onPressed,
       this.trailingIcon,
-      this.divider = false});
+      this.divider = false,
+      this.label});
 
   Widget getChild() {
     if (trailingIcon != null) {
@@ -524,6 +529,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
       pi.platform == kPeerPlatformWindows) // privacy-mode != true ??
   {
     v.add(TTextMenu(
+        label: 'Block user input',
         child: Obx(() => Text(translate(
             '${BlockInputState.find(id).value ? 'Unb' : 'B'}lock user input'))),
         onPressed: () {
@@ -1062,6 +1068,19 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
 }
 
 var togglePrivacyModeTime = DateTime.now().subtract(const Duration(hours: 1));
+
+/// What a session page does once its picture is ready: it closes the
+/// connection's dialogs, unless privacy mode was switched in the last 3 s
+/// (the displays change then and the picture comes again). An answer about
+/// privacy mode stays: the person has to read it and closes it.
+bool dismissDialogsOnImageReady(OverlayDialogManager dialogManager) {
+  if (DateTime.now().difference(togglePrivacyModeTime) <=
+      const Duration(milliseconds: 3000)) {
+    return false;
+  }
+  dialogManager.dismissAll(keep: isPrivacyModeDialogTag);
+  return true;
+}
 
 List<TToggleMenu> toolbarPrivacyMode(
     RxString privacyModeState, BuildContext context, String id, FFI ffi) {

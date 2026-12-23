@@ -43,6 +43,7 @@ else:
     flutter_build_dir = 'build/linux/x64/release/bundle/'
 flutter_build_dir_2 = f'flutter/{flutter_build_dir}'
 skip_cargo = False
+RELEASE_BUILD = os.environ.get('NEODESK_RELEASE_BUILD') == 'true'
 
 
 def get_deb_arch() -> str:
@@ -62,6 +63,12 @@ def system2(cmd):
     if exit_code != 0:
         sys.stderr.write(f"Error occurred when executing: `{cmd}`. Exiting.\n")
         sys.exit(-1)
+
+
+def release_fetch_command(cmd):
+    if RELEASE_BUILD:
+        return f'bash "{REPO_ROOT}/.github/scripts/retry-fetch.sh" {cmd}'
+    return cmd
 
 
 def get_version():
@@ -415,14 +422,14 @@ def ffi_bindgen_function_refactor():
 # The commit is fetched directly by sha, so no branch or tag name takes part in the build: see
 # build_libdrmtap_so(). This is the SINGLE source of truth for the pin, deliberately not duplicated in
 # any workflow, so a bump is one edit here (plus the informational version comment in
-# libs/scrap/Cargo.toml). This commit is libdrmtap v0.5.12.
+# libs/scrap/Cargo.toml). This commit is libdrmtap v0.6.1.
 LIBDRMTAP_REPO_PINNED = 'https://github.com/rustdesk-org/libdrmtap'
-LIBDRMTAP_SHA_PINNED = '5936a7a88b94aa43516a3dd0eb509d2383f31e2d'
+LIBDRMTAP_SHA_PINNED = '12600215d37ae66417a8dcef1e56c01ccf2933ac'
 # SHA-256 over the source tree at LIBDRMTAP_SHA_PINNED (libdrmtap_source_digest). The commit id is a
 # SHA-1 and names the tree; this second, independent hash means a changed tree cannot pass for the
 # pinned one even where SHA-1 does not hold. A bump moves both lines together:
 #   python3 build.py --print-libdrmtap-digest
-LIBDRMTAP_SOURCE_SHA256_PINNED = 'b87cc9973a764aae0898fc5399414e78690ee10bcdc4302a49a85b5e90091c22'
+LIBDRMTAP_SOURCE_SHA256_PINNED = '937045812beb13b8129ac38aaa994de3d153e0282f8f2fc34dba5c26dfb36bfd'
 LIBDRMTAP_REPO = os.environ.get('DRMTAP_REPO', LIBDRMTAP_REPO_PINNED)
 LIBDRMTAP_SHA = os.environ.get('DRMTAP_SHA', LIBDRMTAP_SHA_PINNED)
 # Every way of getting a different .so than the pin needs the same explicit opt-in. Otherwise the
@@ -597,7 +604,8 @@ def build_libdrmtap_so():
         system2(f'git -C "{src}" remote add origin {LIBDRMTAP_REPO}')
         # No HTTP redirects: a renamed or moved repository fails the fetch instead of quietly
         # serving the pin from wherever the redirect points.
-        system2(f'git -C "{src}" -c http.followRedirects=false fetch --depth 1 origin {LIBDRMTAP_SHA}')
+        system2(release_fetch_command(
+            f'git -C "{src}" -c http.followRedirects=false fetch --depth 1 origin {LIBDRMTAP_SHA}'))
         system2(f'git -C "{src}" checkout -q FETCH_HEAD')
     # Verify the pin whenever the source is a GIT checkout. A fetch by sha cannot resolve to anything
     # else, so this now guards the OTHER case: a reused checkout left by an earlier build at a
@@ -733,15 +741,15 @@ def assert_so_satisfies_the_runtime_abi_gate(so_path):
             'could not parse the libdrmtap ABI gate out of drmtap_dl.rs (DRMTAP_ABI_MAJOR / '
             'DRMTAP_ABI_MINOR / DRMTAP_MIN_MINOR_PATCH). The gate moved and this check did not; '
             'fix the check rather than removing it, or the pin and the gate can drift silently.')
-    accepted = so_ver[0] == major and so_ver[1] == minor and (so_ver[1], so_ver[2]) >= floor
+    accepted = so_ver[0] == major and so_ver[1] <= minor and (so_ver[1], so_ver[2]) >= floor
     if not accepted:
         raise Exception(
             f'the libdrmtap being packaged is {so_ver[0]}.{so_ver[1]}.{so_ver[2]}, which the '
-            f'runtime loader would REFUSE: drmtap_dl.rs accepts exactly major {major}, minor '
-            f'{minor}, patch >= {floor[1]}. Shipping it produces a deb whose DRM capture can never '
+            f'runtime loader would REFUSE: drmtap_dl.rs accepts major {major}, from '
+            f'{floor[0]}.{floor[1]} up to minor {minor}. Shipping it produces a deb whose DRM capture can never '
             'start. Move the build pin and the gate together, or fix whichever one is wrong.')
     print(f'[drm] libdrmtap {so_ver[0]}.{so_ver[1]}.{so_ver[2]} satisfies the runtime ABI gate '
-          f'(major {major}, minor {minor}, patch >= {floor[1]})')
+          f'(major {major}, {floor[0]}.{floor[1]} up to minor {minor})')
 
 
 def stage_libdrmtap_into_deb(so_path):
@@ -768,12 +776,16 @@ def stage_libdrmtap_license(dest_dir):
     shutil.copyfile(lic, os.path.join(dest_dir, 'LICENSE.libdrmtap'))
 
 
+# CI verified the lockfile before calling build.py, so the build must use that resolution.
+FLUTTER_PUB_FLAG = ' --no-pub' if os.environ.get('NEODESK_FLUTTER_LOCKED') == '1' else ''
+
+
 def build_flutter_deb(version, features):
     if not skip_cargo:
         system2(f'cargo build --locked --features {features} --lib --release')
         ffi_bindgen_function_refactor()
     os.chdir('flutter')
-    system2('flutter build linux --release')
+    system2(f'flutter build linux --release{FLUTTER_PUB_FLAG}')
     system2('mkdir -p tmpdeb/usr/bin/')
     system2('mkdir -p tmpdeb/usr/share/neodesk')
     system2('mkdir -p tmpdeb/usr/share/neodesk/files/systemd/')
@@ -999,8 +1011,12 @@ def build_flutter_dmg(version, features):
     # so the universal-by-default ARCHS_STANDARD doesn't try to link a missing slice.
     # FLUTTER_XCODE_* env vars are forwarded to xcodebuild as build settings.
     mac_arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'
-    system2(
-        f'FLUTTER_XCODE_ARCHS={mac_arch} FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES flutter build macos --release')
+    xcode_env = f'FLUTTER_XCODE_ARCHS={mac_arch} FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES'
+    flutter_build = f'flutter build macos --release{FLUTTER_PUB_FLAG}'
+    if RELEASE_BUILD:
+        # Flutter installs CocoaPods dependencies in config-only mode, before Xcode compiles.
+        system2(f'{xcode_env} {release_fetch_command(flutter_build + " --config-only")}')
+    system2(f'{xcode_env} {flutter_build}')
     app = macos_app_name()
     bundle = f'./build/macos/Build/Products/Release/{app}.app'
     system2(f'cp -rf ../target/release/service "{bundle}/Contents/MacOS/"')
@@ -1028,7 +1044,7 @@ def build_flutter_arch_manjaro(version, features):
         system2(f'cargo build --locked --features {features} --lib --release')
     ffi_bindgen_function_refactor()
     os.chdir('flutter')
-    system2('flutter build linux --release')
+    system2(f'flutter build linux --release{FLUTTER_PUB_FLAG}')
     system2(f'strip {flutter_build_dir}/lib/librustdesk.so')
     # PKGBUILD installs the library from third_party/libdrmtap/build-pkg.
     if 'drm' in features.split(','):
@@ -1045,7 +1061,7 @@ def build_flutter_windows(version, features, skip_portable_pack):
             print("cargo build failed, please check rust source code.")
             exit(-1)
     os.chdir('flutter')
-    system2('flutter build windows --release')
+    system2(f'flutter build windows --release{FLUTTER_PUB_FLAG}')
     os.chdir('..')
     # Always refresh the core DLL into the Flutter runner output (CMake install can
     # leave a stale copy if the previous run locked librustdesk.dll).

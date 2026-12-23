@@ -10,22 +10,18 @@ on:
             description: 'Target'
             required: true
             type: string
-            default: 'windows-2022'
         configuration:
             description: 'Configuration'
             required: true
             type: string
-            default: 'Release'
         platform:
             description: 'Platform'
             required: true
             type: string
-            default: 'x64'
         target_version:
             description: 'TargetVersion'
             required: true
             type: string
-            default: 'Windows10'
 
 env:
   project_path: WindowInjection/WindowInjection.vcxproj
@@ -47,7 +43,9 @@ jobs:
 
       - name: Build the project
         run: |
-          cd RustDeskTempTopMostWindow && git checkout ecd8d6a139eee76845ea66423fb739af450fda90
+          Set-Location RustDeskTempTopMostWindow
+          git checkout --detach ecd8d6a139eee76845ea66423fb739af450fda90
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           msbuild ${{ env.project_path }} -p:Configuration=${{ inputs.configuration }} -p:Platform=${{ inputs.platform }} /p:TargetVersion=${{ inputs.target_version }}
 
       - name: Archive build artifacts

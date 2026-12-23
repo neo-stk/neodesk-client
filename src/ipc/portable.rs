@@ -118,6 +118,33 @@ mod tests {
     use parity_tokio_ipc::Endpoint;
     use std::{io::ErrorKind, time::Duration};
 
+    /// A launcher that can't open its helper's process (it isn't elevated)
+    /// admits the helper only when the helper's pipe token is LocalSystem:
+    /// a process of this account is refused.
+    #[tokio::test]
+    async fn a_helper_whose_pipe_token_isnt_local_system_is_refused() {
+        let path = parity_tokio_ipc::dummy_endpoint();
+        let mut listener = Endpoint::new(path.clone()).incoming().unwrap();
+        let client = tokio::spawn(async move { Endpoint::connect(path).await });
+        let server = timeout(Duration::from_secs(5), listener.next())
+            .await
+            .expect("waiting for the client")
+            .unwrap()
+            .unwrap();
+        let stream = crate::ipc::Connection::new(server);
+        let system = stream.pipe_client_is_local_system();
+        if matches!(system, Ok(true)) {
+            println!("skipped: this test runs as LocalSystem");
+            return;
+        }
+        assert!(matches!(system, Ok(false)), "the client's token wasn't read: {system:?}");
+        assert!(
+            !super::super::ipc_auth::admit_portable_peer_by_pipe_token(&stream, "_portable_service", stream.peer_pid()),
+            "a helper that isn't LocalSystem was admitted"
+        );
+        drop(client);
+    }
+
     #[tokio::test]
     async fn portable_ipc_rejects_wrong_launcher_before_sending() {
         let path = parity_tokio_ipc::dummy_endpoint();

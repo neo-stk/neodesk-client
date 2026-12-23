@@ -52,9 +52,15 @@ class _MyGroupState extends State<MyGroup> {
                   : null,
               close: () => gFFI.groupModel.groupLoadError.value = ''),
           Expanded(
-              child: Obx(() => stateGlobal.isPortrait.isTrue
-                  ? _buildPortrait()
-                  : _buildLandscape())),
+            child: LayoutBuilder(
+              builder: (context, constraints) => Obx(() =>
+                  stateGlobal.isPortrait.isTrue ||
+                          constraints.maxWidth <
+                              ResizableSidePanel.minWidthForOneCard
+                      ? _buildPortrait()
+                      : _buildLandscape()),
+            ),
+          ),
         ],
       );
     });
@@ -72,7 +78,7 @@ class _MyGroupState extends State<MyGroup> {
         child: Column(
           children: [
             _buildLeftHeader(),
-            Expanded(child: _buildLeftList()),
+            Expanded(child: _buildLeftList(portrait: false)),
           ],
         ),
       ),
@@ -98,7 +104,7 @@ class _MyGroupState extends State<MyGroup> {
                 _buildLeftHeader(),
                 Container(
                   width: double.infinity,
-                  child: _buildLeftList(),
+                  child: _buildLeftList(portrait: true),
                 )
               ],
             ),
@@ -144,7 +150,7 @@ class _MyGroupState extends State<MyGroup> {
     );
   }
 
-  Widget _buildLeftList() {
+  Widget _buildLeftList({required bool portrait}) {
     return Obx(() {
       final userItems = gFFI.groupModel.users.where((p0) {
         if (searchAccessibleItemNameText.isNotEmpty) {
@@ -176,9 +182,9 @@ class _MyGroupState extends State<MyGroup> {
               : _buildUserItem(userItems[index - deviceGroupItems.length],
                   displayNameCount));
       var maxHeight = max(MediaQuery.of(context).size.height / 6, 100.0);
-      return Obx(() => stateGlobal.isPortrait.isFalse
-          ? listView(false)
-          : LimitedBox(maxHeight: maxHeight, child: listView(true)));
+      return portrait
+          ? LimitedBox(maxHeight: maxHeight, child: listView(true))
+          : listView(false);
     });
   }
 

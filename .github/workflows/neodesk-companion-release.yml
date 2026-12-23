@@ -53,6 +53,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Tag, version and title
@@ -94,6 +95,7 @@ jobs:
     uses: ./.github/workflows/flutter-build.yml
     with:
       upload-artifact: true
+      release-build: ${{ startsWith(github.ref, 'refs/tags/companion-v') || inputs.publish_release == true }}
       upload-tag: generic-${{ github.sha }}
       source-ref: ${{ inputs.source_ref || github.sha }}
       generic-support: true
@@ -117,6 +119,7 @@ jobs:
       - name: Checkout packaging scripts
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ inputs.source_ref || github.sha }}
           fetch-depth: 1
 
@@ -131,45 +134,45 @@ jobs:
           python3 scripts/test_collect_desktop_dist.py
 
       - name: Download Windows x64
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: rustdesk-unsigned-windows-x86_64
           path: raw/windows-x86_64
 
       - name: Download Windows ARM64
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: rustdesk-unsigned-windows-aarch64
           path: raw/windows-aarch64
 
       - name: Download macOS Intel
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: neodesk-unsigned-macos-x86_64
           path: raw/macos-x86_64
 
       - name: Download macOS ARM64
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: neodesk-unsigned-macos-aarch64
           path: raw/macos-aarch64
 
       - name: Download Linux x64 package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: neodesk-*-x86_64.deb
           path: raw/linux-x86_64
           merge-multiple: true
 
       - name: Download Linux ARM64 package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: neodesk-*-aarch64.deb
           path: raw/linux-aarch64
           merge-multiple: true
 
       - name: Download Windows installers (EXE + MSI)
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: neodesk-windows-installers-*
           path: raw/windows-installers
@@ -181,7 +184,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "${RUNNER_TEMP}"
-          curl -fsSL --retry 3 -o 7z.tar.xz https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz
+          curl -fsSL --retry 2 --retry-all-errors --connect-timeout 20 --max-time 180 -o 7z.tar.xz https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz
           echo "2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e  7z.tar.xz" | sha256sum -c -
           mkdir 7zip && tar -xJf 7z.tar.xz -C 7zip
           echo "${RUNNER_TEMP}/7zip" >> "${GITHUB_PATH}"
@@ -263,7 +266,7 @@ jobs:
           python3 scripts/write_companion_manifest.py out \
             --version "${version}" --commit "${GITHUB_SHA}"
 
-          python3 -m pip install --disable-pip-version-check PyNaCl
+          python3 -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r .github/requirements/companion-signing.txt
           # The secret keeps the Support Agent's name, so the console's public
           # key stays the same.
           NEODESK_SUPPORT_RELEASE_SIGNING_SEED="${{ secrets.NEODESK_SUPPORT_RELEASE_SIGNING_SEED }}" \
@@ -274,7 +277,7 @@ jobs:
           cat out/manifest.json
 
       - name: Upload the Companion release bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: neodesk-companion-generic-${{ github.sha }}
           path: out
@@ -299,13 +302,14 @@ jobs:
         if: env.MACOS_SIGN == 'true'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           sparse-checkout: |
             scripts/macos_codesign.sh
             flutter/macos/Runner/Release.entitlements
           sparse-checkout-cone-mode: false
       - name: Download packages
         if: env.MACOS_SIGN == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: neodesk-companion-generic-${{ github.sha }}
           path: dist
@@ -335,11 +339,12 @@ jobs:
       - name: Checkout note generator
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           ref: ${{ inputs.source_ref || github.sha }}
           fetch-depth: 1
 
       - name: Download the Companion release bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: neodesk-companion-generic-${{ github.sha }}
           path: out

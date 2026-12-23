@@ -289,7 +289,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
             title: tr('nd-set-advanced'),
             lead: tr('nd-set-advanced-lead'),
             children: [
-              if (!bind.isIncomingOnly()) const _Display(),
+              if (!bind.isIncomingOnly()) const DesktopDisplaySettings(),
               const _General(part: _GeneralPart.toolbar),
               const _General(part: _GeneralPart.thisComputer),
               const _General(part: _GeneralPart.network),
@@ -1619,14 +1619,27 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
   }
 }
 
-class _Display extends StatefulWidget {
-  const _Display({Key? key}) : super(key: key);
-
-  @override
-  State<_Display> createState() => _DisplayState();
+bool _supportsKeyboardModeDefault(String inputSources) {
+  try {
+    final sources = jsonDecode(inputSources);
+    return sources is List &&
+        sources.any((source) =>
+            source is List &&
+            source.isNotEmpty &&
+            source.first == 'Input source 1');
+  } on FormatException {
+    return false;
+  }
 }
 
-class _DisplayState extends State<_Display> {
+class DesktopDisplaySettings extends StatefulWidget {
+  const DesktopDisplaySettings({Key? key}) : super(key: key);
+
+  @override
+  State<DesktopDisplaySettings> createState() => _DisplayState();
+}
+
+class _DisplayState extends State<DesktopDisplaySettings> {
   @override
   Widget build(BuildContext context) {
     return _Card(title: 'nd-sec-new-sessions-you-start', children: [
@@ -1635,8 +1648,34 @@ class _DisplayState extends State<_Display> {
       imageQuality(context),
       codec(context),
       if (isDesktop) trackpadSpeed(context),
+      if (isWeb
+          ? isWebDesktop
+          : _supportsKeyboardModeDefault(bind.mainSupportedInputSource()))
+        keyboardMode(),
       other(context),
     ]);
+  }
+
+  Widget keyboardMode() {
+    final fixed = isOptionFixed(kOptionKeyboardMode);
+    return SettingsRow(
+      label: translate('Keyboard mode'),
+      control: NdSelect<String>(
+        options: [
+          NdOption(kKeyMapMode, translate('Map mode')),
+          NdOption(kKeyTranslateMode, translate('Translate mode')),
+          NdOption(kKeyLegacyMode, translate('Legacy mode')),
+        ],
+        value: bind.mainGetUserDefaultOption(key: kOptionKeyboardMode),
+        onChanged: fixed
+            ? null
+            : (mode) async {
+                await bind.mainSetUserDefaultOption(
+                    key: kOptionKeyboardMode, value: mode);
+                if (mounted) setState(() {});
+              },
+      ),
+    );
   }
 
   Widget viewStyle(BuildContext context) {

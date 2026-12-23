@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "कर्सर"),
         ("nd-tb-sound-clipboard", "आवाज़ और क्लिपबोर्ड"),
         ("nd-tb-their-computer", "उनका कंप्यूटर"),
+        ("nd-privacy-mode-off-there", "उस कंप्यूटर पर निजता मोड बंद है। वहाँ मौजूद व्यक्ति इसे सेटिंग्स › सुरक्षा › गोपनीयता मोड सक्षम करें में अनुमति दे सकता है।"),
         ("nd-tb-open-as", "इस रूप में खोलें"),
         ("nd-tb-refresh", "स्क्रीन रिफ्रेश करें"),
         ("nd-tb-keep-open", "टूलबार खुला रखें"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "इस खाते का एक चरण वेब कंसोल में पूरा करना बाकी है। वहाँ एक बार साइन इन करें, फिर से कोशिश करें।"),
         ("nd-sign-in-error-directory", "सर्वर की उपयोगकर्ता डायरेक्टरी ने जवाब देने में बहुत देर लगाई। थोड़ी देर बाद फिर से कोशिश करें।"),
         ("nd-sign-in-options-failed", "सर्वर ने अपने साइन-इन विकल्प नहीं भेजे। पुनः प्रयास करें पर क्लिक करें, या अगर ऐसा बार-बार हो तो अपने एडमिन से पूछें।"),
+        ("nd-sign-in-unavailable", "इस सर्वर पर पासवर्ड से साइन इन करना बंद है और ब्राउज़र से साइन इन करना उपलब्ध नहीं है। अपने व्यवस्थापक से संपर्क करें।"),
         ("nd-server-error-bad-answer", "सर्वर ने ऐसा जवाब भेजा जिसे NeoDesk पढ़ नहीं सकता। फिर से प्रयास करें, या अगर ऐसा बार-बार हो तो अपने एडमिन से पूछें।"),
         ("nd-server-error-http", "सर्वर ने त्रुटि {} के साथ जवाब दिया। बाद में फिर से प्रयास करें।"),
         ("nd-server-error-unreachable", "NeoDesk सर्वर से संपर्क नहीं कर सका। अपना इंटरनेट कनेक्शन जांचें और फिर से प्रयास करें।"),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "टर्मिनल तक दूरस्थ पहुँच के लिए एक सक्रिय डेस्कटॉप सत्र आवश्यक है"),
         ("Enable Unicode input", "Unicode इनपुट सक्षम करें"),
         ("unicode-input-tip", "KeePassXC Auto-Type जैसे टूल द्वारा भेजे गए Unicode पाठ को कैप्चर करें। इसके लिए इनपुट स्रोत 1 आवश्यक है।"),
+        ("Keyboard mode", "कीबोर्ड मोड"),
     ].iter().cloned().collect();
 }

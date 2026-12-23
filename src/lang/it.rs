@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Cursore"),
         ("nd-tb-sound-clipboard", "Audio e appunti"),
         ("nd-tb-their-computer", "Il suo computer"),
+        ("nd-privacy-mode-off-there", "La modalità privacy è disattivata su quel computer. La persona che lo usa può consentirla in Impostazioni › Sicurezza › Abilita modalità privacy."),
         ("nd-tb-open-as", "Apri come"),
         ("nd-tb-refresh", "Aggiorna lo schermo"),
         ("nd-tb-keep-open", "Tieni aperta la barra strumenti"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Per questo account resta un passaggio da completare nella console web. Accedi lì una volta, poi riprova."),
         ("nd-sign-in-error-directory", "La directory utenti del server ha impiegato troppo tempo a rispondere. Riprova tra un momento."),
         ("nd-sign-in-options-failed", "Il server non ha inviato le opzioni di accesso. Fai clic su Riprova o, se succede ancora, chiedi al tuo amministratore."),
+        ("nd-sign-in-unavailable", "L'accesso con password è disattivato su questo server e l'accesso tramite browser non è disponibile. Contatta il tuo amministratore."),
         ("nd-server-error-bad-answer", "Il server ha inviato una risposta che NeoDesk non riesce a leggere. Riprova o, se succede ancora, chiedi al tuo amministratore."),
         ("nd-server-error-http", "Il server ha risposto con l'errore {}. Riprova più tardi."),
         ("nd-server-error-unreachable", "NeoDesk non è riuscito a raggiungere il server. Controlla la connessione a internet e riprova."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", ""),
         ("Enable Unicode input", "Abilita input Unicode"),
         ("unicode-input-tip", "Acquisisci il testo Unicode inviato da strumenti come KeePassXC Auto-Type. Richiede la sorgente di input 1."),
+        ("Keyboard mode", "Modalità tastiera"),
     ].iter().cloned().collect();
 }

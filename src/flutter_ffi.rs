@@ -582,6 +582,24 @@ pub fn session_switch_display(is_desktop: bool, session_id: SessionID, value: Ve
     sessions::session_switch_display(is_desktop, session_id, value);
 }
 
+fn keyboard_mode_for_flutter_event(session: &flutter::FlutterSession) -> String {
+    let mode = session.get_keyboard_mode();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Ok(saved) = mode.parse() {
+        // The on-wire mode follows the active input source without changing the saved choice.
+        let flutter_source =
+            get_cur_session_input_source() == crate::keyboard::input_source::CONFIG_INPUT_SOURCE_2;
+        return crate::common::resolve_flutter_keyboard_mode(
+            saved,
+            flutter_source,
+            session.get_peer_version(),
+            &session.peer_platform(),
+        )
+        .to_string();
+    }
+    mode
+}
+
 pub fn session_handle_flutter_key_event(
     session_id: SessionID,
     character: String,
@@ -590,7 +608,7 @@ pub fn session_handle_flutter_key_event(
     down_or_up: bool,
 ) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        let keyboard_mode = session.get_keyboard_mode();
+        let keyboard_mode = keyboard_mode_for_flutter_event(&session);
         session.handle_flutter_key_event(
             &keyboard_mode,
             &character,
@@ -610,7 +628,7 @@ pub fn session_handle_flutter_raw_key_event(
     down_or_up: bool,
 ) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        let keyboard_mode = session.get_keyboard_mode();
+        let keyboard_mode = keyboard_mode_for_flutter_event(&session);
         session.handle_flutter_raw_key_event(
             &keyboard_mode,
             &name,

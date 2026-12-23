@@ -54,6 +54,9 @@ pub type NotifyMessageBox = fn(String, String, String, String) -> dyn Future<Out
 
 // the executable name of the portable version
 pub const PORTABLE_APPNAME_RUNTIME_ENV_KEY: &str = "RUSTDESK_APPNAME";
+// the portable launcher's process ID, for the app it starts (libs/portable)
+#[cfg(windows)]
+pub const PORTABLE_LAUNCHER_PID_ENV_KEY: &str = "NEODESK_PORTABLE_LAUNCHER_PID";
 
 pub const PLATFORM_WINDOWS: &str = "Windows";
 pub const PLATFORM_LINUX: &str = "Linux";
@@ -2366,6 +2369,45 @@ pub fn get_supported_keyboard_modes(version: i64, peer_platform: &str) -> Vec<Ke
         .filter(|&mode| is_keyboard_mode_supported(mode, version, peer_platform))
         .map(|&mode| mode)
         .collect::<Vec<_>>()
+}
+
+#[cfg(any(test, all(feature = "flutter", not(any(target_os = "android", target_os = "ios")))))]
+pub(crate) fn resolve_flutter_keyboard_mode(
+    saved: KeyboardMode,
+    flutter_source: bool,
+    peer_version: i64,
+    peer_platform: &str,
+) -> KeyboardMode {
+    if !flutter_source || matches!(saved, KeyboardMode::Map | KeyboardMode::Legacy) {
+        return saved;
+    }
+    if is_keyboard_mode_supported(&KeyboardMode::Map, peer_version, peer_platform) {
+        KeyboardMode::Map
+    } else {
+        KeyboardMode::Legacy
+    }
+}
+
+#[test]
+fn flutter_input_uses_a_supported_mode_without_changing_the_saved_mode() {
+    let version = hbb_common::get_version_number("1.2.0");
+    let saved = KeyboardMode::Translate;
+    assert_eq!(
+        resolve_flutter_keyboard_mode(saved, true, version, "Windows"),
+        KeyboardMode::Map
+    );
+    assert_eq!(
+        resolve_flutter_keyboard_mode(saved, false, version, "Windows"),
+        saved
+    );
+    assert_eq!(
+        resolve_flutter_keyboard_mode(KeyboardMode::Legacy, true, version, "Windows"),
+        KeyboardMode::Legacy
+    );
+    assert_eq!(
+        resolve_flutter_keyboard_mode(KeyboardMode::Translate, true, version, "Android"),
+        KeyboardMode::Legacy
+    );
 }
 
 pub fn make_fd_to_json(id: i32, path: String, entries: &Vec<FileEntry>) -> String {

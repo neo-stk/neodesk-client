@@ -223,6 +223,7 @@ pub(super) fn run_elevated_and_wait(
     executable: &Path,
     parameters: &str,
     show: bool,
+    limit: Option<std::time::Duration>,
 ) -> ResultType<u32> {
     let parameter_chars = parameters.encode_utf16().count();
     if parameter_chars >= ELEVATED_MAX_PARAMETER_CHARS {
@@ -252,7 +253,16 @@ pub(super) fn run_elevated_and_wait(
         bail!("Windows did not return an elevated process handle");
     }
     let process = ProcessHandle(info.hProcess);
-    let wait_result = unsafe { Threading::WaitForSingleObject(process.0, Threading::INFINITE) };
+    let wait_result = unsafe {
+        Threading::WaitForSingleObject(process.0, super::install_commands::wait_millis(limit))
+    };
+    if wait_result == Foundation::WAIT_TIMEOUT {
+        // The command goes on; whoever waits hears that it didn't finish
+        bail!(
+            "The elevated command did not finish within {} seconds",
+            limit.unwrap_or_default().as_secs()
+        );
+    }
     if wait_result == Foundation::WAIT_FAILED {
         return Err(io::Error::last_os_error().into());
     }

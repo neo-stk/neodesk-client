@@ -130,6 +130,25 @@ pub fn core_main() -> Option<CoreMainAction> {
         }
         i += 1;
     }
+    #[cfg(windows)]
+    let firewall_rules = {
+        let silent = args.first().map(String::as_str) == Some("--silent-install")
+            && !args.iter().any(|arg| arg == "--noinstall")
+            && !_is_flutter_invoke_new_connection;
+        let option =
+            crate::platform::windows::firewall_rules_override(args.iter().map(String::as_str), silent);
+        match option {
+            Ok(choice) => choice,
+            Err(error) => {
+                if silent {
+                    eprintln!("{error}");
+                } else {
+                    crate::platform::message_box(error, false);
+                }
+                std::process::exit(1);
+            }
+        }
+    };
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if args.is_empty() {
         #[cfg(target_os = "linux")]
@@ -282,8 +301,16 @@ pub fn core_main() -> Option<CoreMainAction> {
             log::error!("Failed to start portable service: {:?}", e);
         }
     }
+    // The portable app's own elevation, never a silent install's: that one
+    // elevates its script itself, waits for it within its limit and ends
+    // with its status, where this relaunch would end with 0 at once and drop
+    // the install (#1018)
     #[cfg(windows)]
-    if !crate::platform::is_installed() && (_is_elevate || _is_run_as_system) {
+    if crate::platform::windows::takes_portable_elevation(
+        crate::platform::is_installed(),
+        _is_elevate || _is_run_as_system,
+        args.first().map(String::as_str),
+    ) {
         crate::platform::elevate_or_run_as_system(click_setup, _is_elevate, _is_run_as_system);
         return None;
     }
@@ -379,12 +406,15 @@ pub fn core_main() -> Option<CoreMainAction> {
                 }
                 return None;
             } else if args[0] == "--silent-install" {
+                // Roll-out tools read the exit status of a silent install
                 if config::is_disable_installation() {
-                    return None;
+                    println!("Installing is switched off for this app");
+                    std::process::exit(platform::windows::silent_install_status(false, false));
                 }
                 let (printer_override, debug) = parse_silent_install_args(&args);
                 let options = platform::get_silent_install_options(printer_override);
-                let res = platform::install_me(options, "".to_owned(), true, debug);
+                let res = platform::install_me(options, "".to_owned(), true, debug, firewall_rules);
+                let status = platform::windows::silent_install_status(true, res.is_ok());
                 let text = match res {
                     Ok(_) => translate("Installation Successful!".to_string()),
                     Err(err) => {
@@ -399,6 +429,9 @@ pub fn core_main() -> Option<CoreMainAction> {
                     .duration(Duration::Short)
                     .show()
                     .ok();
+                if status != 0 {
+                    std::process::exit(status);
+                }
                 return None;
             } else if args[0] == "--uninstall-cert" {
                 #[cfg(windows)]

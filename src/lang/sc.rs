@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Cursore"),
         ("nd-tb-sound-clipboard", "Sonu e punta de billete"),
         ("nd-tb-their-computer", "S'àteru elaboradore"),
+        ("nd-privacy-mode-off-there", "Su modu de riservadesa est disativadu in cussu elaboradore. Sa persone chi bi est podet permìtere in Impostatziones › Seguresa › Abìlita sa modalidade de riservadesa."),
         ("nd-tb-open-as", "Aberi comente"),
         ("nd-tb-refresh", "Annoa s'ischermu"),
         ("nd-tb-keep-open", "Mantene aberta s'istanga de trastes"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Custu contu tenet unu passu de acabbare in sa console web. Intra ie una borta, posca torra a proare."),
         ("nd-sign-in-error-directory", "S'archìviu de utentes de su serbidore at bisongiadu tropu tempus pro rispòndere. Torra a proare dae como a pagu."),
         ("nd-sign-in-options-failed", "Su serbidore no at imbiadu sas optziones de atzessu. Incarca Torra a proare, o pedi a s'amministradore tuo si custu sighit a sutzèdere."),
+        ("nd-sign-in-unavailable", "In custu serbidore s'atzessu cun crae est disativadu e s'atzessu cun su navigadore no est a disponimentu. Pregunta a s'amministradore tuo."),
         ("nd-server-error-bad-answer", "Su serbidore at imbiadu una risposta chi NeoDesk non resessit a lèghere. Torra a proare, o pedi a s'amministradore tuo si custu sighit a sutzèdere."),
         ("nd-server-error-http", "Su serbidore at rispostu cun s'errore {}. Torra a proare prus a tardu."),
         ("nd-server-error-unreachable", "NeoDesk no est resèssidu a si connètere a su serbidore. Controlla sa connessione a internet e torra a proare."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Pro acèdere a su terminale dae tesu serbit una sessione de iscrivania ativa"),
         ("Enable Unicode input", "Abìlita s'intrada Unicode"),
         ("unicode-input-tip", "Catura su testu Unicode imbiadu dae ainas comente KeePassXC Auto-Type. Bisòngiat sa mitza de intrada 1."),
+        ("Keyboard mode", "Modalidade de tecladu"),
     ].iter().cloned().collect();
 }

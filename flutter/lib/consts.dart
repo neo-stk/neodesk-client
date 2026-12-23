@@ -86,6 +86,7 @@ const String kOptionAbTagsPanelWidth = 'ab-tags-panel-width';
 const String kOptionAccessibleDevicesPanelWidth = 'accessible-devices-panel-width';
 
 const String kOptionViewStyle = "view_style";
+const String kOptionKeyboardMode = "keyboard_mode";
 const String kOptionScrollStyle = "scroll_style";
 const String kOptionEdgeScrollEdgeThickness = "edge-scroll-edge-thickness";
 const String kOptionImageQuality = "image_quality";

@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Muspekare"),
         ("nd-tb-sound-clipboard", "Ljud och urklipp"),
         ("nd-tb-their-computer", "Den andra datorn"),
+        ("nd-privacy-mode-off-there", "Sekretessläget är avstängt på den datorn. Personen där kan tillåta det under Inställningar › Säkerhet › Aktivera säkerhetsläge."),
         ("nd-tb-open-as", "Öppna som"),
         ("nd-tb-refresh", "Uppdatera skärmen"),
         ("nd-tb-keep-open", "Håll verktygsfältet öppet"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Det här kontot har ett steg kvar i webbkonsolen. Logga in där en gång och försök sedan igen."),
         ("nd-sign-in-error-directory", "Serverns användarkatalog tog för lång tid att svara. Försök igen om en stund."),
         ("nd-sign-in-options-failed", "Servern skickade inte sina inloggningsalternativ. Klicka på Försök igen, eller fråga din administratör om det fortsätter."),
+        ("nd-sign-in-unavailable", "Inloggning med lösenord är avstängd på den här servern och inloggning via webbläsaren är inte tillgänglig. Kontakta din administratör."),
         ("nd-server-error-bad-answer", "Servern skickade ett svar som NeoDesk inte kan läsa. Försök igen, eller fråga din administratör om det fortsätter."),
         ("nd-server-error-http", "Servern svarade med fel {}. Försök igen senare."),
         ("nd-server-error-unreachable", "NeoDesk kunde inte nå servern. Kontrollera internetanslutningen och försök igen."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Fjärråtkomst till terminalen kräver en aktiv skrivbordssession"),
         ("Enable Unicode input", "Aktivera Unicode-inmatning"),
         ("unicode-input-tip", "Fånga Unicode-text som skickas av verktyg som KeePassXC Auto-Type. Kräver inmatningskälla 1."),
+        ("Keyboard mode", "Tangentbordsläge"),
     ].iter().cloned().collect();
 }

@@ -1061,6 +1061,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", ""),
         ("nd-tb-sound-clipboard", ""),
         ("nd-tb-their-computer", ""),
+        ("nd-privacy-mode-off-there", ""),
         ("nd-tb-open-as", ""),
         ("nd-tb-refresh", ""),
         ("nd-tb-keep-open", ""),
@@ -1515,6 +1516,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", ""),
         ("nd-sign-in-error-directory", ""),
         ("nd-sign-in-options-failed", ""),
+        ("nd-sign-in-unavailable", ""),
         ("nd-server-error-bad-answer", ""),
         ("nd-server-error-http", ""),
         ("nd-server-error-unreachable", ""),
@@ -1602,5 +1604,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", ""),
         ("Enable Unicode input", ""),
         ("unicode-input-tip", ""),
+        ("Keyboard mode", ""),
     ].iter().cloned().collect();
 }

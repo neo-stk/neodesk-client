@@ -26,6 +26,7 @@ readonly THEME=flutter/lib/common/theme/nd_theme.dart
 readonly PUBSPEC=flutter/pubspec.yaml
 readonly DIALOG=flutter/lib/common/widgets/dialog.dart
 readonly CONNECTION=flutter/lib/desktop/pages/connection_page.dart
+readonly LOCK_PATCH=.github/patches/flutter_3.44_pubspec.lock.diff
 
 # file | committed text | Flutter 3.44 text | occurrences
 readonly SUBSTITUTIONS=(
@@ -83,6 +84,7 @@ escape() {
 }
 
 if all_in_state applied; then
+  git apply --reverse --check "$LOCK_PATCH"
   echo "Flutter 3.44 source patches already applied."
   git --no-pager diff -- "$THEME" "$PUBSPEC" "$DIALOG" "$CONNECTION"
   exit 0
@@ -93,6 +95,8 @@ if ! all_in_state unpatched; then
   report
   exit 1
 fi
+
+git apply "$LOCK_PATCH"
 
 for entry in "${SUBSTITUTIONS[@]}"; do
   IFS='|' read -r file old new expected <<<"$entry"

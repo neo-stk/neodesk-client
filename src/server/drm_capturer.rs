@@ -1,14 +1,14 @@
 // Unprivileged consumer of the root `--service`'s DRM/KMS capture stream: the service does the
 // privileged export (open + grab the scanout dma-buf fd), the EGL detile / RGBA convert runs here.
 
-use crate::ipc::{connect_drm, Data, DrmDisplayInfo};
+use crate::ipc::{connect_drm, Data, DmabufDesc, DrmDisplayInfo};
 use hbb_common::{anyhow::anyhow, bail, log, message_proto::DisplayInfo, tokio, ResultType};
 use scrap::drm_render::RenderConverter;
 use scrap::drmtap_dl::drmtap_dmabuf_desc;
 use scrap::{Frame, Pixfmt, PixelBuffer, TraitCapturer};
 use std::collections::BTreeMap;
 use std::io;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -178,6 +178,9 @@ pub struct IpcDrmCapturer {
     // unless the plane rotated the scanout (`frame_transform`). Fixed per session; a rotation
     // rebuilds the capturer.
     transform: i32,
+    // The primary plane's rotation at enumeration: what turns a frame in CRTC raster back when
+    // the plane rotated (`frame_transform`).
+    primary_rotation: Option<u32>,
     // The wayland snapshot generation this session was built from: a later invalidation means
     // the layout (a rotation included) may have changed, and frame() asks for a rebuild.
     snapshot_gen: u64,
@@ -319,10 +322,16 @@ const PLANE_ROTATE_0: u32 = 0x1;
 /// out what the compositor drew, and the frame is turned by the whole transform. `None` (a
 /// libdrmtap before 0.5.8, or nothing the library could read) keeps the pre-0.5.8 rule: 90/270
 /// turned, 180 left alone. The cursor does not go through this: see `Shared::cursor_transform`.
-fn frame_transform(wl_transform: i32, plane_rotation: Option<u32>) -> i32 {
+/// A frame composed of several planes (libdrmtap 0.6) answers rotate-0 too: it is the CRTC
+/// raster. When the primary plane rotated at enumeration, that rotation is the CRTC transform,
+/// panel orientation included, so a rotate-0 frame is turned by it instead of `wl_transform`.
+fn frame_transform(wl_transform: i32, plane_rotation: Option<u32>, primary: Option<u32>) -> i32 {
     match plane_rotation {
         Some(mask) if mask != PLANE_ROTATE_0 => 0,
-        Some(_) => wl_transform,
+        Some(_) => match primary.map(plane_degrees) {
+            Some(d) if d != 0 => d,
+            _ => wl_transform,
+        },
         None => {
             if wl_transform == 90 || wl_transform == 270 {
                 wl_transform
@@ -330,6 +339,16 @@ fn frame_transform(wl_transform: i32, plane_rotation: Option<u32>) -> i32 {
                 0
             }
         }
+    }
+}
+
+/// The turn that undoes a plane `rotation` mask: DRM rotates counter-clockwise, like `wl_output`.
+fn plane_degrees(mask: u32) -> i32 {
+    match mask & 0xf {
+        0x2 => 90,
+        0x4 => 180,
+        0x8 => 270,
+        _ => 0,
     }
 }
 
@@ -353,6 +372,8 @@ struct DisplayHealth {
     /// The dma-buf convert failed for this display. The COMMON cause is multi-GPU: our render node
     /// is not the GPU that exported the scanout. Follows the monitor for the process run.
     prefer_cpu: bool,
+    /// A packet convert failed: ask for one descriptor first, `prefer_cpu` if that fails too.
+    no_packet: bool,
     /// The PipeWire fallback for this display was rejected on geometry (a transposed stream), so
     /// the lone-display carve-out in `mark_demoted_displays` must not keep advertising it online.
     fallback_rejected: bool,
@@ -367,6 +388,7 @@ impl DisplayHealth {
             last_build: None,
             rapid_builds: 0,
             prefer_cpu: false,
+            no_packet: false,
             fallback_rejected: false,
         }
     }
@@ -419,15 +441,71 @@ fn drm_prefer_cpu(key: &Option<String>) -> bool {
     })
 }
 
-fn drm_set_prefer_cpu(key: &Option<String>) {
-    if let Some(k) = key {
+fn drm_no_packet(key: &Option<String>) -> bool {
+    key.as_ref().is_some_and(|k| {
         DRM_DISPLAY_HEALTH
             .lock()
             .unwrap()
-            .entry(k.clone())
-            .or_insert_with(DisplayHealth::new)
-            .prefer_cpu = true;
+            .get(k)
+            .is_some_and(|h| h.no_packet)
+    })
+}
+
+/// A failed packet convert sets `no_packet`, a failed descriptor convert `prefer_cpu`.
+fn drm_note_convert_failed(key: &Option<String>, packet: bool) {
+    if let Some(k) = key {
+        let mut health = DRM_DISPLAY_HEALTH.lock().unwrap();
+        let h = health.entry(k.clone()).or_insert_with(DisplayHealth::new);
+        if packet {
+            h.no_packet = true;
+        } else {
+            h.prefer_cpu = true;
+        }
     }
+}
+
+enum DmabufInput<'a> {
+    Packet(&'a [u8], Vec<RawFd>),
+    Descriptor(drmtap_dmabuf_desc, RawFd),
+}
+
+fn convert_received_dmabuf<T>(
+    desc: &DmabufDesc,
+    received_fd: RawFd,
+    fds: &[OwnedFd],
+    key: &Option<String>,
+    convert: impl FnOnce(DmabufInput<'_>) -> io::Result<T>,
+) -> io::Result<T> {
+    let packet = !desc.packet.is_empty();
+    let input = if packet {
+        DmabufInput::Packet(&desc.packet, fds.iter().map(AsRawFd::as_raw_fd).collect())
+    } else {
+        DmabufInput::Descriptor(
+            drmtap_dmabuf_desc {
+                dma_buf_fd: -1,
+                width: desc.width,
+                height: desc.height,
+                format: desc.format,
+                modifier: desc.modifier,
+                fb_id: desc.fb_id,
+                // The converter checks the count before passing it on to libdrmtap.
+                num_planes: desc.num_planes,
+                offsets: desc.offsets,
+                pitches: desc.pitches,
+                hdr_eotf: desc.hdr_eotf,
+                hdr_max_nits: desc.hdr_max_nits,
+            },
+            received_fd,
+        )
+    };
+    let converted = convert(input);
+    if converted
+        .as_ref()
+        .is_err_and(|err| err.kind() != io::ErrorKind::WouldBlock)
+    {
+        drm_note_convert_failed(key, packet);
+    }
+    converted
 }
 
 fn render_node_count() -> usize {
@@ -526,6 +604,7 @@ impl IpcDrmCapturer {
                     )
                 }),
                 transform: wl_transform,
+                primary_rotation: displays.get(wire_idx).and_then(|d| d.primary_rotation),
                 snapshot_gen,
                 cur: Vec::new(),
                 cur_w: 0,
@@ -625,7 +704,7 @@ impl TraitCapturer for IpcDrmCapturer {
                 // over the landscape mode and `t` is 90; both land on the session size.
                 // convert_to_yuv only refuses a LARGER source (a smaller one leaves stale edges);
                 // first frame: CRTC mode vs scanout fb.
-                let t = frame_transform(self.transform, plane_rotation);
+                let t = frame_transform(self.transform, plane_rotation, self.primary_rotation);
                 let (fw, fh) = rotated_dims(t, w, h);
                 if self.session_size.is_some_and(|(sw, sh)| (fw, fh) != (sw, sh)) {
                     self.shared.slot.lock().unwrap().recycle(buf);
@@ -819,6 +898,8 @@ async fn recv_thread(
             &Data::DrmStart {
                 display: wire_idx as i32,
                 need_cpu,
+                accept_packet: converter.as_ref().is_some_and(RenderConverter::has_packet)
+                    && !drm_no_packet(&our_key),
             },
             None,
         )
@@ -875,7 +956,7 @@ async fn recv_thread(
                 };
                 // Valid in THIS process; -1 is an import-once cache hit on `fb_id`.
                 let received_fd: RawFd = if desc.has_fd {
-                    match recv_fd.as_ref() {
+                    match recv_fd.first() {
                         Some(f) => f.as_raw_fd(),
                         None => {
                             break "dma-buf frame set has_fd but carried no SCM_RIGHTS fd".to_owned()
@@ -884,22 +965,14 @@ async fn recv_thread(
                 } else {
                     -1
                 };
-                let mut ddesc = drmtap_dmabuf_desc {
-                    dma_buf_fd: -1,
-                    width: desc.width,
-                    height: desc.height,
-                    format: desc.format,
-                    modifier: desc.modifier,
-                    fb_id: desc.fb_id,
-                    // RAW: `drm_render::convert` REJECTS an out-of-range count rather than
-                    // clamping, so the count the C reads is the one that was validated.
-                    num_planes: desc.num_planes,
-                    offsets: desc.offsets,
-                    pitches: desc.pitches,
-                    hdr_eotf: desc.hdr_eotf,
-                    hdr_max_nits: desc.hdr_max_nits,
-                };
-                match conv.convert(&mut ddesc, received_fd) {
+                let converted = convert_received_dmabuf(&desc, received_fd, &recv_fd, &our_key, {
+                    let conv = &mut *conv;
+                    move |input| match input {
+                        DmabufInput::Packet(bytes, fds) => conv.convert_packet(bytes, &fds),
+                        DmabufInput::Descriptor(mut desc, fd) => conv.convert(&mut desc, fd),
+                    }
+                });
+                match converted {
                     Ok((data, w, h, fmt)) => {
                         // Borrowed from the render context, valid only until the next convert.
                         // Copy into a recycled buffer, and OUTSIDE the slot lock, so a
@@ -907,15 +980,18 @@ async fn recv_thread(
                         let mut buf = shared.slot.lock().unwrap().take_free().unwrap_or_default();
                         buf.clear();
                         buf.extend_from_slice(data);
+                        // A packet's rotation is known after the convert (composed or one layer).
+                        let rotation = if desc.packet.is_empty() {
+                            desc.plane_rotation
+                        } else {
+                            conv.plane_rotation()
+                        };
                         let mut slot = shared.slot.lock().unwrap();
-                        slot.publish(w as usize, h as usize, fmt, desc.plane_rotation, buf);
+                        slot.publish(w as usize, h as usize, fmt, rotation, buf);
                         shared.cv.notify_one();
                     }
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
-                    Err(err) => {
-                        drm_set_prefer_cpu(&our_key);
-                        break format!("convert: {err}");
-                    }
+                    Err(err) => break format!("convert: {err}"),
                 }
                 // `recv_fd` closes at the end of this iteration, AFTER convert imported it.
                 // Ack so the producer RELEASES ONE SEND CREDIT and forwards the next; this bounds
@@ -2503,6 +2579,64 @@ pub(super) fn get_capturer_info(
 mod drm_capturer_tests {
     use super::*;
 
+    #[test]
+    fn a_received_packet_goes_to_the_packet_converter_with_every_fd() {
+        let fds: Vec<OwnedFd> = (0..2)
+            .map(|_| std::fs::File::open("/dev/null").unwrap().into())
+            .collect();
+        let desc = DmabufDesc {
+            packet: Box::new([12, 34, 56]),
+            ..Default::default()
+        };
+        convert_received_dmabuf(&desc, -1, &fds, &None, |input| {
+            let DmabufInput::Packet(bytes, raw_fds) = input else {
+                panic!("the packet frame took the descriptor path");
+            };
+            assert_eq!(bytes, [12, 34, 56]);
+            assert_eq!(raw_fds, [fds[0].as_raw_fd(), fds[1].as_raw_fd()]);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_failed_packet_requests_descriptors_before_a_failed_descriptor_requests_cpu() {
+        let key = Some("test:convert-packet-then-descriptor".to_owned());
+        let mut desc = DmabufDesc {
+            packet: Box::new([1]),
+            width: 640,
+            height: 480,
+            ..Default::default()
+        };
+        let fd: OwnedFd = std::fs::File::open("/dev/null").unwrap().into();
+        let failed = |kind| Err::<(), _>(io::Error::from(kind));
+        let would_block = convert_received_dmabuf(&desc, -1, &[], &key, |_| {
+            failed(io::ErrorKind::WouldBlock)
+        });
+        assert_eq!(would_block.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!drm_no_packet(&key));
+        assert!(!drm_prefer_cpu(&key));
+
+        let failed_packet = convert_received_dmabuf(&desc, -1, &[], &key, |_| {
+            failed(io::ErrorKind::Unsupported)
+        });
+        assert_eq!(failed_packet.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert!(drm_no_packet(&key));
+        assert!(!drm_prefer_cpu(&key));
+
+        desc.packet = Box::default();
+        let failed_descriptor = convert_received_dmabuf(&desc, fd.as_raw_fd(), &[], &key, |input| {
+            let DmabufInput::Descriptor(desc, raw_fd) = input else {
+                panic!("the single descriptor took the packet path");
+            };
+            assert_eq!((desc.width, desc.height), (640, 480));
+            assert_eq!(raw_fd, fd.as_raw_fd());
+            failed(io::ErrorKind::Unsupported)
+        });
+        assert_eq!(failed_descriptor.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert!(drm_prefer_cpu(&key));
+    }
+
     fn capturer_with(session: Option<(usize, usize)>) -> IpcDrmCapturer {
         capturer_named(session, None)
     }
@@ -2528,6 +2662,7 @@ mod drm_capturer_tests {
             connector,
             session_size: session,
             transform: 0,
+            primary_rotation: None,
             snapshot_gen: scrap::wayland::display::wayland_snapshot_generation(),
             cur: Vec::new(),
             cur_w: 0,
@@ -2981,11 +3116,11 @@ mod drm_capturer_tests {
     /// turned. With a plane answer the rule below decides the frame; the sprite rule stays.
     #[test]
     fn a_180_output_turns_the_cursor_but_not_the_frame_on_i915_plus_mutter() {
-        assert_eq!(frame_transform(180, None), 0);
-        assert_eq!(frame_transform(90, None), 90);
-        assert_eq!(frame_transform(270, None), 270);
+        assert_eq!(frame_transform(180, None, None), 0);
+        assert_eq!(frame_transform(90, None, None), 90);
+        assert_eq!(frame_transform(270, None, None), 270);
         // The plane says so: rotate-180 in hardware, the scanout is already upright.
-        assert_eq!(frame_transform(180, Some(0x4)), 0);
+        assert_eq!(frame_transform(180, Some(0x4), None), 0);
         let (up, w, h) = arrow();
         let (scan, sw, sh) = as_scanned_out(&up, w, h, 180);
         let mut turned = Vec::new();
@@ -3023,19 +3158,19 @@ mod drm_capturer_tests {
     /// whole output transform, 180 included; a plane that reports a rotation did all of it.
     #[test]
     fn the_frame_is_turned_unless_the_plane_rotated_it() {
-        assert_eq!(frame_transform(180, Some(0x1)), 180);
-        assert_eq!(frame_transform(90, Some(0x1)), 90);
-        assert_eq!(frame_transform(270, Some(0x1)), 270);
-        assert_eq!(frame_transform(0, Some(0x1)), 0);
-        assert_eq!(frame_transform(90, Some(0x2)), 0);
-        assert_eq!(frame_transform(180, Some(0x4)), 0);
-        assert_eq!(frame_transform(270, Some(0x8)), 0);
+        assert_eq!(frame_transform(180, Some(0x1), None), 180);
+        assert_eq!(frame_transform(90, Some(0x1), None), 90);
+        assert_eq!(frame_transform(270, Some(0x1), None), 270);
+        assert_eq!(frame_transform(0, Some(0x1), None), 0);
+        assert_eq!(frame_transform(90, Some(0x2), None), 0);
+        assert_eq!(frame_transform(180, Some(0x4), None), 0);
+        assert_eq!(frame_transform(270, Some(0x8), None), 0);
         // A reflection is the plane's work too: a reflected scanout is left alone.
-        assert_eq!(frame_transform(180, Some(0x1 | 0x10)), 0);
-        assert_eq!(frame_transform(180, Some(0x4 | 0x20)), 0);
+        assert_eq!(frame_transform(180, Some(0x1 | 0x10), None), 0);
+        assert_eq!(frame_transform(180, Some(0x4 | 0x20), None), 0);
         // No rotate bit at all is not a kernel value and gets no special case.
-        assert_eq!(frame_transform(180, Some(0)), 0);
-        assert_eq!(frame_transform(90, Some(0)), 0);
+        assert_eq!(frame_transform(180, Some(0), None), 0);
+        assert_eq!(frame_transform(90, Some(0), None), 0);
     }
 
     /// The compositor programs the plane from the CRTC transform, which is the logical transform
@@ -3045,10 +3180,46 @@ mod drm_capturer_tests {
     /// master delivered it upright. So the plane answer is not measured against `wl_output`.
     #[test]
     fn a_plane_that_rotated_holds_the_logical_desktop_whatever_wl_output_says() {
-        assert_eq!(frame_transform(0, Some(0x4)), 0);
-        assert_eq!(frame_transform(90, Some(0x4)), 0);
-        assert_eq!(frame_transform(180, Some(0x2)), 0);
-        assert_eq!(frame_transform(90, Some(0x8)), 0);
+        assert_eq!(frame_transform(0, Some(0x4), None), 0);
+        assert_eq!(frame_transform(90, Some(0x4), None), 0);
+        assert_eq!(frame_transform(180, Some(0x2), None), 0);
+        assert_eq!(frame_transform(90, Some(0x8), None), 0);
+    }
+
+    /// A frame of several planes answers rotate-0, also on a panel whose primary plane rotated
+    /// for its orientation, which `wl_output` does not carry: it is turned by the primary plane.
+    #[test]
+    fn a_composed_frame_on_a_rotated_panel_is_turned_by_the_primary_plane() {
+        use scrap::TraitPixelBuffer;
+        let upright = vec![vec![1, 2, 3], vec![4, 5, 6]];
+        // Portrait panel used as landscape: the plane turned the 3x2 desktop 90 counter-clockwise.
+        let (raster, rw, rh) = px_frame(&[&[3, 6], &[2, 5], &[1, 4]], 0);
+        let mut c = capturer_with(Some((rh, rw)));
+        c.primary_rotation = Some(0x2);
+        put_frame_with(&c, rw, rh, Some(0x1), &raster);
+        match c.frame(Duration::from_millis(50)) {
+            Ok(Frame::PixelBuffer(pb)) => {
+                assert_eq!((pb.width(), pb.height()), (rh, rw));
+                assert_eq!(labels_of(pb.data(), rh, rw), upright);
+            }
+            Ok(_) => panic!("expected a pixel-buffer frame"),
+            Err(err) => panic!("expected a delivered frame, got {err}"),
+        }
+        // Panel mounted upside down: composed comes back upright, one layer is left alone.
+        let (src, w, h) = px_frame(&[&[6, 5, 4], &[3, 2, 1]], 0);
+        let mut c = capturer_with(Some((w, h)));
+        c.primary_rotation = Some(0x4);
+        for (rotation, want) in [
+            (0x1, upright.clone()),
+            (0x4, vec![vec![6, 5, 4], vec![3, 2, 1]]),
+        ] {
+            put_frame_with(&c, w, h, Some(rotation), &src);
+            match c.frame(Duration::from_millis(50)) {
+                Ok(Frame::PixelBuffer(pb)) => assert_eq!(labels_of(pb.data(), w, h), want),
+                Ok(_) => panic!("expected a pixel-buffer frame"),
+                Err(err) => panic!("expected a delivered frame, got {err}"),
+            }
+        }
     }
 
     #[test]
@@ -3634,7 +3805,10 @@ mod drm_capturer_tests {
         }
         // A plane that rotated folds 180 to 0 for the FRAME; that fold must never reach the
         // calibration.
-        assert_eq!(frame_transform(transform_and_origin(&drm, 0, &one(180)).0, Some(0x4)), 0);
+        assert_eq!(
+            frame_transform(transform_and_origin(&drm, 0, &one(180)).0, Some(0x4), None),
+            0
+        );
         // Partial snapshot: two connectors, one output, even one with a matching name.
         let two = [
             drm_display("HDMI-A-1", 1920, 1080),
@@ -4027,6 +4201,7 @@ mod drm_capturer_tests {
             render_node: String::new(),
             device: String::new(),
             plane_transposed: false,
+            primary_rotation: None,
         }
     }
 

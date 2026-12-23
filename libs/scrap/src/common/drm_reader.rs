@@ -2,7 +2,7 @@
 
 use super::drmtap_dl::{
     self, drmtap_config, drmtap_ctx, drmtap_cursor_info, drmtap_device, drmtap_display,
-    drmtap_dmabuf_desc, drmtap_frame_info, DrmtapLib,
+    drmtap_dmabuf_desc, drmtap_frame_info, drmtap_packet, DrmtapLib,
 };
 use hbb_common::log;
 use std::ffi::CString;
@@ -666,6 +666,71 @@ impl DrmReader {
         }
     }
 
+    pub fn has_packet(&self) -> bool {
+        self.lib.packet.is_some()
+    }
+
+    /// libdrmtap 0.6 packet grab: every lit plane of the CRTC, so also a window the compositor
+    /// put on an overlay or underlay plane, as opaque bytes plus a CLOEXEC dup of each of its
+    /// read-only dma-buf fds, in order. Errors map like `grab_desc`. Needs `has_packet()`. The
+    /// rotation of the frame is known only after the convert, so it is asked on that side.
+    pub fn grab_packet(&mut self) -> io::Result<(Box<[u8]>, Vec<OwnedFd>)> {
+        let Some((grab, release, _)) = self.lib.packet else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+        // SAFETY: self.ctx is valid and `pkt` zeroed caller storage. A successful grab owns its
+        // fds until `release`, which runs after they are dup'd; a failed grab owns none.
+        unsafe {
+            let mut pkt: drmtap_packet = std::mem::zeroed();
+            let ret = grab(self.ctx, &mut pkt);
+            if ret < 0 {
+                let errno = -ret;
+                if errno == hbb_common::libc::EAGAIN
+                    || errno == hbb_common::libc::EBUSY
+                    || errno == hbb_common::libc::EINTR
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                // More than four lit planes and none of the kept ones covers the CRTC: keep the
+                // last frame, like grab_desc does on an underlay.
+                if errno == hbb_common::libc::E2BIG {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                if errno == hbb_common::libc::ENOTSUP {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "drmtap_grab_packet: no transferable dma-buf (ENOTSUP)",
+                    ));
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::Other,
+                    format!("drmtap_grab_packet failed: errno {errno}"),
+                ));
+            }
+            let len = pkt.len as usize;
+            let nfds = pkt.nfds as usize;
+            if len == 0 || len > pkt.bytes.len() || nfds == 0 || nfds > pkt.fds.len() {
+                release(&mut pkt);
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "drmtap_grab_packet returned an invalid packet size",
+                ));
+            }
+            let bytes = pkt.bytes[..len].into();
+            let fds = pkt.fds[..nfds]
+                .iter()
+                .map(|&fd| {
+                    match hbb_common::libc::fcntl(fd, hbb_common::libc::F_DUPFD_CLOEXEC, 0) {
+                        d if d >= 0 => Ok(OwnedFd::from_raw_fd(d)),
+                        _ => Err(io::Error::last_os_error()),
+                    }
+                })
+                .collect::<io::Result<Vec<_>>>();
+            release(&mut pkt);
+            fds.map(|fds| (bytes, fds))
+        }
+    }
+
     /// Read the hardware cursor plane: the hidden sentinel when the plane reports the cursor invisible, the real shape when visible, and `None` when the read fails.
     pub fn cursor(&mut self) -> Option<CursorSnapshot> {
         // SAFETY: ctx valid; c zeroed; released on EVERY path after a successful get_cursor. Only a failed get_cursor returns without releasing, because then there is nothing to release.
@@ -1037,7 +1102,7 @@ const DRM_MODE_ROTATE_0: u32 = 1 << 0;
 /// turned the scanout, so the frame arrives turned by the whole output transform, which is the
 /// virtio-gpu and vmwgfx case this exists for. Anything else (`-ENOENT` with no plane bound, a
 /// failed property read) is `None`, and the consumer keeps its pre-0.5.8 rule.
-fn plane_rotation_answer(rc: c_int, rotation: u32) -> Option<u32> {
+pub(super) fn plane_rotation_answer(rc: c_int, rotation: u32) -> Option<u32> {
     if rc == 0 {
         Some(rotation)
     } else if rc == -hbb_common::libc::ENOTSUP {
@@ -1120,6 +1185,45 @@ mod plane_rotation_tests {
         PLANE.store(0x8, Ordering::SeqCst);
         r.grab_desc().expect("the fake export succeeds");
         assert_eq!(r.plane_rotation(), Some(0x8), "dma-buf export");
+    }
+
+    #[test]
+    fn an_out_of_bounds_packet_is_released_and_refused() {
+        static RELEASED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        unsafe extern "C" fn packet(_: *mut drmtap_ctx, p: *mut drmtap_packet) -> c_int {
+            (*p).len = drmtap_dl::DRMTAP_PACKET_MAX_BYTES as u32 + 1;
+            (*p).nfds = 1;
+            (*p).fds[0] = -1;
+            0
+        }
+        unsafe extern "C" fn release(_: *mut drmtap_packet) {
+            RELEASED.store(true, Ordering::SeqCst);
+        }
+        unsafe extern "C" fn convert(
+            _: *mut drmtap_ctx,
+            _: *const u8,
+            _: usize,
+            _: *const c_int,
+            _: usize,
+            _: *mut drmtap_frame_info,
+        ) -> c_int {
+            -1
+        }
+        let mut lib = DrmtapLib::fake(grab_mapped, frame_release, grab_desc, plane_rotation);
+        lib.packet = Some((packet, release, convert));
+        let mut reader = DrmReader {
+            lib: Box::leak(Box::new(lib)),
+            ctx: std::ptr::null_mut(),
+            buf: Vec::new(),
+            last_provenance: -1,
+            last_plane_rotation: None,
+        };
+        assert_eq!(
+            reader.grab_packet().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(RELEASED.load(Ordering::SeqCst));
     }
 }
 

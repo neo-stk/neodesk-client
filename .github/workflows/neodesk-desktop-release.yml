@@ -77,8 +77,9 @@ jobs:
       previous_tag: ${{ steps.meta.outputs.previous_tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Compute tag and changelog range
@@ -161,6 +162,7 @@ jobs:
     uses: ./.github/workflows/flutter-build.yml
     with:
       upload-artifact: true
+      release-build: ${{ needs.prepare.outputs.publish == 'true' }}
       upload-tag: ${{ needs.prepare.outputs.tag_name }}
       platforms: ${{ needs.prepare.outputs.platforms }}
       version: ${{ needs.prepare.outputs.version }}
@@ -179,6 +181,7 @@ jobs:
     uses: ./.github/workflows/neodesk-headless.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
+      release-build: ${{ needs.prepare.outputs.publish == 'true' }}
 
   package:
     name: Package clean NeoDesk Desktop
@@ -198,7 +201,9 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       # Cargo.toml and pubspec.yaml carry the version without the -dev or
       # other suffix.
@@ -206,35 +211,35 @@ jobs:
         run: python3 scripts/validate_release_metadata.py --version "${VERSION%%-*}"
 
       - name: Download Windows unsigned
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: rustdesk-unsigned-windows-*
           path: dist-raw
           merge-multiple: false
 
       - name: Download macOS unsigned
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: neodesk-unsigned-macos-*
           path: dist-raw
           merge-multiple: false
 
       - name: Download Linux debs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: "neodesk-*.deb"
           path: dist-raw/linux-debs
           merge-multiple: true
 
       - name: Download Linux rpms
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: "neodesk-*-rpms"
           path: dist-raw/linux-rpms
           merge-multiple: true
 
       - name: Download Windows installers
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: neodesk-windows-installers-*
           path: dist-raw/windows-installers
@@ -242,7 +247,7 @@ jobs:
 
       - name: Download NeoDesk Headless
         if: needs.headless.result == 'success' || needs.headless.result == 'failure'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: neodesk-headless-*
           path: dist-raw/headless
@@ -332,13 +337,14 @@ jobs:
         if: env.MACOS_SIGN == 'true'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           sparse-checkout: |
             scripts/macos_codesign.sh
             flutter/macos/Runner/Release.entitlements
           sparse-checkout-cone-mode: false
       - name: Download packages
         if: env.MACOS_SIGN == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ needs.prepare.outputs.dist_name }}
           path: dist
@@ -366,12 +372,13 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Download packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ needs.prepare.outputs.dist_name }}
           path: dist/clean
@@ -435,7 +442,7 @@ jobs:
           head -n 60 release-notes.md
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag_name }}
           # A release candidate of a main build makes its tag here, on the

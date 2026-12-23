@@ -20,7 +20,7 @@ String _securityPageCode() {
 }
 
 /// The code of the Advanced page: the parts of _General it shows, the
-/// session defaults (_Display, with its rows from otherDefaultSettings),
+/// session defaults (with rows from otherDefaultSettings),
 /// printing, branding and the Wayland card.
 String _advancedPageCode() {
   final s = File('lib/desktop/pages/desktop_setting_page.dart')
@@ -30,7 +30,7 @@ String _advancedPageCode() {
   final w = File('lib/common/widgets/setting_widgets.dart').readAsStringSync();
   return [
     part('class _General extends', 'enum _AccessMode'),
-    part('class _Display extends', 'class _Account extends'),
+    part('class _DisplayState extends', 'class _Account extends'),
     part('class _Printer extends', 'class _About extends'),
     part('class WaylandCard extends', 'class _CountDownButton extends'),
     w.substring(w.indexOf('otherDefaultSettings()'),

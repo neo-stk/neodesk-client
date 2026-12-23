@@ -502,6 +502,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Cursor"),
         ("nd-tb-sound-clipboard", "Sound and clipboard"),
         ("nd-tb-their-computer", "Their computer"),
+        ("nd-privacy-mode-off-there", "Privacy mode is off on that computer. The person there can allow it in Settings › Security › Black out your screen."),
         ("nd-tb-open-as", "Open as"),
         ("nd-tb-refresh", "Refresh the screen"),
         ("nd-tb-keep-open", "Keep the toolbar open"),
@@ -1172,6 +1173,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "This account has a step to finish in the web console. Sign in there once, then try again."),
         ("nd-sign-in-error-directory", "The server's user directory took too long to answer. Try again in a moment."),
         ("nd-sign-in-options-failed", "The server didn't send its sign-in options. Click Retry, or ask your admin if this keeps happening."),
+        ("nd-sign-in-unavailable", "Password sign-in is switched off on this server and browser sign-in is unavailable. Ask your administrator."),
         ("nd-server-error-bad-answer", "The server sent an answer NeoDesk can't read. Try again, or ask your admin if this keeps happening."),
         ("nd-server-error-http", "The server answered with error {}. Try again later."),
         ("nd-server-error-unreachable", "NeoDesk couldn't reach the server. Check your internet connection and try again."),
@@ -1259,5 +1261,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "Enable Unicode input"),
         ("unicode-input-tip", "Capture Unicode text sent by tools such as KeePassXC Auto-Type. Requires input source 1."),
         ("Session ended: unattended access to this computer is not allowed any more.", "This session ended: the IT of this computer switched unattended access off. Connect again with the one-time password, or wait for the person at the computer to accept."),
+        ("Keyboard mode", "Keyboard mode"),
     ].iter().cloned().collect();
 }

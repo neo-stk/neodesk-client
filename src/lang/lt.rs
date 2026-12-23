@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Žymeklis"),
         ("nd-tb-sound-clipboard", "Garsas ir iškarpinė"),
         ("nd-tb-their-computer", "Kitas kompiuteris"),
+        ("nd-privacy-mode-off-there", "Privatumo režimas tame kompiuteryje išjungtas. Prie jo esantis asmuo gali jį leisti skiltyje Nustatymai › Sauga › Įgalinti privatumo režimą."),
         ("nd-tb-open-as", "Atidaryti kaip"),
         ("nd-tb-refresh", "Atnaujinti ekraną"),
         ("nd-tb-keep-open", "Laikyti įrankių juostą atidarytą"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Šiai paskyrai žiniatinklio konsolėje liko neužbaigtas žingsnis. Prisijunkite ten vieną kartą ir bandykite dar kartą."),
         ("nd-sign-in-error-directory", "Serverio naudotojų katalogas per ilgai neatsakė. Bandykite dar kartą po akimirkos."),
         ("nd-sign-in-options-failed", "Serveris neatsiuntė prisijungimo parinkčių. Spustelėkite „Bandykite dar kartą“ arba, jei tai kartojasi, kreipkitės į administratorių."),
+        ("nd-sign-in-unavailable", "Prisijungimas slaptažodžiu šiame serveryje išjungtas, o prisijungti per naršyklę negalima. Kreipkitės į administratorių."),
         ("nd-server-error-bad-answer", "Serveris atsiuntė atsakymą, kurio NeoDesk negali perskaityti. Bandykite dar kartą arba, jei tai kartojasi, kreipkitės į administratorių."),
         ("nd-server-error-http", "Serveris atsakė klaida {}. Bandykite vėliau."),
         ("nd-server-error-unreachable", "NeoDesk nepavyko pasiekti serverio. Patikrinkite interneto ryšį ir bandykite dar kartą."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Nuotolinei prieigai prie terminalo reikia aktyvaus darbalaukio seanso"),
         ("Enable Unicode input", "Įgalinti Unicode įvestį"),
         ("unicode-input-tip", "Perimti Unicode tekstą, kurį siunčia tokie įrankiai kaip KeePassXC Auto-Type. Reikalingas įvesties šaltinis 1."),
+        ("Keyboard mode", "Klaviatūros režimas"),
     ].iter().cloned().collect();
 }

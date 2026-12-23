@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Курсор"),
         ("nd-tb-sound-clipboard", "Звук і буфер обміну"),
         ("nd-tb-their-computer", "Інший компʼютер"),
+        ("nd-privacy-mode-off-there", "Режим конфіденційності на тому комп'ютері вимкнено. Людина за ним може дозволити його в Налаштування › Безпека › Увімкнути режим конфіденційності."),
         ("nd-tb-open-as", "Відкрити як"),
         ("nd-tb-refresh", "Оновити екран"),
         ("nd-tb-keep-open", "Не згортати панель інструментів"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Для цього облікового запису треба завершити крок у вебконсолі. Увійдіть туди один раз, потім спробуйте знову."),
         ("nd-sign-in-error-directory", "Каталог користувачів сервера надто довго не відповідав. Спробуйте ще раз за мить."),
         ("nd-sign-in-options-failed", "Сервер не надіслав параметри входу. Натисніть \"Повторити\" або зверніться до адміністратора, якщо це повторюється."),
+        ("nd-sign-in-unavailable", "Вхід за паролем на цьому сервері вимкнено, а вхід через браузер недоступний. Зверніться до адміністратора."),
         ("nd-server-error-bad-answer", "Сервер надіслав відповідь, яку NeoDesk не може прочитати. Спробуйте ще раз або зверніться до адміністратора, якщо це повторюється."),
         ("nd-server-error-http", "Сервер відповів помилкою {}. Спробуйте пізніше."),
         ("nd-server-error-unreachable", "NeoDesk не вдалося підключитися до сервера. Перевірте підключення до інтернету й спробуйте ще раз."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Для віддаленого доступу до термінала потрібен активний сеанс стільниці"),
         ("Enable Unicode input", "Увімкнути введення Unicode"),
         ("unicode-input-tip", "Перехоплювати текст Unicode, надісланий такими інструментами, як KeePassXC Auto-Type. Потрібне джерело введення 1."),
+        ("Keyboard mode", "Режим клавіатури"),
     ].iter().cloned().collect();
 }

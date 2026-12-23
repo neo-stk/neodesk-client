@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Курсор"),
         ("nd-tb-sound-clipboard", "Звук и клипборд"),
         ("nd-tb-their-computer", "Другият компютър"),
+        ("nd-privacy-mode-off-there", "Режимът на поверителност е изключен на този компютър. Човекът там може да го разреши в Настройки › Сигурност › Позволяване на режим на поверителност."),
         ("nd-tb-open-as", "Отвори като"),
         ("nd-tb-refresh", "Опресни екрана"),
         ("nd-tb-keep-open", "Дръж лентата отворена"),
@@ -1491,6 +1492,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "За този акаунт има стъпка за завършване в уеб конзолата. Влезте там веднъж и опитайте отново."),
         ("nd-sign-in-error-directory", "Потребителската директория на сървъра отговаряше твърде дълго. Опитайте отново след малко."),
         ("nd-sign-in-options-failed", "Сървърът не изпрати опциите си за вписване. Натиснете „Повтори“ или попитайте администратора си, ако това продължава."),
+        ("nd-sign-in-unavailable", "Влизането с парола е изключено на този сървър, а влизането през браузър не е достъпно. Обърнете се към администратора си."),
         ("nd-server-error-bad-answer", "Сървърът изпрати отговор, който NeoDesk не може да прочете. Опитайте отново или попитайте администратора си, ако това продължава."),
         ("nd-server-error-http", "Сървърът отговори с грешка {}. Опитайте отново по-късно."),
         ("nd-server-error-unreachable", "NeoDesk не успя да се свърже със сървъра. Проверете интернет връзката си и опитайте отново."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "За отдалечен достъп до терминала е необходима активна сесия на работния плот"),
         ("Enable Unicode input", "Разрешаване на въвеждане на Unicode"),
         ("unicode-input-tip", "Прихващане на Unicode текст, изпратен от инструменти като KeePassXC Auto-Type. Изисква източник на въвеждане 1."),
+        ("Keyboard mode", "Режим на клавиатурата"),
     ].iter().cloned().collect();
 }

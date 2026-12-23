@@ -1,0 +1,3 @@
+# Linux Arm64 wheel used by the Ubuntu 22.04 vcpkg jobs.
+cmake==4.3.0 \
+    --hash=sha256:3a1733fdaefa397f8ff721dcc6bf2e86f0397391841a5cfd6f77162694046b05

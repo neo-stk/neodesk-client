@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Курсор"),
         ("nd-tb-sound-clipboard", "Дыбыс және көшіру-тақта"),
         ("nd-tb-their-computer", "Қашықтағы компьютер"),
+        ("nd-privacy-mode-off-there", "Ол компьютерде құпиялылық режимі өшірулі. Ондағы адам оны Орнатпалар › Қауіпсіздік › Құпиялылық модасын іске қосу ішінде рұқсат ете алады."),
         ("nd-tb-open-as", "Басқаша ашу"),
         ("nd-tb-refresh", "Экранды жаңарту"),
         ("nd-tb-keep-open", "Құралдар тақтасын ашық ұстау"),
@@ -1491,6 +1492,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Бұл тіркелгінің веб-консольде аяқталмаған қадамы бар. Онда бір рет кіріп, қайталап көріңіз."),
         ("nd-sign-in-error-directory", "Сервердің пайдаланушылар каталогы тым ұзақ жауап бермеді. Сәлден соң қайталап көріңіз."),
         ("nd-sign-in-options-failed", "Сервер кіру опцияларын жібермеді. «Қайтадан көру» батырмасын басыңыз немесе бұл қайталана берсе, әкімшіңізге хабарласыңыз."),
+        ("nd-sign-in-unavailable", "Бұл серверде құпиясөзбен кіру өшірілген, ал браузер арқылы кіру қолжетімсіз. Әкімшіңізге хабарласыңыз."),
         ("nd-server-error-bad-answer", "Сервер NeoDesk оқи алмайтын жауап жіберді. Қайталап көріңіз немесе бұл қайталана берсе, әкімшіңізге хабарласыңыз."),
         ("nd-server-error-http", "Сервер {} қатесімен жауап берді. Кейінірек қайталап көріңіз."),
         ("nd-server-error-unreachable", "NeoDesk серверге қосыла алмады. Интернет қосылымын тексеріп, қайталап көріңіз."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Терминалға қашықтан қол жеткізу үшін белсенді жұмыс үстелі сеансы қажет"),
         ("Enable Unicode input", "Unicode енгізуін қосу"),
         ("unicode-input-tip", "KeePassXC Auto-Type сияқты құралдар жіберген Unicode мәтінін қабылдау. Енгізу көзі 1 қажет."),
+        ("Keyboard mode", "Пернетақта режимі"),
     ].iter().cloned().collect();
 }

@@ -21,6 +21,10 @@ on:
         default: ""
   workflow_call:
     inputs:
+      release-build:
+        description: "Build a published artifact without restoring build caches"
+        type: boolean
+        default: false
       version:
         type: string
         default: ""
@@ -40,9 +44,8 @@ permissions:
 
 env:
   VCPKG_BINCACHE: "${{ github.workspace }}/vcpkg-bincache"
-  VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-bincache,readwrite"
+  VCPKG_BINARY_SOURCES: ${{ inputs.release-build && 'clear' || format('clear;files,{0}/vcpkg-bincache,readwrite', github.workspace) }}
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
-  VCPKG_CMAKE_VERSION: "4.3.0"
 
 jobs:
   build:
@@ -60,12 +63,13 @@ jobs:
       - name: Maximize build space
         run: |
           sudo rm -rf /opt/ghc /usr/local/lib/android /usr/share/dotnet
-          sudo apt-get update -y
-          sudo apt-get install -y nasm libva-dev
+          sudo apt-get -o Acquire::Retries=3 update -y
+          sudo apt-get -o Acquire::Retries=3 install -y nasm libva-dev
 
       - name: Checkout source code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           submodules: recursive
 
       # rust-toolchain.toml names the Rust version of every build
@@ -86,7 +90,7 @@ jobs:
         run: |
           # PyPI times out now and then, which failed the whole job
           for attempt in 1 2 3; do
-            python3 -m pip install --user "cmake==${VCPKG_CMAKE_VERSION}" && break
+            python3 -m pip install --user --only-binary=:all: --require-hashes -r .github/requirements/vcpkg-cmake.txt && break
             [ "${attempt}" -lt 3 ] || exit 1
             sleep 10
           done
@@ -95,6 +99,7 @@ jobs:
       - name: Restore vcpkg binary cache
         id: vcpkg-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: ${{ !inputs.release-build }}
         with:
           path: ${{ env.VCPKG_BINCACHE }}
           key: vcpkg-${{ matrix.job.on }}-${{ matrix.job.vcpkg-triplet }}-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}-${{ github.run_id }}
@@ -103,11 +108,21 @@ jobs:
             vcpkg-${{ matrix.job.on }}-${{ matrix.job.vcpkg-triplet }}-${{ env.VCPKG_COMMIT_ID }}-
 
       - name: Setup vcpkg
+        id: setup-vcpkg
+        continue-on-error: ${{ inputs.release-build }}
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: /opt/artifacts/vcpkg
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: false
+          doNotCache: ${{ inputs.release-build }}
+
+      - name: Retry vcpkg setup
+        if: ${{ inputs.release-build && steps.setup-vcpkg.outcome == 'failure' }}
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: /opt/artifacts/vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: ${{ inputs.release-build }}
 
       - name: Install vcpkg dependencies
         id: vcpkg-install
@@ -115,7 +130,7 @@ jobs:
         run: |
           cached_before="$({ find "${VCPKG_BINCACHE}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
           status=0
-          $VCPKG_ROOT/vcpkg install --triplet ${{ matrix.job.vcpkg-triplet }} --x-install-root="$VCPKG_ROOT/installed" || status=$?
+          ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} "$VCPKG_ROOT/vcpkg" install --triplet ${{ matrix.job.vcpkg-triplet }} --x-install-root="$VCPKG_ROOT/installed" || status=$?
           cached_after="$({ find "${VCPKG_BINCACHE}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
           echo "vcpkg binary cache: ${cached_before} -> ${cached_after} packages"
           if [ "${cached_after}" -gt "${cached_before}" ]; then
@@ -128,7 +143,7 @@ jobs:
       # Only when vcpkg built something: every save is an entry of its own,
       # and a run that restored all its ports has nothing new to keep.
       - name: Save vcpkg binary cache
-        if: ${{ !cancelled() && steps.vcpkg-install.outputs.built == 'true' }}
+        if: ${{ !inputs.release-build && (!cancelled() && steps.vcpkg-install.outputs.built == 'true') }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ env.VCPKG_BINCACHE }}
@@ -139,14 +154,14 @@ jobs:
         with:
           arch: ${{ matrix.job.arch }}
           distro: ${{ matrix.job.distro }}
-          githubToken: ${{ github.token }}
+          githubToken: ${{ !inputs.release-build && github.token || '' }}
           dockerRunArgs: |
             --volume "${PWD}:/workspace"
             --volume "/opt/artifacts:/opt/artifacts"
           shell: /bin/bash
           install: |
-            apt-get update -y
-            apt-get install -y build-essential clang cmake curl gcc git g++ \
+            apt-get -o Acquire::Retries=3 update -y
+            apt-get -o Acquire::Retries=3 install -y build-essential clang cmake curl gcc git g++ \
               libayatana-appindicator3-dev libasound2-dev libclang-10-dev \
               libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgtk-3-dev libpulse-dev \
               libva-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxdo-dev \
@@ -156,9 +171,7 @@ jobs:
           run: |
             git config --global --add safe.directory "*"
             pushd /opt
-            wget -q -O rust.tar.gz https://static.rust-lang.org/dist/rust-${{ env.RUST_VERSION }}-${{ matrix.job.target }}.tar.gz
-            tar -zxf rust.tar.gz && rm rust.tar.gz
-            (cd rust-${{ env.RUST_VERSION }}-${{ matrix.job.target }} && ./install.sh >/dev/null)
+            bash /workspace/.github/scripts/install-rust-dist.sh "${{ env.RUST_VERSION }}" "${{ matrix.job.target }}" || exit 1
             popd
             cd /workspace
             export VCPKG_ROOT=/opt/artifacts/vcpkg
@@ -199,6 +212,8 @@ jobs:
     steps:
       - name: Checkout source code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - name: Download the packages
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -223,6 +238,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           submodules: recursive
 
       # rust-toolchain.toml names the Rust version of every build
@@ -254,6 +270,7 @@ jobs:
       - name: Restore vcpkg binary cache
         id: vcpkg-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: ${{ !inputs.release-build }}
         with:
           path: ${{ env.VCPKG_BINCACHE }}
           key: vcpkg-windows-2022-x64-windows-static-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}-${{ github.run_id }}
@@ -262,11 +279,21 @@ jobs:
             vcpkg-windows-2022-x64-windows-static-${{ env.VCPKG_COMMIT_ID }}-
 
       - name: Setup vcpkg
+        id: setup-vcpkg
+        continue-on-error: ${{ inputs.release-build }}
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: C:\vcpkg
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
-          doNotCache: false
+          doNotCache: ${{ inputs.release-build }}
+
+      - name: Retry vcpkg setup
+        if: ${{ inputs.release-build && steps.setup-vcpkg.outcome == 'failure' }}
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: ${{ inputs.release-build }}
 
       # The host triplet as in the desktop's job: without it vcpkg builds
       # the host ports a second time for x64-windows, which nothing uses and
@@ -280,7 +307,7 @@ jobs:
           bincache="$(cygpath -u "${VCPKG_BINCACHE}")"
           cached_before="$({ find "${bincache}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
           status=0
-          $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed" || status=$?
+          ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed" || status=$?
           cached_after="$({ find "${bincache}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
           echo "vcpkg binary cache: ${cached_before} -> ${cached_after} packages"
           if [ "${cached_after}" -gt "${cached_before}" ]; then
@@ -293,7 +320,7 @@ jobs:
       # Only when vcpkg built something: every save is an entry of its own,
       # and a run that restored all its ports has nothing new to keep.
       - name: Save vcpkg binary cache
-        if: ${{ !cancelled() && steps.vcpkg-install.outputs.built == 'true' }}
+        if: ${{ !inputs.release-build && (!cancelled() && steps.vcpkg-install.outputs.built == 'true') }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ env.VCPKG_BINCACHE }}

@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kurtsorea"),
         ("nd-tb-sound-clipboard", "Soinua eta arbela"),
         ("nd-tb-their-computer", "Haren ordenagailua"),
+        ("nd-privacy-mode-off-there", "Pribatutasun modua desaktibatuta dago ordenagailu horretan. Bertan dagoen pertsonak hemen baimendu dezake: Ezarpenak › Segurtasuna › Gaitu pribatutasun modua."),
         ("nd-tb-open-as", "Ireki honela"),
         ("nd-tb-refresh", "Freskatu pantaila"),
         ("nd-tb-keep-open", "Mantendu tresna-barra irekita"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Kontu honek urrats bat du amaitzeko web-kontsolan. Hasi saioa han behin, eta saiatu berriro."),
         ("nd-sign-in-error-directory", "Zerbitzariaren erabiltzaile-direktorioak gehiegi behar izan du erantzuteko. Saiatu berriro une batean."),
         ("nd-sign-in-options-failed", "Zerbitzariak ez ditu bere saio-hasierako aukerak bidali. Sakatu Saiatu berriro, edo galdetu administratzaileari honek jarraitzen badu."),
+        ("nd-sign-in-unavailable", "Pasahitz bidezko saio-hasiera desgaituta dago zerbitzari honetan, eta arakatzaile bidezko saio-hasiera ez dago erabilgarri. Jarri harremanetan administratzailearekin."),
         ("nd-server-error-bad-answer", "Zerbitzariak NeoDesk-ek irakurri ezin duen erantzun bat bidali du. Saiatu berriro, edo galdetu administratzaileari honek jarraitzen badu."),
         ("nd-server-error-http", "Zerbitzariak {} errorearekin erantzun du. Saiatu berriro geroago."),
         ("nd-server-error-unreachable", "NeoDesk-ek ezin izan du zerbitzaria atzitu. Egiaztatu Interneteko konexioa eta saiatu berriro."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Terminalera urrunetik sartzeko, mahaigaineko saio aktibo bat behar da"),
         ("Enable Unicode input", "Gaitu Unicode sarrera"),
         ("unicode-input-tip", "Atzeman KeePassXC Auto-Type bezalako tresnek bidalitako Unicode testua. 1. sarrera-iturria behar du."),
+        ("Keyboard mode", "Teklatuaren modua"),
     ].iter().cloned().collect();
 }

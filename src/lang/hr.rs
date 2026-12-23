@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Kursor"),
         ("nd-tb-sound-clipboard", "Zvuk i međuspremnik"),
         ("nd-tb-their-computer", "Drugo računalo"),
+        ("nd-privacy-mode-off-there", "Način privatnosti isključen je na tom računalu. Osoba za njim može ga dopustiti u Postavke › Sigurnost › Omogući način privatnosti."),
         ("nd-tb-open-as", "Otvori kao"),
         ("nd-tb-refresh", "Osvježi zaslon"),
         ("nd-tb-keep-open", "Drži alatnu traku otvorenom"),
@@ -1491,6 +1492,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Ovaj račun ima korak koji treba dovršiti u web-konzoli. Prijavite se ondje jednom, a zatim pokušajte ponovno."),
         ("nd-sign-in-error-directory", "Imenik korisnika poslužitelja predugo je odgovarao. Pokušajte ponovno za trenutak."),
         ("nd-sign-in-options-failed", "Poslužitelj nije poslao mogućnosti prijave. Kliknite Ponovi ili se obratite administratoru ako se to ponavlja."),
+        ("nd-sign-in-unavailable", "Prijava lozinkom isključena je na ovom poslužitelju, a prijava putem preglednika nije dostupna. Obratite se administratoru."),
         ("nd-server-error-bad-answer", "Poslužitelj je poslao odgovor koji NeoDesk ne može pročitati. Pokušajte ponovno ili se obratite administratoru ako se to ponavlja."),
         ("nd-server-error-http", "Poslužitelj je odgovorio greškom {}. Pokušajte ponovno kasnije."),
         ("nd-server-error-unreachable", "NeoDesk nije mogao doći do poslužitelja. Provjerite internetsku vezu i pokušajte ponovno."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Za udaljeni pristup terminalu potrebna je aktivna sesija radne površine"),
         ("Enable Unicode input", "Omogući Unicode unos"),
         ("unicode-input-tip", "Hvatanje Unicode teksta koji šalju alati poput KeePassXC Auto-Type. Potreban je izvor unosa 1."),
+        ("Keyboard mode", "Način rada tipkovnice"),
     ].iter().cloned().collect();
 }

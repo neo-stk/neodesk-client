@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "游標"),
         ("nd-tb-sound-clipboard", "聲音和剪貼簿"),
         ("nd-tb-their-computer", "對方的電腦"),
+        ("nd-privacy-mode-off-there", "那台電腦上的隱私模式已關閉。對方可以在 設定 › 安全 › 啟用隱私模式 中允許它。"),
         ("nd-tb-open-as", "開啟方式"),
         ("nd-tb-refresh", "重新整理畫面"),
         ("nd-tb-keep-open", "固定顯示工具列"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "此帳戶還有一個步驟需要在網頁主控台中完成。在那裡登入一次後再試一次。"),
         ("nd-sign-in-error-directory", "伺服器的使用者目錄回應時間過長。請稍後再試一次。"),
         ("nd-sign-in-options-failed", "伺服器沒有傳送登入選項。按一下「重試」，如果一直發生，詢問您的管理員。"),
+        ("nd-sign-in-unavailable", "此伺服器已關閉密碼登入，且無法透過瀏覽器登入。請聯絡管理員。"),
         ("nd-server-error-bad-answer", "伺服器傳回了 NeoDesk 無法讀取的回應。再試一次，如果一直發生，詢問您的管理員。"),
         ("nd-server-error-http", "伺服器回應錯誤 {}。稍後再試。"),
         ("nd-server-error-unreachable", "NeoDesk 無法連線到伺服器。檢查您的網路連線後再試一次。"),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "若要存取遠端終端機，必須有作用中的桌面工作階段"),
         ("Enable Unicode input", "啟用 Unicode 輸入"),
         ("unicode-input-tip", "擷取 KeePassXC 自動輸入等工具傳送的 Unicode 文字。需要使用輸入來源 1。"),
+        ("Keyboard mode", "鍵盤模式"),
     ].iter().cloned().collect();
 }

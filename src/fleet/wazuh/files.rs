@@ -186,9 +186,16 @@ impl Drop for Staging {
     }
 }
 
+/// A second descriptor of `fd`, close-on-exec like every descriptor of
+/// this process: a program another thread starts meanwhile (the message
+/// window, as the person) never inherits it. Negative on failure.
+fn dup_cloexec(fd: std::os::unix::io::RawFd) -> std::os::unix::io::RawFd {
+    unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) }
+}
+
 /// Removes every name in `dir` (files and links, not followed).
 fn empty(dir: &Dir) -> io::Result<()> {
-    let fd = unsafe { libc::dup(dir.fd.as_raw_fd()) };
+    let fd = dup_cloexec(dir.fd.as_raw_fd());
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -651,6 +658,18 @@ mod tests {
 
     fn me() -> (u32, u32) {
         unsafe { (libc::geteuid(), libc::getegid()) }
+    }
+
+    /// The staging folder's second descriptor is close-on-exec, so a
+    /// program started meanwhile never inherits it (#977).
+    #[test]
+    fn the_second_folder_descriptor_is_never_inherited() {
+        let dir = std::fs::File::open(std::env::temp_dir()).unwrap();
+        let fd = dup_cloexec(dir.as_raw_fd());
+        assert!(fd >= 0);
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        unsafe { libc::close(fd) };
+        assert_ne!(flags & libc::FD_CLOEXEC, 0, "flags {flags}");
     }
 
     /// root/var/ossec/etc, all ours and 0750 but etc 0770

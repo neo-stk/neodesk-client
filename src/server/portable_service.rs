@@ -2,7 +2,7 @@ mod mapping;
 
 use crate::{
     ipc::{self, new_listener, Connection, Data, DataPortableService, IPC_TOKEN_LEN},
-    platform::set_path_permission,
+    platform,
 };
 use core::slice;
 use hbb_common::{
@@ -19,7 +19,6 @@ use scrap::AdapterDevice;
 use scrap::{Capturer, Frame, TraitCapturer, TraitPixelBuffer};
 use std::{
     mem::size_of,
-    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -30,7 +29,6 @@ use winapi::{
     shared::minwindef::{BOOL, FALSE, TRUE},
     um::winuser::{self, CURSORINFO, PCURSORINFO},
 };
-use windows::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
 
 use super::video_qos;
 
@@ -963,16 +961,13 @@ pub mod client {
                 }
                 StartPara::Logon(username, password) => {
                     let exe = std::env::current_exe()?.to_string_lossy().to_string();
-                    {
-                        if let Some(dir) = Path::new(&exe).parent() {
-                            if let Err(err) = set_path_permission(
-                                Path::new(dir),
-                                FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0,
-                            ) {
-                                clear_runtime_shmem_state();
-                                bail!("Failed to set permission of {:?}: {}", dir, err);
-                            }
-                        }
+                    // The account starts this program: it gets to read and
+                    // run the program's own files, nothing else (#1146)
+                    let granted = platform::own_program_files()
+                        .and_then(|files| platform::grant_program_files(&files, &username));
+                    if let Err(err) = granted {
+                        clear_runtime_shmem_state();
+                        bail!("Failed to let {username} read the program: {err}");
                     }
                     if let Err(e) = crate::platform::windows::create_process_with_logon(
                         username.as_str(),

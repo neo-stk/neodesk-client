@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Markør"),
         ("nd-tb-sound-clipboard", "Lyd og utklippstavle"),
         ("nd-tb-their-computer", "Den andre datamaskinen"),
+        ("nd-privacy-mode-off-there", "Personvernmodus er slått av på den datamaskinen. Personen der kan tillate det under Innstillinger › Sikkerhet › Aktiver privatlivsmodus."),
         ("nd-tb-open-as", "Åpne som"),
         ("nd-tb-refresh", "Oppdater skjermen"),
         ("nd-tb-keep-open", "Hold verktøylinjen åpen"),
@@ -1499,6 +1500,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Denne kontoen har et trinn som må fullføres i nettkonsollen. Logg på der én gang, og prøv så igjen."),
         ("nd-sign-in-error-directory", "Serverens brukerkatalog brukte for lang tid på å svare. Prøv igjen om litt."),
         ("nd-sign-in-options-failed", "Serveren sendte ikke innloggingsvalgene sine. Klikk på Prøv igjen, eller spør administratoren din hvis dette fortsetter."),
+        ("nd-sign-in-unavailable", "Pålogging med passord er slått av på denne serveren, og pålogging via nettleseren er ikke tilgjengelig. Kontakt administratoren din."),
         ("nd-server-error-bad-answer", "Serveren sendte et svar som NeoDesk ikke kan lese. Prøv igjen, eller spør administratoren din hvis dette fortsetter."),
         ("nd-server-error-http", "Serveren svarte med feil {}. Prøv igjen senere."),
         ("nd-server-error-unreachable", "NeoDesk fikk ikke kontakt med serveren. Sjekk internettilkoblingen og prøv igjen."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "Fjerntilgang til terminalen krever en aktiv skrivebordsøkt"),
         ("Enable Unicode input", "Aktiver Unicode-inndata"),
         ("unicode-input-tip", "Fang opp Unicode-tekst som sendes av verktøy som KeePassXC Auto-Type. Krever inndatakilde 1."),
+        ("Keyboard mode", "Tastaturmodus"),
     ].iter().cloned().collect();
 }

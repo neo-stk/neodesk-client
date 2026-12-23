@@ -1002,6 +1002,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "Cursor"),
         ("nd-tb-sound-clipboard", "Som e área de transferência"),
         ("nd-tb-their-computer", "Computador remoto"),
+        ("nd-privacy-mode-off-there", "O modo de privacidade está desligado nesse computador. A pessoa que o usa pode permiti-lo em Configurações › Segurança › Habilitar modo de privacidade."),
         ("nd-tb-open-as", "Abrir como"),
         ("nd-tb-refresh", "Atualizar a tela"),
         ("nd-tb-keep-open", "Manter a barra de ferramentas aberta"),
@@ -1435,6 +1436,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "Esta conta tem uma etapa a concluir no console web. Entre lá uma vez e tente novamente."),
         ("nd-sign-in-error-directory", "O diretório de usuários do servidor demorou demais para responder. Tente novamente em instantes."),
         ("nd-sign-in-options-failed", "O servidor não enviou suas opções de login. Clique em Tentar novamente ou fale com seu administrador se isso continuar acontecendo."),
+        ("nd-sign-in-unavailable", "O login com senha está desativado neste servidor e não é possível entrar pelo navegador. Fale com seu administrador."),
         ("nd-server-error-bad-answer", "O servidor enviou uma resposta que o NeoDesk não consegue ler. Tente novamente ou fale com seu administrador se isso continuar acontecendo."),
         ("nd-server-error-http", "O servidor respondeu com o erro {}. Tente novamente mais tarde."),
         ("nd-server-error-unreachable", "O NeoDesk não conseguiu acessar o servidor. Verifique sua conexão com a internet e tente novamente."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "O acesso remoto ao terminal requer uma sessão ativa da área de trabalho"),
         ("Enable Unicode input", "Habilitar entrada Unicode"),
         ("unicode-input-tip", "Captura texto Unicode enviado por ferramentas como o KeePassXC Auto-Type. Requer a fonte de entrada 1."),
+        ("Keyboard mode", "Modo do teclado"),
     ].iter().cloned().collect();
 }

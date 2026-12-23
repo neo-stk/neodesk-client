@@ -329,6 +329,24 @@ impl Capturer {
         self.output_texture = texture;
     }
 
+    /// Probe duplication access without copying or mapping desktop pixels.
+    pub fn probe_frame(&mut self) -> io::Result<()> {
+        const NO_WAIT: UINT = 0;
+        if self.is_gdi() || self.duplication.is_null() {
+            return Err(io::ErrorKind::AddrNotAvailable.into());
+        }
+        // Release a frame held from before, as every other acquire here does
+        // (its error when none is held doesn't matter)
+        let mut info = mem::MaybeUninit::<DXGI_OUTDUPL_FRAME_INFO>::uninit();
+        let mut frame = ptr::null_mut();
+        wrap_hresult(unsafe {
+            (*self.duplication.0).ReleaseFrame();
+            (*self.duplication.0).AcquireNextFrame(NO_WAIT, info.as_mut_ptr(), &mut frame)
+        })?;
+        drop(ComPtr(frame));
+        Ok(())
+    }
+
     unsafe fn load_frame(&mut self, timeout: UINT) -> io::Result<(*const u8, i32)> {
         let mut frame = ptr::null_mut();
         #[allow(invalid_value)]

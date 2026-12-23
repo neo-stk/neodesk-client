@@ -1066,6 +1066,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-cursor", "커서"),
         ("nd-tb-sound-clipboard", "소리 및 클립보드"),
         ("nd-tb-their-computer", "원격 컴퓨터"),
+        ("nd-privacy-mode-off-there", "그 컴퓨터에서 개인정보 보호 모드가 꺼져 있습니다. 그곳에 있는 사람이 설정 › 보안 › 개인정보 보호 모드 사용함에서 허용할 수 있습니다."),
         ("nd-tb-open-as", "다음으로 열기"),
         ("nd-tb-refresh", "화면 새로 고침"),
         ("nd-tb-keep-open", "도구 모음 항상 표시"),
@@ -1499,6 +1500,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-sign-in-error-console-first", "이 계정은 웹 콘솔에서 마쳐야 할 단계가 있습니다. 그곳에서 한 번 로그인한 후 다시 시도하세요."),
         ("nd-sign-in-error-directory", "서버의 사용자 디렉터리가 응답하는 데 너무 오래 걸렸습니다. 잠시 후 다시 시도하세요."),
         ("nd-sign-in-options-failed", "서버가 로그인 옵션을 보내지 않았습니다. 재시도를 클릭하거나, 계속 이러면 관리자에게 문의하세요."),
+        ("nd-sign-in-unavailable", "이 서버에서는 비밀번호 로그인이 꺼져 있고 브라우저 로그인도 사용할 수 없습니다. 관리자에게 문의하세요."),
         ("nd-server-error-bad-answer", "서버가 NeoDesk에서 읽을 수 없는 응답을 보냈습니다. 다시 시도하거나, 계속 이러면 관리자에게 문의하세요."),
         ("nd-server-error-http", "서버 응답 오류: {}. 나중에 다시 시도하세요."),
         ("nd-server-error-unreachable", "NeoDesk가 서버에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요."),
@@ -1608,5 +1610,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Remote terminal access requires an active desktop session", "터미널에 원격으로 접속하려면 활성 데스크톱 세션이 필요합니다"),
         ("Enable Unicode input", "Unicode 입력 활성화"),
         ("unicode-input-tip", "KeePassXC Auto-Type 같은 도구가 보내는 Unicode 텍스트를 캡처합니다. 입력 소스 1이 필요합니다."),
+        ("Keyboard mode", "키보드 모드"),
     ].iter().cloned().collect();
 }
