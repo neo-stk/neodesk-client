@@ -37,8 +37,6 @@ const FINISHED_KEPT: usize = 16;
 /// fleet.run command ids the ledger remembers across restarts
 const LEDGER_KEPT: usize = 64;
 const LEDGER_OPTION: &str = "nd-fleet-runs";
-/// Results of a heartbeat that did not reach the server wait this long
-const RETRY_AFTER: Duration = Duration::from_secs(15);
 
 pub(crate) fn device_identity() -> identity::FleetIdentity {
     identity::fields(
@@ -73,8 +71,6 @@ struct State {
     finished: VecDeque<(i64, Value)>,
     /// Final results for the next heartbeat
     queue: VecDeque<Value>,
-    /// No results leave before this, after a heartbeat failed
-    hold_until: Option<Instant>,
 }
 
 impl State {
@@ -229,51 +225,10 @@ fn finish(job: Job, status: &str, result: Value) {
     log::info!("fleet task {job:?} finished: {status}");
 }
 
-/// The finished results for the next heartbeat, oldest first, as many as
-/// fit into `budget` bytes of JSON. With `at_least_one`, the first result
-/// leaves even when it alone is bigger.
-pub fn take_results(budget: usize, at_least_one: bool) -> Vec<Value> {
-    take_from(&mut state(), budget, at_least_one, Instant::now())
-}
-
-fn take_from(state: &mut State, budget: usize, at_least_one: bool, now: Instant) -> Vec<Value> {
-    if let Some(until) = state.hold_until {
-        if now < until {
-            return Vec::new();
-        }
-        state.hold_until = None;
-    }
-    let mut taken = Vec::new();
-    let mut used = 0;
-    while let Some(next) = state.queue.front() {
-        let size = serde_json::to_string(next)
-            .map(|text| text.len())
-            .unwrap_or(0);
-        if used + size > budget && !(taken.is_empty() && at_least_one) {
-            break;
-        }
-        used += size;
-        if let Some(next) = state.queue.pop_front() {
-            taken.push(next);
-        }
-    }
-    taken
-}
-
-/// Puts back the results of a heartbeat that did not reach the server.
-/// They leave again with a heartbeat after [`RETRY_AFTER`].
-pub fn requeue(results: Vec<Value>) {
-    requeue_into(&mut state(), results, Instant::now());
-}
-
-fn requeue_into(state: &mut State, results: Vec<Value>, now: Instant) {
-    if results.is_empty() {
-        return;
-    }
-    for result in results.into_iter().rev() {
-        state.queue.push_front(result);
-    }
-    state.hold_until = Some(now + RETRY_AFTER);
+/// The finished results for the next heartbeats, oldest first. The caller
+/// keeps them until the server has them (hbbs_http/result_pace.rs).
+pub fn take_results() -> Vec<Value> {
+    state().queue.drain(..).collect()
 }
 
 // The ledger: "id:status;id:status", the last LEDGER_KEPT fleet.run
@@ -511,41 +466,5 @@ mod tests {
         assert_eq!(entries.last().unwrap(), &(30, "timeout".to_owned()));
         assert_eq!(entries.iter().filter(|(id, _)| *id == 30).count(), 1);
         assert!(ledger_parse("x:ok;-1:ok;5:;6:ok").len() == 1);
-    }
-
-    #[test]
-    fn results_leave_within_the_budget_and_wait_after_a_failed_heartbeat() {
-        let mut local = State::default();
-        let body = "x".repeat(1000);
-        for id in 1..=5 {
-            local
-                .queue
-                .push_back(entry(id, "ok", json!({"output": body})));
-        }
-        let size = serde_json::to_string(&local.queue[0]).unwrap().len();
-        let now = Instant::now();
-        assert!(take_from(&mut local, 10, false, now).is_empty());
-        let one = take_from(&mut local, 10, true, now);
-        assert_eq!(one.len(), 1, "one result goes even over the budget");
-        let two = take_from(&mut local, size * 2 + 10, false, now);
-        assert_eq!(
-            two.iter()
-                .map(|r| r["id"].as_i64().unwrap())
-                .collect::<Vec<_>>(),
-            vec![2, 3]
-        );
-
-        // The heartbeat failed: they wait, then go first and in order
-        requeue_into(&mut local, two, now);
-        assert!(take_from(&mut local, usize::MAX, true, now).is_empty());
-        assert!(take_from(&mut local, usize::MAX, true, now + RETRY_AFTER / 2).is_empty());
-        let all = take_from(&mut local, usize::MAX, false, now + RETRY_AFTER);
-        assert_eq!(
-            all.iter()
-                .map(|r| r["id"].as_i64().unwrap())
-                .collect::<Vec<_>>(),
-            vec![2, 3, 4, 5]
-        );
-        assert!(local.queue.is_empty());
     }
 }
