@@ -1,11 +1,14 @@
 // https://learn.microsoft.com/en-us/windows/win32/secgloss/security-glossary
 
 use super::{read_token_user_buffer, wide_string, ResultType};
-use hbb_common::{anyhow::anyhow, bail};
+use hbb_common::{anyhow::anyhow, bail, log};
 use std::{
     fs,
-    os::windows::{ffi::OsStrExt, fs::MetadataExt},
-    path::Path,
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::MetadataExt,
+    },
+    path::{Path, PathBuf},
 };
 use windows::{
     core::{PCWSTR, PWSTR},
@@ -14,13 +17,20 @@ use windows::{
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSidToSidW, GetNamedSecurityInfoW,
-                SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, SET_ACCESS,
+                SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, GRANT_ACCESS,
                 SE_FILE_OBJECT, TRUSTEE_IS_GROUP, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
             },
-            ACE_FLAGS, ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, NO_INHERITANCE,
-            OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY, TOKEN_USER,
+            LookupAccountNameW, ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE,
+            PSECURITY_DESCRIPTOR, PSID, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER,
         },
-        System::Threading::{GetCurrentProcess, OpenProcessToken},
+        Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ},
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, MODULEENTRY32W,
+                TH32CS_SNAPMODULE,
+            },
+            Threading::{GetCurrentProcess, OpenProcessToken},
+        },
     },
 };
 
@@ -31,12 +41,13 @@ fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT_U32) != 0
 }
 
-fn apply_grant_sid_allow_ace_to_path(
+/// Adds `access_mask` on the file `path` to what the account or group
+/// `sid_ptr` may do with it.
+fn grant_on_file(
     path: &Path,
     sid_ptr: *mut std::ffi::c_void,
     access_mask: u32,
     is_group: bool,
-    is_dir: bool,
 ) -> ResultType<()> {
     // Merge mode: read existing DACL and append/replace ACE via SetEntriesInAclW.
     // https://learn.microsoft.com/en-us/windows/win32/secauthz/modifying-the-acls-of-an-object-in-c--
@@ -68,15 +79,9 @@ fn apply_grant_sid_allow_ace_to_path(
     }
     let _sd_guard = LocalAllocGuard(security_descriptor.0);
 
-    let inherit_flags = if is_dir {
-        ACE_FLAGS(OBJECT_INHERIT_ACE.0 | CONTAINER_INHERIT_ACE.0)
-    } else {
-        NO_INHERITANCE
-    };
     let explicit_access = [make_sid_trustee_entry(
         sid_ptr,
         access_mask,
-        inherit_flags,
         is_group,
     )];
     let old_acl_option = if old_dacl.is_null() {
@@ -128,61 +133,110 @@ fn apply_grant_sid_allow_ace_to_path(
     Ok(())
 }
 
-/// Grants `Everyone` on `dir` recursively for helper/runtime files that must be
-/// readable/executable across user contexts.
-///
-/// `access_mask` is the Win32 file access mask to grant recursively.
-pub fn set_path_permission(dir: &Path, access_mask: u32) -> ResultType<()> {
-    let metadata = fs::symlink_metadata(dir).map_err(|e| {
-        anyhow!(
-            "Failed to inspect ACL target directory '{}': {}",
-            dir.display(),
-            e
-        )
-    })?;
-    if is_reparse_point(&metadata) {
-        bail!(
-            "ACL target directory is a reparse point and is rejected: '{}'",
-            dir.display()
-        );
-    }
-    if !metadata.file_type().is_dir() {
-        bail!("ACL target is not a directory: '{}'", dir.display());
-    }
-
-    let everyone_sid = sid_string_to_local_alloc_guard("S-1-1-0")?;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(path) = stack.pop() {
-        let metadata = fs::symlink_metadata(&path)
-            .map_err(|e| anyhow!("Failed to inspect ACL target '{}': {}", path.display(), e))?;
-        if is_reparse_point(&metadata) {
-            continue;
+/// Lets the account `username` read and run `files`, nothing else in their
+/// folders and not the folders themselves: opening a file by its path needs
+/// no right on the folders above it. For a name Windows can't resolve (one
+/// only the logon itself understands) every account gets the right on these
+/// files instead.
+pub fn grant_program_files(files: &[PathBuf], username: &str) -> ResultType<()> {
+    let mut account = match account_sid(username) {
+        Ok(sid) => Some(sid),
+        Err(err) => {
+            log::warn!("No account for the capture helper's program files, every account may read them: {err}");
+            None
         }
-        let is_dir = metadata.file_type().is_dir();
-        apply_grant_sid_allow_ace_to_path(
-            &path,
-            everyone_sid.as_sid_ptr(),
-            access_mask,
-            true,
-            is_dir,
+    };
+    let everyone = sid_string_to_local_alloc_guard("S-1-1-0")?;
+    let (sid, is_group) = match account.as_mut() {
+        Some(sid) => (sid.as_mut_ptr() as *mut std::ffi::c_void, false),
+        None => (everyone.as_sid_ptr(), true),
+    };
+    for file in files {
+        let metadata = fs::symlink_metadata(file)
+            .map_err(|e| anyhow!("Failed to inspect ACL target '{}': {}", file.display(), e))?;
+        if is_reparse_point(&metadata) || !metadata.file_type().is_file() {
+            bail!("ACL target is not a file: '{}'", file.display());
+        }
+        grant_on_file(
+            file,
+            sid,
+            FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0,
+            is_group,
         )?;
-        if !is_dir {
-            continue;
-        }
-        for entry in fs::read_dir(&path)
-            .map_err(|e| anyhow!("Failed to list ACL target dir '{}': {}", path.display(), e))?
-        {
-            let entry = entry.map_err(|e| {
-                anyhow!(
-                    "Failed to read ACL target dir entry under '{}': {}",
-                    path.display(),
-                    e
-                )
-            })?;
-            stack.push(entry.path());
-        }
     }
     Ok(())
+}
+
+/// The SID of the account `username` (`name`, `DOMAIN\\name`, `.\\name` or
+/// `name@domain`).
+fn account_sid(username: &str) -> ResultType<Vec<u8>> {
+    let name = wide_string(username.strip_prefix(".\\").unwrap_or(username));
+    let (mut sid_len, mut domain_len, mut kind) = (0, 0, SID_NAME_USE::default());
+    unsafe {
+        // Fails for want of room and says how much it takes
+        let _ = LookupAccountNameW(
+            None,
+            PCWSTR::from_raw(name.as_ptr()),
+            None,
+            &mut sid_len,
+            None,
+            &mut domain_len,
+            &mut kind,
+        );
+        if sid_len == 0 {
+            bail!("LookupAccountNameW failed: {}", std::io::Error::last_os_error());
+        }
+        let mut sid = vec![0u8; sid_len as usize];
+        let mut domain = vec![0u16; domain_len.max(1) as usize];
+        LookupAccountNameW(
+            None,
+            PCWSTR::from_raw(name.as_ptr()),
+            Some(PSID(sid.as_mut_ptr() as *mut std::ffi::c_void)),
+            &mut sid_len,
+            Some(PWSTR::from_raw(domain.as_mut_ptr())),
+            &mut domain_len,
+            &mut kind,
+        )
+        .map_err(|e| anyhow!("LookupAccountNameW failed: {e}"))?;
+        Ok(sid)
+    }
+}
+
+/// This program and the libraries it loaded from its own folder: what
+/// another account has to read to start the same program.
+pub fn own_program_files() -> ResultType<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, std::process::id())
+            .map_err(|e| anyhow!("Failed to list this program's libraries: {e}"))?;
+        let mut entry = MODULEENTRY32W {
+            dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32,
+            ..Default::default()
+        };
+        // The first one is the program itself
+        let mut next = Module32FirstW(snapshot, &mut entry);
+        while next.is_ok() {
+            let path = &entry.szExePath;
+            let len = path.iter().position(|c| *c == 0).unwrap_or(path.len());
+            let path = PathBuf::from(std::ffi::OsString::from_wide(&path[..len]));
+            let own = match files.first() {
+                None => true,
+                Some(exe) => match (exe.parent(), path.parent()) {
+                    (Some(a), Some(b)) => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+                    _ => false,
+                },
+            };
+            if own {
+                files.push(path);
+            }
+            next = Module32NextW(snapshot, &mut entry);
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    if files.is_empty() {
+        bail!("Failed to list this program's libraries: {}", std::io::Error::last_os_error());
+    }
+    Ok(files)
 }
 
 /// Returns the current process user SID as a standard SID string
@@ -275,15 +329,15 @@ pub(super) fn sid_string_to_local_alloc_guard(sid: &str) -> ResultType<LocalAllo
 fn make_sid_trustee_entry(
     sid_ptr: *mut std::ffi::c_void,
     access_permissions: u32,
-    inheritance: ACE_FLAGS,
     is_group: bool,
 ) -> EXPLICIT_ACCESS_W {
     // `is_group` is explicitly provided by the caller from the concrete SID semantic
     // (e.g. Administrators/Authenticated Users => group, LocalSystem/current user => user).
     EXPLICIT_ACCESS_W {
         grfAccessPermissions: access_permissions,
-        grfAccessMode: SET_ACCESS,
-        grfInheritance: inheritance,
+        // Adds to what the account has: it can be the file's own owner
+        grfAccessMode: GRANT_ACCESS,
+        grfInheritance: NO_INHERITANCE,
         Trustee: TRUSTEE_W {
             pMultipleTrustee: std::ptr::null_mut(),
             MultipleTrusteeOperation: Default::default(),
@@ -401,186 +455,89 @@ pub(crate) fn owner_and_dacl(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        set_path_permission, sid_string_to_local_alloc_guard, LocalAllocGuard, ResultType,
-    };
-    use hbb_common::bail;
+    use super::*;
     use std::{
-        fs,
-        os::windows::{ffi::OsStrExt, fs::symlink_dir},
-        path::{Path, PathBuf},
+        os::windows::{io::AsRawHandle, process::CommandExt},
+        process::Command,
     };
-    use windows::{
-        core::PCWSTR,
-        Win32::{
-            Security::{
-                AclSizeInformation,
-                Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT},
-                EqualSid as WinEqualSid, GetAce, GetAclInformation, ACCESS_ALLOWED_ACE, ACE_HEADER,
-                ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-            },
-            Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ},
-        },
-    };
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
 
-    const ACCESS_ALLOWED_ACE_TYPE_U8: u8 = 0;
+    const USER: &str = "neodesk-acl-test";
+    /// At most 14 characters: net asks a question about a longer one.
+    const PASSWORD: &str = "Acl7!test-Qx92";
 
-    fn unique_acl_test_path(prefix: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "rustdesk_acl_{}_{}_{}",
-            prefix,
-            std::process::id(),
-            hbb_common::rand::random::<u32>()
-        ))
+    /// `net user <args>`, without a window; what it said when it failed.
+    fn net_user(args: &[&str]) -> Result<(), String> {
+        let out = Command::new("net")
+            .arg("user")
+            .args(args)
+            .creation_flags(0x0800_0000)
+            .output()
+            .map_err(|err| err.to_string())?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
     }
 
-    fn try_create_dir_reparse_point(target: &Path, link: &Path, test_name: &str) -> bool {
-        match symlink_dir(target, link) {
-            Ok(()) => true,
-            Err(err) => {
-                eprintln!(
-                    "skip {}: failed to create directory reparse point (symlink): {}",
-                    test_name, err
-                );
-                false
-            }
+    /// Runs `program args` as the test account; its exit status, or why it
+    /// didn't start.
+    fn run_as_test_account(program: &Path, args: &str) -> ResultType<u32> {
+        let process = super::super::create_process_with_logon(
+            USER,
+            PASSWORD,
+            &program.to_string_lossy(),
+            args,
+        )?;
+        let handle = HANDLE(process.as_raw_handle());
+        let mut code = 0;
+        unsafe {
+            WaitForSingleObject(handle, 30_000);
+            GetExitCodeProcess(handle, &mut code)?;
         }
+        Ok(code)
     }
 
-    fn get_file_dacl(path: &Path) -> ResultType<(*mut ACL, LocalAllocGuard)> {
-        let mut dacl: *mut ACL = std::ptr::null_mut();
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        let path_utf16: Vec<u16> = path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let result = unsafe {
-            GetNamedSecurityInfoW(
-                PCWSTR::from_raw(path_utf16.as_ptr()),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                None,
-                None,
-                Some(&mut dacl),
-                None,
-                &mut sd,
-            )
-        };
-        if result.0 != 0 {
-            bail!(
-                "GetNamedSecurityInfoW failed for '{}': win32_error={}",
-                path.display(),
-                result.0
-            );
-        }
-        if dacl.is_null() || sd.0.is_null() {
-            bail!("DACL/security descriptor missing for '{}'", path.display());
-        }
-        Ok((dacl, LocalAllocGuard(sd.0)))
-    }
-
-    fn has_allow_ace_with_mask(
-        dacl: *const ACL,
-        sid_ptr: *mut std::ffi::c_void,
-        mask: u32,
-    ) -> bool {
-        let mut info = ACL_SIZE_INFORMATION::default();
-        if unsafe {
-            GetAclInformation(
-                dacl,
-                &mut info as *mut _ as *mut std::ffi::c_void,
-                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
-                AclSizeInformation,
-            )
-        }
-        .is_err()
-        {
-            return false;
-        }
-        for index in 0..info.AceCount {
-            let mut ace_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-            if unsafe { GetAce(dacl, index, &mut ace_ptr) }.is_err() || ace_ptr.is_null() {
-                continue;
-            }
-            let header = unsafe { &*(ace_ptr as *const ACE_HEADER) };
-            if header.AceType != ACCESS_ALLOWED_ACE_TYPE_U8 {
-                continue;
-            }
-            let allowed = unsafe { &*(ace_ptr as *const ACCESS_ALLOWED_ACE) };
-            let ace_sid = PSID((&allowed.SidStart as *const u32) as *mut std::ffi::c_void);
-            if unsafe { WinEqualSid(PSID(sid_ptr), ace_sid) }.is_ok()
-                && (allowed.Mask & mask) == mask
-            {
-                return true;
-            }
-        }
-        false
-    }
-
+    /// neodeskapp/neodesk#1146: the account of the Logon start runs the
+    /// program it was granted and still reads nothing else in its folder.
     #[test]
-    fn test_set_path_permission_rx_applies_recursively() {
-        let root = unique_acl_test_path("set_path_permission");
-        let child_dir = root.join("child");
-        let child_file = child_dir.join("helper.exe");
-        fs::create_dir_all(&child_dir).unwrap();
-        fs::write(&child_file, b"x").unwrap();
-
-        if let Err(err) = set_path_permission(&root, FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0) {
-            let text = err.to_string();
-            let _ = fs::remove_file(&child_file);
-            let _ = fs::remove_dir_all(&root);
-            if text.contains("win32_error=5") || text.contains("Access is denied") {
-                eprintln!(
-                    "skip test_set_path_permission_rx_applies_recursively: insufficient WRITE_DAC in current environment: {}",
-                    text
-                );
-                return;
-            }
-            panic!("set_path_permission failed unexpectedly: {}", text);
-        }
-
-        let everyone_sid = sid_string_to_local_alloc_guard("S-1-1-0").unwrap();
-        let rx_mask = FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0;
-        for target in [&root, &child_dir, &child_file] {
-            let (dacl, _sd_guard) = get_file_dacl(target).unwrap();
-            assert!(
-                has_allow_ace_with_mask(dacl, everyone_sid.as_sid_ptr(), rx_mask),
-                "Everyone RX grant missing on '{}'",
-                target.display()
-            );
-        }
-
-        let _ = fs::remove_file(&child_file);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn test_set_path_permission_rejects_reparse_entrypoint() {
-        let root = unique_acl_test_path("reparse_entry");
-        let real_dir = root.join("real");
-        let link_dir = root.join("link");
-        fs::create_dir_all(&real_dir).unwrap();
-        if !try_create_dir_reparse_point(
-            &real_dir,
-            &link_dir,
-            "test_set_path_permission_rejects_reparse_entrypoint",
-        ) {
-            let _ = fs::remove_dir_all(&real_dir);
-            let _ = fs::remove_dir_all(&root);
+    fn the_logon_account_runs_the_program_and_reads_nothing_else() {
+        let _ = net_user(&[USER, "/delete"]);
+        if let Err(said) = net_user(&[USER, PASSWORD, "/add"]) {
+            assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "a runner can add an account: {said}");
+            eprintln!("skipped: adding a test account needs an administrator");
             return;
         }
+        // Below this account's own temporary folder, which no other
+        // standard account can read
+        let dir = std::env::temp_dir().join(format!("nd-acl-{}", hbb_common::rand::random::<u32>()));
+        fs::create_dir(&dir).unwrap();
+        let program = dir.join("program.exe");
+        let neighbour = dir.join("private.txt");
+        let root = std::env::var("SystemRoot").unwrap();
+        fs::copy(Path::new(&root).join("System32").join("cmd.exe"), &program).unwrap();
+        fs::write(&neighbour, "private").unwrap();
+        let before = run_as_test_account(&program, "/d /c exit 7");
+        let granted = grant_program_files(&[program.clone()], USER);
+        let after = run_as_test_account(&program, "/d /c exit 7");
+        let read = run_as_test_account(&program, &format!("/d /c type \"{}\"", neighbour.display()));
+        let listed = run_as_test_account(&program, &format!("/d /c dir \"{}\"", dir.display()));
+        let _ = net_user(&[USER, "/delete"]);
+        let _ = fs::remove_dir_all(&dir);
+        granted.unwrap();
+        assert!(before.is_err(), "the account ran the program before the grant: {before:?}");
+        assert_eq!(after.unwrap(), 7, "the account runs the program after the grant");
+        assert_ne!(read.unwrap(), 0, "the account read another file of the folder");
+        assert_ne!(listed.unwrap(), 0, "the account listed the folder");
+    }
 
-        let result = set_path_permission(&link_dir, FILE_GENERIC_READ.0 | FILE_GENERIC_EXECUTE.0);
-        let text = result.err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(
-            text.contains("reparse point"),
-            "expected reparse-point rejection, got '{}'",
-            text
-        );
-
-        let _ = fs::remove_dir(&link_dir);
-        let _ = fs::remove_dir_all(&real_dir);
-        let _ = fs::remove_dir_all(&root);
+    #[test]
+    fn the_programs_files_are_its_own_and_the_ones_it_loaded_next_to_it() {
+        let files = own_program_files().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(files[0].file_name(), exe.file_name());
+        for file in &files {
+            assert_eq!(file.parent(), files[0].parent(), "{}", file.display());
+        }
     }
 }
