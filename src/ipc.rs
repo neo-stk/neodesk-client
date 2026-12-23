@@ -59,6 +59,8 @@ use hbb_common::{
     tokio_util::codec::Framed,
     ResultType,
 };
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) use ipc_auth::authorize_account_ipc_connection;
 #[cfg(windows)]
 pub(crate) use ipc_auth::authorize_windows_portable_service_ipc_connection;
 #[cfg(windows)]
@@ -2060,6 +2062,10 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
         {
             conn.wait_for_main_admission(ms_timeout).await?;
         }
+        if unix_peer::is_account_channel(postfix) && !ipc_auth::is_account_listener(&conn, postfix)
+        {
+            bail!("Another program answers on this account's IPC socket {postfix}");
+        }
         return Ok(conn);
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -2125,6 +2131,9 @@ pub async fn start_pa() {
                     match result {
                         Ok(stream) => {
                             let mut stream = Connection::new(stream);
+                            if !authorize_account_ipc_connection(&stream, "_pa") {
+                                continue;
+                            }
                             let mut device: String = "".to_owned();
                             if let Some(Ok(Some(Data::Config((_, Some(x)))))) =
                                 stream.next_timeout2(1000).await
@@ -2991,11 +3000,14 @@ pub async fn notify_deployed() -> ResultType<()> {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn send_url_scheme(url: String) -> ResultType<()> {
-    connect(1_000, "_url")
-        .await?
-        .send(&Data::UrlLink(url))
-        .await?;
-    Ok(())
+    let mut conn = connect(1_000, "_url").await?;
+    conn.send(&Data::UrlLink(url)).await?;
+    // The listener looks at this process when it accepts, so it has to run
+    // until then; a listener that refuses it closes without an answer
+    match conn.next_timeout(1_000).await? {
+        Some(Data::UrlLink(_)) => Ok(()),
+        _ => bail!("The running app didn't take the link"),
+    }
 }
 
 // Emit `close` events to ipc.
