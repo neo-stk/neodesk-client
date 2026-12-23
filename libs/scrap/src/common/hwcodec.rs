@@ -17,7 +17,7 @@ use hwcodec::{
         Quality::{self, *},
         RateControl::{self, *},
     },
-    ffmpeg::AVPixelFormat,
+    ffmpeg::{AVHWDeviceType, AVPixelFormat},
     ffmpeg_ram::{
         decode::{DecodeContext, DecodeFrame, Decoder},
         encode::{EncodeContext, EncodeFrame, Encoder},
@@ -327,7 +327,10 @@ impl HwRamDecoder {
             _ => {}
         }
         if enable_hwcodec_option() {
-            let best = CodecInfo::prioritized(HwCodecConfig::get().ram_decode);
+            let mut decoders = HwCodecConfig::get().ram_decode;
+            // NVIDIA decoding on Linux stays off until hwcodec is updated
+            decoders.retain(|c| c.hwdevice != AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA);
+            let best = CodecInfo::prioritized(decoders);
             match format {
                 CodecFormat::H264 => {
                     if let Some(v) = best.h264 {
@@ -587,7 +590,7 @@ impl HwCodecConfig {
                             name: format!("{}_mediacodec", t.name_prefix),
                             mc_name: Some(best),
                             format: t.data_format,
-                            hwdevice: hwcodec::ffmpeg::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE,
+                            hwdevice: AVHWDeviceType::AV_HWDEVICE_TYPE_NONE,
                             priority: 0,
                         });
                     }
