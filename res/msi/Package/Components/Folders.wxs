@@ -18,6 +18,13 @@
 <?endif?>
 		</Property>
 
+		<!-- The folder of the install this MSI replaces under the same name.
+		     INSTALLFOLDER starts from it but takes a new one from the command
+		     line. -->
+		<Property Id="PREVIOUS_INSTALLFOLDER" Secure="yes">
+			<RegistrySearch Id="PreviousInstallFolderSearch" Root="HKCR" Key="$(var.RegKeyRoot)" Name="INSTALLFOLDER" Type="raw" />
+		</Property>
+
 		<!-- If a property value has been passed via the command line (which includes when set from the bundle), the registry search will
 				 overwrite the command line value, these actions temporarily store the command line value before the registry search
 				 is performed so they can be restored after the registry search is complete -->
