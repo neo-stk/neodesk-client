@@ -211,6 +211,10 @@ impl Client {
                 }
             }
             Ok(x) => {
+                if !x.0 .0.is_secured() && crate::kx_minimum::requires_encryption() {
+                    log::error!("The connection is not encrypted, and the server requires encryption");
+                    bail!(crate::kx_minimum::UNENCRYPTED_NOT_STARTED);
+                }
                 interface
                     .get_lch()
                     .write()
@@ -822,7 +826,10 @@ impl Client {
         // signed identity, and the pick goes into the transcript, so a
         // change to either in transit leaves the two sides unable to read
         // each other rather than on an older version.
-        let picked = kx2::offered(kx_version, &kem_pk)?;
+        // "Handshake failed" keeps the window from trying again
+        // ([`check_if_retry`]): the device would sign the same again
+        let unusable = |err| anyhow!("Handshake failed: the key of the other computer is not usable: {err}");
+        let picked = kx2::offered(kx_version, &kem_pk).map_err(unusable)?;
         // The server's minimum (kx_minimum.rs): a device that offers only
         // older versions gets no session key
         if let Some(refusal) = crate::kx_minimum::refusal(picked) {
@@ -831,7 +838,8 @@ impl Client {
         }
         if picked == kx2::VERSION {
             // Nothing of an older version goes out beside it
-            let (ciphertext, keys) = kx2::initiate(&kem_pk, kx2::signed_bytes(&si.id))?;
+            let (ciphertext, keys) =
+                kx2::initiate(&kem_pk, kx2::signed_bytes(&si.id)).map_err(unusable)?;
             let mut msg_out = Message::new();
             msg_out.set_public_key(PublicKey {
                 nd_kem_ct: ciphertext.into(),
@@ -4695,8 +4703,8 @@ mod password_changed_tests {
 
     /// Keeps the message boxes it is asked to show.
     #[derive(Clone, Default)]
-    struct Boxes {
-        lc: Arc<RwLock<LoginConfigHandler>>,
+    pub(super) struct Boxes {
+        pub(super) lc: Arc<RwLock<LoginConfigHandler>>,
         shown: Arc<Mutex<Vec<(String, String, String)>>>,
     }
 
@@ -5259,9 +5267,31 @@ mod kx_tests {
             });
             let mut conn = hbb_common::socket_client::connect_tcp(host, 3000).await.unwrap();
             let result = Client::secure_connection(PEER_ID, identity, &crate::encode64(rs_pk.0), &mut conn).await;
-            assert!(result.is_err() && !conn.is_secured(), "{name}");
+            let err = result.unwrap_err().to_string();
+            assert!(!check_if_retry("error", "Connection Error", &err, false), "{name} is tried again: {err}");
+            assert!(!conn.is_secured(), "{name}");
             drop(conn);
             assert!(!device.await.unwrap(), "{name}: something went out");
+        }
+    }
+
+    /// Direct access by IP address has no encryption. The person is
+    /// asked at minimum 0, and a server that requires it leaves no choice.
+    #[tokio::test]
+    async fn a_minimum_above_0_starts_no_unencrypted_session() {
+        for (minimum, starts) in [(0, true), (1, false), (2, false)] {
+            let _min = crate::kx_minimum::test_minimum(minimum);
+            let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false).await.unwrap();
+            let peer = listener.local_addr().unwrap().to_string();
+            let ui = super::password_changed_tests::Boxes::default();
+            ui.lc.write().unwrap().id = peer.clone();
+            match Client::start(&peer, "", "", ConnType::DEFAULT_CONN, ui).await {
+                Ok(((stream, ..), _)) => assert!(starts && !stream.is_secured(), "at {minimum}"),
+                Err(err) => {
+                    let err = err.to_string();
+                    assert!(!starts && err == crate::kx_minimum::UNENCRYPTED_NOT_STARTED, "at {minimum}: {err}");
+                }
+            }
         }
     }
 

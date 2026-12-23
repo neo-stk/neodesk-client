@@ -25,6 +25,10 @@
 //!   connection without any encryption counts as version 0 there (server.rs
 //!   `create_tcp_connection`).
 //!
+//! From version 1 on nothing goes unencrypted either: no direct access by IP
+//! address or name (client.rs `Client::start`), and no tunnel in raw mode, whose
+//! bytes leave the encrypted channel after the login (tunnel_frames.rs).
+//!
 //! "not allowed" in both refusals keeps the controller from reconnecting by
 //! itself (client.rs `check_if_retry`), in RustDesk and older apps too.
 
@@ -183,6 +187,32 @@ pub fn controller_told(version: u32, minimum: u32) -> String {
     )
 }
 
+/// Why the device ended an unencrypted connection, as the close reason the
+/// controller shows (NeoDesk Desktop and RustDesk alike). "not allowed"
+/// keeps the controller from reconnecting by itself (check_if_retry).
+pub const UNENCRYPTED_REFUSED_REASON: &str =
+    "Unencrypted connections are not allowed on this computer, and this one could not be encrypted.";
+
+/// The same on the controller's side, for a device that has no encryption to
+/// offer: direct access by IP address or name never has any.
+pub const UNENCRYPTED_NOT_STARTED: &str =
+    "Your server requires encryption, so unencrypted connections are not allowed. Direct access by IP address or name has none: connect with the computer's ID.";
+
+/// What the caller of a tunnel hears whose app can't keep it encrypted
+/// (tunnel_frames.rs, raw mode).
+pub const RAW_TUNNEL_REFUSED: &str =
+    "Tunnels without encryption are not allowed on this computer, and your app has no others. Use a current NeoDesk app.";
+
+/// The same at the caller, when the device's app can't.
+pub const RAW_TUNNEL_NOT_STARTED: &str =
+    "Your server requires encryption, so tunnels without it are not allowed, and the app on the other computer has no others. Install a current NeoDesk app on it.";
+
+/// Whether the server's minimum promises encryption: every version above 0
+/// does, and what runs without any is refused in both roles.
+pub fn requires_encryption() -> bool {
+    minimum() > 0
+}
+
 /// Keeps the service's minimum and its server in options another process
 /// hands the service (the window's settings): only the server's sealed answer
 /// sets them.
@@ -240,6 +270,24 @@ mod tests {
             hbb_common::tcp::KX_VERSION_LATEST + 1
         )
         .is_some());
+    }
+
+    /// The way without encryption is refused at every minimum above 0, and no
+    /// app tries again by itself after one of the texts.
+    #[test]
+    fn a_minimum_above_0_requires_encryption() {
+        for (minimum, required) in [(0, false), (1, true), (2, true)] {
+            let _min = test_minimum(minimum);
+            assert_eq!(requires_encryption(), required);
+        }
+        for text in [
+            UNENCRYPTED_REFUSED_REASON,
+            UNENCRYPTED_NOT_STARTED,
+            RAW_TUNNEL_REFUSED,
+            RAW_TUNNEL_NOT_STARTED,
+        ] {
+            assert!(!crate::client::check_if_retry("error", "Connection Error", text, false), "{text}");
+        }
     }
 
     #[test]

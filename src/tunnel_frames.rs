@@ -11,7 +11,8 @@
 //! login, and the device says it does them with `Features.nd_tunnel_frames`
 //! in the answer. When either is missing (an older app, RustDesk), both
 //! sides use raw mode. Both messages travel before the switch, so the two
-//! sides always decide the same way.
+//! sides always decide the same way. Raw mode has no encryption, so a server
+//! that requires it (kx_minimum.rs) leaves only frames.
 //!
 //! A frame's kind is its last byte, so the data in front of it never moves.
 
