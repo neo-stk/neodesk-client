@@ -157,10 +157,10 @@ pub fn vouched_helper(answer: &Answer, device_id: &str, session: &str) -> Option
     (!helper.is_empty()).then(|| helper.to_owned())
 }
 
-/// The helper's picture in a vouching `answer`: a PNG, JPEG or WebP data
+/// The helper's picture in the `body` of an answer that names one: a PNG, JPEG or WebP data
 /// URL of at most [`AVATAR_MAX_BYTES`]. Anything else is no picture.
-pub fn helper_avatar(answer: &Answer) -> Option<String> {
-    let avatar = answer.body.get("helper_avatar")?.as_str()?.trim();
+pub fn helper_avatar(body: &Value) -> Option<String> {
+    let avatar = body.get("helper_avatar")?.as_str()?.trim();
     if avatar.len() > AVATAR_MAX_BYTES {
         return None;
     }
@@ -177,7 +177,7 @@ pub fn vouched(answer: &Answer, device_id: &str, session: &str) -> Option<Helper
     let name = vouched_helper(answer, device_id, session)?;
     Some(Helper {
         name,
-        avatar: helper_avatar(answer),
+        avatar: helper_avatar(&answer.body),
     })
 }
 

@@ -21,8 +21,14 @@
 //!   ([`companion_policy::unattended_rule`]) to `helper_username` with its
 //!   own copy of the organization's policy and the sealed access policy.
 //!   Only when both agree does the caller get in without Allow
-//!   ([`unattended_may_let_in`]); otherwise the connection asks the person
-//!   as before.
+//!   ([`unattended_may_let_in`]); otherwise the connection asks the person.
+//! - A refusal by the server's rule alone comes after its checks of the
+//!   account, so it names the caller (`"confirmed": true` with the fields
+//!   above), and the Allow prompt shows that name ([`named_without_vouch`]).
+//!   Where the device's own copy of the rule refuses whoever calls
+//!   ([`refused_for_everyone`]), this route isn't asked: it would spend the
+//!   relay session's one question, and the prompt asks for the name
+//!   instead ([`super::password_caller::prompt_caller`]).
 
 use std::time::Duration;
 
@@ -34,6 +40,7 @@ use super::{
     http::{Answer, Http},
     link::Console,
     companion_policy::{self, AccessPolicy, FullClientApproval},
+    named_caller::NamedCaller,
 };
 
 /// The console's route, reached on the API address.
@@ -196,6 +203,39 @@ pub fn unattended_may_let_in(
     })
 }
 
+/// Why the policy lets nobody in without Allow now, whoever calls: steps 1
+/// to 4 of the rule, which need no username. None when it depends on the
+/// caller, or the policy isn't known yet.
+pub fn refused_for_everyone(policy: &Policy, now: i64) -> Option<&'static str> {
+    let org = policy.org.as_ref().filter(|org| !org.malformed)?;
+    let access = policy.access.as_ref()?.as_ref();
+    if access.map_or(false, |a| a.malformed) {
+        return None;
+    }
+    if let Err(refusal) = companion_policy::unattended_offered(org.mode.as_deref(), access) {
+        return Some(refusal.reason());
+    }
+    access
+        .filter(|a| a.schedule_enabled && !companion_policy::in_schedule(a, now, &offset_of))
+        .map(|_| companion_policy::Refusal::OutsideSchedule.reason())
+}
+
+/// The caller an answer names although nobody is let in by it: the
+/// server's rule refused an account that may connect (409 with
+/// `"confirmed": true`), or the server vouched and the device's own rule
+/// refused. For the Allow prompt only, never a vouch
+/// ([`super::named_caller`]).
+pub fn named_without_vouch(answer: &Answer, device_id: &str, session: &str) -> Option<NamedCaller> {
+    let body = &answer.body;
+    let confirmed = answer.status == 409
+        && body.get("error").and_then(Value::as_str) == Some("not_vouched")
+        && body.get("confirmed").and_then(Value::as_bool) == Some(true);
+    let vouched = caller::vouched_helper(answer, device_id, session).is_some();
+    (confirmed || vouched)
+        .then(|| super::password_caller::named_in(body, device_id, session))
+        .flatten()
+}
+
 /// The server's reason in a refusal, for the log.
 fn refusal_reason(answer: &Answer) -> &'static str {
     const REASONS: [&str; 10] = [
@@ -321,10 +361,22 @@ pub async fn ask(
     tokio::time::timeout(wait, asked).await.ok().flatten()
 }
 
+/// What came of the question about a login's caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// The server wasn't asked, so its one answer per relay session is
+    /// still open for the Allow prompt.
+    NotAsked,
+    /// The caller gets in without Allow.
+    LetIn(Unattended),
+    /// The person decides, with the caller's name when the server gave it.
+    AskPerson(Option<NamedCaller>),
+}
+
 /// The caller of a login that may get in without Allow, for the
 /// connection: asks the server when [`may_ask`] says so and decides with
-/// [`unattended_may_let_in`]. None keeps today's way.
-pub async fn unattended_caller(check: &CallerCheck) -> Option<Unattended> {
+/// [`unattended_may_let_in`].
+pub async fn unattended_caller(check: &CallerCheck) -> Outcome {
     let policy = super::companion::unattended_policy();
     let companion = may_vouch_here(
         super::is_companion_package(),
@@ -347,11 +399,16 @@ pub async fn unattended_caller(check: &CallerCheck) -> Option<Unattended> {
         if login.companion && !login.support_session && !login.https {
             log::info!("Unattended access: the API address is not HTTPS; the caller needs Allow");
         }
-        return None;
+        return Outcome::NotAsked;
     }
     let (Some(access), Some(api)) = (access, api) else {
-        return None;
+        return Outcome::NotAsked;
     };
+    let now = hbb_common::get_time() / 1000;
+    if let Some(reason) = refused_for_everyone(&policy, now) {
+        log::info!("Unattended access: nobody gets in without Allow now ({reason})");
+        return Outcome::NotAsked;
+    }
     let answer = ask(
         &api,
         &access.token,
@@ -361,14 +418,18 @@ pub async fn unattended_caller(check: &CallerCheck) -> Option<Unattended> {
         caller::WAIT,
     )
     .await;
-    match unattended_may_let_in(&login, answer.as_ref(), &policy, hbb_common::get_time() / 1000) {
+    match unattended_may_let_in(&login, answer.as_ref(), &policy, now) {
         Ok(caller) => {
             log::info!("Unattended access: the server vouched for a caller ({}) and the rule allows it", caller.via);
-            Some(caller)
+            Outcome::LetIn(caller)
         }
         Err(reason) => {
             log::info!("Unattended access refused ({reason}); the caller needs Allow");
-            None
+            Outcome::AskPerson(
+                answer
+                    .as_ref()
+                    .and_then(|a| named_without_vouch(a, &device_id, &check.session)),
+            )
         }
     }
 }
