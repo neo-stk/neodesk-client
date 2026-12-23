@@ -77,6 +77,8 @@ mod lang;
 mod own_name;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod port_forward;
+#[cfg(not(target_os = "ios"))]
+mod tunnel_frames;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod tray;
