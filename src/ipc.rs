@@ -256,7 +256,15 @@ pub enum FS {
         last_modified: u64,
         is_upload: bool,
         is_resume: bool,
+        /// The other side answers a content hash request for the file
+        #[serde(default)]
+        content_hash: bool,
     },
+    /// The other side's answer: a serialized FileTransferHash
+    ContentHash(Vec<u8>),
+    /// The other side asks for a hash of a file the connection manager
+    /// reads: a serialized FileTransferHashRequest
+    ContentHashForRead(Vec<u8>),
     SendConfirm(Vec<u8>),
     Rename {
         id: i32,
@@ -716,6 +724,8 @@ pub enum Data {
         last_modified: u64,
         file_size: u64,
         is_resume: bool,
+        #[serde(default)]
+        content_hash: bool,
         conn_id: i32,
     },
     /// Response to ReadAllFiles: recursive directory listing
