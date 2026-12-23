@@ -2534,8 +2534,11 @@ class _AboutState extends State<_About> {
           id: data['myId'].toString(),
           fingerprint: data['fingerprint'].toString(),
         ),
-        onViewLicence: () =>
-            launchUrlString('https://www.gnu.org/licenses/agpl-3.0.html'),
+        onViewLicence: () => openLicences(
+            licenceFilePath(Platform.resolvedExecutable,
+                macOS: Platform.isMacOS),
+            exists: (path) => File(path).existsSync(),
+            launch: launchUrl),
         onSource: () => launchUrlString(kNeoDeskClientRepoUrl),
         onUpstream: () => launchUrlString(kUpstreamRepoUrl),
         onCommunity: aboutCommunityLink(

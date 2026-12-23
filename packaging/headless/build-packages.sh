@@ -3,7 +3,7 @@
 # desktop (cargo build --release --features headless), as a deb, an rpm
 # and a portable tar.gz.
 #
-#   packaging/headless/build-packages.sh <version> <arch> <binary> <out dir>
+#   packaging/headless/build-packages.sh <version> <arch> <binary> <out dir> <licence texts>
 #
 # <version> 1.5.0 or 1.5.0-rc.4 (the packages carry 1.5.0~rc.4), <arch>
 # x86_64 or aarch64. Writes
@@ -14,7 +14,7 @@
 # boot. The deb depends on the packages of the libraries the binary links
 # (deb_package below); rpmbuild finds the rpm's own, by library name.
 set -euo pipefail
-VERSION="${1:?version}"; ARCH="${2:?arch}"; BIN="${3:?binary}"; OUT="${4:?out dir}"
+VERSION="${1:?version}"; ARCH="${2:?arch}"; BIN="${3:?binary}"; OUT="${4:?out dir}"; TEXTS="${5:?licence texts}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PKG_VERSION="${VERSION/-/\~}"
 case "$ARCH" in
@@ -30,6 +30,7 @@ trap 'rm -rf "$WORK"' EXIT
 stage() {
   local root="$1"
   install -D -m 0755 "$BIN" "$root/usr/bin/neodesk"
+  install -D -m 0644 "$TEXTS" "$root/usr/share/doc/neodesk-headless/THIRD-PARTY-LICENSES.txt"
   install -D -m 0644 "$HERE/neodesk.service" "$root/usr/lib/systemd/system/neodesk.service"
   install -D -m 0644 "$HERE/neodesk-isolation.service" "$root/usr/lib/systemd/system/neodesk-isolation.service"
 }
@@ -143,6 +144,7 @@ mkdir -p %{buildroot}
 cp -a $RPM/root/. %{buildroot}/
 %files
 /usr/bin/neodesk
+%doc /usr/share/doc/neodesk-headless/THIRD-PARTY-LICENSES.txt
 /usr/lib/systemd/system/neodesk.service
 /usr/lib/systemd/system/neodesk-isolation.service
 %post
@@ -167,6 +169,7 @@ fi
 # The portable tar.gz, with its own installer
 TAR="$WORK/neodesk-headless-${VERSION}"
 install -D -m 0755 "$BIN" "$TAR/neodesk"
+install -m 0644 "$TEXTS" "$TAR/THIRD-PARTY-LICENSES.txt"
 install -m 0644 "$HERE/neodesk.service" "$TAR/neodesk.service"
 install -m 0644 "$HERE/neodesk-isolation.service" "$TAR/neodesk-isolation.service"
 cat > "$TAR/install.sh" <<'EOF'
