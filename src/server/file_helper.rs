@@ -108,7 +108,7 @@ where
                 }
             }
             _ = tick.tick(), if !read_jobs.is_empty() => {
-                crate::ui_cm_interface::handle_read_jobs_tick(&mut read_jobs, &tx, conn_id).await?;
+                crate::ui_cm_interface::handle_read_jobs_tick(&mut read_jobs, &tx, conn_id).await;
             }
         }
     }
