@@ -5219,6 +5219,52 @@ mod kx_tests {
         assert_eq!((device.await.unwrap(), delay_in(&back)), (Some(1), Some(2)));
     }
 
+    /// A device that signs a hybrid key nothing can be sealed to gets no
+    /// answer, and no older version either.
+    #[tokio::test]
+    async fn an_unusable_hybrid_key_ends_the_connection() {
+        let good = hbb_common::hybrid::PrivateKey::generate().unwrap().public_key().to_vec();
+        let mut out_of_range = good.clone();
+        out_of_range[..3].fill(0xff);
+        let mut zeros = good.clone();
+        zeros[1184..].fill(0);
+        for (name, kem_pk) in [
+            ("an ML-KEM coefficient out of range", out_of_range),
+            ("an X25519 key of zeros", zeros),
+            ("another length", good[1..].to_vec()),
+        ] {
+            let (rs_pk, rs_sk) = sign::gen_keypair();
+            let (sign_pk, sign_sk) = sign::gen_keypair();
+            let signed = |pk: Vec<u8>, kx_version: u32, kem_pk: Vec<u8>, key: &sign::SecretKey| {
+                let id_pk = IdPk {
+                    id: PEER_ID.to_owned(),
+                    pk: pk.into(),
+                    kx_version,
+                    nd_kem_pk: kem_pk.into(),
+                    ..Default::default()
+                };
+                sign::sign(&id_pk.write_to_bytes().unwrap(), key)
+            };
+            let identity = signed(sign_pk.0.to_vec(), 0, Vec::new(), &rs_sk);
+            let offer = signed(box_::gen_keypair().0 .0.to_vec(), KX_VERSION_LATEST, kem_pk, &sign_sk);
+            let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false).await.unwrap();
+            let host = listener.local_addr().unwrap().to_string();
+            let device = tokio::spawn(async move {
+                let (socket, addr) = listener.accept().await.unwrap();
+                let mut s = FramedStream::from(socket, addr);
+                let mut msg = Message::new();
+                msg.set_signed_id(SignedId { id: offer.into(), ..Default::default() });
+                s.send(&msg).await.unwrap();
+                matches!(s.next().await, Some(Ok(_)))
+            });
+            let mut conn = hbb_common::socket_client::connect_tcp(host, 3000).await.unwrap();
+            let result = Client::secure_connection(PEER_ID, identity, &crate::encode64(rs_pk.0), &mut conn).await;
+            assert!(result.is_err() && !conn.is_secured(), "{name}");
+            drop(conn);
+            assert!(!device.await.unwrap(), "{name}: something went out");
+        }
+    }
+
     // The server's minimum key exchange version (kx_minimum.rs), as controller
     #[tokio::test]
     async fn at_minimum_1_a_device_that_offers_only_version_0_gets_no_key() {
