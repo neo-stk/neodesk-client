@@ -7,7 +7,9 @@
 //! and they go out again after [`RETRY_AFTER`]. When the server says that the
 //! heartbeat was too large the next batch is half as large, down to a single
 //! result. One that is too large alone is replaced by a short failure, so it
-//! doesn't hold up the ones after it.
+//! doesn't hold up the ones after it. So is a large one that keeps vanishing
+//! while heartbeats without results arrive: something on the way drops it, such
+//! as the ID server's port, which takes 64 kB.
 
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -22,6 +24,11 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(15);
 /// smaller too: something on the way may drop large requests.
 const LARGE: usize = 30_000;
 const FAILURES: u32 = 3;
+
+/// A single large result is given up after it vanished this often, each time
+/// with a heartbeat delivered since the time before. A server or a proxy that
+/// is down for a while delivers none.
+const VANISHED: u32 = 10;
 
 /// What became of a heartbeat with results.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,12 +46,16 @@ pub enum Outcome {
 pub struct Pace {
     budget: usize,
     failures: u32,
+    /// How often results vanished although other heartbeats arrive
+    vanished: u32,
+    /// A heartbeat without results arrived since the last failure
+    arrives: bool,
     hold_until: Option<Instant>,
 }
 
 impl Default for Pace {
     fn default() -> Self {
-        Self { budget: FULL, failures: 0, hold_until: None }
+        Self { budget: FULL, failures: 0, vanished: 0, arrives: false, hold_until: None }
     }
 }
 
@@ -85,19 +96,26 @@ impl Pace {
     /// more than its results and the next one has not (the hourly hardware
     /// report), so that may have been too large.
     pub fn after(&mut self, outcome: Outcome, mut results: Vec<Value>, extras: bool, now: Instant) -> Vec<Value> {
+        if results.is_empty() {
+            // Says nothing about the results that wait
+            self.arrives |= outcome == Outcome::Delivered;
+            return results;
+        }
         if outcome == Outcome::Delivered {
             *self = Self::default();
             return Vec::new();
         }
-        if results.is_empty() {
-            return results;
-        }
         self.failures += 1;
+        if std::mem::take(&mut self.arrives) && outcome == Outcome::Failed {
+            self.vanished += 1;
+        }
         self.hold_until = (outcome != Outcome::KeyGone).then(|| now + RETRY_AFTER);
         let sent: usize = results.iter().map(size).sum();
         let too_large = outcome == Outcome::TooLarge && !extras;
-        if too_large && results.len() == 1 {
+        let vanishes = sent > LARGE && self.vanished >= VANISHED;
+        if (too_large || vanishes) && results.len() == 1 {
             results[0] = shortened(&results[0], sent);
+            self.vanished = 0;
         } else if too_large || (sent > LARGE && self.failures % FAILURES == 0) {
             self.budget = (sent / 2).max(1);
         }
@@ -186,6 +204,48 @@ mod tests {
         let back = pace.after(Outcome::TooLarge, results(1, 10), true, now);
         assert_eq!(back[0]["status"], "ok");
         assert_eq!(pace.budget(now + RETRY_AFTER), FULL);
+    }
+
+    /// The way to the server drops what is over 64 kB, small heartbeats
+    /// arrive in between.
+    #[test]
+    fn a_result_that_only_vanishes_does_not_hold_up_the_others() {
+        let mut now = Instant::now();
+        let mut pace = Pace::default();
+        let mut waiting = results(4, 1000);
+        waiting.insert(1, results(1, 100_000).remove(0));
+        waiting[1]["id"] = json!(99);
+        let mut taken = Vec::new();
+        for _ in 0..60 {
+            now += RETRY_AFTER / 3;
+            let batch = pace.take(&mut waiting, 0, now);
+            let arrives = batch.iter().map(size).sum::<usize>() < 60_000;
+            if arrives {
+                taken.extend(batch.clone());
+            }
+            let outcome = if arrives { Outcome::Delivered } else { Outcome::Failed };
+            let back = pace.after(outcome, batch, false, now);
+            waiting.splice(0..0, back);
+        }
+        assert_eq!(ids(&taken), [0, 99, 1, 2, 3]);
+        assert_eq!(taken[1]["result"]["code"], "result_too_large");
+        assert!(taken.iter().filter(|r| r["status"] == "ok").count() == 4);
+    }
+
+    /// While nothing arrives at all, a large result stays as it is.
+    #[test]
+    fn a_server_that_is_down_costs_no_result() {
+        let now = Instant::now();
+        let mut pace = Pace::default();
+        let mut one = results(1, 100_000);
+        for _ in 0..200 {
+            one = pace.after(Outcome::Failed, one, false, now);
+            pace.after(Outcome::Failed, Vec::new(), false, now);
+        }
+        assert_eq!(one[0]["status"], "ok");
+        // Nor does a heartbeat that arrives end the wait
+        pace.after(Outcome::Delivered, Vec::new(), false, now);
+        assert_eq!(pace.budget(now), 0);
     }
 
     #[test]
