@@ -167,8 +167,20 @@ static void my_application_activate(GApplication* application) {
   gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
 
   try_set_transparent(window, gtk_window_get_screen(window), view);
-  gtk_widget_show(GTK_WIDGET(window));
-  gtk_widget_show(GTK_WIDGET(view));
+  if (gIsConnectionManager) {
+    // The connection window stays off the screen until Dart gave it its size
+    // (openCmWindow): shown any earlier it lies over the remote session, takes
+    // the caller's first clicks and the focus. Flutter starts once the area
+    // it draws in is realized, which realizes the window around it. Dart asks
+    // for the focus itself when someone has to answer.
+    gtk_window_set_focus_on_map(window, FALSE);
+    gtk_widget_show(GTK_WIDGET(view));
+    GtkWidget* area = find_gl_area(GTK_WIDGET(view));
+    gtk_widget_realize(area != NULL ? area : GTK_WIDGET(view));
+  } else {
+    gtk_widget_show(GTK_WIDGET(window));
+    gtk_widget_show(GTK_WIDGET(view));
+  }
 
   // Register callback for sub-windows created by desktop_multi_window plugin.
   // Handles both Wayland shortcuts inhibition (guarded inside) and side button

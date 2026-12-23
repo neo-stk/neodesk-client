@@ -193,6 +193,9 @@ class ToReleaseRawKeys {
   RawKeyEvent? lastLCommandKeyEvent;
   RawKeyEvent? lastRCommandKeyEvent;
   RawKeyEvent? lastSuperKeyEvent;
+  // GTK decodes both Win keys to superKey, so the right one needs its own
+  // record, or holding both replays only one release.
+  RawKeyEvent? lastRSuperKeyEvent;
 
   reset() {
     lastLShiftKeyEvent = null;
@@ -204,67 +207,43 @@ class ToReleaseRawKeys {
     lastLCommandKeyEvent = null;
     lastRCommandKeyEvent = null;
     lastSuperKeyEvent = null;
+    lastRSuperKeyEvent = null;
   }
 
-  updateKeyDown(LogicalKeyboardKey logicKey, RawKeyDownEvent e) {
-    if (e.isAltPressed) {
-      if (logicKey == LogicalKeyboardKey.altLeft) {
-        lastLAltKeyEvent = e;
-      } else if (logicKey == LogicalKeyboardKey.altRight) {
-        lastRAltKeyEvent = e;
-      }
-    } else if (e.isControlPressed) {
-      if (logicKey == LogicalKeyboardKey.controlLeft) {
-        lastLCtrlKeyEvent = e;
-      } else if (logicKey == LogicalKeyboardKey.controlRight) {
-        lastRCtrlKeyEvent = e;
-      }
-    } else if (e.isShiftPressed) {
-      if (logicKey == LogicalKeyboardKey.shiftLeft) {
-        lastLShiftKeyEvent = e;
-      } else if (logicKey == LogicalKeyboardKey.shiftRight) {
-        lastRShiftKeyEvent = e;
-      }
-    } else if (e.isMetaPressed) {
-      if (logicKey == LogicalKeyboardKey.metaLeft) {
-        lastLCommandKeyEvent = e;
-      } else if (logicKey == LogicalKeyboardKey.metaRight) {
-        lastRCommandKeyEvent = e;
-      } else if (logicKey == LogicalKeyboardKey.superKey) {
-        lastSuperKeyEvent = e;
-      }
+  // Track by the key itself, not by the modifier flags: with Ctrl held, a
+  // Super press also has isControlPressed set and must still be recorded,
+  // or its release is never replayed and Win stays down on the peer.
+  void _set(LogicalKeyboardKey logicKey, PhysicalKeyboardKey physicalKey,
+      RawKeyEvent? e) {
+    if (logicKey == LogicalKeyboardKey.altLeft) {
+      lastLAltKeyEvent = e;
+    } else if (logicKey == LogicalKeyboardKey.altRight) {
+      lastRAltKeyEvent = e;
+    } else if (logicKey == LogicalKeyboardKey.controlLeft) {
+      lastLCtrlKeyEvent = e;
+    } else if (logicKey == LogicalKeyboardKey.controlRight) {
+      lastRCtrlKeyEvent = e;
+    } else if (logicKey == LogicalKeyboardKey.shiftLeft) {
+      lastLShiftKeyEvent = e;
+    } else if (logicKey == LogicalKeyboardKey.shiftRight) {
+      lastRShiftKeyEvent = e;
+    } else if (logicKey == LogicalKeyboardKey.metaLeft) {
+      lastLCommandKeyEvent = e;
+    } else if (logicKey == LogicalKeyboardKey.metaRight) {
+      lastRCommandKeyEvent = e;
+    } else if (logicKey == LogicalKeyboardKey.superKey &&
+        physicalKey == PhysicalKeyboardKey.metaRight) {
+      lastRSuperKeyEvent = e;
+    } else if (logicKey == LogicalKeyboardKey.superKey) {
+      lastSuperKeyEvent = e;
     }
   }
 
-  updateKeyUp(LogicalKeyboardKey logicKey, RawKeyUpEvent e) {
-    if (e.isAltPressed) {
-      if (logicKey == LogicalKeyboardKey.altLeft) {
-        lastLAltKeyEvent = null;
-      } else if (logicKey == LogicalKeyboardKey.altRight) {
-        lastRAltKeyEvent = null;
-      }
-    } else if (e.isControlPressed) {
-      if (logicKey == LogicalKeyboardKey.controlLeft) {
-        lastLCtrlKeyEvent = null;
-      } else if (logicKey == LogicalKeyboardKey.controlRight) {
-        lastRCtrlKeyEvent = null;
-      }
-    } else if (e.isShiftPressed) {
-      if (logicKey == LogicalKeyboardKey.shiftLeft) {
-        lastLShiftKeyEvent = null;
-      } else if (logicKey == LogicalKeyboardKey.shiftRight) {
-        lastRShiftKeyEvent = null;
-      }
-    } else if (e.isMetaPressed) {
-      if (logicKey == LogicalKeyboardKey.metaLeft) {
-        lastLCommandKeyEvent = null;
-      } else if (logicKey == LogicalKeyboardKey.metaRight) {
-        lastRCommandKeyEvent = null;
-      } else if (logicKey == LogicalKeyboardKey.superKey) {
-        lastSuperKeyEvent = null;
-      }
-    }
-  }
+  updateKeyDown(LogicalKeyboardKey logicKey, RawKeyDownEvent e) =>
+      _set(logicKey, e.physicalKey, e);
+
+  updateKeyUp(LogicalKeyboardKey logicKey, RawKeyUpEvent e) =>
+      _set(logicKey, e.physicalKey, null);
 
   release(KeyEventResult Function(RawKeyEvent e) handleRawKeyEvent) {
     for (final key in [
@@ -277,6 +256,7 @@ class ToReleaseRawKeys {
       lastLCommandKeyEvent,
       lastRCommandKeyEvent,
       lastSuperKeyEvent,
+      lastRSuperKeyEvent,
     ]) {
       if (key != null) {
         handleRawKeyEvent(RawKeyUpEvent(
@@ -636,7 +616,7 @@ class InputModel {
       if (!alt) {
         alt = true;
       }
-      toReleaseKeys.lastLAltKeyEvent = upEvent(e);
+      toReleaseKeys.lastRAltKeyEvent = upEvent(e);
     } else if (e.logicalKey == LogicalKeyboardKey.controlLeft) {
       if (!ctrl) {
         ctrl = true;

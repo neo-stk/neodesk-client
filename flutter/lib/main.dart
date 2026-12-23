@@ -13,6 +13,7 @@ import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd_window.dart' show tr;
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/pages/install_page.dart';
+import 'package:flutter_hbb/desktop/pages/cm/cm_widgets.dart' show CmShape;
 import 'package:flutter_hbb/desktop/pages/server_page.dart';
 import 'package:flutter_hbb/desktop/pages/cm/cm_branding.dart' show cmSessions;
 import 'package:flutter_hbb/desktop/screen/desktop_file_transfer_screen.dart';
@@ -410,14 +411,56 @@ void runConnectionManagerScreen() async {
   } else {
     await showCmWindow(isStartup: true);
   }
-  setResizable(false);
+  // On Linux the window's shape holds its size (_applyCmShape)
+  if (!isLinux) setResizable(false);
   // Start the uni links handler and redirect links to Native, not for Flutter.
   listenUniLinks(handleByFlutter: false);
 }
 
 bool _isCmReadyToShow = false;
 
+/// Whether openCmWindow runs: the timer of the server model asks again
+/// every half second.
+bool _cmOpening = false;
+
+/// Linux: gives the hidden connection window the shape its sessions need,
+/// then shows it. Only the card takes the focus, someone has to answer
+/// there. The bar leaves it with the program the caller works in.
+Future<void> openCmWindow() async {
+  if (_cmOpening) return;
+  _cmOpening = true;
+  try {
+    final model = gFFI.serverModel;
+    // The first session arrives a moment after the window's start
+    for (var i = 0; model.clients.isEmpty && i < 100; i++) {
+      await Future.delayed(const Duration(milliseconds: 30));
+    }
+    if (!cmWindowStarted.isCompleted) cmWindowStarted.complete();
+    cmWindowShaper.forget();
+    final (shape, wide) = cmShapeNow(model, gFFI.chatModel);
+    await applyCmShape(shape, wide: wide);
+    await windowManager.setOpacity(1);
+    await windowManager.show();
+    // A window manager may place a new window itself
+    await alignCmWindow(shape, wide: wide);
+    if (shape == CmShape.card) await windowManager.focus();
+  } finally {
+    _cmOpening = false;
+  }
+}
+
 showCmWindow({bool isStartup = false}) async {
+  if (isLinux) {
+    if (isStartup) {
+      await windowManager.waitUntilReadyToShow(
+          getHiddenTitleBarWindowOptions(alwaysOnTop: true), null);
+      await openCmWindow();
+      _isCmReadyToShow = true;
+    } else if (_isCmReadyToShow && await windowManager.getOpacity() != 1) {
+      await openCmWindow();
+    }
+    return;
+  }
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
         size: kConnectionManagerWindowSizeClosedChat, alwaysOnTop: true);
@@ -464,7 +507,8 @@ hideCmWindow({bool isStartup = false}) async {
     if (await windowManager.getOpacity() != 0) {
       await windowManager.setOpacity(0);
       bind.mainHideDock();
-      await windowManager.minimize();
+      // Showing a minimized window again takes the focus on Linux
+      if (!isLinux) await windowManager.minimize();
       await windowManager.hide();
     }
   }

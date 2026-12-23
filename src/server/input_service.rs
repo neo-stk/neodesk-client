@@ -488,6 +488,8 @@ fn run_window_focus(sp: EmptyExtraFieldService, state: &mut StateWindowFocus) ->
 enum KeysDown {
     RdevKey(RawKey),
     EnigoKey(u64),
+    #[cfg(target_os = "linux")]
+    WaylandRawKey(u16),
 }
 
 lazy_static::lazy_static! {
@@ -915,6 +917,8 @@ fn release_record_key(record_key: KeysDown) {
                 log::debug!("Fixed {:?} timeout", key);
             }
         }
+        #[cfg(target_os = "linux")]
+        KeysDown::WaylandRawKey(code) => wayland_send_raw_key(code, false),
     };
 
     #[cfg(target_os = "macos")]
@@ -923,7 +927,9 @@ fn release_record_key(record_key: KeysDown) {
     func();
 }
 
-fn fix_key_down_timeout(force: bool) {
+pub(crate) fn fix_key_down_timeout(force: bool) {
+    #[cfg(windows)]
+    crate::portable_service::client::release_keys(force);
     let key_down = KEYS_DOWN.lock().unwrap();
     if key_down.is_empty() {
         return;
@@ -1528,7 +1534,15 @@ pub fn handle_key(evt: &KeyEvent) {
 fn reset_input() {
     unsafe {
         let _lock = VIRTUAL_INPUT_MTX.lock();
+        // Caps Lock may still be held for a peer. `LockModesHandler` releases it on the next
+        // key without the CapsLock modifier, but only while this record says it is down.
+        let capslock_down = VIRTUAL_INPUT_STATE
+            .as_ref()
+            .map_or(false, |input| input.capslock_down);
         VIRTUAL_INPUT_STATE = VirtualInputState::new();
+        if let Some(input) = VIRTUAL_INPUT_STATE.as_mut() {
+            input.capslock_down = capslock_down;
+        }
     }
 }
 
@@ -1653,6 +1667,7 @@ fn map_keyboard_mode(evt: &KeyEvent) {
 #[inline]
 fn wayland_send_raw_key(code: u16, down: bool) {
     let mut en = ENIGO.lock().unwrap();
+    record_pressed_key(KeysDown::WaylandRawKey(code), down);
     if down {
         en.key_down(enigo::Key::Raw(code)).ok();
     } else {
@@ -2102,12 +2117,20 @@ fn take_conn_keys(conn: i32) -> Vec<KeysDown> {
     keys
 }
 
-/// Releases the keys a closed connection left held down, instead of
-/// leaving them pressed until the six-minute timeout.
+/// Releases the keys a connection holds down, instead of leaving them
+/// pressed until the six-minute timeout: it closed, or lost the permission
+/// to type.
 pub fn release_conn_keys(conn: i32) {
-    for key in take_conn_keys(conn) {
-        release_record_key(key);
-    }
+    let release = move || {
+        for key in take_conn_keys(conn) {
+            release_record_key(key);
+        }
+    };
+    // Its last key-downs may still wait on the main queue, which records them
+    #[cfg(target_os = "macos")]
+    QUEUE.exec_async(release);
+    #[cfg(not(target_os = "macos"))]
+    release();
 }
 
 /// A mouse event that presses or releases a button.

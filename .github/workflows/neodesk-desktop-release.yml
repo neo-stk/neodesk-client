@@ -189,7 +189,7 @@ jobs:
     # A release needs every build, Headless included. Artifact-only runs
     # package whatever built, so one broken platform does not hide the others.
     if: >-
-      always() && needs.prepare.result == 'success' &&
+      !cancelled() && needs.prepare.result == 'success' &&
       ((needs.build.result == 'success' &&
         (needs.headless.result == 'success' || needs.prepare.outputs.publish != 'true')) ||
        (needs.prepare.outputs.publish != 'true' && needs.build.result == 'failure'))
@@ -197,6 +197,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      macos: ${{ steps.macos.outputs.files }}
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -263,6 +265,15 @@ jobs:
           ls -laR dist > dist-layout.txt
           head -n 200 dist-layout.txt
 
+      - name: Whether there are macOS files to check on a Mac
+        id: macos
+        shell: bash
+        run: |
+          set -euo pipefail
+          files="$(find dist/clean -maxdepth 1 -name 'neodesk-*-macos-*')"
+          if [ -n "${files}" ]; then macos=true; else macos=false; fi
+          echo "files=${macos}" | tee -a "${GITHUB_OUTPUT}"
+
       # The build checks each package as it makes it; this covers the portable
       # archives too, which are cut from the debs here.
       - name: Check the Linux packages load libraries from their own folders only
@@ -320,11 +331,14 @@ jobs:
   # The macOS files exactly as they are published, on a Mac: Developer ID
   # signed, notarised and stapled (scripts/macos_codesign.sh verify).
   # Without the Apple secrets (forks, test copies) there is nothing to
-  # check; a release stops in the build without them.
+  # check; a release stops in the build without them. Mac runners are scarce:
+  # a run without macOS files asks for none, and a cancelled run lets go.
   verify-macos:
     name: Check the macOS packages are notarised
     needs: [prepare, package]
-    if: always() && needs.package.result == 'success'
+    if: >-
+      !cancelled() && needs.package.result == 'success' &&
+      needs.package.outputs.macos == 'true'
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
@@ -441,13 +455,25 @@ jobs:
           echo "Wrote release-notes.md"
           head -n 60 release-notes.md
 
+      # A release candidate of a main build makes its tag here, on the commit
+      # that was built rather than wherever main is by now. A tag that is
+      # there already names its commit itself.
+      - name: The commit to tag
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          python3 scripts/test_release_target.py
+          commit="$(bash scripts/release_target.sh "${TAG_NAME}" "${GITHUB_SHA}")"
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag_name }}
-          # A release candidate of a main build makes its tag here, on the
-          # commit that was built rather than wherever main is by now
-          target_commitish: ${{ github.sha }}
+          target_commitish: ${{ steps.target.outputs.commit }}
           name: ${{ needs.prepare.outputs.release_name }}
           body_path: release-notes.md
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
