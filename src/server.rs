@@ -12,6 +12,7 @@ pub use connection::*;
 use hbb_common::config::Config2;
 use hbb_common::tcp::{self, new_listener};
 use hbb_common::{
+    hybrid, kx2,
     allow_err,
     anyhow::Context,
     bail,
@@ -342,19 +343,21 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()>
         // The newest key exchange version we speak, inside the signature so nothing in transit
         // can lower it; a controller from before versions ignores it and picks nothing, i.e. 0.
         let advertised = tcp::KX_VERSION_LATEST;
+        // Version 2 is offered by a key of its own (hbb_common's kx2.rs)
+        let kem = hybrid::PrivateKey::generate()?;
+        let signed_id = sign::sign(
+            &IdPk {
+                id: Config::get_id(),
+                pk: Bytes::from(our_pk_b.0.to_vec()),
+                kx_version: advertised,
+                nd_kem_pk: Bytes::from(kem.public_key().to_vec()),
+                ..Default::default()
+            }
+            .write_to_bytes()?,
+            &sk,
+        );
         msg_out.set_signed_id(SignedId {
-            id: sign::sign(
-                &IdPk {
-                    id: Config::get_id(),
-                    pk: Bytes::from(our_pk_b.0.to_vec()),
-                    kx_version: advertised,
-                    ..Default::default()
-                }
-                .write_to_bytes()
-                .unwrap_or_default(),
-                &sk,
-            )
-            .into(),
+            id: signed_id.clone().into(),
             ..Default::default()
         });
         timeout(CONNECT_TIMEOUT, stream.send(&msg_out)).await??;
@@ -363,7 +366,24 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()>
                 let bytes = res?;
                 if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
                     if let Some(message::Union::PublicKey(pk)) = msg_in.union {
-                        if pk.asymmetric_value.len() == box_::PUBLICKEYBYTES {
+                        if !pk.nd_kem_ct.is_empty() {
+                            if !pk.asymmetric_value.is_empty()
+                                || !pk.symmetric_value.is_empty()
+                                || pk.kx_version != 0
+                            {
+                                bail!("Handshake failed: the controller sent two kinds of key");
+                            }
+                            stream.set_session_keys(kx2::respond(
+                                &kem,
+                                kx2::signed_bytes(&signed_id),
+                                &pk.nd_kem_ct,
+                            )?)?;
+                            log::info!(
+                                "Controller connection secured with key exchange version {}",
+                                kx2::VERSION
+                            );
+                            refuse_below_minimum(stream, kx2::VERSION).await?;
+                        } else if pk.asymmetric_value.len() == box_::PUBLICKEYBYTES {
                             let key = tcp::Encrypt::decode(
                                 &pk.symmetric_value,
                                 &pk.asymmetric_value,
@@ -1151,6 +1171,88 @@ mod kx_minimum_tests {
         let (result, told) = controller_picks(1).await;
         result.unwrap();
         assert_eq!(told, None);
+    }
+
+    /// The app's own controller side against its own controlled side, at
+    /// minimum 2, and one that changes its answer.
+    #[tokio::test]
+    async fn two_apps_run_the_hybrid_exchange() {
+        let _min = crate::kx_minimum::test_minimum(2);
+        for (change, works) in [(None, true), (Some(3usize), false)] {
+            let listener = new_listener("127.0.0.1:0", false).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let controller = tokio::spawn(async move {
+                let mut c = hbb_common::socket_client::connect_tcp(addr.to_string(), 3000)
+                    .await
+                    .unwrap();
+                let bytes = c.next().await.unwrap().unwrap();
+                let Some(message::Union::SignedId(si)) =
+                    Message::parse_from_bytes(&bytes).unwrap().union
+                else {
+                    panic!("expected the device's signed identity");
+                };
+                let id_pk = IdPk::parse_from_bytes(kx2::signed_bytes(&si.id)).unwrap();
+                // The number stays RustDesk's
+                assert_eq!(id_pk.kx_version, 1);
+                let (mut ciphertext, keys) =
+                    kx2::initiate(&id_pk.nd_kem_pk, kx2::signed_bytes(&si.id)).unwrap();
+                if let Some(at) = change {
+                    ciphertext[at] ^= 1;
+                }
+                let mut msg = Message::new();
+                msg.set_public_key(PublicKey {
+                    nd_kem_ct: ciphertext.into(),
+                    ..Default::default()
+                });
+                c.send(&msg).await.unwrap();
+                c.set_session_keys(keys).unwrap();
+                let mut hello = Message::new();
+                hello.set_misc(Misc::new());
+                c.send(&hello).await.unwrap();
+                matches!(timeout(2000, c.next()).await, Ok(Some(Ok(_))))
+            });
+            let (socket, peer) = listener.accept().await.unwrap();
+            let mut stream = Stream::Tcp(FramedStream::from(socket, peer));
+            identity_handshake(&mut stream, true).await.unwrap();
+            assert!(stream.is_secured());
+            let opened = matches!(timeout(2000, stream.next()).await, Ok(Some(Ok(_))));
+            stream.send(&Message::new()).await.ok();
+            assert_eq!((opened, controller.await.unwrap()), (works, works), "{change:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn at_minimum_2_a_controller_that_picks_version_1_is_refused() {
+        let _min = crate::kx_minimum::test_minimum(2);
+        let (result, told) = controller_picks(1).await;
+        assert!(result.unwrap_err().to_string().contains("key exchange version 1"));
+        assert_eq!(told, Some(crate::kx_minimum::controller_told(1, 2)));
+    }
+
+    #[tokio::test]
+    async fn a_controller_that_sends_two_kinds_of_key_ends_the_connection() {
+        let (mut a, mut b) = {
+            let listener = new_listener("127.0.0.1:0", false).await.unwrap();
+            let host = listener.local_addr().unwrap().to_string();
+            let (c, s) = tokio::join!(hbb_common::socket_client::connect_tcp(host, 3000), listener.accept());
+            let (socket, peer) = s.unwrap();
+            (c.unwrap(), Stream::Tcp(FramedStream::from(socket, peer)))
+        };
+        let controller = tokio::spawn(async move {
+            a.next().await.unwrap().unwrap();
+            let mut msg = Message::new();
+            msg.set_public_key(PublicKey {
+                asymmetric_value: vec![1; 32].into(),
+                symmetric_value: vec![2; 48].into(),
+                nd_kem_ct: vec![3; hybrid::CIPHERTEXT_SIZE].into(),
+                ..Default::default()
+            });
+            a.send(&msg).await.unwrap();
+        });
+        let err = identity_handshake(&mut b, true).await.unwrap_err();
+        assert!(err.to_string().contains("two kinds of key"), "{err}");
+        assert!(!b.is_secured());
+        controller.await.unwrap();
     }
 
     #[tokio::test]

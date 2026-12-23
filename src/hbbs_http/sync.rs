@@ -401,7 +401,7 @@ async fn start_hbbs_sync_async() {
                 // The newest key exchange version this app speaks, for the
                 // list of devices the server's minimum would shut out
                 // (kx_minimum.rs); counted only from the sealed heartbeat
-                v["kx_version"] = json!(hbb_common::tcp::KX_VERSION_LATEST);
+                v["kx_version"] = json!(hbb_common::kx2::VERSION);
                 // An installed Companion's kind, version and profile, for its
                 // update (updater/companion.rs)
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
