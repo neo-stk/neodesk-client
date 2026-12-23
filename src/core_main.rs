@@ -632,18 +632,13 @@ pub fn core_main() -> Option<CoreMainAction> {
                 if !(crate::platform::is_installed() && is_root()) {
                     cli_refuse(CLI_NEEDS_ADMIN);
                 }
-                let answer = match crate::ipc::unattended_clear() {
-                    Ok(answer) => answer,
-                    // The service doesn't run: clear here
-                    Err(_) if cfg!(not(windows)) => {
-                        if crate::onboard::clear_unattended_access() { "cleared" } else { "none" }.to_owned()
-                    }
-                    Err(err) => cli_refuse(&format!("The NeoDesk service did not answer: {err}")),
-                };
-                match answer.as_str() {
-                    "cleared" => println!("Cleared: the permanent password works as set until a NeoDesk server decides again."),
-                    "none" => println!("There was no decision of a server to clear."),
-                    _ => cli_refuse(CLI_NEEDS_ADMIN),
+                let none = crate::ipc::get_options()
+                    .get(crate::onboard::unattended_off::OPTION)
+                    .map_or(true, |decision| decision.is_empty());
+                match crate::ipc::command::hand_over(crate::ipc::command::Change::ClearUnattended) {
+                    Ok(_) if none => println!("There was no decision of a server to clear."),
+                    Ok(_) => println!("Cleared: the permanent password works as set until a NeoDesk server decides again."),
+                    Err(err) => cli_refuse(&err.to_string()),
                 }
             }
             return None;
@@ -680,10 +675,7 @@ pub fn core_main() -> Option<CoreMainAction> {
             if let Some(warning) = cli_password_warning(&args[1]) {
                 println!("{warning}");
             }
-            if let Err(err) = crate::ipc::set_permanent_password(args[1].to_owned()) {
-                cli_refuse(&err.to_string());
-            }
-            println!("Done.");
+            cli_hand_over(crate::ipc::command::Change::Password(args[1].to_owned()));
             // The server's decision about unattended access holds over a
             // password set here (#1017)
             // The service's value, as this build reads it: never on
@@ -710,10 +702,10 @@ pub fn core_main() -> Option<CoreMainAction> {
                 if !(crate::platform::is_installed() && is_root()) {
                     cli_refuse(CLI_NEEDS_ADMIN);
                 }
-                if let Err(err) = crate::ipc::set_unlock_pin(args[1].to_owned(), false) {
-                    cli_refuse(&err.to_string());
+                match crate::ipc::checked_unlock_pin(args[1].to_owned(), false) {
+                    Ok(pin) => cli_hand_over(crate::ipc::command::Change::UnlockPin(pin)),
+                    Err(err) => cli_refuse(&err.to_string()),
                 }
-                println!("Done.");
             }
             return None;
         } else if args[0] == "--get-id" {
@@ -755,11 +747,12 @@ pub fn core_main() -> Option<CoreMainAction> {
             };
             match crate::custom_server::get_custom_server_from_string(&name) {
                 Ok(lic) if !lic.host.is_empty() => {
-                    crate::ui_interface::set_option("key".into(), lic.key);
-                    crate::ui_interface::set_option("custom-rendezvous-server".into(), lic.host);
-                    crate::ui_interface::set_option("api-server".into(), lic.api);
-                    crate::ui_interface::set_option("relay-server".into(), lic.relay);
-                    println!("Done.");
+                    cli_hand_over(crate::ipc::command::Change::Options(vec![
+                        ("key".into(), lic.key),
+                        ("custom-rendezvous-server".into(), lic.host),
+                        ("api-server".into(), lic.api),
+                        ("relay-server".into(), lic.relay),
+                    ]));
                 }
                 _ => cli_refuse("This is not a configuration string NeoDesk can read."),
             }
@@ -778,11 +771,10 @@ pub fn core_main() -> Option<CoreMainAction> {
                 if let Some(refusal) = cli_option_refusal(&crate::ipc::get_options(), &args[1]) {
                     cli_refuse(&refusal);
                 }
-                #[cfg(all(target_os = "linux", feature = "drm"))]
-                let drm_capture_was_on = crate::platform::linux::drm_login_screen_allowed();
-                crate::ipc::set_option(&args[1], &args[2]);
-                #[cfg(all(target_os = "linux", feature = "drm"))]
-                crate::ipc::sync_drm_capture_to_service_blocking(drm_capture_was_on);
+                cli_hand_over(crate::ipc::command::Change::Options(vec![(
+                    args[1].to_owned(),
+                    args[2].to_owned(),
+                )]));
             } else {
                 cli_refuse("Add the option, and a value to set it: --option <name> [<value>]");
             }
@@ -1139,6 +1131,7 @@ fn is_user_main_ipc_scope_cli_command(args: &[String]) -> bool {
             | Some("--option")
             | Some("--assign")
             | Some("--deploy")
+            | Some("--clear-unattended-access")
     )
 }
 
@@ -1163,6 +1156,18 @@ const CLI_NEEDS_ADMIN: &str = "Installation and administrative privileges requir
 fn cli_refuse(message: &str) -> ! {
     println!("{message}");
     std::process::exit(1);
+}
+
+/// Hands a change to what runs or writes the file (ipc/command.rs), and says
+/// which of the two; ends the command when neither has the change.
+fn cli_hand_over(change: crate::ipc::command::Change) {
+    match crate::ipc::command::hand_over(change) {
+        Ok(crate::ipc::command::Taken::Running) => println!("Done."),
+        Ok(crate::ipc::command::Taken::File) => {
+            println!("Saved. The NeoDesk service isn't running and takes it at its next start.")
+        }
+        Err(err) => cli_refuse(&err.to_string()),
+    }
 }
 
 /// Why `--option <key> <value>` changes nothing, by the service's

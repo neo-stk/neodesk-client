@@ -1,0 +1,417 @@
+//! How a settings command of an administrator (`--option`, `--config`,
+//! `--password`, `--set-id`, `--set-unlock-pin`, `--deploy`,
+//! `--clear-unattended-access`) reaches what runs, so it reports success only
+//! for a change the running service has (neodeskapp/neodesk#1251).
+//!
+//! On Linux and macOS the root service keeps the settings, and the server
+//! process of the signed-in person works with a copy it got from there. The
+//! service reads the file only at its start, so a change goes to the service
+//! first and then to the server process. A server process that starts
+//! meanwhile takes its copy from the service, with the change in it. NeoDesk
+//! Headless has one root server process, which keeps the settings itself. On
+//! Windows the server process of the service does.
+//!
+//! The file is written only when nothing runs that keeps the settings.
+//! What runs but doesn't answer yet, as in the first seconds after a
+//! restart, is asked again for [`PATIENCE`].
+
+use super::*;
+use hbb_common::tokio::time::{sleep, Duration, Instant};
+
+/// How long a command waits for a service or server process that starts.
+const PATIENCE: Duration = Duration::from_secs(15);
+const PAUSE: Duration = Duration::from_millis(200);
+
+/// A change a command makes.
+pub enum Change {
+    /// Options by name; an empty value clears one.
+    Options(Vec<(String, String)>),
+    Password(String),
+    Id(String),
+    UnlockPin(String),
+    /// The server's unattended access decision (onboard/unattended_off.rs).
+    ClearUnattended,
+}
+
+/// Who has the change now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken {
+    /// Everything that runs.
+    Running,
+    /// Only the file: nothing runs.
+    File,
+}
+
+/// Where a change goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Way {
+    service: bool,
+    server: bool,
+    file: bool,
+}
+
+/// The choice, by what runs. `service_keeps`: a root service with a socket of
+/// its own keeps the settings (Linux and macOS, not NeoDesk Headless).
+fn way(service_keeps: bool, service_runs: bool, server_runs: bool) -> Way {
+    let service = service_keeps && service_runs;
+    Way {
+        service,
+        server: server_runs,
+        file: !service && !server_runs,
+    }
+}
+
+/// Hands `change` to what runs, or writes it to the file. Err says why the
+/// running service or server process doesn't have it.
+#[tokio::main(flavor = "current_thread")]
+pub async fn hand_over(change: Change) -> ResultType<Taken> {
+    hand_over_async(&change).await
+}
+
+pub(crate) async fn hand_over_async(change: &Change) -> ResultType<Taken> {
+    let until = Instant::now() + PATIENCE;
+    if service_keeps() && service_runs() {
+        give(change, Receiver::Service, until).await?;
+    }
+    // Asked only now: a server process from before has the old copy
+    let way = way(service_keeps(), service_runs(), server_runs());
+    if way.server {
+        give(change, Receiver::Server, until).await?;
+    }
+    if !way.file {
+        return Ok(Taken::Running);
+    }
+    #[cfg(windows)]
+    if !crate::platform::is_root() {
+        // The service's settings are in LocalSystem's profile, and this
+        // process would write them to the administrator's
+        bail!("The NeoDesk service doesn't run. Start it and try again.");
+    }
+    write(change)?;
+    // A service that started while the file was written may have read it before
+    if service_runs() {
+        give(
+            change,
+            if service_keeps() { Receiver::Service } else { Receiver::Server },
+            until,
+        )
+        .await?;
+        return Ok(Taken::Running);
+    }
+    Ok(Taken::File)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Receiver {
+    Service,
+    Server,
+}
+
+/// A receiver that answered and doesn't take the change: asking again
+/// doesn't help.
+#[derive(Debug)]
+struct Kept(String);
+
+impl std::fmt::Display for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Kept {}
+
+/// Gives `change` to `receiver`, again until it answers. A server process
+/// that ended meanwhile needs nothing more: the next one starts with the
+/// change, from the service or the file.
+async fn give(change: &Change, receiver: Receiver, until: Instant) -> ResultType<()> {
+    loop {
+        let tried = async {
+            let mut conn = match receiver {
+                Receiver::Service => connect_service(1000).await?,
+                Receiver::Server => connect(1000, "").await?,
+            };
+            tell(&mut conn, change).await
+        }
+        .await;
+        let err = match tried {
+            Ok(()) => return Ok(()),
+            Err(err) => err,
+        };
+        if err.is::<Kept>() {
+            return Err(err);
+        }
+        let gone = match receiver {
+            Receiver::Service => !service_runs(),
+            Receiver::Server => !server_runs(),
+        };
+        if gone && receiver == Receiver::Server && service_keeps() && service_runs() {
+            return Ok(());
+        }
+        if Instant::now() >= until {
+            log::error!("A settings command did not reach the {receiver:?}: {err}");
+            match receiver {
+                Receiver::Service => bail!("The NeoDesk service didn't take the change. Restart it and try again."),
+                Receiver::Server => bail!("The running NeoDesk didn't take the change. Restart the NeoDesk service and try again."),
+            }
+        }
+        sleep(PAUSE).await;
+    }
+}
+
+/// Sends `change` and makes sure the other side has it.
+async fn tell<T>(conn: &mut ConnectionTmpl<T>, change: &Change) -> ResultType<()>
+where
+    T: AsyncRead + AsyncWrite + std::marker::Unpin,
+{
+    match change {
+        Change::Options(changes) => {
+            let mut options = ask_options(conn).await?;
+            put(&mut options, changes);
+            conn.send(&Data::Options(Some(options))).await?;
+            match conn.next_timeout(3000).await? {
+                Some(Data::Options(None)) => {}
+                _ => bail!("no answer to the options"),
+            }
+            has(&ask_options(conn).await?, changes)
+        }
+        Change::Password(password) => {
+            conn.send_config("permanent-password", password.clone()).await?;
+            match conn.next_timeout(3000).await? {
+                Some(Data::Config((_, Some(taken)))) if taken == "Y" => Ok(()),
+                Some(Data::Config(_)) => Err(Kept("The service didn't take the new password.".to_owned()).into()),
+                _ => bail!("no answer to the password"),
+            }
+        }
+        Change::Id(id) => {
+            conn.send_config("id", id.clone()).await?;
+            if ask_id(conn).await? == *id {
+                Ok(())
+            } else {
+                Err(Kept("The service didn't take the new ID.".to_owned()).into())
+            }
+        }
+        Change::UnlockPin(pin) => {
+            conn.send_config("unlock-pin", pin.clone()).await?;
+            // The PIN has no answer; one to the next question means it was read
+            ask_id(conn).await.map(|_| ())
+        }
+        Change::ClearUnattended => {
+            conn.send(&Data::NdUnattendedClear(None)).await?;
+            match conn.next_timeout(15_000).await? {
+                Some(Data::NdUnattendedClear(Some(answer))) if answer != "refused" => Ok(()),
+                Some(Data::NdUnattendedClear(_)) => Err(Kept("The service refused it.".to_owned()).into()),
+                _ => bail!("no answer to the clear"),
+            }
+        }
+    }
+}
+
+async fn ask_options<T>(conn: &mut ConnectionTmpl<T>) -> ResultType<HashMap<String, String>>
+where
+    T: AsyncRead + AsyncWrite + std::marker::Unpin,
+{
+    conn.send(&Data::Options(None)).await?;
+    match conn.next_timeout(3000).await? {
+        Some(Data::Options(Some(options))) => Ok(options),
+        _ => bail!("no answer to the options"),
+    }
+}
+
+async fn ask_id<T>(conn: &mut ConnectionTmpl<T>) -> ResultType<String>
+where
+    T: AsyncRead + AsyncWrite + std::marker::Unpin,
+{
+    conn.send(&Data::Config(("id".to_owned(), None))).await?;
+    match conn.next_timeout(3000).await? {
+        Some(Data::Config((_, Some(id)))) => Ok(id),
+        _ => bail!("no answer to the ID"),
+    }
+}
+
+fn put(options: &mut HashMap<String, String>, changes: &[(String, String)]) {
+    for (name, value) in changes {
+        if value.is_empty() {
+            options.remove(name);
+        } else {
+            options.insert(name.clone(), value.clone());
+        }
+    }
+}
+
+/// Whether `options` have `changes`: the service keeps what the server or
+/// this build sets. A cleared option may show its default.
+fn has(options: &HashMap<String, String>, changes: &[(String, String)]) -> ResultType<()> {
+    for (name, value) in changes {
+        let now = options.get(name).map_or("", String::as_str);
+        let default = config::DEFAULT_SETTINGS.read().unwrap().get(name).cloned().unwrap_or_default();
+        if now != value && !(value.is_empty() && now == default) {
+            return Err(Kept(format!("NeoDesk doesn't let {name} be changed here. It stays \"{now}\".")).into());
+        }
+    }
+    Ok(())
+}
+
+/// Writes `change` to the settings file of this account, root's or
+/// LocalSystem's, which the service reads at its start.
+fn write(change: &Change) -> ResultType<()> {
+    let taken = match change {
+        Change::Options(changes) => {
+            let mut options = Config::get_options();
+            put(&mut options, changes);
+            take_options(options);
+            return has(&Config::get_options(), changes);
+        }
+        Change::Password(password) => Config::set_permanent_password(password),
+        Change::Id(id) => {
+            Config::set_key_confirmed(false);
+            Config::set_id(id);
+            true
+        }
+        Change::UnlockPin(pin) => {
+            Config::set_unlock_pin(pin);
+            true
+        }
+        Change::ClearUnattended => {
+            crate::onboard::clear_unattended_access();
+            true
+        }
+    };
+    if !taken {
+        bail!("The settings file didn't take the change.");
+    }
+    Ok(())
+}
+
+/// Takes options another process sent, without what only the server's
+/// strategy or the service itself sets.
+fn take_options(mut options: HashMap<String, String>) {
+    let current = Config::get_options();
+    crate::hbbs_http::sync::keep_server_managed(&mut options, &current);
+    keep_service_owned(&mut options, &current);
+    Config::set_options_from_other_process(options);
+}
+
+/// Whether `data` is part of a settings command. The root service answers
+/// these to root alone; the server process it started and everyone else have
+/// only the config sync there.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn is_command(data: &Data, peer_uid: Option<u32>) -> bool {
+    peer_uid == Some(0)
+        && match data {
+            Data::Options(_) | Data::NdUnattendedClear(None) => true,
+            Data::Config((name, None)) => name == "id",
+            Data::Config((name, Some(_))) => {
+                matches!(name.as_str(), "id" | "permanent-password" | "unlock-pin")
+            }
+            _ => false,
+        }
+}
+
+/// The root service's side of [`tell`].
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) async fn serve(data: Data, stream: &mut Connection, peer: &Peer) {
+    if let Data::Options(Some(options)) = data {
+        let _chk = CheckIfRestart::new();
+        take_options(options);
+        allow_err!(stream.send(&Data::Options(None)).await);
+    } else {
+        handle(data, stream, peer).await;
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn service_keeps() -> bool {
+    !crate::headless::ENABLED
+}
+
+#[cfg(windows)]
+fn service_keeps() -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn service_runs() -> bool {
+    crate::platform::windows::is_self_service_running()
+}
+
+/// The service starts its server process, so one is there or comes.
+#[cfg(windows)]
+fn server_runs() -> bool {
+    service_runs()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn service_runs() -> bool {
+    runs(|exe, arg, own| {
+        // The daemon of the macOS app is a program of its own next to it
+        let daemon = cfg!(target_os = "macos")
+            && exe.parent() == own.parent()
+            && exe.file_name().map_or(false, |name| name == "service");
+        daemon || (exe == own && arg == Some("--service"))
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn server_runs() -> bool {
+    runs(|exe, arg, own| exe == own && arg == Some("--server"))
+}
+
+/// Whether a process other than this one is what `is_it` looks for, by its
+/// program, its first argument and this process's program.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn runs(is_it: impl Fn(&std::path::Path, Option<&str>, &std::path::Path) -> bool) -> bool {
+    let Some(own) = std::env::current_exe().ok().and_then(|exe| std::fs::canonicalize(exe).ok()) else {
+        return false;
+    };
+    let mut sys = hbb_common::sysinfo::System::new();
+    sys.refresh_processes();
+    let me = hbb_common::sysinfo::Pid::from_u32(std::process::id());
+    let found = sys.processes().values().any(|process| {
+        process.pid() != me
+            && is_it(
+                &std::fs::canonicalize(process.exe()).unwrap_or_default(),
+                process.cmd().get(1).map(String::as_str),
+                &own,
+            )
+    });
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_writes_the_file_only_when_nothing_runs_that_keeps_the_settings() {
+        let to = |service, server, file| Way { service, server, file };
+        // Linux and macOS: the service first, also with nobody signed in
+        assert_eq!(way(true, true, false), to(true, false, false));
+        assert_eq!(way(true, true, true), to(true, true, false));
+        assert_eq!(way(true, false, false), to(false, false, true));
+        assert_eq!(way(true, false, true), to(false, true, false));
+        // NeoDesk Headless and Windows: the server process keeps them
+        assert_eq!(way(false, true, true), to(false, true, false));
+        assert_eq!(way(false, true, false), to(false, false, true));
+
+        // An option the service keeps as it is counts as not taken
+        let now: HashMap<String, String> = [("a".to_owned(), "server's".to_owned())].into();
+        let change = |value: &str| vec![("a".to_owned(), value.to_owned())];
+        assert!(has(&now, &change("mine")).unwrap_err().is::<Kept>());
+        assert!(has(&now, &change("server's")).is_ok());
+        assert!(has(&HashMap::new(), &change("")).is_ok());
+    }
+
+    /// The way into the root service stays closed to everyone but root,
+    /// the person's server process included.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_root_service_takes_a_command_from_root_alone() {
+        let options = Data::Options(Some(HashMap::new()));
+        assert!(is_command(&options, Some(0)));
+        assert!(!is_command(&options, Some(1000)));
+        assert!(!is_command(&options, None));
+        // Nothing else of the main socket opens there, not even to root
+        assert!(!is_command(&Data::Close, Some(0)));
+        assert!(!is_command(&Data::Config(("temporary-password".to_owned(), None)), Some(0)));
+    }
+}

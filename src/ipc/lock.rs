@@ -369,21 +369,7 @@ pub async fn response_release() -> ResultType<String> {
     }
 }
 
-/// From an administrator's process: asks the server process to clear the
-/// server's unattended access decision (`--clear-unattended-access`). The
-/// answer is "cleared", "none" (there was none) or "refused".
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-#[tokio::main(flavor = "current_thread")]
-pub async fn unattended_clear() -> ResultType<String> {
-    let mut conn = connect(1000, "").await?;
-    conn.send(&Data::NdUnattendedClear(None)).await?;
-    match conn.next_timeout(15000).await? {
-        Some(Data::NdUnattendedClear(Some(answer))) => Ok(answer),
-        _ => bail!("no answer to the clear"),
-    }
-}
-
-/// The server process's side of [`unattended_clear`]: only LocalSystem or
+/// The answer to `--clear-unattended-access` (ipc/command.rs): only LocalSystem or
 /// root and an elevated administrator may (an unlocked process or the
 /// unlock PIN don't count).
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
