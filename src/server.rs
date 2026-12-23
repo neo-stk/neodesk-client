@@ -272,10 +272,8 @@ pub async fn create_tcp_connection(
         bail!("unencrypted connection refused");
     }
     // Every other app follows the server's minimum (kx_minimum.rs): no
-    // encryption is less than version 1, so it counts as version 0
-    if !stream.is_secured() {
-        refuse_below_minimum(&mut stream, 0).await?;
-    }
+    // encryption is less than version 1
+    refuse_unencrypted(&mut stream).await?;
 
     #[cfg(target_os = "macos")]
     {
@@ -309,6 +307,18 @@ async fn refuse_below_minimum(stream: &mut Stream, version: u32) -> ResultType<(
         let told = crate::kx_minimum::controller_told(version, crate::kx_minimum::minimum());
         tell_refused(stream, told).await;
         bail!(refusal);
+    }
+    Ok(())
+}
+
+/// Ends an unencrypted connection when the server's minimum is above 0. The
+/// controller's app may be the newest: it is the way it came that has no
+/// encryption.
+async fn refuse_unencrypted(stream: &mut Stream) -> ResultType<()> {
+    if !stream.is_secured() && crate::kx_minimum::requires_encryption() {
+        log::warn!("Refused an unencrypted connection: the server requires encryption");
+        tell_refused(stream, crate::kx_minimum::UNENCRYPTED_REFUSED_REASON.to_owned()).await;
+        bail!("unencrypted connection refused");
     }
     Ok(())
 }

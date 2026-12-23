@@ -200,6 +200,9 @@ async fn connect_and_login(
                             }
                             Some(login_response::Union::PeerInfo(pi)) => {
                                 frames = pi.features.nd_tunnel_frames;
+                                if !frames && crate::kx_minimum::requires_encryption() {
+                                    bail!(crate::kx_minimum::RAW_TUNNEL_NOT_STARTED);
+                                }
                                 interface.handle_peer_info(pi);
                                 break;
                             }
