@@ -11,10 +11,16 @@ use std::{
 };
 
 use hbb_common::{
-    base64::Engine as _,
+    anyhow::anyhow,
+    base64::{
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        Engine as _,
+    },
     bail, config,
     config::{keys, Config, LocalConfig},
-    log, ResultType,
+    hybrid, kx2, log,
+    sodiumoxide::{crypto::sign, randombytes::randombytes_into},
+    ResultType,
 };
 use serde_json::Value;
 
@@ -22,6 +28,7 @@ use super::branding_answer::{
     self, BrandingIconPayload, BrandingLogoPayload, BrandingPayload, BrandingStep,
 };
 use super::{create_http_client_async_with_url, enrollment};
+use crate::telemetry_hybrid::server_key_is_signed;
 
 /// Product marker sent as `device_type` / `client_product` (legacy CDAP-safe).
 pub const CLIENT_PRODUCT: &str = config::NEODESK_CLIENT_PRODUCT;
@@ -205,10 +212,19 @@ lazy_static::lazy_static! {
     static ref TELEMETRY_KEY_ABSENT: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 }
 
+/// The server's telemetry key: what heartbeats and API requests are sealed to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SealingKey {
+    pub id: String,
+    /// The X25519 key of format 1, base64 as the server signed it
+    pub public_key: String,
+    /// The key of format 2 (telemetry_hybrid.rs); None from an older server
+    pub hybrid: Option<Vec<u8>>,
+}
+
 /// The server's telemetry key as it was fetched.
 struct TelemetryServerKey {
-    key_id: String,
-    public_key: String,
+    key: SealingKey,
     /// The API address it came from
     from: String,
     fetched_at: Instant,
@@ -322,6 +338,9 @@ fn key_age(running: Duration, on_the_wall: Option<Duration>) -> Duration {
 /// restart.
 const TELEMETRY_KEY_SIGNED: &str = "neodesk-telemetry-key-signed";
 
+/// The same for a key of format 2 (telemetry_hybrid.rs).
+const TELEMETRY_KEY_HYBRID: &str = "neodesk-telemetry-key-hybrid";
+
 /// How long after a signed key an answer without one is taken for an error.
 const TELEMETRY_KEY_SIGNED_FOR: i64 = 24 * 3600;
 
@@ -354,15 +373,18 @@ fn may_refetch_key(since: Option<Duration>) -> bool {
 /// most once a minute. The fetched key is checked against the server's key, so
 /// a made-up answer costs one request.
 pub(crate) fn refetch_telemetry_key_if_gone(answer: &str) -> bool {
-    if !says_key_is_gone(answer) {
-        return false;
-    }
+    says_key_is_gone(answer) && refetch_telemetry_key("the server renewed its telemetry key")
+}
+
+/// Forgets the telemetry key, so the next sealed call fetches it. Returns
+/// whether it did, at most once a minute.
+pub(crate) fn refetch_telemetry_key(why: &str) -> bool {
     let mut last = TELEMETRY_KEY_GONE.lock().unwrap();
     if !may_refetch_key(last.map(|at| at.elapsed())) {
         return false;
     }
     *last = Some(Instant::now());
-    log::info!("the server renewed its telemetry key, fetching it again");
+    log::info!("{why}, fetching the key again");
     forget_telemetry_server_key();
     true
 }
@@ -377,7 +399,7 @@ pub fn forget_telemetry_server_key() {
 /// GET `{api}/api/telemetry/key` — public X25519 key used for HTTP payload
 /// protection. The key is cached briefly so heartbeat does not add a request
 /// for every sample.
-pub async fn fetch_telemetry_server_key() -> ResultType<(String, String)> {
+pub async fn fetch_telemetry_server_key() -> ResultType<SealingKey> {
     match telemetry_server_key().await? {
         Some(key) => Ok(key),
         None => bail!("the API server has no NeoDesk telemetry key"),
@@ -395,14 +417,14 @@ pub(crate) fn answers_no_telemetry_key(status: u16) -> bool {
 /// ([`answers_no_telemetry_key`]). Requests to such a server go unsealed.
 /// The request falls back to the ID server's TCP proxy like the other API
 /// calls; the key's signature is checked against the configured server key.
-pub async fn telemetry_server_key() -> ResultType<Option<(String, String)>> {
+pub async fn telemetry_server_key() -> ResultType<Option<SealingKey>> {
     let base = api_base();
     {
         let cache = TELEMETRY_SERVER_KEY.lock().unwrap();
-        if let Some(key) = cache.as_ref() {
-            let age = key_age(key.fetched_at.elapsed(), key.fetched_on.elapsed().ok());
-            if cached_key_usable(&key.from, &base, age) {
-                return Ok(Some((key.key_id.clone(), key.public_key.clone())));
+        if let Some(cached) = cache.as_ref() {
+            let age = key_age(cached.fetched_at.elapsed(), cached.fetched_on.elapsed().ok());
+            if cached_key_usable(&cached.from, &base, age) {
+                return Ok(Some(cached.key.clone()));
             }
         }
     }
@@ -418,7 +440,11 @@ pub async fn telemetry_server_key() -> ResultType<Option<(String, String)>> {
             }
         }
     }
-    let url = format!("{base}/api/telemetry/key");
+    // The server signs its hybrid key over this, so an answer from earlier
+    // can't be given out again. An older server ignores it
+    let mut nonce = [0u8; 32];
+    randombytes_into(&mut nonce);
+    let url = format!("{base}/api/telemetry/key?nonce={}", URL_SAFE_NO_PAD.encode(nonce));
     let (status, text) = crate::common::plain_api_get(&url).await?;
     let server_key = Config::get_option(keys::OPTION_KEY);
     let now = hbb_common::get_time() / 1000;
@@ -434,62 +460,86 @@ pub async fn telemetry_server_key() -> ResultType<Option<(String, String)>> {
     if !(200..300).contains(&status) {
         bail!("telemetry key fetch failed: HTTP {status}");
     }
-    let value: Value = serde_json::from_str(&text)?;
-    let key_id = match value
-        .get("key_id")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-    {
-        Some(value) => value.to_owned(),
-        None => bail!("telemetry key id missing"),
-    };
-    let public_key = match value
-        .get("public_key")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-    {
-        Some(value) => value.to_owned(),
-        None => bail!("telemetry public key missing"),
-    };
-    let signature = match value
-        .get("signature")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-    {
-        Some(value) => value.to_owned(),
-        None => bail!("telemetry key signature missing"),
-    };
     if server_key.is_empty() {
         bail!("NeoDesk server key is not configured");
     }
-    let configured_key = hbb_common::base64::engine::general_purpose::STANDARD
+    let signing_key = STANDARD
         .decode(&server_key)
-        .map_err(|_| hbb_common::anyhow::anyhow!("invalid NeoDesk server key"))?;
-    let signing_key = hbb_common::sodiumoxide::crypto::sign::PublicKey::from_slice(&configured_key)
-        .ok_or_else(|| hbb_common::anyhow::anyhow!("invalid NeoDesk server key size"))?;
-    let signed = hbb_common::base64::engine::general_purpose::STANDARD
-        .decode(&signature)
-        .map_err(|_| hbb_common::anyhow::anyhow!("invalid telemetry key signature"))?;
-    let verified = hbb_common::sodiumoxide::crypto::sign::verify(&signed, &signing_key)
-        .map_err(|_| hbb_common::anyhow::anyhow!("telemetry key signature mismatch"))?;
-    let expected = format!("1|{}|{}", key_id, public_key);
-    if verified != expected.as_bytes() {
-        bail!("telemetry key identity mismatch");
+        .ok()
+        .and_then(|bytes| sign::PublicKey::from_slice(&bytes))
+        .ok_or_else(|| anyhow!("invalid NeoDesk server key"))?;
+    // A server that knows format 2 shows it at least once a day, and at
+    // minimum 2 nothing less is taken at all
+    let lesser = !had_signed_key(&LocalConfig::get_option(TELEMETRY_KEY_HYBRID), &server_key, now)
+        && crate::kx_minimum::minimum() < kx2::VERSION;
+    let key = read_key_answer(&serde_json::from_str(&text)?, &nonce, &signing_key, lesser)?;
+    let noted = format!("{server_key} {now}");
+    if key.hybrid.is_some() {
+        LocalConfig::set_option(TELEMETRY_KEY_HYBRID.to_owned(), noted.clone());
     }
-    LocalConfig::set_option(TELEMETRY_KEY_SIGNED.to_owned(), format!("{server_key} {now}"));
+    LocalConfig::set_option(TELEMETRY_KEY_SIGNED.to_owned(), noted);
     let mut cache = TELEMETRY_SERVER_KEY.lock().unwrap();
     *cache = Some(TelemetryServerKey {
-        key_id: key_id.clone(),
-        public_key: public_key.clone(),
+        key: key.clone(),
         from: base.clone(),
         fetched_at: Instant::now(),
         fetched_on: SystemTime::now(),
     });
     LocalConfig::set_option(
         "neodesk-telemetry-server-key-id".to_owned(),
-        key_id.clone(),
+        key.id.clone(),
     );
-    Ok(Some((key_id, public_key)))
+    Ok(Some(key))
+}
+
+/// The key in the server's answer to a request with `nonce`, with its
+/// signatures checked against the server key of the settings.
+///
+/// Bit 255 of the X25519 key says that a hybrid key belongs to it. X25519
+/// ignores the bit, and the first signature covers it, so an answer with the
+/// hybrid key taken out is refused and not taken for one of an older server.
+/// An answer without the bit is one, and refused too unless `lesser` is set.
+fn read_key_answer(
+    answer: &Value,
+    nonce: &[u8],
+    signing_key: &sign::PublicKey,
+    lesser: bool,
+) -> ResultType<SealingKey> {
+    let field = |name: &str| {
+        answer
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow!("telemetry key answer without {name}"))
+    };
+    let (id, public_key) = (field("key_id")?, field("public_key")?);
+    let signed = STANDARD.decode(field("signature")?)?;
+    let verified =
+        sign::verify(&signed, signing_key).map_err(|_| anyhow!("telemetry key signature mismatch"))?;
+    if verified != format!("1|{id}|{public_key}").as_bytes() {
+        bail!("telemetry key identity mismatch");
+    }
+    let x25519 = STANDARD.decode(public_key)?;
+    let marked = x25519.get(31).map_or(false, |last| last & 0x80 != 0);
+    let hybrid = if marked || answer.get("kem_signature").is_some() {
+        let (hybrid, signature) =
+            (STANDARD.decode(field("kem_public_key")?)?, STANDARD.decode(field("kem_signature")?)?);
+        if hybrid.len() != hybrid::PUBLIC_KEY_SIZE
+            || !server_key_is_signed(&signature, nonce, &x25519, &hybrid, signing_key)
+        {
+            bail!("the server's hybrid key is not signed for this request");
+        }
+        Some(hybrid)
+    } else if lesser {
+        None
+    } else {
+        bail!("the server answered without its hybrid key");
+    };
+    Ok(SealingKey {
+        id: id.to_owned(),
+        public_key: public_key.to_owned(),
+        hybrid,
+    })
 }
 
 /// Log a one-line identity banner at startup (no network).
@@ -1436,8 +1486,11 @@ mod tests {
         let cached = || TELEMETRY_SERVER_KEY.lock().unwrap().is_some();
         let cache = || {
             *TELEMETRY_SERVER_KEY.lock().unwrap() = Some(TelemetryServerKey {
-                key_id: "old".into(),
-                public_key: "key".into(),
+                key: SealingKey {
+                    id: "old".into(),
+                    public_key: "key".into(),
+                    hybrid: None,
+                },
                 from: "http://127.0.0.1:21121".into(),
                 fetched_at: Instant::now(),
                 fetched_on: SystemTime::now(),
@@ -1477,6 +1530,46 @@ mod tests {
         for none in ["", "server=", "server= x", " 1800000000"] {
             assert!(!had_signed_key(none, "server=", now), "{none:?}");
             assert!(!had_signed_key(none, "", now), "{none:?}");
+        }
+    }
+
+    /// The server's answer as it is made for `nonce`, by the contract's
+    /// vectors, and as an older server gives it.
+    #[test]
+    fn a_lesser_key_answer_is_refused_where_it_must_be() {
+        use crate::telemetry_hybrid::tests::{signer, vectors};
+        let v = vectors();
+        let (server, secret) = signer(&v, "neodesk telemetry2 key");
+        let message = &v["messages"]["server_key"];
+        let nonce = URL_SAFE_NO_PAD.decode(message["nonce"].as_str().unwrap()).unwrap();
+        let answer = &message["answer"];
+        for lesser in [true, false] {
+            let key = read_key_answer(answer, &nonce, &server, lesser).unwrap();
+            assert_eq!(key.hybrid.map(|k| k.len()), Some(hbb_common::hybrid::PUBLIC_KEY_SIZE));
+            // Given out again for another request
+            assert!(read_key_answer(answer, &[1; 32], &server, lesser).is_err());
+            // The hybrid key taken out, in part or whole
+            for fields in [&["kem_public_key"][..], &["kem_signature"], &["kem_public_key", "kem_signature"]] {
+                let mut without = answer.clone();
+                for field in fields {
+                    without.as_object_mut().unwrap().remove(*field);
+                }
+                assert!(read_key_answer(&without, &nonce, &server, lesser).is_err(), "{fields:?}");
+            }
+            let mut other = answer.clone();
+            other["kem_public_key"] = Value::String(STANDARD.encode([1u8; 1216]));
+            assert!(read_key_answer(&other, &nonce, &server, lesser).is_err());
+
+            // A server from before format 2, or its answer from back then
+            let public_key = STANDARD.encode([9u8; 32]);
+            let signed = sign::sign(format!("1|old|{public_key}").as_bytes(), &secret);
+            let old = serde_json::json!({
+                "version": 1, "key_id": "old", "public_key": public_key,
+                "signature": STANDARD.encode(signed),
+            });
+            let read = read_key_answer(&old, &nonce, &server, lesser);
+            assert_eq!(read.is_ok(), lesser);
+            assert!(read.map_or(true, |key| key.hybrid.is_none()));
         }
     }
 
