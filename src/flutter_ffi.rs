@@ -2201,6 +2201,11 @@ pub fn session_on_waiting_for_image_dialog_show(session_id: SessionID) {
 
 pub fn session_toggle_virtual_display(session_id: SessionID, index: i32, on: bool) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        if session.lc.read().unwrap().view_only.v
+            || !*session.server_keyboard_enabled.read().unwrap()
+        {
+            return;
+        }
         session.toggle_virtual_display(index, on);
         flutter::session_update_virtual_display(&session, index, on);
     }
@@ -2513,6 +2518,14 @@ pub fn main_update_me() -> SyncReturn<bool> {
 
 pub fn set_cur_session_id(session_id: SessionID) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        // Selecting a camera tab must not change the key translation of a remote
+        // desktop's hook: a camera view never grabs the keyboard on Windows
+        // (#17693).
+        #[cfg(windows)]
+        if session.is_view_camera() {
+            super::flutter::set_cur_session_id(session_id);
+            return;
+        }
         set_cur_session_id_(session_id, &session.get_keyboard_mode())
     }
 }
