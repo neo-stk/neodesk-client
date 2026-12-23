@@ -116,20 +116,8 @@ jobs:
         run: python3 scripts/test_macos_codesign_notarize.py
 
       # The detached script of the silent macOS update; the two transactions
-      # with the password prompt need osascript and run on a Mac below
+      # with the password prompt need a Mac (macos-update-tests.yml)
       - name: macOS update script
-        run: python3 res/update/test_macos_update_scripts.py
-
-  macos-update:
-    name: macOS update scripts
-    runs-on: macos-15
-    timeout-minutes: 10
-    steps:
-      - name: Checkout source code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - name: Update scripts
         run: python3 res/update/test_macos_update_scripts.py
 
   bridge:
