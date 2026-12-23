@@ -265,6 +265,26 @@ List<String> cmBarPeople(Iterable<Client> clients,
   return names;
 }
 
+/// The organization the bar names with the one person on this computer, as
+/// the request does (cmCaller); empty for several people, and for a caller
+/// the server didn't confirm.
+String cmBarOrganization(Iterable<Client> clients,
+    {required bool quickSupport}) {
+  final active = clients.where(cmActive).toList();
+  if (active.map((c) => c.peerId).toSet().length != 1) return '';
+  final c = active.first;
+  return cmCaller(
+          name: c.name,
+          peerId: c.peerId,
+          vouched: c.vouched,
+          vouchedVia: c.vouchedVia,
+          namedVia: c.namedVia,
+          company: c.company,
+          quickSupport: quickSupport,
+          offersAllow: false)
+      .organization;
+}
+
 /// What the one person on this computer does, for the bar's sentence: the
 /// most their running connections allow. A screen session with keyboard
 /// and mouse turned off only views; a file transfer, a terminal, the camera
@@ -423,7 +443,10 @@ class ConnectionManagerState extends State<ConnectionManager>
           child: CmSessionBar(
             brand: currentCmBrand(),
             text: cmBarText(people,
-                recorded: recorded, activity: cmBarActivity(clients)),
+                recorded: recorded,
+                activity: cmBarActivity(clients),
+                organization: cmBarOrganization(clients,
+                    quickSupport: bind.mainOnboardIsQuickSupport())),
             onDrag: () => windowManager.startDragging(),
             onFiles: showFiles
                 ? () => setTab(tab == CmTab.files ? CmTab.access : CmTab.files)
@@ -764,6 +787,7 @@ class _CmCardState extends State<_CmCard> with AutomaticKeepAliveClientMixin {
       vouched: client.vouched,
       vouchedVia: client.vouchedVia,
       namedVia: client.namedVia,
+      company: client.company,
       quickSupport: bind.mainOnboardIsQuickSupport(),
       offersAllow: cmOffersAllow(Provider.of<ServerModel>(context).approveMode,
           vouched: client.vouched, askAlways: client.askAlways));
@@ -831,6 +855,7 @@ class _CmCardState extends State<_CmCard> with AutomaticKeepAliveClientMixin {
               client, Provider.of<ServerModel>(context).approveMode),
           sessionType: client.type_(),
           name: name,
+          organization: caller.organization,
           permissions: permissions,
         ),
       );
