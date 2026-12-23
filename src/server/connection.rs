@@ -1462,6 +1462,15 @@ impl Connection {
                 },
                 Some(data) = rx_from_authed.recv() => {
                     match data {
+                        // Another session has turned privacy mode on
+                        ipc::Data::Close => {
+                            conn.send(crate::common::make_privacy_mode_msg(
+                                back_notification::PrivacyModeState::PrvOnByOther,
+                                String::new(),
+                            )).await;
+                            conn.on_close("privacy mode of another session", false).await;
+                            break;
+                        }
                         #[cfg(windows)]
                         ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffUnknown, impl_key)) => {
                             if privacy_mode::get_cur_impl_key().as_deref() == Some(impl_key.as_str()) {
@@ -6711,6 +6720,7 @@ impl Connection {
                             5_000,
                         );
                         if err_msg.is_empty() {
+                            privacy_mode::close_other_remote_sessions(self.inner.id);
                             crate::common::make_privacy_mode_msg(
                                 back_notification::PrivacyModeState::PrvOnSucceeded,
                                 impl_key,
@@ -9211,6 +9221,39 @@ mod test {
                 assert!(err.to_string().contains("connection manager"), "{err}");
             }
         }
+    }
+
+    /// Privacy mode of one session ends the other remote desktops. Files,
+    /// terminals and tunnels don't show the screen and stay.
+    #[test]
+    fn privacy_mode_ends_the_other_remote_sessions() {
+        let mut told = Vec::new();
+        let conns: Vec<_> = [
+            (1, AuthConnType::Remote),
+            (2, AuthConnType::Remote),
+            (3, AuthConnType::FileTransfer),
+            (4, AuthConnType::Terminal),
+        ]
+        .into_iter()
+        .map(|(conn_id, conn_type)| {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            told.push((conn_id, receiver));
+            AuthedConn {
+                conn_id,
+                conn_type,
+                session_key: SessionKey { peer_id: "900200003".into(), name: "test".into(), session_id: conn_id as _ },
+                sender,
+                printer: false,
+                by_permanent_password: false,
+            }
+        })
+        .collect();
+        privacy_mode::close_other_remote_sessions_of(&conns, 1);
+        let ended: Vec<i32> = told
+            .iter_mut()
+            .filter_map(|(id, r)| matches!(r.try_recv(), Ok(Data::Close)).then_some(*id))
+            .collect();
+        assert_eq!(ended, [2]);
     }
 
     /// The lag decision and the sweep read one record: the way in the
