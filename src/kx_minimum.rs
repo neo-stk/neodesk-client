@@ -10,6 +10,11 @@
 //! process (`keep`) and the server's strategy options can't change. Without
 //! a server answer it is 0 and nothing changes.
 //!
+//! It belongs to the server that said it: [`SERVER_OPTION`] keeps that
+//! server's public key, and the minimum counts while the settings name that
+//! key. A move to another server starts at 0 until that one says something;
+//! a new address of the same server changes nothing.
+//!
 //! Both roles check it once the peer's signed identity is read:
 //!
 //! - as controller (client.rs `secure_connection`), the version the device
@@ -22,23 +27,56 @@
 //! "not allowed" in both refusals keeps the controller from reconnecting by
 //! itself (client.rs `check_if_retry`), in RustDesk and older apps too.
 
-use hbb_common::{config::Config, log};
+use hbb_common::{
+    config::{keys::OPTION_KEY, Config},
+    log,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 
 /// The service option that holds the minimum, a decimal number.
 pub const OPTION: &str = "nd-min-kx-version";
 
+/// The service option that holds the public key of the server whose sealed
+/// answer the device keeps: this minimum, and the settings that server
+/// manages (hbbs_http/sync.rs `hand_back_after_move`). Empty for values from
+/// before the key was kept, which count as the configured server's
+/// ([`mark_unmarked`]).
+pub const SERVER_OPTION: &str = "nd-sealed-server";
+
 /// The field of the sealed heartbeat answer.
 pub const FIELD: &str = "min_kx_version";
 
-/// The minimum in force: what the server said in its last sealed answer.
+/// Whether what a sealed answer left in `options` is of another server than
+/// the settings name.
+pub fn from_former_server(options: &HashMap<String, String>) -> bool {
+    let get = |key: &str| options.get(key).map_or("", |v| v.trim());
+    !get(SERVER_OPTION).is_empty() && get(SERVER_OPTION) != get(OPTION_KEY)
+}
+
+/// The minimum in force: what the configured server said in its last sealed
+/// answer.
 pub fn minimum() -> u32 {
     #[cfg(test)]
     if let Some(m) = TEST_MINIMUM.with(|m| m.get()) {
         return m;
     }
-    minimum_of(&Config::get_option(OPTION))
+    minimum_in(&options_now())
+}
+
+/// The options the rule reads, as the settings have them now.
+fn options_now() -> HashMap<String, String> {
+    [OPTION, SERVER_OPTION, OPTION_KEY]
+        .into_iter()
+        .map(|key| (key.to_owned(), Config::get_option(key)))
+        .collect()
+}
+
+fn minimum_in(options: &HashMap<String, String>) -> u32 {
+    if from_former_server(options) {
+        return 0;
+    }
+    options.get(OPTION).map_or(0, |stored| minimum_of(stored))
 }
 
 #[cfg(test)]
@@ -67,13 +105,37 @@ fn minimum_of(stored: &str) -> u32 {
 
 /// Takes the minimum from a sealed heartbeat answer. Call it only for an
 /// answer whose envelope opened and verified: a server from before the
-/// setting sends none, which is 0.
-pub fn note_sealed(value: Option<&Value>) {
+/// setting sends none, which is 0. `server_key` is the server key the
+/// settings had when the heartbeat went out: an answer that arrives after a
+/// move is still the former server's.
+pub fn note_sealed(value: Option<&Value>, server_key: &str) {
     let next = sealed_minimum(value);
+    let was = minimum();
+    for (key, value) in sealed_options(next, server_key) {
+        Config::set_option(key.to_owned(), value);
+    }
     let now = minimum();
-    if next != now {
-        Config::set_option(OPTION.to_owned(), next.to_string());
-        log::info!("Oldest key exchange version the server accepts: {next} (was {now})");
+    if now != was {
+        log::info!("Oldest key exchange version the server accepts: {now} (was {was})");
+    }
+}
+
+/// The options to keep after a sealed answer; none without a server key,
+/// which no sealed answer can come from.
+fn sealed_options(minimum: u32, server_key: &str) -> Vec<(&'static str, String)> {
+    let server_key = server_key.trim();
+    if server_key.is_empty() {
+        return Vec::new();
+    }
+    let minimum = if minimum == 0 { String::new() } else { minimum.to_string() };
+    vec![(SERVER_OPTION, server_key.to_owned()), (OPTION, minimum)]
+}
+
+/// At the start of the service: what a version from before
+/// [`SERVER_OPTION`] kept becomes the configured server's.
+pub fn mark_unmarked() {
+    if Config::get_option(SERVER_OPTION).is_empty() {
+        Config::set_option(SERVER_OPTION.to_owned(), Config::get_option(OPTION_KEY).trim().to_owned());
     }
 }
 
@@ -109,15 +171,18 @@ pub fn controller_told(version: u32, minimum: u32) -> String {
     )
 }
 
-/// Keeps the service's minimum in options another process hands the
-/// service (the window's settings): only the server's sealed answer sets it.
+/// Keeps the service's minimum and its server in options another process
+/// hands the service (the window's settings): only the server's sealed answer
+/// sets them.
 pub fn keep(incoming: &mut HashMap<String, String>, current: &HashMap<String, String>) {
-    match current.get(OPTION) {
-        Some(value) => {
-            incoming.insert(OPTION.to_owned(), value.clone());
-        }
-        None => {
-            incoming.remove(OPTION);
+    for key in [OPTION, SERVER_OPTION] {
+        match current.get(key) {
+            Some(value) => {
+                incoming.insert(key.to_owned(), value.clone());
+            }
+            None => {
+                incoming.remove(key);
+            }
         }
     }
 }
@@ -157,15 +222,50 @@ mod tests {
     }
 
     #[test]
+    fn the_minimum_counts_only_for_the_server_that_said_it() {
+        fn put(options: &mut HashMap<String, String>, changes: Vec<(&'static str, String)>) {
+            options.extend(changes.into_iter().map(|(k, v)| (k.to_owned(), v)));
+        }
+        let mut options = HashMap::new();
+        // A value from before the server was kept counts, whatever the key
+        put(&mut options, vec![(OPTION, "1".to_owned()), (OPTION_KEY, "A".to_owned())]);
+        assert_eq!(minimum_in(&options), 1);
+        put(&mut options, sealed_options(1, "A"));
+        assert_eq!(minimum_in(&options), 1);
+        // The same server at another address
+        put(&mut options, vec![("custom-rendezvous-server", "new.example.com".to_owned())]);
+        assert_eq!(minimum_in(&options), 1);
+        // Another server, or none with a key: nothing until it says something
+        for key in ["B", ""] {
+            put(&mut options, vec![(OPTION_KEY, key.to_owned())]);
+            assert_eq!(minimum_in(&options), 0, "{key:?}");
+            // The former server's answer that was still on its way
+            put(&mut options, sealed_options(1, "A"));
+            assert_eq!(minimum_in(&options), 0, "{key:?}");
+        }
+        put(&mut options, vec![(OPTION_KEY, "B".to_owned())]);
+        put(&mut options, sealed_options(2, "B"));
+        assert_eq!(minimum_in(&options), 2);
+        // Without a key nothing sealed came, so nothing is kept
+        assert!(sealed_options(1, " ").is_empty());
+    }
+
+    #[test]
     fn another_process_cannot_change_or_drop_the_minimum() {
-        let current: HashMap<String, String> = [(OPTION.to_owned(), "1".to_owned())].into();
+        let current: HashMap<String, String> = [
+            (OPTION.to_owned(), "1".to_owned()),
+            (SERVER_OPTION.to_owned(), "A".to_owned()),
+        ]
+        .into();
         let mut lowered: HashMap<String, String> = [
             (OPTION.to_owned(), "0".to_owned()),
+            (SERVER_OPTION.to_owned(), "B".to_owned()),
             ("other".to_owned(), "x".to_owned()),
         ]
         .into();
         keep(&mut lowered, &current);
         assert_eq!(lowered.get(OPTION).map(String::as_str), Some("1"));
+        assert_eq!(lowered.get(SERVER_OPTION).map(String::as_str), Some("A"));
         assert_eq!(lowered.get("other").map(String::as_str), Some("x"));
         let mut dropped: HashMap<String, String> = HashMap::new();
         keep(&mut dropped, &current);
