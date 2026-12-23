@@ -253,4 +253,50 @@ mod tests {
         let failed = &script[at("if [ \"$ready\" -ne 1 ]")..at("for uid in")];
         assert!(failed.contains("exit 1") && !failed.contains("shared_daemon_plist\""));
     }
+
+    /// neodesk#1222: launchd removes a stopped service in its own time, and
+    /// a start before that does nothing. The script's service part runs
+    /// here against a launchctl that behaves so.
+    #[cfg(unix)]
+    #[test]
+    fn the_install_replaces_a_running_service_and_fails_without_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let line = INSTALL.lines().find(|line| line.trim_start().starts_with("set sh5 to ")).unwrap();
+        let shell = line.trim_start().strip_prefix("set sh5 to \"").unwrap().strip_suffix('"').unwrap();
+        let folder = std::env::temp_dir().join(format!("nd-install-service-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // `loaded` holds the program that runs; `leaving` how often print
+        // still shows a service that was stopped
+        let launchctl = r#"#!/bin/sh
+cd "$(dirname "$0")"
+case "$1" in
+print) [ -e loaded ] || exit 113
+    if [ -s leaving ]; then left=$(cat leaving); if [ "$left" -eq 0 ]; then rm loaded leaving; exit 113; fi; echo $((left - 1)) > leaving; echo "	state = exiting"; exit 0; fi
+    echo "	state = $(cat state)";;
+bootout) [ -e loaded ] || exit 3; echo 3 > leaving; exit 36;;
+bootstrap) [ -e loaded ] && exit 37; echo new > loaded;;
+load) [ -e loaded ] || echo new > loaded;;
+esac
+"#;
+        for (name, body) in [("launchctl", launchctl), ("sleep", "#!/bin/sh\n")] {
+            std::fs::write(folder.join(name), body).unwrap();
+            std::fs::set_permissions(folder.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:{}", folder.display(), std::env::var("PATH").unwrap());
+        let install = |running: bool, state: &str| {
+            for file in ["loaded", "leaving"] {
+                std::fs::remove_file(folder.join(file)).ok();
+            }
+            if running {
+                std::fs::write(folder.join("loaded"), "old\n").unwrap();
+            }
+            std::fs::write(folder.join("state"), state).unwrap();
+            let ok = std::process::Command::new("/bin/sh").arg("-c").arg(shell).env("PATH", &path).output().unwrap().status.success();
+            (ok, std::fs::read_to_string(folder.join("loaded")).unwrap_or_default().trim().to_owned())
+        };
+        assert_eq!(install(true, "running"), (true, "new".to_owned()), "over a running service");
+        assert_eq!(install(false, "running"), (true, "new".to_owned()), "a first install");
+        assert_eq!(install(false, "not running").0, false, "a service that doesn't start");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

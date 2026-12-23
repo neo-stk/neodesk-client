@@ -300,10 +300,34 @@ pub fn is_installed_daemon(prompt: bool) -> bool {
     install_daemon(false)
 }
 
+/// Stops the launchd job `target` and waits, up to 30 seconds, until launchd
+/// has removed it: a job of the same label doesn't start before that.
+fn stop_launchd_job(target: &str) {
+    let launchctl = |verb: &str| {
+        std::process::Command::new("launchctl")
+            .args([verb, target])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_or(false, |status| status.success())
+    };
+    if !launchctl("print") {
+        return;
+    }
+    launchctl("bootout");
+    for _ in 0..60 {
+        if !launchctl("print") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    log::warn!("launchd still has {target} after 30 seconds");
+}
+
 /// Installs the background service with the app's install script, which
 /// asks for an administrator's password unless this runs as root. `wait`
-/// runs it here and answers whether the jobs start this app afterwards;
-/// otherwise it runs in the background and the answer is false.
+/// runs it here and answers whether the service runs and the jobs start
+/// this app; otherwise it runs in the background and the answer is false.
 fn install_daemon(wait: bool) -> bool {
     let daemon = format!("{}_service.plist", crate::get_full_name());
     let agent = format!("{}_server.plist", crate::get_full_name());
@@ -374,8 +398,12 @@ fn install_daemon(wait: bool) -> bool {
         {
             Err(e) => {
                 log::error!("run osascript failed: {}", e);
+                false
             }
-            _ => {
+            Ok(status) => {
+                if !status.success() {
+                    log::error!("The background service was not installed or did not start: {status}");
+                }
                 let installed = std::path::Path::new(&agent_plist_file).exists();
                 log::info!("Agent file {} installed: {}", agent_plist_file, installed);
                 if installed {
@@ -389,32 +417,26 @@ fn install_daemon(wait: bool) -> bool {
                     if uid == 0 {
                         let console = get_active_userid();
                         if !console.is_empty() && console != "0" {
-                            std::process::Command::new("launchctl")
-                                .args(&["bootout", &format!("gui/{console}/{label}")])
-                                .status()
-                                .ok();
+                            stop_launchd_job(&format!("gui/{console}/{label}"));
                             std::process::Command::new("launchctl")
                                 .args(&["bootstrap", &format!("gui/{console}"), &agent_plist_file])
                                 .status()
                                 .ok();
                         }
                     } else {
-                        std::process::Command::new("launchctl")
-                            .args(&["bootout", &format!("gui/{uid}/{label}")])
-                            .status()
-                            .ok();
+                        stop_launchd_job(&format!("gui/{uid}/{label}"));
                         std::process::Command::new("launchctl")
                             .args(&["load", "-w", &agent_plist_file])
                             .status()
                             .ok();
                     }
                 }
+                status.success()
             }
         }
     };
     if wait {
-        job();
-        return is_installed_daemon(false);
+        return job() && is_installed_daemon(false);
     }
     std::thread::spawn(job);
     false
