@@ -19,6 +19,7 @@ pub mod recording_rule;
 mod refusal_report;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod resource_policy;
+pub mod result_pace;
 pub mod seal_sequence;
 pub mod sealed_calls;
 pub mod sync;

@@ -7,7 +7,10 @@ use std::{
 #[cfg(not(any(target_os = "ios")))]
 use crate::{ui_interface::get_builtin_option, Connection};
 #[cfg(not(target_os = "ios"))]
-use crate::telemetry;
+use crate::{
+    hbbs_http::result_pace::{Outcome, Pace},
+    telemetry,
+};
 use hbb_common::{
     base64::{engine::general_purpose::STANDARD, Engine as _},
     config::{self, keys, Config, LocalConfig},
@@ -25,11 +28,6 @@ const TIME_CONN: Duration = Duration::from_secs(3);
 /// Wait before system info the server answered with ID_NOT_FOUND goes out
 /// again. The server answers so while the device waits for its approval.
 const SYSINFO_NOT_FOUND_RETRY: Duration = Duration::from_secs(60);
-/// Bytes of finished fleet results one heartbeat carries. The server takes
-/// 512 kB of telemetry and 256 kB per result (decimal: 512,000 and 256,000
-/// bytes).
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-const FLEET_RESULTS_BUDGET: usize = 300_000;
 
 fn telemetry_interval(device_id: &str) -> Duration {
     let jitter = device_id.bytes().fold(0_u64, |value, byte| {
@@ -180,7 +178,10 @@ async fn start_hbbs_sync_async() {
     let mut info_uploaded = InfoUploaded::default();
     let mut sysinfo_ver = "".to_owned();
     let mut telemetry_results: Vec<Value> = Vec::new();
+    let mut pace = Pace::default();
     let mut nudge_gate = NudgeGate::default();
+    crate::kx_minimum::mark_unmarked();
+    LocalConfig::mark_connection_mode_server();
     loop {
         // A nudge from the ID server asks for a sealed heartbeat now
         // (rendezvous_mediator.rs), at most one per NUDGE_GAP
@@ -199,6 +200,10 @@ async fn start_hbbs_sync_async() {
                 true
             }
         };
+        hand_back_after_move();
+        // Whose sealed answer this heartbeat gets, also when the settings
+        // change before it arrives
+        let server_key = Config::get_option(keys::OPTION_KEY);
         {
                 let url = heartbeat_url();
                 let id = Config::get_id();
@@ -350,11 +355,7 @@ async fn start_hbbs_sync_async() {
                 // seconds after they end rather than at the next telemetry
                 // interval
                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                let fleet_results = {
-                    let taken = crate::fleet::take_results(FLEET_RESULTS_BUDGET, true);
-                    telemetry_results.extend(taken.iter().cloned());
-                    taken
-                };
+                telemetry_results.extend(crate::fleet::take_results());
                 // Results of response actions go out at once too
                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 telemetry_results.extend(crate::response::take_results());
@@ -366,8 +367,11 @@ async fn start_hbbs_sync_async() {
                 );
                 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
                 let response_due = false;
+                // As many as fit; none while the server refused some a
+                // moment ago (result_pace.rs)
+                let mut results = pace.take(&mut telemetry_results, 0, std::time::Instant::now());
                 if conns.is_empty()
-                    && telemetry_results.is_empty()
+                    && results.is_empty()
                     && !nudged
                     && !response_due
                     && last_sent.map(|x| x.elapsed() < TIME_HEARTBEAT).unwrap_or(false)
@@ -414,7 +418,7 @@ async fn start_hbbs_sync_async() {
                 if let Some(report) = crate::response::report() {
                     v["response_report"] = report;
                 }
-                let telemetry_due = !telemetry_results.is_empty()
+                let telemetry_due = !results.is_empty()
                     || nudged
                     || response_due
                     || last_telemetry_sent
@@ -424,9 +428,8 @@ async fn start_hbbs_sync_async() {
                 if telemetry_due {
                     v["telemetry_schema"] = json!(1);
                     let mut telemetry_payload = telemetry::heartbeat();
-                    if !telemetry_results.is_empty() {
-                        telemetry_payload["results"] =
-                            Value::Array(std::mem::take(&mut telemetry_results));
+                    if !results.is_empty() {
+                        telemetry_payload["results"] = Value::Array(results.clone());
                     }
                     v["telemetry"] = telemetry_payload;
                     last_telemetry_sent = Some(Instant::now());
@@ -474,31 +477,40 @@ async fn start_hbbs_sync_async() {
                         "uuid": v["uuid"],
                     });
                 }
-                let response = crate::post_request(url.clone(), request.to_string(), "").await;
-                // The server could not open it: everything in it goes again
-                // with the next heartbeat, sealed to the key fetched then
-                let key_was_gone = response.as_ref().map_or(false, |answer| {
-                    crate::hbbs_http::neodesk::refetch_telemetry_key_if_gone(answer)
+                let response = crate::common::post_request_with_status(url.clone(), request.to_string(), "").await;
+                let (status, text) = match response {
+                    Ok((status, text)) => (status, Some(text)),
+                    Err(_) => (0, None),
+                };
+                let key_was_gone = text.as_deref().map_or(false, |text| {
+                    crate::hbbs_http::neodesk::refetch_telemetry_key_if_gone(text)
                 });
+                let answer = text
+                    .as_deref()
+                    .and_then(|text| read_heartbeat_answer(text, telemetry::open_response));
+                let outcome = outcome_of(status, answer.as_ref(), key_was_gone);
+                // Whatever is not delivered goes again
                 if key_was_gone {
                     last_telemetry_sent = None;
-                    if let Some(Value::Array(results)) = v["telemetry"].get_mut("results") {
-                        telemetry_results = std::mem::take(results);
-                    }
                 }
-                // Results that did not reach the server go again later
-                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                if key_was_gone {
-                    // They are among telemetry_results
-                } else if response.is_err()
-                    || (request.get("neodesk_envelope").is_none() && request.get("telemetry").is_none())
-                {
-                    crate::fleet::requeue(fleet_results);
+                let extras = v["telemetry"]["snapshots"].is_array();
+                if extras && matches!(outcome, Outcome::Failed | Outcome::KeyGone) {
+                    telemetry::report_hardware_again();
                 }
-                if let Ok(s) = response {
+                let again = pace.after(
+                    outcome,
+                    std::mem::take(&mut results),
+                    extras,
+                    std::time::Instant::now(),
+                );
+                if !again.is_empty() {
+                    log::warn!("heartbeat with {} results not delivered ({outcome:?}), sending them again", again.len());
+                    telemetry_results.splice(0..0, again);
+                }
+                if text.is_some() {
                     // A command's expiry counts from here
                     let arrived = std::time::Instant::now();
-                    if let Some(answer) = read_heartbeat_answer(&s, telemetry::open_response) {
+                    if let Some(answer) = answer {
                         let HeartbeatAnswer { fields: mut rsp, mut sealed_only, sealed: secure_response } = answer;
                         if secure_response {
                             let note = pause_report_note(&url, &sealed_only);
@@ -540,7 +552,12 @@ async fn start_hbbs_sync_async() {
                         } else if secure_response {
                             handle_no_strategy();
                         }
-                        if let Some(command) = sealed_only.remove("connection_mode_command") {
+                        // A command that arrives after a move is the former
+                        // server's, whose revisions mean nothing to the new one
+                        let same_server = server_key == Config::get_option(keys::OPTION_KEY);
+                        if let Some(command) =
+                            sealed_only.remove("connection_mode_command").filter(|_| same_server)
+                        {
                             if secure_response && telemetry_base.starts_with("https://") {
                                 let result =
                                     telemetry::process_connection_mode_command(&command);
@@ -567,7 +584,10 @@ async fn start_hbbs_sync_async() {
                         // The oldest key exchange version the server accepts
                         // from a peer; only a sealed answer says it
                         if secure_response {
-                            crate::kx_minimum::note_sealed(sealed_only.get(crate::kx_minimum::FIELD));
+                            crate::kx_minimum::note_sealed(
+                                sealed_only.get(crate::kx_minimum::FIELD),
+                                &server_key,
+                            );
                         }
                         // The device's own access policy, which the Companion
                         // follows (onboard/companion.rs); only a sealed answer
@@ -803,6 +823,20 @@ async fn send_paused_heartbeat(url: &str, id: &str) {
     }
 }
 
+/// Whether the results of a sealed heartbeat arrived: the server's sealed
+/// answer says so, and nothing else does. A proxy's error page, a refusal
+/// and an answer of a server that could not open the heartbeat are answers
+/// too, some with status 200.
+#[cfg(not(target_os = "ios"))]
+fn outcome_of(status: u16, answer: Option<&HeartbeatAnswer>, key_was_gone: bool) -> Outcome {
+    match answer {
+        Some(answer) if answer.sealed => Outcome::Delivered,
+        _ if key_was_gone => Outcome::KeyGone,
+        _ if status == 413 => Outcome::TooLarge,
+        _ => Outcome::Failed,
+    }
+}
+
 /// A heartbeat answer as the sync loop reads it.
 #[cfg(not(target_os = "ios"))]
 struct HeartbeatAnswer {
@@ -940,8 +974,9 @@ fn strategy_option_locked(key: &str) -> bool {
     if key == OPTION_SERVER_MANAGED || key == OPTION_SERVER_MANAGED_OWN {
         return true;
     }
-    // The minimum key exchange version comes only from the sealed answer
-    if key == crate::kx_minimum::OPTION {
+    // The minimum key exchange version and its server come only from the
+    // sealed answer
+    if key == crate::kx_minimum::OPTION || key == crate::kx_minimum::SERVER_OPTION {
         return true;
     }
     // What only the service writes for itself: the record of the display
@@ -1026,6 +1061,21 @@ fn handle_no_strategy() {
     }
     log::info!("the server no longer manages the update settings");
     handle_config_options(HashMap::new());
+}
+
+/// The device moved to another server, and the one that manages some of
+/// [`SERVER_MANAGED_OPTIONS`] can't hand them back any more: a server that
+/// isn't NeoDesk's never says so, and the window would keep them locked.
+/// They go back to the device; the new server's strategy sets its own.
+fn hand_back_after_move() {
+    if managed_by_former_server(&Config::get_options()) {
+        handle_no_strategy();
+    }
+}
+
+fn managed_by_former_server(options: &HashMap<String, String>) -> bool {
+    options.get(OPTION_SERVER_MANAGED).map_or(false, |list| !list.is_empty())
+        && crate::kx_minimum::from_former_server(options)
 }
 
 /// Puts a strategy's `config_options` into `options`, all but the `locked`
@@ -1627,7 +1677,9 @@ mod switch_sides {
 /// flutter-only tests above, so the Linux test job runs it.
 #[cfg(test)]
 mod audit_switch_tests {
-    use super::{apply_strategy_options, is_server_managed, keep_server_managed};
+    use super::{
+        apply_strategy_options, is_server_managed, keep_server_managed, managed_by_former_server,
+    };
     use std::collections::HashMap;
 
     fn audit_map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
@@ -1651,6 +1703,23 @@ mod audit_switch_tests {
         apply_strategy_options(&mut options, &HashMap::new(), &HashMap::new(), |_| false);
         assert_eq!(options["nd-audit-file"], "N");
         assert!(!is_server_managed(&options, "nd-audit-file"));
+    }
+
+    /// After a move nobody is left to hand a managed setting back, so the
+    /// device takes it back itself (hand_back_after_move).
+    #[test]
+    fn a_former_servers_managed_settings_are_due_back_after_a_move() {
+        let mut options = audit_map(&[("key", "A"), ("nd-audit-file", "N")]);
+        assert!(!managed_by_former_server(&options), "nothing managed");
+        let strategy = audit_map(&[("nd-audit-file", "Y")]);
+        apply_strategy_options(&mut options, &strategy, &HashMap::new(), |_| false);
+        // Managed since before the device kept the server's key
+        assert!(!managed_by_former_server(&options));
+        options.insert(crate::kx_minimum::SERVER_OPTION.to_owned(), "A".to_owned());
+        options.insert("custom-rendezvous-server".to_owned(), "new.example.com".to_owned());
+        assert!(!managed_by_former_server(&options), "the same server at a new address");
+        options.insert("key".to_owned(), "B".to_owned());
+        assert!(managed_by_former_server(&options));
     }
 }
 
@@ -1717,6 +1786,7 @@ mod nudge_tests {
     fn a_strategy_cannot_write_the_unattended_decision() {
         assert!(strategy_option_locked(crate::onboard::unattended_off::OPTION));
         assert!(strategy_option_locked(crate::kx_minimum::OPTION));
+        assert!(strategy_option_locked(crate::kx_minimum::SERVER_OPTION));
     }
 
     #[test]
