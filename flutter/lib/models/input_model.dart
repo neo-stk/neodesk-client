@@ -1158,7 +1158,9 @@ class InputModel {
     }
     _relativeMouse.onEnterOrLeaveImage(enter);
     _flingTimer?.cancel();
-    if (!isInputSourceFlutter) {
+    // On Windows the hook also takes Unicode text for the session that has the
+    // focus with Input Source 2.
+    if (!isInputSourceFlutter || isWindows) {
       bind.sessionEnterOrLeave(sessionId: sessionId, enter: enter);
     }
     if (!isWeb && enter) {
