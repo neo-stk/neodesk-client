@@ -26,8 +26,10 @@ const DATA: u8 = 1;
 /// `Misc.close_reason`.
 const END: u8 = 2;
 
-/// How long the device waits for the controller to close after the reason:
-/// closing at once can lose it to data the controller is still sending.
+/// How long the device takes at most to send the reason and wait for the
+/// controller to close: closing at once can lose the reason to data the
+/// controller is still sending, and a controller whose network hangs takes
+/// nothing any more.
 const END_WAIT_MS: u64 = 3_000;
 
 /// The connection of a tunnel after the login.
@@ -85,23 +87,24 @@ impl<'a> TunnelStream<'a> {
         }
     }
 
-    /// Tells the controller why the device ends the tunnel and waits a
-    /// moment for it to close. In raw mode there is no way to say it.
+    /// Tells the controller why the device ends the tunnel and waits for it
+    /// to close, both within [`END_WAIT_MS`]. In raw mode there is no way to
+    /// say it.
     pub async fn end(&mut self, reason: &str) {
         if !self.frames {
             return;
         }
         let mut frame = reason.as_bytes().to_vec();
         frame.push(END);
-        if let Err(err) = self.stream.send_raw(frame).await {
-            log::debug!("The tunnel's caller didn't get the reason it ended: {err}");
-            return;
-        }
-        timeout(END_WAIT_MS, async {
+        let told: Result<ResultType<()>, _> = timeout(END_WAIT_MS, async {
+            self.stream.send_raw(frame).await?;
             while let Some(Ok(_)) = self.stream.next().await {}
+            Ok(())
         })
-        .await
-        .ok();
+        .await;
+        if let Ok(Err(err)) = told {
+            log::debug!("The tunnel's caller didn't get the reason it ended: {err}");
+        }
     }
 }
 
@@ -154,6 +157,19 @@ pub(crate) mod tests {
         };
         // The caller doesn't close here, so the device stops waiting itself
         tokio::join!(device.end("Closed manually by web console"), ended);
+    }
+
+    /// A caller whose network hangs takes nothing any more: sending the
+    /// reason must not hold the end past its limit.
+    #[tokio::test]
+    async fn the_end_keeps_its_limit_when_the_caller_takes_nothing() {
+        let (_caller, mut device) = encrypted_ends().await;
+        let mut device = TunnelStream::new(&mut device, true);
+        // Until the connection's buffers are full
+        while timeout(200, device.send(vec![0; 256 * 1024][..].into())).await.is_ok() {}
+        let started = std::time::Instant::now();
+        let ended = timeout(2 * END_WAIT_MS, device.end("Closed manually by web console")).await;
+        assert!(ended.is_ok(), "still sending after {:?}", started.elapsed());
     }
 
     /// With an app that doesn't know frames the bytes go out as they are.
