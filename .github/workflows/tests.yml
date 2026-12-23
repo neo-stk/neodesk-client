@@ -116,7 +116,10 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Release fetch retries
-        run: python3 scripts/test_retry_fetch.py
+        run: |
+          python3 scripts/test_retry_fetch.py
+          python3 scripts/test_release_target.py
+          python3 scripts/test_tidy_build_caches.py
 
       - name: Notarisation retries
         run: python3 scripts/test_macos_codesign_notarize.py

@@ -109,5 +109,5 @@ jobs:
         timeout-minutes: 10
         run: >-
           cargo test --locked --features headless --lib -- --show-output
-          "privacy_mode::" "reg_display_settings::" "virtual_display_manager::"
+          "server::clipboard_service::" "privacy_mode::" "reg_display_settings::" "virtual_display_manager::"
           "ipc::portable::" "server::portable_service::" "platform::windows::acl::"

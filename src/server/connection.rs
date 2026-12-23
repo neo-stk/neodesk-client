@@ -351,6 +351,8 @@ enum MessageInput {
     Key((KeyEvent, bool)),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Pointer((PointerDeviceEvent, i32)),
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    ReleaseKeys,
     BlockOn,
     BlockOff,
 }
@@ -718,6 +720,17 @@ fn drm_can_serve_login_screen() -> bool {
 #[cfg(all(target_os = "linux", not(feature = "drm")))]
 fn drm_can_serve_login_screen() -> bool {
     false
+}
+
+/// Whether the caller's sound is played here: only during a voice call the
+/// person at this computer accepted.
+fn plays_callers_sound(sound_off: bool, voice_calling: bool) -> bool {
+    voice_calling && !sound_off
+}
+
+/// Whether a message from the caller names one of the `count` displays.
+fn is_known_display(display: i32, count: usize) -> bool {
+    usize::try_from(display).map_or(false, |display| display < count)
 }
 
 impl Connection {
@@ -1093,6 +1106,10 @@ impl Connection {
                             log::info!("Change permission {} -> {}", name, enabled);
                             if &name == "keyboard" {
                                 conn.keyboard = enabled;
+                                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                if !enabled && conn.authorized {
+                                    conn.tx_input.send(MessageInput::ReleaseKeys).ok();
+                                }
                                 conn.send_permission(Permission::Keyboard, enabled).await;
                                 conn.apply_switch_subscriptions(&name, effect);
                             } else if &name == "clipboard" {
@@ -1206,6 +1223,10 @@ impl Connection {
                                     );
                                 }
                                 _ => {
+                                    let clip = crate::clipboard_file::clear_file_size_flags_for_old_peer(
+                                        clip,
+                                        hbb_common::get_version_number(&conn.lr.version),
+                                    );
                                     allow_err!(conn.stream.send(&clip_2_msg(clip)).await);
                                 }
                             }
@@ -1340,7 +1361,7 @@ impl Connection {
                                 }
                             }
                             Err(err) =>  {
-                                conn.on_close(&err.to_string(), false).await;
+                                conn.on_close(&err.to_string(), true).await;
                                 break;
                             }
                         }
@@ -1369,7 +1390,7 @@ impl Connection {
                         }
                     }
                     if let Err(err) = conn.stream.send(&value as &Message).await {
-                        conn.on_close(&err.to_string(), false).await;
+                        conn.on_close(&err.to_string(), true).await;
                         break;
                     }
                 },
@@ -1424,7 +1445,7 @@ impl Connection {
                             #[cfg(not(target_os = "ios"))]
                             if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(&conn.lr.version, &conn.lr.my_platform, _multi_clipboards) {
                                 if let Err(err) = conn.stream.send(&msg_out).await {
-                                    conn.on_close(&err.to_string(), false).await;
+                                    conn.on_close(&err.to_string(), true).await;
                                     break;
                                 }
                                 continue;
@@ -1435,7 +1456,7 @@ impl Connection {
 
                     let msg: &Message = &msg;
                     if let Err(err) = conn.stream.send(msg).await {
-                        conn.on_close(&err.to_string(), false).await;
+                        conn.on_close(&err.to_string(), true).await;
                         break;
                     }
                 },
@@ -1614,6 +1635,8 @@ impl Connection {
     fn handle_input(receiver: std_mpsc::Receiver<MessageInput>, tx: Sender, conn_id: i32) {
         let mut block_input_mode = false;
         set_input_conn(conn_id);
+        #[cfg(windows)]
+        let mut sent_keys = false;
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             rdev::set_mouse_extra_info(enigo::ENIGO_INPUT_EXTRA_VALUE);
@@ -1642,6 +1665,10 @@ impl Connection {
                         );
                     }
                     MessageInput::Key((mut msg, press)) => {
+                        #[cfg(windows)]
+                        {
+                            sent_keys = true;
+                        }
                         // Set the press state to false, use `down` only in `handle_key()`.
                         msg.press = false;
                         if press {
@@ -1661,6 +1688,13 @@ impl Connection {
                     }
                     MessageInput::Pointer((msg, id)) => {
                         handle_pointer(&msg, id);
+                    }
+                    MessageInput::ReleaseKeys => {
+                        release_conn_keys(conn_id);
+                        #[cfg(windows)]
+                        if sent_keys {
+                            crate::portable_service::client::release_keys(true);
+                        }
                     }
                     MessageInput::BlockOn => {
                         let (ok, msg) = crate::platform::block_input(true);
@@ -1699,6 +1733,12 @@ impl Connection {
         }
         // The connection is gone: a key it held down stays pressed no longer
         release_conn_keys(conn_id);
+        // The capture helper holds the keys it typed itself, for all sessions
+        // together: only a session that typed lets go of them
+        #[cfg(windows)]
+        if sent_keys {
+            crate::portable_service::client::release_keys(true);
+        }
         #[cfg(target_os = "linux")]
         clear_remapped_keycode();
         log::debug!("Input thread exited");
@@ -5285,7 +5325,7 @@ impl Connection {
                         _ => {}
                     },
                     Some(misc::Union::AudioFormat(format)) => {
-                        if !self.disable_audio {
+                        if plays_callers_sound(self.disable_audio, self.voice_calling) {
                             // Drop the audio sender previously.
                             drop(std::mem::replace(&mut self.audio_sender, None));
                             self.audio_sender = Some(start_audio_thread());
@@ -5388,11 +5428,14 @@ impl Connection {
                     _ => {}
                 },
                 Some(message::Union::AudioFrame(frame)) => {
-                    if !self.disable_audio {
+                    if plays_callers_sound(self.disable_audio, self.voice_calling) {
                         if let Some(sender) = &self.audio_sender {
                             allow_err!(sender.send(MediaData::AudioFrame(Box::new(frame))));
                         } else {
-                            log::warn!(
+                            const MISSING_SENDER_LOG_INTERVAL: Duration = Duration::from_secs(60);
+                            hbb_common::throttled_log!(
+                                MISSING_SENDER_LOG_INTERVAL,
+                                warn,
                                 "Processing audio frame without the voice call audio sender."
                             );
                         }
@@ -5414,6 +5457,21 @@ impl Connection {
                     // TODO: Maybe we can do a voice call from cm directly.
                 }
                 Some(message::Union::ScreenshotRequest(request)) => {
+                    // Requests are kept until their display is captured, so one that names no
+                    // display would stay in the global map for the life of the process.
+                    if !is_known_display(
+                        request.display,
+                        Self::screenshot_source_count(self.video_source()),
+                    ) {
+                        let mut response = ScreenshotResponse::new();
+                        response.sid = request.sid;
+                        response.msg =
+                            "Failed to take screenshot, please try again later.".to_owned();
+                        let mut msg_out = Message::new();
+                        msg_out.set_screenshot_response(response);
+                        self.send(msg_out).await;
+                        return true;
+                    }
                     if let Some(tx) = self.inner.tx.clone() {
                         crate::video_service::set_take_screenshot(
                             self.video_source(),
@@ -6017,6 +6075,14 @@ impl Connection {
         }
     }
 
+    fn screenshot_source_count(video_source: VideoSource) -> usize {
+        #[cfg(all(target_os = "linux", feature = "drm"))]
+        if video_source == VideoSource::Monitor && !crate::platform::linux::is_x11() {
+            return super::wayland::capture_display_count();
+        }
+        Self::video_source_count(video_source)
+    }
+
     fn video_source(&self) -> VideoSource {
         if self.view_camera {
             VideoSource::Camera
@@ -6172,6 +6238,12 @@ impl Connection {
             msg_out.set_message_box(res);
             msg_out
         };
+
+        // Released controllers still offer the menu without keyboard permission: tell them.
+        if !self.peer_keyboard_enabled() {
+            self.send(make_msg("Peer denied".to_owned())).await;
+            return;
+        }
 
         if t.on {
             if !virtual_display_manager::is_virtual_display_supported() {
@@ -8976,6 +9048,23 @@ fn refusal_at_authorization() -> Option<&'static str> {
 mod test {
     #[allow(unused)]
     use super::*;
+
+    #[test]
+    fn a_callers_sound_plays_only_during_an_accepted_call() {
+        assert!(plays_callers_sound(false, true));
+        assert!(!plays_callers_sound(false, false), "nobody accepted a call");
+        assert!(!plays_callers_sound(true, true), "sound is off for this session");
+    }
+
+    #[test]
+    fn a_display_that_is_not_there_is_unknown() {
+        assert!(is_known_display(0, 1));
+        assert!(is_known_display(1, 2));
+        for display in [-1, 1, i32::MIN, i32::MAX] {
+            assert!(!is_known_display(display, 1), "{display}");
+        }
+        assert!(!is_known_display(0, 0));
+    }
 
     /// neodeskapp/neodesk#1017: the server's decision closes the permanent
     /// password at each place the login reads it, and leaves the one-time

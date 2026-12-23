@@ -2774,15 +2774,14 @@ fn the_state_of_the_companions_program_names_its_offer() {
 /// sits in the service's option. Only a sealed answer's field changes it,
 /// an answer without the field (an older server, or none while the device
 /// is offline) keeps it, and the window can neither change nor drop it.
-/// The tests that write the server's unattended access decision into the
-/// config, one at a time.
-static UNATTENDED_OPTION_TESTS: Mutex<()> = Mutex::new(());
-
 #[test]
 fn the_servers_decision_closes_the_permanent_password_until_the_server_opens_it() {
     use super::unattended_off::OPTION;
     use hbb_common::config::Config;
-    let _serial = UNATTENDED_OPTION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    // Tests under this lock put the whole config back at their end
+    let _config = crate::ipc::device_key_tests::DEVICE_KEY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let before = Config::get_option(OPTION);
     Config::set_option(OPTION.to_owned(), String::new());
     assert!(!super::permanent_password_refused(), "never decided: as before");
@@ -2828,7 +2827,10 @@ fn the_clear_of_the_servers_decision_is_in_the_device_audit_file() {
     use super::unattended_off::OPTION;
     use hbb_common::audit::{AccessChange, DeviceEvent, ServerDecision};
     use hbb_common::config::Config;
-    let _serial = UNATTENDED_OPTION_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    // Tests under this lock put the whole config back at their end
+    let _config = crate::ipc::device_key_tests::DEVICE_KEY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let before = Config::get_option(OPTION);
     crate::device_audit::take_test_emitted();
     for (kept, old) in [("off", ServerDecision::Off), ("on", ServerDecision::On), ("garbled", ServerDecision::Off)] {
