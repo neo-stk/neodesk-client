@@ -15,6 +15,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
+import 'package:flutter_hbb/models/cursor_store.dart';
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_hbb/models/group_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
@@ -1523,6 +1524,8 @@ class FfiModel with ChangeNotifier {
   }
 
   handleCursorData(Map<String, dynamic> evt) async {
+    // The device sends every shape again after a reconnect
+    cachedPeerData.cursorDataList.removeWhere((e) => e['id'] == evt['id']);
     cachedPeerData.cursorDataList.add(evt);
     await parent.target?.cursorModel.updateCursorData(evt);
   }
@@ -2874,6 +2877,7 @@ class CursorModel with ChangeNotifier {
   CursorData? _cache;
   final _cacheMap = <String, CursorData>{};
   final _cacheKeys = <String>{};
+  final _store = CursorStore();
   double _x = -10000;
   double _y = -10000;
   // int.parse(evt['id']) may cause FormatException
@@ -3299,11 +3303,28 @@ class CursorModel with ChangeNotifier {
     if (await _updateCache(rgba, image, id, hotx, hoty, width, height)) {
       _images[id]?.item1.dispose();
       _images[id] = Tuple3(image, hotx, hoty);
+      _store.add(id, rgba.length, shown: _id).forEach(_forget);
     }
 
     // Update last cursor data.
     // Do not use the previous `image` and `id`, because `_id` may be changed.
     _updateCurData();
+  }
+
+  /// Drops the shape [id] everywhere it is kept.
+  _forget(String id) {
+    final image = _images.remove(id)?.item1;
+    // Still painted while the device shows a shape that isn't here yet
+    if (identical(image, _image)) _image = null;
+    image?.dispose();
+    _cacheMap.remove(id);
+    parent.target?.ffiModel.cachedPeerData.cursorDataList
+        .removeWhere((e) => e['id'] == id);
+    final prefix = '${peerId}_${id}_';
+    for (final key in {...cachedKeys}.where((k) => k.startsWith(prefix))) {
+      deleteCustomCursor(key);
+      _cacheKeys.remove(key);
+    }
   }
 
   Future<bool> _updateCache(
@@ -3347,6 +3368,7 @@ class CursorModel with ChangeNotifier {
     _cache = _cacheMap[_id];
     final tmp = _images[_id];
     if (tmp != null) {
+      _store.use(_id);
       _image = tmp.item1;
       _hotx = tmp.item2;
       _hoty = tmp.item3;
@@ -3419,6 +3441,7 @@ class CursorModel with ChangeNotifier {
     _clearCache();
     _cache = null;
     _cacheMap.clear();
+    _store.clear();
   }
 
   _clearCache() {
