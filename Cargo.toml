@@ -69,6 +69,7 @@ dasp = { version = "0.11", features = ["signal", "interpolate-linear", "interpol
 rubato = { version = "0.12", optional = true }
 samplerate = { version = "0.2", optional = true }
 uuid = { version = "1.3", features = ["v4"] }
+zstd = "0.13"
 num_cpus = "1.15"
 bytes = { version = "1.4", features = ["serde"] }
 default-net = { git = "https://github.com/rustdesk-org/netdev", rev = "cda9ab9d65b7c9e5d455d4300187d3fb96a542ab" }

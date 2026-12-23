@@ -54,6 +54,10 @@ pub struct Screenshot {
 
 impl Screenshot {
     fn set_screenshot(&mut self, data: bytes::Bytes) {
+        // A failed reply can arrive while another session is saving its screenshot.
+        if data.is_empty() {
+            return;
+        }
         self.data.replace(data);
     }
 
@@ -96,4 +100,31 @@ pub fn set_screenshot(data: bytes::Bytes) {
 
 pub fn handle_screenshot(action: String) -> String {
     SCREENSHOT.lock().unwrap().handle_screenshot(action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Screenshot;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn preserves_cached_screenshot_when_reply_is_empty() {
+        let data = b"screenshot data";
+        let mut screenshot = Screenshot::default();
+        screenshot.set_screenshot(bytes::Bytes::from_static(data));
+        screenshot.set_screenshot(bytes::Bytes::new());
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("neodesk-screenshot-reply-{unique}.png"));
+        assert_eq!(
+            screenshot.handle_screenshot(format!("0:{}", path.display())),
+            ""
+        );
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(saved, data);
+    }
 }

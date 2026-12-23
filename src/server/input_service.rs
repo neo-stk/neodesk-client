@@ -1188,6 +1188,18 @@ pub fn handle_mouse_(
     }
 }
 
+/// The steps a scroll event asks for, to the right and up. Linux and macOS
+/// post one event for each step while they hold the input lock, so there is a
+/// limit far above what a wheel or a touchpad sends.
+fn scroll_steps(evt: &MouseEvent) -> (i32, i32) {
+    const MAX_STEPS: i32 = 10_000;
+    // Limited before the sign changes: -i32::MIN overflows
+    (
+        -evt.x.clamp(-MAX_STEPS, MAX_STEPS),
+        evt.y.clamp(-MAX_STEPS, MAX_STEPS),
+    )
+}
+
 pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     if !active_mouse_(conn) {
         return;
@@ -1324,9 +1336,7 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
         },
         MOUSE_TYPE_WHEEL | MOUSE_TYPE_TRACKPAD => {
             #[allow(unused_mut)]
-            let mut x = -evt.x;
-            #[allow(unused_mut)]
-            let mut y = evt.y;
+            let (mut x, mut y) = scroll_steps(evt);
             #[cfg(not(windows))]
             {
                 y = -y;
@@ -2839,6 +2849,14 @@ mod peer_abs_sample_tests {
 #[cfg(test)]
 mod mouse_modifier_tests {
     use super::*;
+
+    #[test]
+    fn a_scroll_event_asks_for_a_limited_number_of_steps() {
+        let steps = |x, y| scroll_steps(&MouseEvent { x, y, ..Default::default() });
+        assert_eq!(steps(3, -120), (-3, -120));
+        assert_eq!(steps(i32::MIN, i32::MAX), (10_000, 10_000));
+        assert_eq!(steps(i32::MAX, i32::MIN), (-10_000, -10_000));
+    }
 
     #[test]
     fn a_mouse_event_presses_only_modifier_keys() {
