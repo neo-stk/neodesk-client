@@ -9,7 +9,7 @@ use std::{
 use serde_json::{json, Map, Value};
 
 #[cfg(not(target_os = "ios"))]
-use hbb_common::{kx2, whoami};
+use hbb_common::whoami;
 use hbb_common::{
     anyhow::{anyhow, Context},
     async_recursion::async_recursion,
@@ -21,7 +21,7 @@ use hbb_common::{
     },
     futures::future::join_all,
     futures_util::future::poll_fn,
-    log,
+    kx2, log,
     message_proto::*,
     protobuf::{Enum, Message as _},
     rendezvous_proto::*,
@@ -2662,7 +2662,8 @@ async fn secure_tcp_impl(conn: &mut Stream, key: &str, log_on_success: bool) -> 
         // of an older version goes out. The server's minimum is its own to
         // enforce: the app refuses no version here, or it could not reach a
         // server that was put back to an older one
-        let (ciphertext, keys) = kx2::initiate(&kem_pk, kx2::signed_bytes(&ex.signed_params))?;
+        let (ciphertext, keys) = kx2::initiate(&kem_pk, kx2::signed_bytes(&ex.signed_params))
+            .map_err(|err| anyhow!("Handshake failed: the server's key is not usable: {err}"))?;
         let mut msg_out = RendezvousMessage::new();
         msg_out.set_key_exchange(KeyExchange {
             nd_kem_ct: ciphertext.into(),
