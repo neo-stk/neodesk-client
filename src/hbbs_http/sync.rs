@@ -181,6 +181,7 @@ async fn start_hbbs_sync_async() {
     let mut sysinfo_ver = "".to_owned();
     let mut telemetry_results: Vec<Value> = Vec::new();
     let mut nudge_gate = NudgeGate::default();
+    crate::kx_minimum::mark_unmarked();
     loop {
         // A nudge from the ID server asks for a sealed heartbeat now
         // (rendezvous_mediator.rs), at most one per NUDGE_GAP
@@ -199,6 +200,10 @@ async fn start_hbbs_sync_async() {
                 true
             }
         };
+        hand_back_after_move();
+        // Whose sealed answer this heartbeat gets, also when the settings
+        // change before it arrives
+        let server_key = Config::get_option(keys::OPTION_KEY);
         {
                 let url = heartbeat_url();
                 let id = Config::get_id();
@@ -567,7 +572,10 @@ async fn start_hbbs_sync_async() {
                         // The oldest key exchange version the server accepts
                         // from a peer; only a sealed answer says it
                         if secure_response {
-                            crate::kx_minimum::note_sealed(sealed_only.get(crate::kx_minimum::FIELD));
+                            crate::kx_minimum::note_sealed(
+                                sealed_only.get(crate::kx_minimum::FIELD),
+                                &server_key,
+                            );
                         }
                         // The device's own access policy, which the Companion
                         // follows (onboard/companion.rs); only a sealed answer
@@ -940,8 +948,9 @@ fn strategy_option_locked(key: &str) -> bool {
     if key == OPTION_SERVER_MANAGED || key == OPTION_SERVER_MANAGED_OWN {
         return true;
     }
-    // The minimum key exchange version comes only from the sealed answer
-    if key == crate::kx_minimum::OPTION {
+    // The minimum key exchange version and its server come only from the
+    // sealed answer
+    if key == crate::kx_minimum::OPTION || key == crate::kx_minimum::SERVER_OPTION {
         return true;
     }
     // What only the service writes for itself: the record of the display
@@ -1026,6 +1035,21 @@ fn handle_no_strategy() {
     }
     log::info!("the server no longer manages the update settings");
     handle_config_options(HashMap::new());
+}
+
+/// The device moved to another server, and the one that manages some of
+/// [`SERVER_MANAGED_OPTIONS`] can't hand them back any more: a server that
+/// isn't NeoDesk's never says so, and the window would keep them locked.
+/// They go back to the device; the new server's strategy sets its own.
+fn hand_back_after_move() {
+    if managed_by_former_server(&Config::get_options()) {
+        handle_no_strategy();
+    }
+}
+
+fn managed_by_former_server(options: &HashMap<String, String>) -> bool {
+    options.get(OPTION_SERVER_MANAGED).map_or(false, |list| !list.is_empty())
+        && crate::kx_minimum::from_former_server(options)
 }
 
 /// Puts a strategy's `config_options` into `options`, all but the `locked`
@@ -1627,7 +1651,9 @@ mod switch_sides {
 /// flutter-only tests above, so the Linux test job runs it.
 #[cfg(test)]
 mod audit_switch_tests {
-    use super::{apply_strategy_options, is_server_managed, keep_server_managed};
+    use super::{
+        apply_strategy_options, is_server_managed, keep_server_managed, managed_by_former_server,
+    };
     use std::collections::HashMap;
 
     fn audit_map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
@@ -1651,6 +1677,23 @@ mod audit_switch_tests {
         apply_strategy_options(&mut options, &HashMap::new(), &HashMap::new(), |_| false);
         assert_eq!(options["nd-audit-file"], "N");
         assert!(!is_server_managed(&options, "nd-audit-file"));
+    }
+
+    /// After a move nobody is left to hand a managed setting back, so the
+    /// device takes it back itself (hand_back_after_move).
+    #[test]
+    fn a_former_servers_managed_settings_are_due_back_after_a_move() {
+        let mut options = audit_map(&[("key", "A"), ("nd-audit-file", "N")]);
+        assert!(!managed_by_former_server(&options), "nothing managed");
+        let strategy = audit_map(&[("nd-audit-file", "Y")]);
+        apply_strategy_options(&mut options, &strategy, &HashMap::new(), |_| false);
+        // Managed since before the device kept the server's key
+        assert!(!managed_by_former_server(&options));
+        options.insert(crate::kx_minimum::SERVER_OPTION.to_owned(), "A".to_owned());
+        options.insert("custom-rendezvous-server".to_owned(), "new.example.com".to_owned());
+        assert!(!managed_by_former_server(&options), "the same server at a new address");
+        options.insert("key".to_owned(), "B".to_owned());
+        assert!(managed_by_former_server(&options));
     }
 }
 
@@ -1717,6 +1760,7 @@ mod nudge_tests {
     fn a_strategy_cannot_write_the_unattended_decision() {
         assert!(strategy_option_locked(crate::onboard::unattended_off::OPTION));
         assert!(strategy_option_locked(crate::kx_minimum::OPTION));
+        assert!(strategy_option_locked(crate::kx_minimum::SERVER_OPTION));
     }
 
     #[test]
