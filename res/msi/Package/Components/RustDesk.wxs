@@ -153,9 +153,9 @@
 			     Clean up on commit so rolling an upgrade back keeps that rule.
 			     Desktop and Companion shared the name, so match the exe too. -->
 			<Custom Action="RemoveLegacyFirewallRules" Before="InstallFinalize" Condition="NOT UPGRADINGPRODUCTCODE"/>
-			<!-- Windows Installer runs no commit actions with rollback disabled
-			     (DISABLEROLLBACK or the DisableRollback policy). There is no
-			     rollback then that would need the old rules. -->
+			<!-- With the DisableRollback policy Windows Installer accepts commit
+			     actions but never runs them. Without a rollback nothing needs
+			     the old rules any more, so they go at once. -->
 			<Custom Action="RemoveLegacyFirewallRulesNow" Before="RemoveLegacyFirewallRules" Condition="RollbackDisabled AND NOT UPGRADINGPRODUCTCODE"/>
 
 			<Custom Action="UninstallPrinter" Before="RemoveRuntimeGeneratedFiles" />
