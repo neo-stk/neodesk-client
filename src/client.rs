@@ -2867,6 +2867,7 @@ impl LoginConfigHandler {
             ConnType::PORT_FORWARD | ConnType::RDP => lr.set_port_forward(PortForward {
                 host: self.port_forward.0.clone(),
                 port: self.port_forward.1,
+                nd_frames: true,
                 ..Default::default()
             }),
             ConnType::TERMINAL => {

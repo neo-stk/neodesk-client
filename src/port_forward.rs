@@ -1,6 +1,7 @@
 use std::sync::{Arc, RwLock};
 
 use crate::client::*;
+use crate::tunnel_frames::{Received, TunnelStream};
 use hbb_common::{
     allow_err, bail,
     config::READ_TIMEOUT,
@@ -98,11 +99,17 @@ pub async fn listen(
                 let mut forward = Framed::new(forward, BytesCodec::new());
                 let mut close_port_forward = false;
                 match connect_and_login(&id, &password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward).await {
-                    Ok(Some(stream)) => {
+                    Ok(Some((stream, frames))) => {
                         let interface = interface.clone();
                         tokio::spawn(async move {
-                            if let Err(err) = run_forward(forward, stream).await {
-                                interface.msgbox("error", "Error", &err.to_string(), "");
+                            match run_forward(forward, stream, frames).await {
+                                // The device ended the tunnel on purpose
+                                Ok(Some(reason)) => {
+                                    let (msgtype, title) = close_reason_msgbox(&reason);
+                                    interface.msgbox(msgtype, title, &reason, "");
+                                }
+                                Ok(None) => {}
+                                Err(err) => interface.msgbox("error", "Error", &err.to_string(), ""),
                             }
                             log::info!("connection from {:?} closed", addr);
                        });
@@ -133,6 +140,8 @@ pub async fn listen(
     Ok(())
 }
 
+/// Connects and logs in: the connection, and whether both sides do frames
+/// for the tunnel (tunnel_frames.rs). None when it ended before.
 async fn connect_and_login(
     id: &str,
     password: &str,
@@ -143,7 +152,7 @@ async fn connect_and_login(
     token: &str,
     is_rdp: bool,
     close_port_forward: &mut bool,
-) -> ResultType<Option<Stream>> {
+) -> ResultType<Option<(Stream, bool)>> {
     let conn_type = if is_rdp {
         ConnType::RDP
     } else {
@@ -161,6 +170,7 @@ async fn connect_and_login(
     }
     let mut buffer = Vec::new();
     let mut received = false;
+    let frames;
 
     let _keep_it = hc_connection(feedback, rendezvous_server, token).await;
 
@@ -189,6 +199,7 @@ async fn connect_and_login(
                                 }
                             }
                             Some(login_response::Union::PeerInfo(pi)) => {
+                                frames = pi.features.nd_tunnel_frames;
                                 interface.handle_peer_info(pi);
                                 break;
                             }
@@ -227,34 +238,46 @@ async fn connect_and_login(
             },
         }
     }
-    stream.set_raw();
     if !buffer.is_empty() {
-        allow_err!(stream.send_bytes(buffer.into()).await);
+        allow_err!(
+            TunnelStream::new(&mut stream, frames)
+                .send(buffer[..].into())
+                .await
+        );
     }
-    Ok(Some(stream))
+    Ok(Some((stream, frames)))
 }
 
-async fn run_forward(forward: Framed<TcpStream, BytesCodec>, stream: Stream) -> ResultType<()> {
+/// Forwards until either side closes; the reason when the device ended the
+/// tunnel and said why.
+async fn run_forward(
+    forward: Framed<TcpStream, BytesCodec>,
+    mut stream: Stream,
+    frames: bool,
+) -> ResultType<Option<String>> {
     log::info!("new port forwarding connection started");
     let mut forward = forward;
-    let mut stream = stream;
+    let mut stream = TunnelStream::new(&mut stream, frames);
     loop {
         tokio::select! {
             res = forward.next() => {
                 if let Some(Ok(bytes)) = res {
-                    allow_err!(stream.send_bytes(bytes.into()).await);
+                    allow_err!(stream.send(bytes).await);
                 } else {
                     break;
                 }
             },
             res = stream.next() => {
-                if let Some(Ok(bytes)) = res {
-                    allow_err!(forward.send(bytes).await);
-                } else {
-                    break;
+                match res {
+                    Some(Ok(Received::Data(bytes))) => allow_err!(forward.send(bytes).await),
+                    Some(Ok(Received::Ended(reason))) => {
+                        log::info!("The device ended the tunnel: {reason}");
+                        return Ok(Some(reason));
+                    }
+                    _ => break,
                 }
             },
         }
     }
-    Ok(())
+    Ok(None)
 }
