@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::os::unix::io::AsRawFd;
-use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
     Arc, Mutex,
@@ -23,7 +22,7 @@ use gstreamer_app::AppSink;
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 
-use hbb_common::{bail, config, platform::linux::CMD_SH, serde_json, tokio, ResultType};
+use hbb_common::{bail, config, serde_json, tokio, ResultType};
 
 use super::capturable::PixelProvider;
 use super::capturable::{Capturable, Recorder};
@@ -1010,20 +1009,14 @@ pub(crate) fn is_server_running() -> bool {
         return v == 1;
     }
 
-    let app_name = config::APP_NAME.read().unwrap().clone().to_lowercase();
-    let output = match Command::new(CMD_SH.as_str())
-        .arg("-c")
-        .arg(&format!("ps aux | grep {}", app_name))
-        .output()
-    {
-        Ok(output) => output,
-        Err(_) => {
-            return false;
-        }
+    let Ok(executable) = std::env::current_exe() else {
+        return false;
     };
-
-    let output_str = String::from_utf8_lossy(&output.stdout);
-    let is_running = output_str.contains(&format!("{} --server", app_name));
+    let Ok(is_running) =
+        super::server_process::has_server_process(std::path::Path::new("/proc"), &executable)
+    else {
+        return false;
+    };
     IS_SERVER_RUNNING.store(if is_running { 1 } else { 2 }, Ordering::SeqCst);
     is_running
 }
@@ -1535,22 +1528,68 @@ fn sort_streams(
         }
     }
 
-    let mut sorted_streams = Vec::new();
-    let mut sorted_shared_displays = Vec::new();
-    // Move matching items in order without cloning
-    for (x, y) in display_order.into_iter() {
-        for i in 0..streams.len() {
-            if streams[i].position.0 == x && streams[i].position.1 == y {
-                sorted_streams.push(streams.remove(i));
-                // shared_displays.len() must be equal to streams.len()
-                // But we still check the length to avoid panic
-                if shared_displays.len() > i {
-                    sorted_shared_displays.push(shared_displays.remove(i));
-                }
-                break;
-            }
-        }
-    }
+    // A stream of the whole workspace shares its origin with a monitor or
+    // starts between them. It keeps its place after the monitors.
+    let rank = |position: (i32, i32)| {
+        display_order
+            .iter()
+            .position(|origin| *origin == position)
+            .unwrap_or(display_order.len())
+    };
+    let mut order: Vec<usize> = (0..streams.len()).collect();
+    order.sort_by_key(|&i| rank(streams[i].position));
+    let sorted_streams = order.iter().map(|&i| streams[i]).collect();
+    // One entry per stream, in the same order
+    let mut unsorted: Vec<_> = std::mem::take(shared_displays).into_iter().map(Some).collect();
+    let sorted_shared_displays = order
+        .iter()
+        .filter_map(|&i| unsorted.get_mut(i)?.take())
+        .collect();
     *streams = sorted_streams;
     *shared_displays = sorted_shared_displays;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hbb_common::platform::linux::WaylandDisplayInfo;
+
+    fn monitor(name: &str, x: i32, y: i32, width: i32, height: i32) -> WaylandDisplayInfo {
+        WaylandDisplayInfo {
+            name: name.to_owned(),
+            x,
+            y,
+            width,
+            height,
+            logical_size: Some((width, height)),
+            refresh_rate: 60,
+            transform: 0,
+        }
+    }
+
+    #[test]
+    fn sorting_keeps_the_streams_that_are_no_single_monitor() {
+        let displays = Arc::new(Displays {
+            primary: 1,
+            displays: vec![
+                monitor("left", 0, 0, 1280, 1024),
+                monitor("main", 1280, 0, 1920, 1080),
+            ],
+        });
+        let stream = |path, position| PwStreamInfo {
+            path,
+            source_type: 1,
+            position,
+            size: (100, 100),
+        };
+        let mut streams = vec![
+            stream(1, (-1280, 0)),
+            stream(2, (0, 0)),
+            stream(3, (1280, 0)),
+            stream(4, (0, 0)),
+        ];
+        sort_streams(&displays, &mut Vec::new(), &mut streams);
+        // The primary monitor, the other one, what shares its origin, the rest
+        assert_eq!(streams.iter().map(|s| s.path).collect::<Vec<_>>(), [3, 2, 4, 1]);
+    }
 }
