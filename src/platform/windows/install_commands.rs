@@ -429,20 +429,64 @@ pub fn write_version(app_name: &str, version: &str) -> String {
 /// created or started.
 const NOT_REPLACED: &str = "ND_PROGRAM_NOT_REPLACED";
 
+/// Whether a copy of the program's folder that left `name` behind leaves a
+/// program that can't run: its libraries, other programs and the
+/// runtime's data (`flutter_windows.dll`, `data\app.so`,
+/// `data\icudtl.dat`). The privacy mode's broker, `broker_exe`, is no file
+/// of the package: the install copies it from Windows.
+pub fn is_program_file(name: &str, broker_exe: &str) -> bool {
+    let file = name.rsplit(['\\', '/']).next().unwrap_or(name);
+    if file.eq_ignore_ascii_case(broker_exe) {
+        return false;
+    }
+    let extension = file.rsplit_once('.').map_or("", |(_, extension)| extension);
+    ["dll", "exe", "so", "dat"].iter().any(|e| extension.eq_ignore_ascii_case(e))
+}
+
+/// Compares `files`, paths below the new program's folder `new_dir`, with
+/// the installed ones in `installed_dir`. XCOPY goes on past a file it
+/// can't replace and says nothing in its exit status, so one that differs
+/// sets the script's failure flag ([`replaced_check`]).
+pub fn compare_program_files(files: &[String], new_dir: &str, installed_dir: &str) -> String {
+    let below = |dir: &str, file: &str| quoted(&format!("{}\\{file}", dir.trim_end_matches('\\')));
+    files
+        .iter()
+        .map(|file| {
+            format!(
+                "fc /b {} {} >nul 2>&1 || set \"{NOT_REPLACED}=1\"",
+                below(new_dir, file),
+                below(installed_dir, file)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// [`write_version`] for an install or an update: only when the installed
 /// program `installed_exe` is now the same file as the new one `new_exe`,
-/// so a copy that failed never names a version the computer doesn't run.
-/// Otherwise, and when the registry refuses the write, the script notes it
-/// and [`replaced_check`] ends it with a failure.
-pub fn write_version_if_replaced(app_name: &str, version: &str, new_exe: &str, installed_exe: &str) -> String {
+/// and `compare_files` ([`compare_program_files`]) finds the files next to
+/// it replaced too, so a copy that failed never names a version the
+/// computer doesn't run. Otherwise, and when the registry refuses the
+/// write, the script notes it and [`replaced_check`] ends it with a failure.
+pub fn write_version_if_replaced(
+    app_name: &str,
+    version: &str,
+    new_exe: &str,
+    installed_exe: &str,
+    compare_files: &str,
+) -> String {
     // The files are always compared, so a copy that failed fails the
     // script whatever the version looks like; only the registry write
     // depends on the version's form ([`valid_version`])
-    let compare = format!(
+    let mut compare = format!(
         "set \"{NOT_REPLACED}=\" & fc /b {} {} >nul 2>&1 || set \"{NOT_REPLACED}=1\"",
         quoted(new_exe),
         quoted(installed_exe)
     );
+    if !compare_files.is_empty() {
+        compare.push('\n');
+        compare.push_str(compare_files);
+    }
     let write = write_version(app_name, version);
     if write.is_empty() {
         return compare;
@@ -687,6 +731,32 @@ pub fn version_needs_writing(found: Option<&str>, version: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// #1161: XCOPY /C says nothing about a library it
+    /// couldn't replace.
+    #[test]
+    fn a_library_that_was_not_replaced_fails_the_install() {
+        let broker = "RuntimeBroker_neodesk.exe";
+        for name in ["flutter_windows.dll", "librustdesk.DLL", r"data\app.so", r"data\icudtl.dat", "rustdesk.exe"] {
+            assert!(is_program_file(name, broker), "{name}");
+        }
+        for name in [broker, "runtimebroker_NEODESK.exe", r"data\flutter_assets\icon.svg", "meta.toml", "dll"] {
+            assert!(!is_program_file(name, broker), "{name}");
+        }
+        let files = ["flutter_windows.dll".to_owned(), r"data\app.so".to_owned()];
+        let compare = compare_program_files(&files, r"C:\Temp\nd\", r"C:\Program Files\NeoDesk Desktop");
+        assert_eq!(
+            compare,
+            "fc /b \"C:\\Temp\\nd\\flutter_windows.dll\" \"C:\\Program Files\\NeoDesk Desktop\\flutter_windows.dll\" >nul 2>&1 || set \"ND_PROGRAM_NOT_REPLACED=1\"\n\
+             fc /b \"C:\\Temp\\nd\\data\\app.so\" \"C:\\Program Files\\NeoDesk Desktop\\data\\app.so\" >nul 2>&1 || set \"ND_PROGRAM_NOT_REPLACED=1\""
+        );
+        // After the program's own compare, which clears the flag, and before
+        // the version is written
+        let write = write_version_if_replaced("NeoDesk Desktop", "1.6.1", "new.exe", "old.exe", &compare);
+        let at = |part: &str| write.find(part).unwrap_or_else(|| panic!("{part} missing in {write}"));
+        assert!(at("set \"ND_PROGRAM_NOT_REPLACED=\"") < at("flutter_windows.dll"));
+        assert!(at("app.so") < at("if not defined ND_PROGRAM_NOT_REPLACED (reg add"));
+    }
+
     #[test]
     fn a_failed_reinstall_restores_the_saved_choice() {
         let exe = exe_of("NeoDesk Companion");
@@ -768,7 +838,7 @@ mod tests {
         for bad in ["", "1.6", "1.6.1.2", "1.6.x", "1.6.1-", "1.6.1-%TEMP%", "1.6.1-rc&calc", "1.6.1\"1", "1.6.1 ", "%TEMP%", "1.6.1-rc^2", "1.6.1-ü"] {
             assert!(!valid_version(bad), "{bad}");
             assert_eq!(write_version("NeoDesk Desktop", bad), "", "{bad}");
-            assert!(!write_version_if_replaced("NeoDesk Desktop", bad, "a.exe", "b.exe").contains("reg add"), "{bad}");
+            assert!(!write_version_if_replaced("NeoDesk Desktop", bad, "a.exe", "b.exe", "").contains("reg add"), "{bad}");
         }
     }
 
@@ -782,6 +852,7 @@ mod tests {
             "1.6.1",
             r"C:\Users\me\AppData\Local\Temp\nd-update\neodesk.exe",
             r"C:\Program Files\NeoDesk Desktop\neodesk.exe",
+            "",
         );
         assert!(write.starts_with("set \"ND_PROGRAM_NOT_REPLACED=\" & fc /b "), "{write}");
         assert!(
@@ -817,7 +888,7 @@ mod tests {
     /// failed fresh install) names no version (#1018).
     #[test]
     fn the_installer_names_its_version_only_once_the_program_is_copied() {
-        let write = write_version_if_replaced("NeoDesk Desktop", "1.6.1", r"C:\Temp\nd\neodesk.exe", r"C:\Program Files\NeoDesk Desktop\neodesk.exe");
+        let write = write_version_if_replaced("NeoDesk Desktop", "1.6.1", r"C:\Temp\nd\neodesk.exe", r"C:\Program Files\NeoDesk Desktop\neodesk.exe", "");
         assert!(write.starts_with("set \"ND_PROGRAM_NOT_REPLACED=\" & fc /b "), "{write}");
         assert!(write.contains("|| set \"ND_PROGRAM_NOT_REPLACED=1\""), "{write}");
         let script = install_script(&InstallSteps {
@@ -1440,7 +1511,7 @@ mod tests {
     #[test]
     fn the_files_are_compared_for_any_version() {
         for version in ["1.6.1", "1.6.1+build.5", "1.6.1-rc.1+x", "%TEMP%"] {
-            let line = write_version_if_replaced("NeoDesk Desktop", version, r"C:\Temp\nd\neodesk.exe", r"C:\Program Files\NeoDesk Desktop\neodesk.exe");
+            let line = write_version_if_replaced("NeoDesk Desktop", version, r"C:\Temp\nd\neodesk.exe", r"C:\Program Files\NeoDesk Desktop\neodesk.exe", "");
             assert!(line.starts_with("set \"ND_PROGRAM_NOT_REPLACED=\" & fc /b "), "{version}: {line}");
             assert!(line.contains("|| set \"ND_PROGRAM_NOT_REPLACED=1\""), "{version}: {line}");
             assert_eq!(line.contains("reg add"), valid_version(version), "{version}: {line}");
@@ -1456,7 +1527,7 @@ mod tests {
     /// (#1018).
     #[test]
     fn a_refused_version_write_fails_the_script() {
-        let write = write_version_if_replaced("NeoDesk Desktop", "1.6.1", r"C:\Temp\nd\neodesk.exe", r"C:\Program Files\NeoDesk Desktop\neodesk.exe");
+        let write = write_version_if_replaced("NeoDesk Desktop", "1.6.1", r"C:\Temp\nd\neodesk.exe", r"C:\Program Files\NeoDesk Desktop\neodesk.exe", "");
         let (_, line) = write.split_once('\n').expect("the compare, then the write");
         assert!(line.starts_with("if not defined ND_PROGRAM_NOT_REPLACED (reg add "), "{line}");
         assert!(line.ends_with(" || set \"ND_PROGRAM_NOT_REPLACED=1\")"), "{line}");

@@ -130,11 +130,13 @@ class CmCaller {
 /// (A271) has the helper's name the server gave and "From the NeoDesk web
 /// console", or "From the NeoDesk app" for a signed-in app the server
 /// vouched for on the Companion (A279, [vouchedVia] 'desktop'). A caller
-/// let in with the device password whom the server named afterwards
-/// (#673, [namedVia]) is shown the same way; that name is no vouch, and
-/// nothing else here treats it as one. Any other caller's ID and name are its own claim: in quick
+/// the server named without vouching for it, let in with the device
+/// password (#673) or waiting for Allow (#1184), [namedVia], is shown the
+/// same way; that name is no vouch, and nothing else here treats it as
+/// one. Any other caller's ID and name are its own claim: in quick
 /// support, and for a caller without a NeoDesk ID, the window calls it
-/// unknown; elsewhere a desktop caller keeps its name and ID as before.
+/// unknown; elsewhere a desktop caller keeps its name and ID, and without
+/// a name (a managed computer never passes one on) only the ID.
 /// Unconfirmed, the window warns before Allow, and in quick support says
 /// that only the password lets someone in.
 CmCaller cmCaller(
@@ -165,9 +167,10 @@ CmCaller cmCaller(
           : null;
   if (!quickSupport && cmPeerIsDevice(peerId)) {
     return CmCaller(
-        name: name.isNotEmpty ? name : peerId,
+        name: name.isNotEmpty ? name : tr('nd-cm-unknown-caller'),
         line: formatNdId(peerId),
         lineIsId: true,
+        unknown: name.isEmpty,
         warning: warning);
   }
   return CmCaller(

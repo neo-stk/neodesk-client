@@ -1107,11 +1107,7 @@ pub fn is_pro() -> bool {
     *PRO.lock().unwrap() || crate::common::is_custom_client()
 }
 
-#[cfg(all(
-    test,
-    feature = "flutter",
-    not(any(target_os = "android", target_os = "ios"))
-))]
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod tests {
     use std::time::Duration;
 

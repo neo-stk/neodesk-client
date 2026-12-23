@@ -15,6 +15,8 @@ pub mod actions;
 mod desktop_message;
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod linux_message;
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(crate) use linux_message::account_until;
 mod firewall;
 mod ledger;
 pub mod rules;

@@ -851,10 +851,15 @@ pub async fn start_ipc_url_server() {
         Ok(mut incoming) => {
             while let Some(Ok(conn)) = incoming.next().await {
                 let mut conn = crate::ipc::Connection::new(conn);
+                if !crate::ipc::authorize_account_ipc_connection(&conn, "_url") {
+                    continue;
+                }
                 match conn.next_timeout(1000).await {
                     Ok(Some(data)) => match data {
                         #[cfg(feature = "flutter")]
                         Data::UrlLink(url) => {
+                            // The sender waits for this (send_url_scheme)
+                            conn.send(&Data::UrlLink(String::new())).await.ok();
                             let mut m = HashMap::new();
                             m.insert("name", "on_url_scheme_received");
                             m.insert("url", url.as_str());

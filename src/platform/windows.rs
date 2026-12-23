@@ -1798,6 +1798,44 @@ pub fn copy_raw_cmd(src_raw: &str, _raw: &str, _path: &str) -> ResultType<String
     return Ok(main_raw);
 }
 
+/// The lines that check that the install to `path` replaced the files next
+/// to `src_exe` the program can't run without (#1161).
+fn compare_program_files_cmd(src_exe: &str, path: &str) -> ResultType<String> {
+    let src = PathBuf::from(src_exe);
+    let dir = src
+        .parent()
+        .ok_or_else(|| anyhow!("Can't get parent directory of {src_exe}"))?;
+    let mut files = Vec::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder)? {
+            let entry = entry?;
+            let entry_path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                folders.push(entry_path);
+                continue;
+            }
+            if !kind.is_file() || entry_path == src {
+                continue;
+            }
+            let file = entry_path
+                .strip_prefix(dir)?
+                .to_str()
+                .ok_or_else(|| anyhow!("A file name in {} is not valid Unicode", dir.display()))?;
+            if install_commands::is_program_file(file, win_topmost_window::INJECTED_PROCESS_EXE) {
+                validate_install_value(file)?;
+                files.push(file.to_owned());
+            }
+        }
+    }
+    Ok(install_commands::compare_program_files(
+        &files,
+        &dir.to_string_lossy(),
+        path,
+    ))
+}
+
 pub fn copy_exe_cmd(src_exe: &str, exe: &str, path: &str) -> ResultType<String> {
     let main_exe = copy_raw_cmd(src_exe, exe, path)?;
     Ok(format!(
@@ -2256,8 +2294,13 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
     // The one key every install keeps its version in (#1018), written only
     // when the installed program is the new one: a copy that failed (the
     // old program still locked, a failed fresh install) names no version
-    let write_version =
-        install_commands::write_version_if_replaced(&app_name, &reported_version(), &src_exe, &exe);
+    let write_version = install_commands::write_version_if_replaced(
+        &app_name,
+        &reported_version(),
+        &src_exe,
+        &exe,
+        &compare_program_files_cmd(&src_exe, &path)?,
+    );
     let display_icon = shortcut_icon_location.as_deref().unwrap_or(exe.as_str()).to_owned();
     let nested_exe = escape_nested_cmd_ampersands(&exe);
     let version = crate::VERSION.replace("-", ".");
@@ -4520,7 +4563,7 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
     // The one key every install keeps its version in (#1018), written once
     // the program was replaced
     let write_version =
-        install_commands::write_version_if_replaced(&crate::get_app_name(), &reported_version(), &src_exe, &exe);
+        install_commands::write_version_if_replaced(&crate::get_app_name(), &reported_version(), &src_exe, &exe, "");
 
     // An install of a Companion build from before neodeskapp/neodesk#805
     // (`--silent-install` of an embedded build) has no install-time file:

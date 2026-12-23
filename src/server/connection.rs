@@ -587,9 +587,10 @@ pub struct Connection {
     nd_unattended: Option<crate::onboard::Unattended>,
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     nd_unattended_asked: bool,
-    // A caller let in with the device password whom the server named
-    // afterwards (#673), and whether the server was asked: shown by name,
-    // never vouched (onboard/named_caller.rs)
+    // A caller the server named without vouching for it: let in with the
+    // device password (#673), or waiting for the person's Allow (#1184),
+    // and whether the server was asked: shown by name, never vouched
+    // (onboard/named_caller.rs)
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     nd_named_caller: Option<crate::onboard::NamedCaller>,
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
@@ -3119,9 +3120,18 @@ impl Connection {
     async fn nd_unattended_let_in(&mut self, check: &crate::onboard::CallerCheck) -> bool {
         if !self.nd_unattended_asked {
             self.nd_unattended_asked = true;
-            self.nd_unattended = crate::onboard::unattended_caller(check).await;
-            if let Some(unattended) = &self.nd_unattended {
-                self.nd_caller = Some(unattended.helper.clone());
+            use crate::onboard::UnattendedOutcome;
+            match crate::onboard::unattended_caller(check).await {
+                UnattendedOutcome::LetIn(unattended) => {
+                    self.nd_caller = Some(unattended.helper.clone());
+                    self.nd_unattended = Some(unattended);
+                }
+                UnattendedOutcome::AskPerson(named) => {
+                    // The server answers once per relay session
+                    self.nd_named_asked = true;
+                    self.nd_named_caller = named;
+                }
+                UnattendedOutcome::NotAsked => {}
             }
         }
         self.nd_unattended.is_some()
@@ -3144,6 +3154,33 @@ impl Connection {
             self.nd_relay_uuid.as_deref(),
         )
         .await;
+    }
+
+    /// The person is about to be asked for Allow (#1184): asks the server
+    /// once per connection who the caller is, so the prompt and the window
+    /// after it name the person the server knows. Like a password caller's
+    /// the name decides nothing.
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    async fn nd_name_prompt_caller(&mut self, secret: &str) {
+        if self.nd_named_asked || self.nd_caller.is_some() {
+            return;
+        }
+        self.nd_named_asked = true;
+        self.nd_named_caller = crate::onboard::prompt_caller(
+            self.stream.is_secured(),
+            secret,
+            self.nd_relay_uuid.as_deref(),
+        )
+        .await;
+    }
+
+    /// Shows the connection window's Allow prompt for a login by `my_id`,
+    /// with the caller's name when the server confirms it by the login's
+    /// caller secret.
+    async fn nd_ask_person(&mut self, my_id: String, my_name: String, _secret: &str) {
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+        self.nd_name_prompt_caller(_secret).await;
+        self.try_start_cm(my_id, my_name, false);
     }
 
     /// Privacy mode and blocking the person's input (onboard/scam_guard.rs):
@@ -3188,8 +3225,10 @@ impl Connection {
         // The connection manager names the caller only when the server
         // vouched for it, with the server's name for the helper (A271) and
         // its picture from the console, not the one the caller sent; or,
-        // for a password login, when the server named it afterwards (#673),
-        // which vouches for nothing (onboard/named_caller.rs shown)
+        // when the server named it for a password login (#673) or for the
+        // Allow prompt (#1184), which vouches for nothing. On a computer an
+        // organization's server manages, the name and the picture a caller
+        // gives itself never show (onboard/named_caller.rs shown)
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         let (name, vouched, avatar, named_via) = {
             let vouched = match &self.nd_caller {
@@ -3212,6 +3251,7 @@ impl Connection {
                 self.nd_named_caller.as_ref(),
                 name,
                 self.lr.avatar.clone(),
+                crate::onboard::device_managed(),
             );
             (shown.name, shown.vouched, shown.avatar, shown.named_via)
         };
@@ -4200,7 +4240,8 @@ impl Connection {
                             return keep_alive;
                         }
                     }
-                    self.try_start_cm(lr.my_id, lr.my_name, false);
+                    self.nd_ask_person(lr.my_id, lr.my_name, &lr.nd_caller_secret)
+                    .await;
                     if hbb_common::get_version_number(&lr.version)
                         >= hbb_common::get_version_number("1.2.0")
                     {
@@ -4234,7 +4275,8 @@ impl Connection {
                         return keep_alive;
                     }
                 }
-                self.try_start_cm(lr.my_id, lr.my_name, false);
+                self.nd_ask_person(lr.my_id, lr.my_name, &lr.nd_caller_secret)
+                    .await;
                 if hbb_common::get_version_number(&lr.version)
                     >= hbb_common::get_version_number("1.2.0")
                 {
@@ -4260,7 +4302,8 @@ impl Connection {
                 // and name prove nothing
                 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
                 if self.nd_ask_for_caller(&lr.password, &lr.nd_caller_secret).await {
-                    self.try_start_cm(lr.my_id, lr.my_name, false);
+                    self.nd_ask_person(lr.my_id, lr.my_name, &lr.nd_caller_secret)
+                    .await;
                     if hbb_common::get_version_number(&lr.version)
                         >= hbb_common::get_version_number("1.2.0")
                     {
@@ -4269,7 +4312,8 @@ impl Connection {
                     }
                     return true;
                 }
-                self.try_start_cm(lr.my_id, lr.my_name, false);
+                self.nd_ask_person(lr.my_id, lr.my_name, &lr.nd_caller_secret)
+                    .await;
             } else {
                 let (failure, res) = self.check_failure(0).await;
                 if !res {
@@ -4285,7 +4329,8 @@ impl Connection {
                         password::permanent_enabled() || allow_logon_screen_password,
                     ))
                     .await;
-                    self.try_start_cm(lr.my_id, lr.my_name, false);
+                    self.nd_ask_person(lr.my_id, lr.my_name, &lr.nd_caller_secret)
+                    .await;
                 } else {
                     self.update_failure_with_scope(failure, true, 0, FailureScope::Default);
                     // The password was right: who the caller is, for the

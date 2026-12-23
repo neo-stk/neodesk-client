@@ -262,6 +262,27 @@ void main() {
     expect(desktop().lineIsId, isTrue);
     expect(desktop().warning,
         "NeoDesk can't confirm who is asking. Allow only if you expect this connection.");
+    // A managed computer passes no name on that the server didn't confirm
+    final unnamed = cmCaller(
+        name: '',
+        peerId: '828416401',
+        vouched: false,
+        quickSupport: false,
+        offersAllow: true);
+    expect(unnamed.name, 'Someone unknown');
+    expect(unnamed.line, '828\u00A0416\u00A0401');
+    expect(unnamed.unknown, isTrue);
+    // The server named the caller for the prompt (#1184)
+    final named = cmCaller(
+        name: 'Olga Operator',
+        peerId: '828416401',
+        vouched: false,
+        namedVia: 'desktop',
+        quickSupport: false,
+        offersAllow: true);
+    expect(named.name, 'Olga Operator');
+    expect(named.line, 'From NeoDesk Desktop');
+    expect(named.warning, isNull);
     final web = cmCaller(
         name: 'admin',
         peerId: 'neodesk-web-mwwuezpy',

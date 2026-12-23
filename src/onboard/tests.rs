@@ -2061,6 +2061,52 @@ fn unattended_access_needs_the_servers_proof_for_this_connection() {
     assert!(ua_decide(&ua_login(), Some(&ua_vouched(UA_ME, UA_RELAY)), &policy, now).is_ok());
 }
 
+/// Nobody gets in without Allow, but the server knows who asks (#1184): the
+/// refusal by its rule names the caller for the prompt, and so does a vouch
+/// the device's own rule turns down. Every other answer names nobody.
+#[test]
+fn a_caller_who_needs_allow_is_named_only_by_an_answer_for_this_connection() {
+    let refusal = |reason: &str, confirmed: Value, device: &str, session: &str| {
+        caller_answer(
+            409,
+            json!({"success": false, "error": "not_vouched", "reason": reason, "confirmed": confirmed,
+                "device_id": device, "session": session, "helper": "Olga Operator", "via": "desktop"}),
+        )
+    };
+    let name = |answer: &http::Answer| unattended::named_without_vouch(answer, UA_ME, UA_RELAY).map(|n| n.name);
+    let olga = Some("Olga Operator".to_owned());
+    assert_eq!(name(&refusal("operator_not_allowed", json!(true), UA_ME, UA_RELAY)), olga);
+    assert_eq!(name(&ua_vouched(UA_ME, UA_RELAY)), olga);
+    for (why, answer) in [
+        ("another device", refusal("outside_schedule", json!(true), "987654321", UA_RELAY)),
+        ("another relay session", refusal("outside_schedule", json!(true), UA_ME, "other-relay")),
+        ("not confirmed", refusal("no_permission", Value::Null, UA_ME, UA_RELAY)),
+        ("confirmed as text", refusal("outside_schedule", json!("true"), UA_ME, UA_RELAY)),
+        ("a vouch for another device", ua_vouched("987654321", UA_RELAY)),
+        ("an older server's refusal", caller_answer(409, json!({"error": "not_vouched", "reason": "ask_always"}))),
+    ] {
+        assert_eq!(name(&answer), None, "{why}");
+    }
+}
+
+/// Where the device's rule refuses whoever calls, the unattended route
+/// isn't asked: it would spend the relay session's one answer, which the
+/// Allow prompt needs for the caller's name (#1184).
+#[test]
+fn the_unattended_route_is_skipped_only_when_nobody_gets_in() {
+    let refused = |policy: &Policy, now| unattended::refused_for_everyone(policy, now);
+    let day = 86_400;
+    assert_eq!(refused(&ua_policy("ask_always", ua_office()), UA_MONDAY_MORNING), Some("ask_always"));
+    assert_eq!(refused(&ua_policy("attended", AccessPolicy::default()), UA_MONDAY_MORNING), Some("not_enabled"));
+    assert_eq!(refused(&ua_policy("attended", ua_office()), UA_MONDAY_MORNING - day), Some("outside_schedule"));
+    // It depends on the caller, or isn't known yet: the server is asked
+    assert_eq!(refused(&ua_policy("attended", ua_office()), UA_MONDAY_MORNING), None);
+    let mut named = ua_office();
+    named.allowed_operators = vec!["anna".to_owned()];
+    assert_eq!(refused(&ua_policy("attended", named), UA_MONDAY_MORNING), None);
+    assert_eq!(refused(&Policy::default(), UA_MONDAY_MORNING), None);
+}
+
 /// A vouched caller still needs the device's own rule: ask_always, the
 /// schedule, the allowed operators and a policy it has not read yet each
 /// keep the Allow prompt.
@@ -2433,19 +2479,34 @@ fn the_password_caller_is_asked_with_the_device_token() {
     let check = |secret: &str| caller::CallerCheck { session: relay.to_owned(), secret: secret.to_owned() };
     let wait = Duration::from_secs(5);
     assert_eq!(
-        block_on(ask(&server.console(), "devtok", me, &check("s3cr3t"), wait)).map(|n| n.name).as_deref(),
+        block_on(ask(&server.console(), "devtok", me, &check("s3cr3t"), false, wait)).map(|n| n.name).as_deref(),
         Some("Olga Operator")
     );
     assert_eq!(server.requests_to(PATH).len(), 1);
-    assert_eq!(block_on(ask(&server.console(), "devtok", me, &check("guessed"), wait)), None);
-    assert_eq!(block_on(ask(&server.console(), "other", me, &check("s3cr3t"), wait)), None);
+    assert_eq!(block_on(ask(&server.console(), "devtok", me, &check("guessed"), false, wait)), None);
+    assert_eq!(block_on(ask(&server.console(), "other", me, &check("s3cr3t"), false, wait)), None);
+
+    // For the Allow prompt the question says so, and the server checks that
+    // the account may connect (#1184)
+    let prompt = FakeConsole::start(move |request| {
+        if request.path == PATH && request.body == json!({"session": relay, "secret": "s3cr3t", "prompt": true}) {
+            (200, named(me, relay, "Olga Operator", "desktop"))
+        } else {
+            (409, json!({"error": "not_confirmed", "reason": "no_permission"}))
+        }
+    });
+    assert_eq!(
+        block_on(ask(&prompt.console(), "devtok", me, &check("s3cr3t"), true, wait)).map(|n| n.name).as_deref(),
+        Some("Olga Operator")
+    );
+    assert_eq!(block_on(ask(&prompt.console(), "devtok", me, &check("s3cr3t"), false, wait)), None);
 
     let slow = FakeConsole::start(move |_| {
         std::thread::sleep(Duration::from_millis(1500));
         (200, named(me, relay, "Olga Operator", "console"))
     });
     let start = Instant::now();
-    assert_eq!(block_on(ask(&slow.console(), "devtok", me, &check("s3cr3t"), Duration::from_millis(300))), None);
+    assert_eq!(block_on(ask(&slow.console(), "devtok", me, &check("s3cr3t"), false, Duration::from_millis(300))), None);
     assert!(start.elapsed() < Duration::from_millis(1200), "{:?}", start.elapsed());
 }
 
