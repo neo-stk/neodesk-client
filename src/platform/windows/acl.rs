@@ -21,7 +21,7 @@ use windows::{
                 SE_FILE_OBJECT, TRUSTEE_IS_GROUP, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
             },
             LookupAccountNameW, ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE,
-            PSECURITY_DESCRIPTOR, PSID, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER,
+            PSECURITY_DESCRIPTOR, PSID, SID_NAME_USE, SidTypeUser, TOKEN_QUERY, TOKEN_USER,
         },
         Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ},
         System::{
@@ -135,8 +135,8 @@ fn grant_on_file(
 
 /// Lets the account `username` read and run `files`, nothing else in their
 /// folders and not the folders themselves: opening a file by its path needs
-/// no right on the folders above it. For a name Windows can't resolve (one
-/// only the logon itself understands) every account gets the right on these
+/// no right on the folders above it. For a name Windows doesn't resolve to a
+/// user (one only the logon itself understands) every account gets the right on these
 /// files instead.
 pub fn grant_program_files(files: &[PathBuf], username: &str) -> ResultType<()> {
     let mut account = match account_sid(username) {
@@ -167,8 +167,10 @@ pub fn grant_program_files(files: &[PathBuf], username: &str) -> ResultType<()> 
     Ok(())
 }
 
-/// The SID of the account `username` (`name`, `DOMAIN\\name`, `.\\name` or
-/// `name@domain`).
+/// The SID of the person's account `username` (`name`, `DOMAIN\\name`,
+/// `.\\name` or `name@domain`). Windows looks a plain name up among computers,
+/// domains and groups too, so an account called like its computer can come
+/// back as the computer: anything but a user is an error.
 fn account_sid(username: &str) -> ResultType<Vec<u8>> {
     let name = wide_string(username.strip_prefix(".\\").unwrap_or(username));
     let (mut sid_len, mut domain_len, mut kind) = (0, 0, SID_NAME_USE::default());
@@ -198,6 +200,9 @@ fn account_sid(username: &str) -> ResultType<Vec<u8>> {
             &mut kind,
         )
         .map_err(|e| anyhow!("LookupAccountNameW failed: {e}"))?;
+        if kind != SidTypeUser {
+            bail!("the name is no user's (kind {})", kind.0);
+        }
         Ok(sid)
     }
 }
@@ -522,9 +527,21 @@ mod tests {
         let after = run_as_test_account(&program, "/d /c exit 7");
         let read = run_as_test_account(&program, &format!("/d /c type \"{}\"", neighbour.display()));
         let listed = run_as_test_account(&program, &format!("/d /c dir \"{}\"", dir.display()));
+        // An account called like the computer: Windows finds the computer
+        let computer = std::env::var("COMPUTERNAME").unwrap();
+        let named_like_it = dir.join("computer.exe");
+        fs::copy(&program, &named_like_it).unwrap();
+        let computers_sid = account_sid(&computer);
+        let to_computer = grant_program_files(&[named_like_it.clone()], &computer);
+        let still_runs = run_as_test_account(&named_like_it, "/d /c exit 7");
+        let users_sid = account_sid(USER);
         let _ = net_user(&[USER, "/delete"]);
         let _ = fs::remove_dir_all(&dir);
         granted.unwrap();
+        assert!(users_sid.is_ok(), "{users_sid:?}");
+        assert!(computers_sid.is_err(), "the computer's own ID was taken for a user's");
+        to_computer.unwrap();
+        assert_eq!(still_runs.unwrap(), 7, "without a user's ID the helper still starts");
         assert!(before.is_err(), "the account ran the program before the grant: {before:?}");
         assert_eq!(after.unwrap(), 7, "the account runs the program after the grant");
         assert_ne!(read.unwrap(), 0, "the account read another file of the folder");
