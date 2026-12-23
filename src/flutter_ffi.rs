@@ -34,7 +34,7 @@ lazy_static::lazy_static! {
 }
 
 fn initialize(app_dir: &str, custom_client_config: &str) {
-    crate::common::init_sodium();
+    crate::common::init_crypto();
     flutter::async_tasks::start_flutter_async_runner();
     // `APP_DIR` is set in `main_get_data_dir_ios()` on iOS.
     #[cfg(not(target_os = "ios"))]
@@ -3216,7 +3216,7 @@ pub mod server_side {
     ) {
         log::debug!("startServer from jvm");
         // Android can start the service before Flutter initializes.
-        crate::common::init_sodium();
+        crate::common::init_crypto();
         let mut env = env;
         if let Ok(app_dir) = env.get_string(&app_dir) {
             *config::APP_DIR.write().unwrap() = app_dir.into();

@@ -5,8 +5,8 @@ use hbb_common::{
     log::{self, info},
     proxy::{Proxy, ProxyScheme},
     tls::{
-        get_cached_tls_accept_invalid_cert, get_cached_tls_type, is_plain, upsert_tls_cache,
-        TlsType,
+        get_cached_tls_accept_invalid_cert, get_cached_tls_type, install_crypto_provider, is_plain,
+        upsert_tls_cache, TlsType,
     },
     ResultType,
 };
@@ -38,6 +38,7 @@ macro_rules! configure_http_client {
                 }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 {
+                    install_crypto_provider();
                     builder = builder.use_rustls_tls();
                     if $danger_accept_invalid_cert {
                         builder = builder.danger_accept_invalid_certs(true);
@@ -169,6 +170,7 @@ pub fn create_pinned_https_client(url: &str) -> ResultType<SyncClient> {
             attempt.error("a redirect away from the package's https origin")
         }
     });
+    install_crypto_provider();
     let mut builder = SyncClient::builder()
         .no_proxy()
         .https_only(true)
@@ -181,6 +183,7 @@ pub fn create_pinned_https_client(url: &str) -> ResultType<SyncClient> {
 }
 
 pub(crate) fn create_https_client_without_redirects() -> ResultType<AsyncClient> {
+    install_crypto_provider();
     let mut builder = AsyncClient::builder()
         .no_proxy()
         .https_only(true)
@@ -508,5 +511,51 @@ mod tests {
             let _ = stream.write_all(b"");
         }
         assert!(got.is_empty(), "a plain http request went out");
+    }
+
+    /// Both TLS stacks reach a Go server that takes nothing but
+    /// X25519MLKEM768, and one that knows only X25519. native-tls is the
+    /// OpenSSL built with the app; Windows and macOS bring their own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn requests_use_the_hybrid_key_exchange() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let go = std::env::var("GO").unwrap_or_else(|_| "go".to_owned());
+        let mut server = Command::new(go)
+            .args([
+                "run",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/libs/hbb_common/src/testdata/tls_server.go"
+                ),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("this test needs Go 1.24 or newer, on PATH or named by GO");
+        let ports: std::collections::HashMap<String, u16> =
+            std::io::BufReader::new(server.stdout.take().unwrap())
+                .lines()
+                .map(|line| line.unwrap())
+                .take_while(|line| line != "ready")
+                .map(|line| {
+                    let (name, port) = line.split_once(' ').unwrap();
+                    (name.to_owned(), port.parse().unwrap())
+                })
+                .collect();
+        let mut failed = Vec::new();
+        for tls_type in [TlsType::Rustls, TlsType::NativeTls] {
+            for name in ["hybrid", "x25519", "tls12"] {
+                let url = format!("https://127.0.0.1:{}/", ports[name]);
+                if let Err(e) = create_http_client(tls_type, true).get(url).send() {
+                    failed.push(format!("{tls_type:?} {name}: {e:?}"));
+                }
+            }
+        }
+        // It ends when its stdin closes
+        drop(server.stdin.take());
+        let _ = server.wait();
+        assert!(failed.is_empty(), "{failed:#?}");
     }
 }

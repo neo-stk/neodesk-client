@@ -122,7 +122,7 @@ pub(crate) mod tests {
     };
 
     /// libsodium picks its implementations when it is initialised, which has
-    /// to come before any thread uses a key (common.rs, init_sodium).
+    /// to come before any thread uses a key (common.rs, init_crypto).
     fn key() -> secretbox::Key {
         sodiumoxide::init().unwrap();
         secretbox::gen_key()
