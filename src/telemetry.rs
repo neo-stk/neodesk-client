@@ -220,6 +220,14 @@ fn sample_usage() -> Usage {
     }
 }
 
+/// The hourly hardware report did not arrive: the next heartbeat with
+/// telemetry has it again.
+pub fn report_hardware_again() {
+    if let Ok(mut last) = LAST_HARDWARE_COLLECTION.lock() {
+        *last = None;
+    }
+}
+
 pub fn heartbeat() -> Value {
     let mut system = hbb_common::sysinfo::System::new();
     system.refresh_memory();

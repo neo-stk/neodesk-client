@@ -7,7 +7,10 @@ use std::{
 #[cfg(not(any(target_os = "ios")))]
 use crate::{ui_interface::get_builtin_option, Connection};
 #[cfg(not(target_os = "ios"))]
-use crate::telemetry;
+use crate::{
+    hbbs_http::result_pace::{Outcome, Pace},
+    telemetry,
+};
 use hbb_common::{
     base64::{engine::general_purpose::STANDARD, Engine as _},
     config::{self, keys, Config, LocalConfig},
@@ -25,11 +28,6 @@ const TIME_CONN: Duration = Duration::from_secs(3);
 /// Wait before system info the server answered with ID_NOT_FOUND goes out
 /// again. The server answers so while the device waits for its approval.
 const SYSINFO_NOT_FOUND_RETRY: Duration = Duration::from_secs(60);
-/// Bytes of finished fleet results one heartbeat carries. The server takes
-/// 512 kB of telemetry and 256 kB per result (decimal: 512,000 and 256,000
-/// bytes).
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-const FLEET_RESULTS_BUDGET: usize = 300_000;
 
 fn telemetry_interval(device_id: &str) -> Duration {
     let jitter = device_id.bytes().fold(0_u64, |value, byte| {
@@ -180,6 +178,7 @@ async fn start_hbbs_sync_async() {
     let mut info_uploaded = InfoUploaded::default();
     let mut sysinfo_ver = "".to_owned();
     let mut telemetry_results: Vec<Value> = Vec::new();
+    let mut pace = Pace::default();
     let mut nudge_gate = NudgeGate::default();
     crate::kx_minimum::mark_unmarked();
     loop {
@@ -355,11 +354,7 @@ async fn start_hbbs_sync_async() {
                 // seconds after they end rather than at the next telemetry
                 // interval
                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                let fleet_results = {
-                    let taken = crate::fleet::take_results(FLEET_RESULTS_BUDGET, true);
-                    telemetry_results.extend(taken.iter().cloned());
-                    taken
-                };
+                telemetry_results.extend(crate::fleet::take_results());
                 // Results of response actions go out at once too
                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 telemetry_results.extend(crate::response::take_results());
@@ -371,8 +366,11 @@ async fn start_hbbs_sync_async() {
                 );
                 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
                 let response_due = false;
+                // As many as fit; none while the server refused some a
+                // moment ago (result_pace.rs)
+                let mut results = pace.take(&mut telemetry_results, 0, std::time::Instant::now());
                 if conns.is_empty()
-                    && telemetry_results.is_empty()
+                    && results.is_empty()
                     && !nudged
                     && !response_due
                     && last_sent.map(|x| x.elapsed() < TIME_HEARTBEAT).unwrap_or(false)
@@ -419,7 +417,7 @@ async fn start_hbbs_sync_async() {
                 if let Some(report) = crate::response::report() {
                     v["response_report"] = report;
                 }
-                let telemetry_due = !telemetry_results.is_empty()
+                let telemetry_due = !results.is_empty()
                     || nudged
                     || response_due
                     || last_telemetry_sent
@@ -429,9 +427,8 @@ async fn start_hbbs_sync_async() {
                 if telemetry_due {
                     v["telemetry_schema"] = json!(1);
                     let mut telemetry_payload = telemetry::heartbeat();
-                    if !telemetry_results.is_empty() {
-                        telemetry_payload["results"] =
-                            Value::Array(std::mem::take(&mut telemetry_results));
+                    if !results.is_empty() {
+                        telemetry_payload["results"] = Value::Array(results.clone());
                     }
                     v["telemetry"] = telemetry_payload;
                     last_telemetry_sent = Some(Instant::now());
@@ -479,31 +476,40 @@ async fn start_hbbs_sync_async() {
                         "uuid": v["uuid"],
                     });
                 }
-                let response = crate::post_request(url.clone(), request.to_string(), "").await;
-                // The server could not open it: everything in it goes again
-                // with the next heartbeat, sealed to the key fetched then
-                let key_was_gone = response.as_ref().map_or(false, |answer| {
-                    crate::hbbs_http::neodesk::refetch_telemetry_key_if_gone(answer)
+                let response = crate::common::post_request_with_status(url.clone(), request.to_string(), "").await;
+                let (status, text) = match response {
+                    Ok((status, text)) => (status, Some(text)),
+                    Err(_) => (0, None),
+                };
+                let key_was_gone = text.as_deref().map_or(false, |text| {
+                    crate::hbbs_http::neodesk::refetch_telemetry_key_if_gone(text)
                 });
+                let answer = text
+                    .as_deref()
+                    .and_then(|text| read_heartbeat_answer(text, telemetry::open_response));
+                let outcome = outcome_of(status, answer.as_ref(), key_was_gone);
+                // Whatever is not delivered goes again
                 if key_was_gone {
                     last_telemetry_sent = None;
-                    if let Some(Value::Array(results)) = v["telemetry"].get_mut("results") {
-                        telemetry_results = std::mem::take(results);
-                    }
                 }
-                // Results that did not reach the server go again later
-                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                if key_was_gone {
-                    // They are among telemetry_results
-                } else if response.is_err()
-                    || (request.get("neodesk_envelope").is_none() && request.get("telemetry").is_none())
-                {
-                    crate::fleet::requeue(fleet_results);
+                let extras = v["telemetry"]["snapshots"].is_array();
+                if extras && matches!(outcome, Outcome::Failed | Outcome::KeyGone) {
+                    telemetry::report_hardware_again();
                 }
-                if let Ok(s) = response {
+                let again = pace.after(
+                    outcome,
+                    std::mem::take(&mut results),
+                    extras,
+                    std::time::Instant::now(),
+                );
+                if !again.is_empty() {
+                    log::warn!("heartbeat with {} results not delivered ({outcome:?}), sending them again", again.len());
+                    telemetry_results.splice(0..0, again);
+                }
+                if text.is_some() {
                     // A command's expiry counts from here
                     let arrived = std::time::Instant::now();
-                    if let Some(answer) = read_heartbeat_answer(&s, telemetry::open_response) {
+                    if let Some(answer) = answer {
                         let HeartbeatAnswer { fields: mut rsp, mut sealed_only, sealed: secure_response } = answer;
                         if secure_response {
                             let note = pause_report_note(&url, &sealed_only);
@@ -808,6 +814,20 @@ async fn send_paused_heartbeat(url: &str, id: &str) {
             }
         }
         Err(err) => log::debug!("paused heartbeat failed: {err}"),
+    }
+}
+
+/// Whether the results of a sealed heartbeat arrived: the server's sealed
+/// answer says so, and nothing else does. A proxy's error page, a refusal
+/// and an answer of a server that could not open the heartbeat are answers
+/// too, some with status 200.
+#[cfg(not(target_os = "ios"))]
+fn outcome_of(status: u16, answer: Option<&HeartbeatAnswer>, key_was_gone: bool) -> Outcome {
+    match answer {
+        Some(answer) if answer.sealed => Outcome::Delivered,
+        _ if key_was_gone => Outcome::KeyGone,
+        _ if status == 413 => Outcome::TooLarge,
+        _ => Outcome::Failed,
     }
 }
 
