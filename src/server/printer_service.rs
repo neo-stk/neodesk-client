@@ -105,7 +105,7 @@ fn get_lib_name() -> ResultType<String> {
     }
 }
 
-pub fn init(app_name: &str) -> ResultType<()> {
+fn init(app_name: &str) -> ResultType<()> {
     let lib_wrapper = LIB_WRAPPER.lock().unwrap();
     let Some(fn_init) = lib_wrapper.init.as_ref() else {
         bail!("Failed to load func init");
@@ -119,11 +119,28 @@ pub fn init(app_name: &str) -> ResultType<()> {
     Ok(())
 }
 
-pub fn uninit() {
-    let lib_wrapper = LIB_WRAPPER.lock().unwrap();
-    if let Some(fn_uninit) = lib_wrapper.uninit.as_ref() {
-        fn_uninit();
+/// Loads the adapter when this computer has the remote printer, and says
+/// whether it is loaded. Without the printer the DLL stays out of the
+/// process. Once loaded it stays until the process ends: it has threads of
+/// its own, so it can't be unloaded safely.
+pub fn load_if_set_up() -> bool {
+    // None: not tried yet. A failed try is not repeated.
+    static LOADED: Mutex<Option<bool>> = Mutex::new(None);
+    let mut loaded = LOADED.lock().unwrap();
+    if let Some(loaded) = *loaded {
+        return loaded;
     }
+    let app_name = crate::get_app_name();
+    if !remote_printer::is_rd_printer_installed(&app_name).unwrap_or(false) {
+        return false;
+    }
+    let result = init(&app_name);
+    match &result {
+        Ok(()) => log::info!("printer service initialized"),
+        Err(e) => log::error!("printer service init failed: {}", e),
+    }
+    *loaded = Some(result.is_ok());
+    result.is_ok()
 }
 
 fn get_prn_data(dur_mills: u32) -> ResultType<Vec<u8>> {
@@ -150,8 +167,15 @@ pub fn new(name: String) -> GenericService {
     svc.sp
 }
 
+/// How often a session looks whether the printer has been set up since.
+const SET_UP_CHECK: Duration = Duration::from_secs(5);
+
 fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
     while sp.ok() {
+        if !load_if_set_up() {
+            thread::sleep(SET_UP_CHECK);
+            continue;
+        }
         let bytes = get_prn_data(1000)?;
         if !bytes.is_empty() {
             log::info!("Got prn data, data len: {}", bytes.len());
