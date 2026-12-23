@@ -112,7 +112,7 @@ impl<'a> TunnelStream<'a> {
 pub(crate) mod tests {
     use super::*;
     use hbb_common::{
-        sodiumoxide::crypto::secretbox,
+        sodiumoxide::{self, crypto::secretbox},
         tcp::FramedStream,
         tokio::{
             self,
@@ -120,6 +120,13 @@ pub(crate) mod tests {
             net::{TcpListener, TcpStream},
         },
     };
+
+    /// libsodium picks its implementations when it is initialised, which has
+    /// to come before any thread uses a key (common.rs, init_sodium).
+    fn key() -> secretbox::Key {
+        sodiumoxide::init().unwrap();
+        secretbox::gen_key()
+    }
 
     async fn sockets() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -136,7 +143,7 @@ pub(crate) mod tests {
 
     /// The two ends of an encrypted connection: the caller's, the device's.
     pub(crate) async fn encrypted_ends() -> (Stream, Stream) {
-        let key = secretbox::gen_key();
+        let key = key();
         let (caller, device) = sockets().await;
         (stream(caller, &key), stream(device, &key))
     }
@@ -175,7 +182,7 @@ pub(crate) mod tests {
     /// With an app that doesn't know frames the bytes go out as they are.
     #[tokio::test]
     async fn without_frames_the_bytes_travel_as_they_are() {
-        let key = secretbox::gen_key();
+        let key = key();
         let (mut old_app, device) = sockets().await;
         let mut device = stream(device, &key);
         let mut device = TunnelStream::new(&mut device, false);
@@ -190,7 +197,7 @@ pub(crate) mod tests {
     /// Frames travel in the connection's encrypted message channel.
     #[tokio::test]
     async fn frames_keep_the_encryption() {
-        let key = secretbox::gen_key();
+        let key = key();
         let (mut wire, device) = sockets().await;
         let mut device = stream(device, &key);
         let mut device = TunnelStream::new(&mut device, true);
