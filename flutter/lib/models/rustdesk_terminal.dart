@@ -1,7 +1,15 @@
 import 'package:xterm/xterm.dart';
 
+import 'input_modifier_utils.dart';
+
 class RustDeskTerminal extends Terminal {
   RustDeskTerminal({super.maxLines});
+
+  // xterm's own paste shortcut and the context-menu paste both land here.
+  @override
+  void paste(String text) {
+    super.paste(bracketedPasteMode ? stripBracketedPasteMarkers(text) : text);
+  }
 
   @override
   void eraseScrollbackOnly() {

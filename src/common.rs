@@ -1348,6 +1348,20 @@ fn tcp_proxy_log_target(url: &str) -> String {
         .unwrap_or_else(|| "<invalid-url>".to_owned())
 }
 
+fn api_error_for_log(url: &str, detail: impl std::fmt::Display) -> String {
+    // Polling URLs carry the login code, and proxy errors can echo credentials.
+    // When the initial POST hits reqwest's redirect limit, the error includes the
+    // last visited URL. Its query string may contain a login ticket.
+    // https://docs.rs/reqwest/0.12.28/src/reqwest/redirect.rs.html#332
+    if url::Url::parse(url).is_ok_and(|url| {
+        url.path().ends_with("/api/oidc/auth") || url.path().ends_with("/api/oidc/auth-query")
+    }) {
+        "OIDC error details omitted".to_owned()
+    } else {
+        detail.to_string()
+    }
+}
+
 #[inline]
 fn get_tcp_proxy_addr() -> String {
     check_port(Config::get_rendezvous_server(), RENDEZVOUS_PORT)
@@ -1565,7 +1579,7 @@ where
             http_result
                 .as_ref()
                 .map(|(s, _)| *s)
-                .map_err(|e| e.to_string()),
+                .map_err(|e| api_error_for_log(url, e)),
         );
         match tcp_fn.await {
             Ok(resp) => {
@@ -1575,7 +1589,10 @@ where
                 return Ok(resp);
             }
             Err(tcp_err) => {
-                log::warn!("TCP proxy fallback also failed: {:?}", tcp_err);
+                log::warn!(
+                    "TCP proxy fallback also failed: {}",
+                    api_error_for_log(url, format_args!("{tcp_err:?}"))
+                );
             }
         }
     }
@@ -1879,8 +1896,8 @@ async fn post_request_(
                 {
                     if danger_accept_invalid_cert.is_none() {
                         log::warn!(
-                            "HTTP request failed: {:?}, try again, danger accept invalid cert",
-                            e
+                            "HTTP request failed: {}, try again, danger accept invalid cert",
+                            api_error_for_log(url, format_args!("{e:?}"))
                         );
                         post_request_(
                             url,
@@ -1893,7 +1910,10 @@ async fn post_request_(
                         )
                         .await
                     } else {
-                        log::warn!("HTTP request failed: {:?}, try again with native-tls", e);
+                        log::warn!(
+                            "HTTP request failed: {}, try again with native-tls",
+                            api_error_for_log(url, format_args!("{e:?}"))
+                        );
                         post_request_(
                             url,
                             tls_url,
@@ -2000,8 +2020,8 @@ async fn get_http_response_async(
                 {
                     if danger_accept_invalid_cert.is_none() {
                         log::warn!(
-                            "HTTP request failed: {:?}, try again, danger accept invalid cert",
-                            e
+                            "HTTP request failed: {}, try again, danger accept invalid cert",
+                            api_error_for_log(url, format_args!("{e:?}"))
                         );
                         get_http_response_async(
                             url,
@@ -2015,7 +2035,10 @@ async fn get_http_response_async(
                         )
                         .await
                     } else {
-                        log::warn!("HTTP request failed: {:?}, try again with native-tls", e);
+                        log::warn!(
+                            "HTTP request failed: {}, try again with native-tls",
+                            api_error_for_log(url, format_args!("{e:?}"))
+                        );
                         get_http_response_async(
                             url,
                             tls_url,
@@ -3824,6 +3847,21 @@ mod tests {
         assert!(!is_public("hello-rustdesk.com"));
         assert!(!is_public("api.rustdesk.com.evil.test"));
         assert!(!is_public("https://rustdesk.com@evil.test"));
+    }
+
+    #[test]
+    fn oidc_retry_logs_omit_error_details() {
+        let auth_url = "https://example.test/tenant/api/oidc/auth";
+        let redirect_error = "too many redirects for https://idp.test/login?ticket=sample-ticket";
+        assert!(!api_error_for_log(auth_url, redirect_error).contains("sample-ticket"));
+
+        let detail = "failed to poll https://example.test/?code=sample-code";
+        let url = "https://example.test/tenant/api/oidc/auth-query?id=sample-id";
+        assert!(!api_error_for_log(url, detail).contains("sample-code"));
+        assert_eq!(
+            api_error_for_log("https://example.test/api/version", detail),
+            detail
+        );
     }
 
     #[test]

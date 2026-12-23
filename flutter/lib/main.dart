@@ -54,7 +54,7 @@ Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   NdFormat.init();
 
-  debugPrint("launch args: $args");
+  debugPrint("launch with ${args.length} args");
   kBootArgs = List.from(args);
 
   if (!isDesktop) {
