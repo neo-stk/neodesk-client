@@ -1550,7 +1550,12 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::Clipboard(cb)) => {
                     let clipboard_allowed = {
                         let lc = self.handler.lc.read().unwrap();
-                        !lc.disable_clipboard.v && !lc.view_only.v
+                        takes_clipboard(
+                            self.is_connected,
+                            lc.conn_type,
+                            lc.view_only.v,
+                            lc.disable_clipboard.v,
+                        )
                     };
                     if clipboard_allowed {
                         #[cfg(all(
@@ -1585,7 +1590,12 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::MultiClipboards(_mcb)) => {
                     let clipboard_allowed = {
                         let lc = self.handler.lc.read().unwrap();
-                        !lc.disable_clipboard.v && !lc.view_only.v
+                        takes_clipboard(
+                            self.is_connected,
+                            lc.conn_type,
+                            lc.view_only.v,
+                            lc.disable_clipboard.v,
+                        )
                     };
                     if clipboard_allowed {
                         #[cfg(all(
@@ -2426,6 +2436,21 @@ impl<T: InvokeUiSession> Remote<T> {
         clip: hbb_common::message_proto::Cliprdr,
         _peer: &mut Stream,
     ) {
+        let allowed = {
+            let lc = self.handler.lc.read().unwrap();
+            takes_file_clipboard(
+                &clip,
+                self.is_connected,
+                lc.conn_type,
+                lc.view_only.v,
+                lc.enable_file_copy_paste.v,
+                *self.handler.server_file_transfer_enabled.read().unwrap(),
+            )
+        };
+        if !allowed {
+            log::debug!("Discarding a file clipboard message this session doesn't take");
+            return;
+        }
         log::debug!("handling cliprdr msg from server peer");
         #[cfg(feature = "flutter")]
         if let Some(hbb_common::message_proto::cliprdr::Union::FormatList(_)) = &clip.union {
@@ -2703,6 +2728,96 @@ fn privacy_denied_text(details: &str) -> &str {
         "Peer denied"
     } else {
         details
+    }
+}
+
+/// Whether this session takes clipboard contents from the other computer: a
+/// remote desktop session that is let in and shares its clipboard. A file
+/// transfer, a terminal, a camera or a tunnel shares none.
+fn takes_clipboard(
+    connected: bool,
+    conn_type: ConnType,
+    view_only: bool,
+    clipboard_off: bool,
+) -> bool {
+    connected && conn_type == ConnType::DEFAULT_CONN && !view_only && !clipboard_off
+}
+
+/// Whether this session takes a file clipboard message from the other
+/// computer. A message that asks for files on this computer's clipboard also
+/// needs what offering them needs: View Only off, copying files on here, and
+/// file transfer allowed there.
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste", test))]
+fn takes_file_clipboard(
+    clip: &hbb_common::message_proto::Cliprdr,
+    connected: bool,
+    conn_type: ConnType,
+    view_only: bool,
+    file_copy_paste: bool,
+    file_transfer_allowed: bool,
+) -> bool {
+    connected
+        && conn_type == ConnType::DEFAULT_CONN
+        && (!crate::clipboard_file::is_file_data_request(clip)
+            || (!view_only && file_copy_paste && file_transfer_allowed))
+}
+
+#[cfg(test)]
+mod session_clipboard_tests {
+    use super::*;
+    use hbb_common::message_proto::{
+        CliprdrFileContentsRequest, CliprdrMonitorReady, CliprdrServerFormatDataRequest,
+    };
+
+    const OTHER_SESSIONS: [ConnType; 5] = [
+        ConnType::FILE_TRANSFER,
+        ConnType::PORT_FORWARD,
+        ConnType::RDP,
+        ConnType::VIEW_CAMERA,
+        ConnType::TERMINAL,
+    ];
+
+    #[test]
+    fn only_a_remote_desktop_session_takes_clipboard_contents() {
+        assert!(takes_clipboard(true, ConnType::DEFAULT_CONN, false, false));
+        for conn_type in OTHER_SESSIONS {
+            assert!(!takes_clipboard(true, conn_type, false, false), "{conn_type:?}");
+        }
+        assert!(!takes_clipboard(false, ConnType::DEFAULT_CONN, false, false));
+        assert!(!takes_clipboard(true, ConnType::DEFAULT_CONN, true, false));
+        assert!(!takes_clipboard(true, ConnType::DEFAULT_CONN, false, true));
+    }
+
+    #[test]
+    fn files_are_handed_out_only_where_they_were_offered() {
+        let mut contents = Cliprdr::new();
+        contents.set_file_contents_request(CliprdrFileContentsRequest::new());
+        let mut list = Cliprdr::new();
+        list.set_format_data_request(CliprdrServerFormatDataRequest::new());
+        for request in [&contents, &list] {
+            let takes = |connected, conn_type, view_only, copy, allowed| {
+                takes_file_clipboard(request, connected, conn_type, view_only, copy, allowed)
+            };
+            assert!(takes(true, ConnType::DEFAULT_CONN, false, true, true));
+            assert!(!takes(false, ConnType::DEFAULT_CONN, false, true, true));
+            assert!(!takes(true, ConnType::DEFAULT_CONN, true, true, true));
+            assert!(!takes(true, ConnType::DEFAULT_CONN, false, false, true));
+            assert!(!takes(true, ConnType::DEFAULT_CONN, false, true, false));
+            for conn_type in OTHER_SESSIONS {
+                assert!(!takes(true, conn_type, false, true, true), "{conn_type:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn other_file_clipboard_messages_need_a_remote_desktop_session() {
+        let mut ready = Cliprdr::new();
+        ready.set_ready(CliprdrMonitorReady::new());
+        // Emptying the clipboard and the like still pass with copying files off
+        assert!(takes_file_clipboard(&ready, true, ConnType::DEFAULT_CONN, true, false, false));
+        for conn_type in OTHER_SESSIONS {
+            assert!(!takes_file_clipboard(&ready, true, conn_type, false, true, true));
+        }
     }
 }
 
