@@ -4004,6 +4004,9 @@ pub enum Data {
     ContinueInsecureConnection,
     ResetDecoder(Option<usize>),
     RenameFile((i32, String, String, bool)),
+    /// The contents of a file to download were compared: the job, the
+    /// file's number, the path it is written to and what was found there.
+    FileContentChecked((i32, i32, String, hbb_common::fs::DigestCheckResult)),
     TakeScreenshot((i32, String)),
 }
 

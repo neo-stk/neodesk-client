@@ -1280,9 +1280,9 @@ impl Connection {
                                 conn.handle_file_read_error(id, file_num, err).await;
                             }
                         }
-                        ipc::Data::FileDigestFromCM { id, file_num, last_modified, file_size, is_resume, conn_id } => {
+                        ipc::Data::FileDigestFromCM { id, file_num, last_modified, file_size, is_resume, content_hash, conn_id } => {
                             if conn_id == conn.inner.id() {
-                                conn.handle_file_digest_from_cm(id, file_num, last_modified, file_size, is_resume).await;
+                                conn.handle_file_digest_from_cm(id, file_num, last_modified, file_size, is_resume, content_hash).await;
                             }
                         }
                         ipc::Data::AllFilesResult { id, conn_id, path, result } => {
@@ -5119,6 +5119,19 @@ impl Connection {
                                     }
                                 }
                             }
+                            Some(file_action::Union::NdContentHash(r)) => {
+                                if let Some(job) = fs::get_job(r.id, &mut self.read_jobs) {
+                                    let answer = job.answer_content_hash(&r);
+                                    let mut inner = self.inner.clone();
+                                    tokio::spawn(
+                                        async move { inner.send(Arc::new(answer.await)) },
+                                    );
+                                } else if self.cm_read_job_ids.contains(&r.id) {
+                                    if let Ok(r) = r.write_to_bytes() {
+                                        self.send_fs(ipc::FS::ContentHashForRead(r));
+                                    }
+                                }
+                            }
                             Some(file_action::Union::Rename(r)) => {
                                 self.send_fs(ipc::FS::Rename {
                                     id: r.id,
@@ -5161,7 +5174,13 @@ impl Connection {
                         last_modified: d.last_modified,
                         is_upload: true,
                         is_resume: d.is_resume,
+                        content_hash: d.nd_content_hash,
                     }),
+                    Some(file_response::Union::NdContentHash(h)) => {
+                        if let Ok(h) = h.write_to_bytes() {
+                            self.send_fs(ipc::FS::ContentHash(h));
+                        }
+                    }
                     Some(file_response::Union::Error(e)) => {
                         self.send_fs(ipc::FS::WriteError {
                             id: e.id,
@@ -6907,6 +6926,7 @@ impl Connection {
         last_modified: u64,
         file_size: u64,
         is_resume: bool,
+        content_hash: bool,
     ) {
         // Check if the job is still valid (not cancelled)
         if !self.cm_read_job_ids.contains(&id) {
@@ -6926,6 +6946,7 @@ impl Connection {
         digest.file_size = file_size;
         digest.is_upload = false; // Server sending to client
         digest.is_resume = is_resume;
+        digest.nd_content_hash = content_hash;
 
         let mut msg = Message::new();
         let mut fr = FileResponse::new();
