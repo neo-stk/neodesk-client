@@ -83,8 +83,8 @@ pub(crate) async fn hand_over_async(change: &Change) -> ResultType<Taken> {
     }
     #[cfg(windows)]
     if !crate::platform::is_root() {
-        // The service's settings are in LocalSystem's profile, and this
-        // process would write them to the administrator's
+        // The service keeps its settings in a folder of its own, and this
+        // process would write them to the administrator's profile
         bail!("The NeoDesk service doesn't run. Start it and try again.");
     }
     write(change)?;
@@ -266,8 +266,8 @@ fn has(options: &HashMap<String, String>, changes: &[(String, String)]) -> Resul
     Ok(())
 }
 
-/// Writes `change` to the settings file of this account, root's or
-/// LocalSystem's, which the service reads at its start.
+/// Writes `change` to the settings file the service reads at its start. Only
+/// root and LocalSystem have that one as their own.
 fn write(change: &Change) -> ResultType<()> {
     let taken = match change {
         Change::Options(changes) => {
