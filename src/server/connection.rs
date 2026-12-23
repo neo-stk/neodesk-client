@@ -9631,6 +9631,52 @@ mod test {
         assert_eq!(unauthorized_count(), 0);
     }
 
+    /// An app that isn't installed ends an unencrypted connection when its server has a minimum
+    /// key exchange version (kx_minimum.rs), with the words an outdated app gets. At minimum 0,
+    /// which is also an app no NeoDesk server ever answered, the login goes on.
+    #[tokio::test]
+    async fn test_an_unencrypted_connection_is_below_every_minimum_version() {
+        let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!crate::platform::is_installed());
+        assert_eq!(hbb_common::config::Config::get_option(crate::kx_minimum::OPTION), "");
+        for (minimum, told) in [
+            (1, crate::kx_minimum::controller_told(0, 1)),
+            (0, "Timeout".to_owned()),
+        ] {
+            let _min = crate::kx_minimum::test_minimum(minimum);
+            let server = crate::server::new_for_test();
+            let (served, mut controller, _) = stalled_incoming().await;
+            // What a controller without a server key sends in place of its key
+            controller.send(&Message::new()).await.unwrap();
+            let addr: SocketAddr = "192.0.2.79:1".parse().unwrap();
+            // Runs on the test's thread, which has the minimum set
+            let ended =
+                crate::server::create_tcp_connection(server, served, addr, true, Default::default())
+                    .await;
+            assert_eq!(ended.is_err(), minimum > 0);
+            let mut reasons = Vec::new();
+            while let Some(Ok(bytes)) = controller.next_timeout(3_000).await {
+                if let Some(message::Union::Misc(misc)) =
+                    Message::parse_from_bytes(&bytes).ok().and_then(|m| m.union)
+                {
+                    if let Some(misc::Union::CloseReason(reason)) = misc.union {
+                        reasons.push(reason);
+                    }
+                }
+            }
+            // At minimum 0 only the login's deadline ends it (2 s in tests)
+            assert_eq!(reasons, vec![told], "minimum {minimum}");
+            assert_eq!(unauthorized_count(), 0);
+        }
+        // The controller doesn't try again by itself
+        for refusal in [
+            crate::kx_minimum::controller_told(0, 1),
+            crate::kx_minimum::refusal_under(0, 1).unwrap(),
+        ] {
+            assert!(!crate::client::check_if_retry("error", "Connection Error", &refusal, true));
+        }
+    }
+
     #[tokio::test]
     async fn test_unauthorized_frame_is_refused_on_its_header() {
         use hbb_common::tokio::io::AsyncWriteExt;
