@@ -7,7 +7,7 @@ use std::{
     fs,
     path::PathBuf,
     sync::Mutex,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use hbb_common::{
@@ -197,12 +197,27 @@ pub fn merge_device_identity(target: &mut Value) {
 
 lazy_static::lazy_static! {
     static ref LAST_BRANDING_POLL: Mutex<Option<Instant>> = Mutex::new(None);
-    /// The server's telemetry key: key id, public key, signature, the API
-    /// address it came from and when
-    static ref TELEMETRY_SERVER_KEY: Mutex<Option<(String, String, String, String, Instant)>> = Mutex::new(None);
+    static ref TELEMETRY_SERVER_KEY: Mutex<Option<TelemetryServerKey>> = Mutex::new(None);
+    /// When the server last said that the key is gone and it was fetched
+    /// again ([`refetch_telemetry_key_if_gone`]).
+    static ref TELEMETRY_KEY_GONE: Mutex<Option<Instant>> = Mutex::new(None);
     /// The API server that answered it has no telemetry key, and when.
     static ref TELEMETRY_KEY_ABSENT: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 }
+
+/// The server's telemetry key as it was fetched.
+struct TelemetryServerKey {
+    key_id: String,
+    public_key: String,
+    /// The API address it came from
+    from: String,
+    fetched_at: Instant,
+    fetched_on: SystemTime,
+}
+
+/// How often at most "your key is gone" makes the app fetch the key again.
+/// The answer that says so is not sealed, so anyone on the way can send it.
+const TELEMETRY_KEY_GONE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// How long "this server has no telemetry key" holds before asking again.
 const TELEMETRY_KEY_ABSENT_INTERVAL: Duration = Duration::from_secs(600);
@@ -294,6 +309,64 @@ fn cached_key_usable(from: &str, base: &str, age: Duration) -> bool {
     from == base && age < TELEMETRY_KEY_POLL_INTERVAL
 }
 
+/// How old the key is: the longer of what the two clocks say. `Instant`
+/// stands still while the computer sleeps on Linux and macOS, so a laptop
+/// would wake with a key the server replaced long ago; the wall clock can be
+/// set back.
+fn key_age(running: Duration, on_the_wall: Option<Duration>) -> Duration {
+    on_the_wall.map_or(running, |wall| wall.max(running))
+}
+
+/// The server whose signature a telemetry key last had and when, as
+/// "<server key> <unix seconds>" in the local config, so it outlasts a
+/// restart.
+const TELEMETRY_KEY_SIGNED: &str = "neodesk-telemetry-key-signed";
+
+/// How long after a signed key an answer without one is taken for an error.
+const TELEMETRY_KEY_SIGNED_FOR: i64 = 24 * 3600;
+
+/// Whether `noted` ([`TELEMETRY_KEY_SIGNED`]) says that `server_key` signed a
+/// telemetry key within the last day. A time ahead of the clock counts as
+/// none: the clock was set back.
+fn had_signed_key(noted: &str, server_key: &str, now: i64) -> bool {
+    noted
+        .split_once(' ')
+        .filter(|(key, _)| !server_key.is_empty() && *key == server_key)
+        .and_then(|(_, at)| at.parse::<i64>().ok())
+        .map_or(false, |at| (0..TELEMETRY_KEY_SIGNED_FOR).contains(&(now - at)))
+}
+
+/// Whether the answer to a sealed heartbeat or request says that the server
+/// no longer has the key it was sealed to.
+fn says_key_is_gone(answer: &str) -> bool {
+    serde_json::from_str::<Value>(answer).map_or(false, |value| {
+        value.get("telemetry_key_unknown") == Some(&Value::Bool(true))
+    })
+}
+
+/// Whether to act on "your key is gone" now, when it last was `since` ago.
+fn may_refetch_key(since: Option<Duration>) -> bool {
+    since.map_or(true, |since| since >= TELEMETRY_KEY_GONE_INTERVAL)
+}
+
+/// Forgets the telemetry key when the server's answer says that it is gone, so
+/// the next sealed call fetches the current one. Returns whether it did, at
+/// most once a minute. The fetched key is checked against the server's key, so
+/// a made-up answer costs one request.
+pub(crate) fn refetch_telemetry_key_if_gone(answer: &str) -> bool {
+    if !says_key_is_gone(answer) {
+        return false;
+    }
+    let mut last = TELEMETRY_KEY_GONE.lock().unwrap();
+    if !may_refetch_key(last.map(|at| at.elapsed())) {
+        return false;
+    }
+    *last = Some(Instant::now());
+    log::info!("the server renewed its telemetry key, fetching it again");
+    forget_telemetry_server_key();
+    true
+}
+
 /// Forgets the server's telemetry key: the next heartbeat fetches it again.
 /// A join hands the device a new token, often from another server.
 pub fn forget_telemetry_server_key() {
@@ -326,9 +399,10 @@ pub async fn telemetry_server_key() -> ResultType<Option<(String, String)>> {
     let base = api_base();
     {
         let cache = TELEMETRY_SERVER_KEY.lock().unwrap();
-        if let Some((key_id, public_key, _signature, from, fetched_at)) = cache.as_ref() {
-            if cached_key_usable(from, &base, fetched_at.elapsed()) {
-                return Ok(Some((key_id.clone(), public_key.clone())));
+        if let Some(key) = cache.as_ref() {
+            let age = key_age(key.fetched_at.elapsed(), key.fetched_on.elapsed().ok());
+            if cached_key_usable(&key.from, &base, age) {
+                return Ok(Some((key.key_id.clone(), key.public_key.clone())));
             }
         }
     }
@@ -346,7 +420,14 @@ pub async fn telemetry_server_key() -> ResultType<Option<(String, String)>> {
     }
     let url = format!("{base}/api/telemetry/key");
     let (status, text) = crate::common::plain_api_get(&url).await?;
+    let server_key = Config::get_option(keys::OPTION_KEY);
+    let now = hbb_common::get_time() / 1000;
     if answers_no_telemetry_key(status) {
+        // The configured server had one within the day: something is wrong
+        // with it or on the way, and the next call asks again
+        if had_signed_key(&LocalConfig::get_option(TELEMETRY_KEY_SIGNED), &server_key, now) {
+            bail!("the API server answered without its telemetry key: HTTP {status}");
+        }
         *TELEMETRY_KEY_ABSENT.lock().unwrap() = Some((base, Instant::now()));
         return Ok(None);
     }
@@ -378,12 +459,11 @@ pub async fn telemetry_server_key() -> ResultType<Option<(String, String)>> {
         Some(value) => value.to_owned(),
         None => bail!("telemetry key signature missing"),
     };
-    let configured_key = Config::get_option(keys::OPTION_KEY);
-    if configured_key.is_empty() {
+    if server_key.is_empty() {
         bail!("NeoDesk server key is not configured");
     }
     let configured_key = hbb_common::base64::engine::general_purpose::STANDARD
-        .decode(configured_key)
+        .decode(&server_key)
         .map_err(|_| hbb_common::anyhow::anyhow!("invalid NeoDesk server key"))?;
     let signing_key = hbb_common::sodiumoxide::crypto::sign::PublicKey::from_slice(&configured_key)
         .ok_or_else(|| hbb_common::anyhow::anyhow!("invalid NeoDesk server key size"))?;
@@ -396,8 +476,15 @@ pub async fn telemetry_server_key() -> ResultType<Option<(String, String)>> {
     if verified != expected.as_bytes() {
         bail!("telemetry key identity mismatch");
     }
+    LocalConfig::set_option(TELEMETRY_KEY_SIGNED.to_owned(), format!("{server_key} {now}"));
     let mut cache = TELEMETRY_SERVER_KEY.lock().unwrap();
-    *cache = Some((key_id.clone(), public_key.clone(), signature, base.clone(), Instant::now()));
+    *cache = Some(TelemetryServerKey {
+        key_id: key_id.clone(),
+        public_key: public_key.clone(),
+        from: base.clone(),
+        fetched_at: Instant::now(),
+        fetched_on: SystemTime::now(),
+    });
     LocalConfig::set_option(
         "neodesk-telemetry-server-key-id".to_owned(),
         key_id.clone(),
@@ -1346,15 +1433,64 @@ mod tests {
 
     #[test]
     fn a_forgotten_telemetry_key_is_gone() {
-        *TELEMETRY_SERVER_KEY.lock().unwrap() = Some((
-            "old".into(),
-            "key".into(),
-            "sig".into(),
-            "http://127.0.0.1:21121".into(),
-            Instant::now(),
-        ));
+        let cached = || TELEMETRY_SERVER_KEY.lock().unwrap().is_some();
+        let cache = || {
+            *TELEMETRY_SERVER_KEY.lock().unwrap() = Some(TelemetryServerKey {
+                key_id: "old".into(),
+                public_key: "key".into(),
+                from: "http://127.0.0.1:21121".into(),
+                fetched_at: Instant::now(),
+                fetched_on: SystemTime::now(),
+            });
+        };
+        cache();
         forget_telemetry_server_key();
-        assert!(TELEMETRY_SERVER_KEY.lock().unwrap().is_none());
+        assert!(!cached());
+
+        // The server says so, in a heartbeat's answer or a refused request's
+        cache();
+        *TELEMETRY_KEY_GONE.lock().unwrap() = None;
+        assert!(!refetch_telemetry_key_if_gone(r#"{"modified_at":1}"#));
+        assert!(!refetch_telemetry_key_if_gone("gateway timeout"));
+        assert!(cached());
+        let gone = r#"{"error":"secure_envelope_rejected","telemetry_key_unknown":true}"#;
+        assert!(refetch_telemetry_key_if_gone(gone));
+        assert!(!cached());
+        // Again at once: the key just fetched stays
+        cache();
+        assert!(!refetch_telemetry_key_if_gone(gone));
+        assert!(cached());
+        forget_telemetry_server_key();
+    }
+
+    /// A server that never signed a key is one without, such as RustDesk
+    /// Server Pro.
+    #[test]
+    fn a_server_that_signed_a_key_has_one_for_a_day() {
+        let now = 1_800_000_000;
+        let noted = format!("server= {now}");
+        assert!(had_signed_key(&noted, "server=", now));
+        assert!(had_signed_key(&noted, "server=", now + 86_399));
+        assert!(!had_signed_key(&noted, "server=", now + 86_400));
+        assert!(!had_signed_key(&noted, "server=", now - 1));
+        assert!(!had_signed_key(&noted, "other=", now));
+        for none in ["", "server=", "server= x", " 1800000000"] {
+            assert!(!had_signed_key(none, "server=", now), "{none:?}");
+            assert!(!had_signed_key(none, "", now), "{none:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_ages_while_the_computer_sleeps() {
+        let minute = Duration::from_secs(60);
+        let weekend = Duration::from_secs(3 * 86_400);
+        assert_eq!(key_age(minute, Some(weekend)), weekend);
+        // The wall clock was set back, or behind the time of the fetch
+        assert_eq!(key_age(weekend, Some(minute)), weekend);
+        assert_eq!(key_age(minute, None), minute);
+        assert!(may_refetch_key(None));
+        assert!(!may_refetch_key(Some(minute - Duration::from_secs(1))));
+        assert!(may_refetch_key(Some(minute)));
     }
 
     /// A rejected enrollment names the server's error code and message in
