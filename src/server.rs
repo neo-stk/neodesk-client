@@ -189,17 +189,11 @@ pub fn new() -> ServerPtr {
     }
     #[cfg(all(target_os = "windows", feature = "flutter"))]
     {
-        match printer_service::init(&crate::get_app_name()) {
-            Ok(()) => {
-                log::info!("printer service initialized");
-                server.add_service(Box::new(printer_service::new(
-                    printer_service::NAME.to_owned(),
-                )));
-            }
-            Err(e) => {
-                log::error!("printer service init failed: {}", e);
-            }
-        }
+        // Asking for the printers can block while Windows starts its spooler
+        std::thread::spawn(printer_service::load_if_set_up);
+        server.add_service(Box::new(printer_service::new(
+            printer_service::NAME.to_owned(),
+        )));
     }
     // Terminal service is created per connection, not globally
     Arc::new(RwLock::new(server))
