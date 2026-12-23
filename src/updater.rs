@@ -1,6 +1,9 @@
 ﻿mod artifact;
 pub(crate) mod companion;
 mod download;
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod offline;
 pub(crate) mod release;
 mod schedule;
 
@@ -518,8 +521,8 @@ async fn query_no_active_conns_ipc() -> ResultType<bool> {
 /// marker is removed.
 #[cfg(target_os = "macos")]
 fn previous_update_failed_recently() -> bool {
-    const FAILURE_MARKER: &str = "/var/root/.rustdeskupdate_failed";
-    let marker = std::path::Path::new(FAILURE_MARKER);
+    let marker = crate::platform::macos::update_failure_file();
+    let marker = std::path::Path::new(&marker);
     if !marker.exists() {
         return false;
     }
@@ -548,6 +551,19 @@ fn previous_update_failed_recently() -> bool {
     false
 }
 
+/// Logs what an update that rolled back left behind, once per start of the
+/// daemon: the old daemon starts again right after the rollback.
+#[cfg(target_os = "macos")]
+fn log_previous_update_failure() {
+    let path = crate::platform::macos::update_failure_file();
+    if let Ok(diagnostics) = std::fs::read_to_string(&path) {
+        log::error!("[root-update] The last update failed and was rolled back ({path}):");
+        for line in diagnostics.lines() {
+            log::error!("{line}");
+        }
+    }
+}
+
 /// Starts the silent automatic update for macOS, in `start_os_service()`,
 /// which runs as root through the LaunchDaemon. Like on Windows it installs
 /// only shortly after the daemon started or someone signed in (schedule.rs).
@@ -557,9 +573,12 @@ pub fn start_auto_update_macos() {
         .name("rustdesk-auto-update".to_owned())
         .spawn(|| {
             log::info!("[root-update] Auto-update scheduler thread started.");
+            log_previous_update_failure();
+            let mut failure_reported = false;
             let mut schedule = Schedule::started(Instant::now());
             loop {
                 let now = Instant::now();
+                failure_reported = failure_reported || companion::report_rolled_back_update();
                 schedule.saw_user(now, &mac_console_user());
                 if schedule.due(now) {
                     let outcome = if !auto_update_allowed() || previous_update_failed_recently() {

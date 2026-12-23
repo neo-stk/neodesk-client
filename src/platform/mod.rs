@@ -23,6 +23,10 @@ pub mod person_session;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "macos/bundle_layout.rs"]
+mod macos_bundle_layout;
+
 #[cfg(target_os = "macos")]
 pub mod delegate;
 

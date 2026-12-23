@@ -1,13 +1,12 @@
 use super::{
     verified_dmg::{
-        attach_dmg, copy_and_verify_dmg_file, create_dmg_mount_point, extract_dmg_inner,
-        extract_dmg_with_detach, verified_dmg_path, verify_stored_dmg, VerifiedDmg,
-        HDIUTIL_DEPRECATED_MACOS_VERSION,
+        attach_dmg, attach_dmg_with, copy_and_verify_dmg_file, create_dmg_mount_point,
+        detach_dmg_with, extract_dmg_inner, extract_dmg_with_detach, verified_dmg_path,
+        verify_stored_dmg, VerifiedDmg, HDIUTIL_DEPRECATED_MACOS_VERSION,
     },
-    install_legacy_dmg_app, verified_dmg_update_source, ResultType, UpdateStagingDir,
+    verified_dmg_update_source, ResultType, UpdateStagingDir,
 };
 use std::{
-    cell::Cell,
     os::unix::fs::MetadataExt,
     os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
@@ -24,8 +23,13 @@ fn create_test_dmg(test_dir: &Path) -> PathBuf {
         .join("Contents");
     std::fs::create_dir_all(&app_dir).unwrap();
     std::fs::write(app_dir.join("marker"), TEST_DMG_MARKER).unwrap();
-    write_bundle_id(app_dir.parent().unwrap(), TEST_BUNDLE_ID);
+    write_bundle(app_dir.parent().unwrap(), TEST_BUNDLE_ID);
     let dmg_path = test_dir.join("update.dmg");
+    image_from(&source_dir, &dmg_path);
+    dmg_path
+}
+
+fn image_from(source_dir: &Path, dmg_path: &Path) {
     let (program, args): (&str, &[&str]) =
         if super::major_version() >= HDIUTIL_DEPRECATED_MACOS_VERSION
             && Path::new("/usr/sbin/diskutil").exists()
@@ -42,8 +46,8 @@ fn create_test_dmg(test_dir: &Path) -> PathBuf {
         };
     let output = Command::new(program)
         .args(args)
-        .arg(&source_dir)
-        .arg(&dmg_path)
+        .arg(source_dir)
+        .arg(dmg_path)
         .output()
         .unwrap();
     assert!(
@@ -51,15 +55,16 @@ fn create_test_dmg(test_dir: &Path) -> PathBuf {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    dmg_path
 }
 
-fn write_bundle_id(app: &Path, id: &str) {
-    std::fs::create_dir_all(app.join("Contents")).unwrap();
+fn write_bundle(app: &Path, id: &str) {
+    let executable = crate::get_app_name();
+    std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+    std::fs::write(app.join("Contents/MacOS").join(&executable), b"app").unwrap();
     std::fs::write(
         app.join("Contents/Info.plist"),
         format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n             <dict><key>CFBundleIdentifier</key><string>{id}</string></dict>\n</plist>"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n             <dict><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleExecutable</key><string>{executable}</string></dict>\n</plist>"
         ),
     )
     .unwrap();
@@ -73,7 +78,7 @@ fn extract_verified_dmg(verified_dmg: &VerifiedDmg, target_dir: &str) -> ResultT
     std::fs::create_dir_all(target_path)?;
     verify_stored_dmg(verified_dmg)?;
     let installed = target_path.join("installed.app");
-    write_bundle_id(&installed, TEST_BUNDLE_ID);
+    write_bundle(&installed, TEST_BUNDLE_ID);
     extract_dmg_inner(verified_dmg_path(verified_dmg)?, target_dir, &installed)
 }
 
@@ -285,35 +290,78 @@ fn mount_guard_keeps_ownership_when_explicit_eject_fails() {
 }
 
 #[test]
-fn legacy_dmg_update_succeeds_when_eject_fails_after_install() {
+fn a_missing_diskutil_falls_back_to_hdiutil() {
     let test_dir = std::env::temp_dir().join(format!(
-        "neodesk-legacy-dmg-eject-{}",
+        "neodesk-no-diskutil-{}",
         hbb_common::rand::random::<u64>()
     ));
     let dmg_path = create_test_dmg(&test_dir);
-    let guard = attach_dmg(&dmg_path.to_string_lossy()).unwrap();
+    let missing = Some("/nonexistent/diskutil");
+    let mut guard = attach_dmg_with(missing, &dmg_path.to_string_lossy()).unwrap();
     let mount = PathBuf::from(guard.mount_point());
-    let installed = Cell::new(false);
-    let eject_attempted = Cell::new(false);
-    let result = install_legacy_dmg_app(
-        guard,
-        |path| {
-            assert!(Path::new(&path).join("Contents/marker").is_file());
-            installed.set(true);
-            Ok(())
-        },
-        |guard| {
-            assert!(installed.get());
-            eject_attempted.set(true);
-            guard.eject_with(|_| Ok(ExitStatus::from_raw(1 << 8)))
-        },
-    );
-    assert!(eject_attempted.get());
-    assert!(
-        result.is_ok(),
-        "a completed install must report success: {result:?}"
-    );
-    assert!(!mount.exists(), "the guard must retry the eject");
+    assert!(mount
+        .join(format!("{}.app/Contents/marker", crate::get_app_name()))
+        .is_file());
+    guard
+        .eject_with(|mount_point| detach_dmg_with(missing, mount_point))
+        .unwrap();
+    assert!(!mount.exists());
+    std::fs::remove_dir_all(test_dir).unwrap();
+}
+
+#[test]
+fn a_failed_copy_fails_the_extraction_and_ejects_the_image() {
+    let test_dir = std::env::temp_dir().join(format!(
+        "neodesk-failed-copy-{}",
+        hbb_common::rand::random::<u64>()
+    ));
+    let dmg_path = create_test_dmg(&test_dir);
+    let installed = test_dir.join("installed.app");
+    write_bundle(&installed, TEST_BUNDLE_ID);
+    // A file where the staging folder should be: ditto can't write there.
+    let staging = test_dir.join("staging");
+    std::fs::write(&staging, b"in the way").unwrap();
+    let error = extract_dmg_inner(
+        &dmg_path.to_string_lossy(),
+        &staging.to_string_lossy(),
+        &installed,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("Failed to copy application"), "{error}");
+    let mount = error
+        .split_once(" from ")
+        .and_then(|(_, rest)| rest.split_once(&format!("/{}.app", crate::get_app_name())))
+        .map(|(mount, _)| PathBuf::from(mount))
+        .unwrap();
+    assert!(!mount.exists(), "the image is still mounted at {mount:?}");
+    std::fs::remove_dir_all(test_dir).unwrap();
+}
+
+#[test]
+fn a_linked_app_in_the_image_is_refused_before_the_copy() {
+    let test_dir = std::env::temp_dir().join(format!(
+        "neodesk-linked-dmg-app-{}",
+        hbb_common::rand::random::<u64>()
+    ));
+    let app_name = format!("{}.app", crate::get_app_name());
+    let outside = test_dir.join("outside.app");
+    write_bundle(&outside, TEST_BUNDLE_ID);
+    let source = test_dir.join("linked");
+    std::fs::create_dir_all(&source).unwrap();
+    std::os::unix::fs::symlink(&outside, source.join(&app_name)).unwrap();
+    let dmg_path = test_dir.join("linked.dmg");
+    image_from(&source, &dmg_path);
+    let staging = test_dir.join("staging");
+    std::fs::create_dir(&staging).unwrap();
+    let error = extract_dmg_inner(
+        &dmg_path.to_string_lossy(),
+        &staging.to_string_lossy(),
+        &outside,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("refused the update bundle"), "{error}");
+    assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
     std::fs::remove_dir_all(test_dir).unwrap();
 }
 
@@ -325,7 +373,7 @@ fn extraction_returns_eject_failure_and_cleans_up_mount_and_staging() {
     ));
     let dmg_path = create_test_dmg(&test_dir);
     let installed = test_dir.join("installed.app");
-    write_bundle_id(&installed, TEST_BUNDLE_ID);
+    write_bundle(&installed, TEST_BUNDLE_ID);
     let staging = test_dir.join("staging");
     std::fs::create_dir(&staging).unwrap();
     let mut mount = None;
@@ -357,7 +405,7 @@ fn root_extraction_refuses_a_mismatched_mounted_bundle_before_copy() {
     let test_dir = std::env::temp_dir().join(format!("neodesk-wrong-dmg-bundle-{}", hbb_common::rand::random::<u64>()));
     let dmg_path = create_test_dmg(&test_dir);
     let installed = test_dir.join("installed.app");
-    write_bundle_id(&installed, "sk.neode.neodesk.companion");
+    write_bundle(&installed, "sk.neode.neodesk.companion");
     let staging = test_dir.join("staging");
     std::fs::create_dir(&staging).unwrap();
     let error = extract_dmg_inner(
