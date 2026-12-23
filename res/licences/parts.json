@@ -38,11 +38,14 @@
     "GNU GENERAL PUBLIC LICENSE Version 3": "GPL-3.0-or-later"
   },
   "vcpkg-build-only": [
+    "pkgconf",
     "vcpkg-cmake",
     "vcpkg-cmake-config",
     "vcpkg-cmake-get-vars",
-    "vcpkg-tool-meson",
-    "vcpkg-pkgconfig-get-modules"
+    "vcpkg-make",
+    "vcpkg-msbuild",
+    "vcpkg-pkgconfig-get-modules",
+    "vcpkg-tool-meson"
   ],
   "flutter-without-notice": [
     "flutter_localizations",
