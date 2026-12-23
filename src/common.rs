@@ -1705,6 +1705,7 @@ async fn secure_neodesk_post(
 
 #[cfg(not(target_os = "ios"))]
 fn unwrap_neodesk_response(body: String) -> ResultType<String> {
+    crate::hbbs_http::neodesk::refetch_telemetry_key_if_gone(&body);
     let Ok(value) = serde_json::from_str::<Value>(&body) else {
         return Ok(body);
     };
@@ -2271,6 +2272,7 @@ fn unwrap_neodesk_http_response(response: String) -> ResultType<String> {
         .get("body")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    crate::hbbs_http::neodesk::refetch_telemetry_key_if_gone(body);
     let envelope: Value = serde_json::from_str(body)?;
     let Some(envelope) = envelope.get("neodesk_envelope") else {
         return Ok(response);
@@ -4285,6 +4287,61 @@ mod tests {
             );
             assert!(!request.contains("x-neodesk-"), "{request:?}");
             assert!(!request.contains("neodesk_envelope"), "{request:?}");
+        }
+    }
+
+    /// The same answer from a server whose signed key the app had today is an
+    /// error: the call is not sent, and the next one asks for the key again.
+    #[test]
+    fn a_server_that_had_a_telemetry_key_gets_no_call_without_it() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let _api = TestApiServer::set_to(&api);
+        crate::hbbs_http::neodesk::forget_telemetry_server_key();
+        let set = |settings: &std::sync::RwLock<std::collections::HashMap<String, String>>, name: &str, value: Option<String>| {
+            let mut settings = settings.write().unwrap();
+            match value {
+                Some(value) => settings.insert(name.to_owned(), value),
+                None => settings.remove(name),
+            };
+        };
+        let now = hbb_common::get_time() / 1000;
+        set(&config::OVERWRITE_SETTINGS, "key", Some("server=".to_owned()));
+        set(
+            &config::OVERWRITE_LOCAL_SETTINGS,
+            "neodesk-telemetry-key-signed",
+            Some(format!("server= {now}")),
+        );
+        let (seen, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut buf = [0u8; 4096];
+                let read = stream.read(&mut buf).unwrap();
+                let line = String::from_utf8_lossy(&buf[..read]).lines().next().unwrap_or("").to_owned();
+                if seen.send(line).is_err() {
+                    break;
+                }
+                stream
+                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+            }
+        });
+        let header = json!({"Authorization": "Bearer t0k"}).to_string();
+        let answers: Vec<_> = (0..2)
+            .map(|_| http_request_sync(format!("{api}/api/peers"), "get".to_owned(), None, header.clone()))
+            .collect();
+        set(&config::OVERWRITE_SETTINGS, "key", None);
+        set(&config::OVERWRITE_LOCAL_SETTINGS, "neodesk-telemetry-key-signed", None);
+        assert!(!answers.iter().any(|answer| {
+            answer.as_ref().map_or(false, |text| text.contains("\"status_code\":404") || text.contains("\"status_code\":200"))
+        }));
+        let requests: Vec<String> = requests.try_iter().collect();
+        assert!(requests.len() >= 2, "{requests:?}");
+        for line in requests {
+            assert!(line.starts_with("GET /api/telemetry/key "), "{line}");
         }
     }
 

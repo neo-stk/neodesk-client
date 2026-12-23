@@ -475,9 +475,22 @@ async fn start_hbbs_sync_async() {
                     });
                 }
                 let response = crate::post_request(url.clone(), request.to_string(), "").await;
+                // The server could not open it: everything in it goes again
+                // with the next heartbeat, sealed to the key fetched then
+                let key_was_gone = response.as_ref().map_or(false, |answer| {
+                    crate::hbbs_http::neodesk::refetch_telemetry_key_if_gone(answer)
+                });
+                if key_was_gone {
+                    last_telemetry_sent = None;
+                    if let Some(Value::Array(results)) = v["telemetry"].get_mut("results") {
+                        telemetry_results = std::mem::take(results);
+                    }
+                }
                 // Results that did not reach the server go again later
                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                if response.is_err()
+                if key_was_gone {
+                    // They are among telemetry_results
+                } else if response.is_err()
                     || (request.get("neodesk_envelope").is_none() && request.get("telemetry").is_none())
                 {
                     crate::fleet::requeue(fleet_results);
@@ -778,14 +791,13 @@ async fn send_paused_heartbeat(url: &str, id: &str) {
         // Its answer carries the lasting response state like any other
         // heartbeat's (response/mod.rs)
         Ok(text) => {
+            crate::hbbs_http::neodesk::refetch_telemetry_key_if_gone(&text);
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             if let Some(answer) = read_heartbeat_answer(&text, telemetry::open_response) {
                 if answer.sealed {
                     crate::response::on_sealed_answer(answer.sealed_only.get("response_state"));
                 }
             }
-            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-            let _ = text;
         }
         Err(err) => log::debug!("paused heartbeat failed: {err}"),
     }
