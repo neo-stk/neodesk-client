@@ -2,6 +2,7 @@
 // https://github.com/servo/core-foundation-rs
 // https://github.com/rust-windowing/winit
 
+mod bundle_layout;
 pub mod job_names;
 mod renamed_bundle;
 mod update_temp;
@@ -43,9 +44,8 @@ use std::{
     sync::Mutex,
 };
 pub use update_temp::try_remove_temp_update_dir;
-use update_temp::{copy_dmg_to_update_temp_file, get_update_temp_dir_string};
 use verified_dmg::{
-    attach_dmg, copy_and_verify_dmg_file, extract_dmg_inner, verified_dmg_path, verify_stored_dmg,
+    copy_and_verify_dmg_file, extract_dmg_inner, verified_dmg_path, verify_stored_dmg,
     VerifiedDmg,
 };
 
@@ -72,7 +72,7 @@ const PRIVILEGED_DMG_TOOLS: &str = r#"
             set attach_dmg to "( set +e; if /usr/sbin/diskutil image attach --readOnly --nobrowse --mountPoint \"$dmg_mount\" \"$verified_dmg\" >/dev/null; then exit 0; else attach_status=$?; fi; command_not_found=127; if [ \"$attach_status\" -eq \"$command_not_found\" ] && [ ! -e /usr/sbin/diskutil ]; then echo 'UPDATE_DMG_FALLBACK'; " & attach_dmg & "; else exit \"$attach_status\"; fi )"
         end if
     end if
-    set validate_candidate to "validate_candidate() { candidate_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$1/Contents/Info.plist\") || return 1; if [ -z \"$expected_bundle_id\" ] || [ \"$candidate_bundle_id\" != \"$expected_bundle_id\" ]; then echo 'Update app bundle identifier mismatch' >&2; return 1; fi; };"
+    set validate_candidate to "validate_candidate() { for part in \"$1\" \"$1/Contents\" \"$1/Contents/MacOS\"; do if [ -L \"$part\" ] || [ ! -d \"$part\" ]; then echo \"Update app has no directory of its own at $part\" >&2; return 1; fi; done; for part in \"$1/Contents/Info.plist\" \"$1/Contents/MacOS/\"" & quoted form of expected_app_name & "; do if [ -L \"$part\" ] || [ ! -f \"$part\" ]; then echo \"Update app has no file of its own at $part\" >&2; return 1; fi; done; if [ -L \"$1/Contents/MacOS/service\" ]; then echo 'Update app service is a link' >&2; return 1; fi; candidate_executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' \"$1/Contents/Info.plist\") || return 1; if [ \"$candidate_executable\" != " & quoted form of expected_app_name & " ]; then echo 'Update app is another product' >&2; return 1; fi; candidate_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$1/Contents/Info.plist\") || return 1; if [ -z \"$expected_bundle_id\" ] || [ \"$candidate_bundle_id\" != \"$expected_bundle_id\" ]; then echo 'Update app bundle identifier mismatch' >&2; return 1; fi; };"
     set cleanup_verified to "if [ \"${dmg_attached:-0}\" -eq 1 ]; then " & detach_dmg & " || cleanup_status=1; fi; if [ -n \"${temp_bundle:-}\" ]; then rm -rf \"$temp_bundle\" || cleanup_status=1; fi; if [ -n \"${verified_dir:-}\" ]; then if [ -n \"${dmg_mount:-}\" ] && [ -e \"$dmg_mount\" ] && { ! mount_dev=$(/usr/bin/stat -f %d \"$dmg_mount\") || ! staging_dev=$(/usr/bin/stat -f %d \"$verified_dir\") || [ \"$mount_dev\" != \"$staging_dev\" ]; }; then printf 'Update image may still be mounted at %s\\n' \"$dmg_mount\" >&2; cleanup_status=1; else rm -rf \"$verified_dir\" || cleanup_status=1; fi; fi;"
 "#;
 
@@ -82,6 +82,7 @@ const PRIVILEGED_DMG_TOOLS: &str = r#"
 const PRIVILEGED_UPDATE_BODY: &str = r#"
 	on run {app_name, cur_pid, source_path, user_name, restore_owner, expected_sha256, expected_bundle_id}
 	    set app_bundle to "/Applications/" & app_name & ".app"
+	    set expected_app_name to app_name
 	    set app_bundle_q to quoted form of app_bundle
 	    set installed_info_q to quoted form of (app_bundle & "/Contents/Info.plist")
 	    set source_path_q to quoted form of source_path
@@ -1312,41 +1313,6 @@ fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {
     Ok(())
 }
 
-pub fn update_from_dmg(dmg_path: &str) -> ResultType<()> {
-    let update_temp_dir = get_update_temp_dir_string();
-    println!("Starting update from DMG: {}", dmg_path);
-    let update_result = (|| {
-        let copied_dmg = copy_dmg_to_update_temp_file(dmg_path)?;
-        let guard = attach_dmg(&copied_dmg.to_string_lossy())?;
-        install_legacy_dmg_app(
-            guard,
-            update_me_from_app_dir,
-            verified_dmg::DmgGuard::eject,
-        )
-    })();
-    try_remove_temp_update_dir(Some(&update_temp_dir));
-    update_result?;
-    println!("Update process started");
-    Ok(())
-}
-
-fn install_legacy_dmg_app(
-    mut guard: verified_dmg::DmgGuard,
-    install: impl FnOnce(String) -> ResultType<()>,
-    eject: impl FnOnce(&mut verified_dmg::DmgGuard) -> ResultType<()>,
-) -> ResultType<()> {
-    install(format!(
-        "{}/{}.app",
-        guard.mount_point(),
-        crate::get_app_name()
-    ))?;
-    // The app has been replaced and relaunched. The guard can still retry cleanup.
-    if let Err(error) = eject(&mut guard) {
-        log::warn!("Failed to eject the update image after installing: {error}");
-    }
-    Ok(())
-}
-
 pub fn update_to_verified_dmg(
     file: &str,
     expected_sha256: &str,
@@ -1449,13 +1415,27 @@ fn read_bundle_plist_value(app: &Path, key: &str) -> ResultType<String> {
     Ok(value.trim().to_owned())
 }
 
-fn verify_update_app_identity(installed: &Path, candidate: &Path) -> ResultType<()> {
+/// Whether `candidate` may replace `installed`: a bundle of its own files, of
+/// the product whose executable is `app_name`, with the installed app's
+/// identifier.
+fn verify_update_app(installed: &Path, candidate: &Path, app_name: &str) -> ResultType<()> {
+    bundle_layout::check(candidate, app_name)
+        .map_err(|err| anyhow!("[root-update] refused the update bundle: {err}"))?;
+    let executable = read_bundle_plist_value(candidate, "CFBundleExecutable")?;
+    if executable != app_name {
+        bail!("[root-update] the update is {executable}, not {app_name}");
+    }
     let installed_id = read_bundle_plist_value(installed, "CFBundleIdentifier")?;
     let candidate_id = read_bundle_plist_value(candidate, "CFBundleIdentifier")?;
     if installed_id != candidate_id {
         bail!("[root-update] candidate bundle identifier mismatch");
     }
     Ok(())
+}
+
+/// The file a root update of this app leaves when it rolled back.
+pub(crate) fn update_failure_file() -> String {
+    job_names::update_failure(&job_stem())
 }
 
 /// Performs a silent update from a DMG file without any osascript dialog.
@@ -1553,7 +1533,7 @@ fn update_as_root(package_path: &str, tar_gz: bool, expected_version: Option<&st
     let src_app = format!("{}/{}.app", tmp_dir, app_name);
     log::info!("[root-update] DMG extracted to {}", tmp_dir);
     validate_update_tree(Path::new(&src_app), None)?;
-    verify_update_app_identity(Path::new(&app_bundle), Path::new(&src_app))?;
+    verify_update_app(Path::new(&app_bundle), Path::new(&src_app), &app_name)?;
 
     // Bind the downloaded asset to the version returned by the update
     // service before changing plists or executing anything from the staged
@@ -1638,6 +1618,7 @@ fn update_as_root(package_path: &str, tar_gz: bool, expected_version: Option<&st
     // so we spawn a script that waits, kills processes, copies, and restarts.
     let daemon_label = job_names::daemon_label(&stem);
     let agent_label = job_names::agent_label(&stem);
+    let result_file = job_names::update_failure(&stem);
     let script_path = format!("{}/neodesk_update.sh", tmp_dir);
     let script = format!(
         r#"#!/bin/sh
@@ -1957,19 +1938,28 @@ restore_old_bundle() {{
     bundle_swapped=0
     return 0
 }}
+save_diagnostics() {{
+    # The restarted daemon reads the file, so it appears there whole.
+    cp "{tmp_dir}/rustdesk_root_update.log" "{result_file}.new" && \
+        chmod 600 "{result_file}.new" && \
+        mv -f "{result_file}.new" "{result_file}"
+}}
 rollback_transaction() {{
     # Rollback restores and verifies unattended service state. It does not
     # guarantee relaunching GUI windows that were stopped by the transaction.
     [ "$rollback_done" -eq 0 ] || return 0
     rollback_done=1
     restore_failed=0
+    echo "[root-update] Rolling back" >> "{tmp_dir}/rustdesk_root_update.log"
     stop_daemon || restore_failed=1
     capture_stopping_agent_pids
     stop_agents || restore_failed=1
     restore_old_bundle || restore_failed=1
     cp "{daemon_plist_bak}" "{daemon_plist}" || restore_failed=1
     cp "{agent_plist_bak}" "{agent_plist}" || restore_failed=1
-    touch /var/root/.rustdeskupdate_failed || restore_failed=1
+    # Before the old daemon starts: it reads the reason, and waits with the
+    # next try.
+    save_diagnostics || touch "{result_file}" || restore_failed=1
     if ! launchctl load -w "{daemon_plist}" 2>/dev/null && \
        ! launchctl bootstrap system "{daemon_plist}" 2>/dev/null; then
         restore_failed=1
@@ -1985,6 +1975,10 @@ rollback_transaction() {{
         echo "[root-update] CRITICAL: rollback restoration failed" >> "{tmp_dir}/rustdesk_root_update.log"
     else
         echo "[root-update] Rollback daemon and agents verified healthy" >> "{tmp_dir}/rustdesk_root_update.log"
+    fi
+    # An incomplete rollback may need the plists kept there.
+    if save_diagnostics && [ "$restore_failed" -eq 0 ]; then
+        rm -rf "{tmp_dir}"
     fi
 }}
 trap rollback_transaction EXIT
@@ -2110,6 +2104,7 @@ fi
 for gui_uid in $gui_uids; do
     launchctl asuser "$gui_uid" open -a "{app_bundle}" || true
 done
+rm -f "{result_file}"
 echo "[root-update] Done!" >> "{tmp_dir}/rustdesk_root_update.log"
 rm -rf "{tmp_dir}"
 "#,
@@ -2120,6 +2115,7 @@ rm -rf "{tmp_dir}"
         daemon_plist = daemon_plist,
         agent_plist = agent_plist,
         tmp_dir = tmp_dir,
+        result_file = result_file,
         ipc_name = stem,
         daemon_label = daemon_label,
         agent_label = agent_label,
@@ -2793,7 +2789,7 @@ mod update_tests {
     }
 
     #[test]
-    fn update_app_identity_requires_matching_bundles() {
+    fn an_update_must_be_the_same_product_with_the_same_identifier() {
         let test_dir = std::env::temp_dir().join(format!(
             "rustdesk-update-identity-test-{}-{}",
             std::process::id(),
@@ -2801,23 +2797,26 @@ mod update_tests {
         ));
         let installed = test_dir.join("installed.app");
         let candidate = test_dir.join("candidate.app");
-        let info = |bundle_id| {
-            format!("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{bundle_id}</string></dict></plist>")
+        let write = |app: &Path, bundle_id: &str, executable: &str| {
+            std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+            std::fs::write(app.join("Contents/MacOS").join("NeoDesk Desktop"), b"x").unwrap();
+            std::fs::write(
+                app.join("Contents/Info.plist"),
+                format!("<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{bundle_id}</string><key>CFBundleExecutable</key><string>{executable}</string></dict></plist>"),
+            )
+            .unwrap();
         };
-        for app in [&installed, &candidate] {
-            std::fs::create_dir_all(app.join("Contents")).unwrap();
-        }
-        std::fs::write(
-            installed.join("Contents/Info.plist"),
-            info("com.carriez.rustdesk"),
-        )
-        .unwrap();
-
-        for (bundle_id, accepted) in [("com.carriez.rustdesk", true), ("example.other", false)] {
-            std::fs::write(candidate.join("Contents/Info.plist"), info(bundle_id)).unwrap();
+        write(&installed, "sk.neode.neodesk", "NeoDesk Desktop");
+        for (bundle_id, executable, accepted) in [
+            ("sk.neode.neodesk", "NeoDesk Desktop", true),
+            ("sk.neode.neodesk", "NeoDesk Companion", false),
+            ("example.other", "NeoDesk Desktop", false),
+        ] {
+            write(&candidate, bundle_id, executable);
             assert_eq!(
-                verify_update_app_identity(&installed, &candidate).is_ok(),
-                accepted
+                verify_update_app(&installed, &candidate, "NeoDesk Desktop").is_ok(),
+                accepted,
+                "{bundle_id} {executable}"
             );
         }
 

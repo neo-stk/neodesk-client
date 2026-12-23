@@ -2,18 +2,17 @@ use hbb_common::{
     anyhow::{anyhow, Context},
     bail, log, ResultType,
 };
-use std::{io::Read, path::Path};
+use crate::updater::offline::{read_release_sidecars, read_update_sidecar, release_sidecars};
+use std::path::Path;
 
-const UPDATE_SIDECAR_MAX_BYTES: u64 = 1024 * 1024;
 const PUBLIC_MACOS_BUNDLE_ID: &str = "com.carriez.rustdesk";
-const MACOS_UPDATE_USAGE: &str = "Usage: --update [update.dmg --metadata rustdesk-update.json --signature rustdesk-update.json.sig]";
-const LEGACY_UPDATE_WARNING: &str =
-    "legacy offline update: signed metadata not found; release hash was not verified";
+const MACOS_UPDATE_USAGE: &str = "Usage: --update [update.dmg [--metadata rustdesk-update.json --signature rustdesk-update.json.sig]]";
 
 #[derive(Debug, Eq, PartialEq)]
 enum MacosUpdateArguments<'a> {
     CurrentApp,
-    LegacyDmg(&'a str),
+    /// A release's disk image, with the release's signed files next to it
+    ReleaseDmg(&'a str),
     VerifiedDmg {
         dmg_path: &'a str,
         metadata_path: &'a str,
@@ -25,7 +24,7 @@ fn parse_macos_update_args(args: &[String]) -> ResultType<MacosUpdateArguments<'
     match args {
         [command] if command == "--update" => Ok(MacosUpdateArguments::CurrentApp),
         [command, dmg_path] if command == "--update" && dmg_path.ends_with(".dmg") => {
-            Ok(MacosUpdateArguments::LegacyDmg(dmg_path))
+            Ok(MacosUpdateArguments::ReleaseDmg(dmg_path))
         }
         [command, dmg_path, metadata_flag, metadata_path, signature_flag, signature_path]
             if command == "--update"
@@ -63,26 +62,6 @@ fn installed_update_package_id() -> ResultType<String> {
     )
 }
 
-fn read_update_sidecar(path: &str) -> ResultType<Vec<u8>> {
-    let path_metadata = std::fs::symlink_metadata(path)
-        .with_context(|| format!("failed to inspect update sidecar {path}"))?;
-    if !path_metadata.file_type().is_file() {
-        bail!("update sidecar is not a regular file: {path}");
-    }
-    if path_metadata.len() > UPDATE_SIDECAR_MAX_BYTES {
-        bail!("update sidecar exceeds maximum size: {path}");
-    }
-    let file = std::fs::File::open(path)
-        .with_context(|| format!("failed to open update sidecar {path}"))?;
-    let mut bytes = Vec::new();
-    file.take(UPDATE_SIDECAR_MAX_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > UPDATE_SIDECAR_MAX_BYTES {
-        bail!("update sidecar exceeds maximum size: {path}");
-    }
-    Ok(bytes)
-}
-
 fn update_current_app() -> ResultType<()> {
     println!("Starting the update…");
     log::info!("Starting update process...");
@@ -95,12 +74,42 @@ fn update_current_app() -> ResultType<()> {
     Ok(())
 }
 
-fn update_legacy_dmg(dmg_path: &str) -> ResultType<()> {
-    eprintln!("Warning: {LEGACY_UPDATE_WARNING}");
-    log::warn!("{LEGACY_UPDATE_WARNING}");
-    println!("Updating from DMG: {dmg_path}");
-    crate::platform::update_from_dmg(dmg_path)?;
-    println!("The update from the DMG has started.");
+/// Installs a release's disk image after checking it against the release's
+/// signed files, as an online update is.
+fn update_release_dmg(dmg_path: &str) -> ResultType<()> {
+    use crate::updater::companion;
+    let kind = companion::companion_update_kind();
+    let files = read_release_sidecars(dmg_path, release_sidecars(kind.is_some()))?;
+    let query = crate::updater::current_update_artifact_query(false);
+    let (sha256, size) = if let Some(kind) = kind {
+        let running = companion::running_version(kind);
+        let package = companion::verified_package_on(
+            query.platform,
+            kind,
+            &files[0],
+            &files[1],
+            &companion::key_for(kind)?,
+            &running,
+            companion::own_bundle().as_deref(),
+            query.arch,
+            query.format,
+        )?
+        .ok_or_else(|| anyhow!("The release is not newer than the installed version {running}"))?;
+        (package.sha256, package.size)
+    } else {
+        let artifact = crate::updater::release::verified_offline_package(
+            &files[0],
+            &files[1],
+            &files[2],
+            &query,
+            &crate::updater::release::RELEASE_PUBLIC_KEY,
+            crate::VERSION,
+        )?;
+        (artifact.sha256, artifact.size)
+    };
+    println!("Updating from the verified DMG: {dmg_path}");
+    crate::platform::macos::update_to_verified_dmg(dmg_path, &sha256, Some(size))?;
+    println!("The verified update has started.");
     Ok(())
 }
 
@@ -138,7 +147,7 @@ fn update_verified_dmg(
 pub(crate) fn execute_macos_update(args: &[String]) -> ResultType<()> {
     match parse_macos_update_args(args)? {
         MacosUpdateArguments::CurrentApp => update_current_app(),
-        MacosUpdateArguments::LegacyDmg(dmg_path) => update_legacy_dmg(dmg_path),
+        MacosUpdateArguments::ReleaseDmg(dmg_path) => update_release_dmg(dmg_path),
         MacosUpdateArguments::VerifiedDmg {
             dmg_path,
             metadata_path,
@@ -156,13 +165,13 @@ mod tests {
     }
 
     #[test]
-    fn parses_current_legacy_and_verified_macos_updates() {
+    fn parses_current_release_and_metadata_macos_updates() {
         assert_eq!(
             MacosUpdateArguments::CurrentApp,
             parse_macos_update_args(&args(&["--update"])).unwrap()
         );
         assert_eq!(
-            MacosUpdateArguments::LegacyDmg("update.dmg"),
+            MacosUpdateArguments::ReleaseDmg("update.dmg"),
             parse_macos_update_args(&args(&["--update", "update.dmg"])).unwrap()
         );
         assert_eq!(

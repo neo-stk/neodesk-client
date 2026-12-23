@@ -15,7 +15,12 @@
 //! - as controller (client.rs `secure_connection`), the version the device
 //!   offers in its signed identity, before any key goes out;
 //! - as the controlled side (server.rs `identity_handshake`), the version the
-//!   controller picked, and it tells the controller why it ends.
+//!   controller picked, and it tells the controller why it ends. A
+//!   connection without any encryption counts as version 0 there (server.rs
+//!   `create_tcp_connection`).
+//!
+//! "not allowed" in both refusals keeps the controller from reconnecting by
+//! itself (client.rs `check_if_retry`), in RustDesk and older apps too.
 
 use hbb_common::{config::Config, log};
 use serde_json::Value;
@@ -85,7 +90,7 @@ fn sealed_minimum(value: Option<&Value>) -> u32 {
 pub fn refusal_under(version: u32, minimum: u32) -> Option<String> {
     (version < minimum).then(|| {
         format!(
-            "The other computer's app is too old for this server: it uses key exchange version {version}, and the server needs {minimum} or newer. Update NeoDesk on it and connect again."
+            "The other computer's app is too old for this server: it uses key exchange version {version}, and versions below {minimum} are not allowed. Update NeoDesk on it and connect again."
         )
     })
 }
@@ -100,7 +105,7 @@ pub fn refusal(version: u32) -> Option<String> {
 /// the old one.
 pub fn controller_told(version: u32, minimum: u32) -> String {
     format!(
-        "Your app is too old for this computer's server: it uses key exchange version {version}, and the server needs {minimum} or newer. Update NeoDesk and connect again."
+        "Your app is too old for this computer's server: it uses key exchange version {version}, and versions below {minimum} are not allowed. Update NeoDesk and connect again."
     )
 }
 

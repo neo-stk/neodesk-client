@@ -841,11 +841,50 @@ async fn report_root_update_result(hint: Option<&Hint>, failed: bool) {
         return;
     };
     let digest = if failed { hint.manifest_sha256.clone() } else { String::new() };
+    send_root_update_result(&digest).await;
+}
+
+/// Tells each signed-in person's device process which manifest failed (""
+/// for none). True when one of them took it.
+#[cfg(target_os = "macos")]
+async fn send_root_update_result(digest: &str) -> bool {
+    let mut sent = false;
     for uid in crate::platform::get_logged_in_uids() {
         if let Ok(mut conn) = crate::ipc::connect_for_uid(1_000, uid, "").await {
-            let _ = conn.send(&crate::ipc::Data::CompanionUpdateFailure(digest.clone())).await;
+            let data = crate::ipc::Data::CompanionUpdateFailure(digest.to_owned());
+            sent |= conn.send(&data).await.is_ok();
         }
     }
+    sent
+}
+
+/// The manifest of the rollout whose detached install is under way. The swap
+/// goes on after this process ended, so the restarted daemon needs it.
+#[cfg(target_os = "macos")]
+fn install_target_file() -> String {
+    format!("{}.target", crate::platform::macos::update_failure_file())
+}
+
+/// Reports a rollout whose detached swap rolled back to the server, after the
+/// old daemon started again. True when there is nothing left to report.
+#[cfg(target_os = "macos")]
+pub(crate) fn report_rolled_back_update() -> bool {
+    let target = install_target_file();
+    let Ok(digest) = std::fs::read_to_string(&target) else {
+        return true;
+    };
+    let failed = std::path::Path::new(&crate::platform::macos::update_failure_file()).exists();
+    if failed {
+        let sent = hbb_common::tokio::runtime::Runtime::new()
+            .map_or(false, |runtime| runtime.block_on(send_root_update_result(digest.trim())));
+        if !sent {
+            return false;
+        }
+    }
+    if let Err(err) = std::fs::remove_file(&target) {
+        hbb_common::log::warn!("[root-update] Failed to remove {target}: {err}");
+    }
+    true
 }
 
 /// Looks for an update of this Companion as the macOS root service and
@@ -886,7 +925,13 @@ pub(crate) fn check_and_install_as_root(kind: Kind, dir: &std::path::Path) -> Re
     {
         bail!("the Companion rollout changed during the download");
     }
+    if let Some(hint) = hint.filter(|hint| !hint.manifest_sha256.is_empty()) {
+        std::fs::write(install_target_file(), &hint.manifest_sha256)?;
+    }
     let installed = crate::platform::update_companion_as_root(&path.to_string_lossy(), kind == Kind::Embedded);
+    if installed.is_err() {
+        std::fs::remove_file(install_target_file()).ok();
+    }
     runtime.block_on(report_root_update_result(hint, installed.is_err()));
     installed?;
     Ok(true)

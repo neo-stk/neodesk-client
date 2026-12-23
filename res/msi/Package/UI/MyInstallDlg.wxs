@@ -109,6 +109,10 @@ Patch dialog sequence:
             <ProgressText Action="RemoveFirewallRules" Message="!(loc.ProgressTextFirewallRemove)" />
             <ProgressText Action="RemoveLegacyFirewallRules" Message="!(loc.ProgressTextFirewallRemove)" />
             <ProgressText Action="RemoveLegacyFirewallRulesNow" Message="!(loc.ProgressTextFirewallRemove)" />
+<?foreach Folder in LEGACY;PREVIOUS?>
+            <ProgressText Action="RemoveFirewallRules_$(var.Folder)_Folder" Message="!(loc.ProgressTextFirewallRemove)" />
+            <ProgressText Action="RemoveFirewallRulesNow_$(var.Folder)_Folder" Message="!(loc.ProgressTextFirewallRemove)" />
+<?endforeach?>
             <ProgressText Action="ReleaseRustDeskScheme" Message="!(loc.ProgressTextLinks)" />
             <ProgressText Action="ReleaseUserUriSchemes" Message="!(loc.ProgressTextLinks)" />
             <ProgressText Action="SettleLinks" Message="!(loc.ProgressTextLinks)" />

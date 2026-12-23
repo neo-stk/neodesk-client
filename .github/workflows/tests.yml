@@ -115,6 +115,11 @@ jobs:
       - name: Notarisation retries
         run: python3 scripts/test_macos_codesign_notarize.py
 
+      # The detached script of the silent macOS update; the two transactions
+      # with the password prompt need a Mac (macos-update-tests.yml)
+      - name: macOS update script
+        run: python3 res/update/test_macos_update_scripts.py
+
   bridge:
     uses: ./.github/workflows/bridge.yml
     with:

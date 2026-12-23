@@ -1709,6 +1709,7 @@ async fn secure_neodesk_post(
 
 #[cfg(not(target_os = "ios"))]
 fn unwrap_neodesk_response(body: String) -> ResultType<String> {
+    crate::hbbs_http::neodesk::refetch_telemetry_key_if_gone(&body);
     let Ok(value) = serde_json::from_str::<Value>(&body) else {
         return Ok(body);
     };
@@ -2275,6 +2276,7 @@ fn unwrap_neodesk_http_response(response: String) -> ResultType<String> {
         .get("body")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    crate::hbbs_http::neodesk::refetch_telemetry_key_if_gone(body);
     let envelope: Value = serde_json::from_str(body)?;
     let Some(envelope) = envelope.get("neodesk_envelope") else {
         return Ok(response);
@@ -2620,6 +2622,9 @@ pub fn check_process(arg: &str, mut same_uid: bool) -> bool {
     false
 }
 
+/// Encrypts the connection to the server with its key exchange, checked
+/// against the server key `key`. Ok means the exchange completed, or that the
+/// app talks to the server over WebSocket.
 async fn secure_tcp_impl(conn: &mut Stream, key: &str, log_on_success: bool) -> ResultType<()> {
     // Skip additional encryption when using WebSocket connections (wss://)
     // as WebSocket Secure (wss://) already provides transport layer encryption.
@@ -2632,47 +2637,46 @@ async fn secure_tcp_impl(conn: &mut Stream, key: &str, log_on_success: bool) -> 
     let Some(rs_pk) = rs_pk else {
         bail!("Handshake failed: invalid public key from rendezvous server");
     };
-    match timeout(READ_TIMEOUT, conn.next()).await? {
-        Some(Ok(bytes)) => {
-            if let Ok(msg_in) = RendezvousMessage::parse_from_bytes(&bytes) {
-                match msg_in.union {
-                    Some(rendezvous_message::Union::KeyExchange(ex)) => {
-                        if ex.keys.len() != 1 {
-                            bail!("Handshake failed: invalid key exchange message");
-                        }
-                        let their_pk_b = sign::verify(&ex.keys[0], &rs_pk)
-                            .map_err(|_| anyhow!("Signature mismatch in key exchange"))?;
-                        let their_pk_b = get_pk(&their_pk_b)
-                            .context("Wrong their public length in key exchange")?;
-                        let picked = check_server_kx_version(&ex, &their_pk_b, &rs_pk)?;
-                        let (asymmetric_value, symmetric_value, key) =
-                            create_symmetric_key_msg(their_pk_b);
-                        let mut msg_out = RendezvousMessage::new();
-                        msg_out.set_key_exchange(KeyExchange {
-                            keys: vec![asymmetric_value.clone(), symmetric_value],
-                            version: picked,
-                            ..Default::default()
-                        });
-                        timeout(CONNECT_TIMEOUT, conn.send(&msg_out)).await??;
-                        conn.set_negotiated_key(
-                            key,
-                            true,
-                            &hbb_common::tcp::KxTranscript {
-                                initiator_pk: &asymmetric_value,
-                                responder_pk: &their_pk_b,
-                                advertised: ex.version,
-                                picked,
-                            },
-                        )?;
-                        if log_on_success {
-                            log::info!("Connection secured with key exchange version {}", picked);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        _ => {}
+    // The server speaks first. Nothing goes out before its key exchange
+    // completed: whatever else arrives here ends the connection
+    let bytes = match timeout(READ_TIMEOUT, conn.next()).await? {
+        Some(Ok(bytes)) => bytes,
+        Some(Err(err)) => bail!("Handshake failed: {err}"),
+        None => bail!("Handshake failed: the server closed the connection"),
+    };
+    let Some(rendezvous_message::Union::KeyExchange(ex)) = RendezvousMessage::parse_from_bytes(&bytes)
+        .ok()
+        .and_then(|msg| msg.union)
+    else {
+        bail!("Handshake failed: the server sent no key exchange");
+    };
+    if ex.keys.len() != 1 {
+        bail!("Handshake failed: invalid key exchange message");
+    }
+    let their_pk_b = sign::verify(&ex.keys[0], &rs_pk)
+        .map_err(|_| anyhow!("Signature mismatch in key exchange"))?;
+    let their_pk_b = get_pk(&their_pk_b).context("Wrong their public length in key exchange")?;
+    let picked = check_server_kx_version(&ex, &their_pk_b, &rs_pk)?;
+    let (asymmetric_value, symmetric_value, key) = create_symmetric_key_msg(their_pk_b);
+    let mut msg_out = RendezvousMessage::new();
+    msg_out.set_key_exchange(KeyExchange {
+        keys: vec![asymmetric_value.clone(), symmetric_value],
+        version: picked,
+        ..Default::default()
+    });
+    timeout(CONNECT_TIMEOUT, conn.send(&msg_out)).await??;
+    conn.set_negotiated_key(
+        key,
+        true,
+        &hbb_common::tcp::KxTranscript {
+            initiator_pk: &asymmetric_value,
+            responder_pk: &their_pk_b,
+            advertised: ex.version,
+            picked,
+        },
+    )?;
+    if log_on_success {
+        log::info!("Connection secured with key exchange version {}", picked);
     }
     Ok(())
 }
@@ -4292,6 +4296,61 @@ mod tests {
         }
     }
 
+    /// The same answer from a server whose signed key the app had today is an
+    /// error: the call is not sent, and the next one asks for the key again.
+    #[test]
+    fn a_server_that_had_a_telemetry_key_gets_no_call_without_it() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let _api = TestApiServer::set_to(&api);
+        crate::hbbs_http::neodesk::forget_telemetry_server_key();
+        let set = |settings: &std::sync::RwLock<std::collections::HashMap<String, String>>, name: &str, value: Option<String>| {
+            let mut settings = settings.write().unwrap();
+            match value {
+                Some(value) => settings.insert(name.to_owned(), value),
+                None => settings.remove(name),
+            };
+        };
+        let now = hbb_common::get_time() / 1000;
+        set(&config::OVERWRITE_SETTINGS, "key", Some("server=".to_owned()));
+        set(
+            &config::OVERWRITE_LOCAL_SETTINGS,
+            "neodesk-telemetry-key-signed",
+            Some(format!("server= {now}")),
+        );
+        let (seen, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut buf = [0u8; 4096];
+                let read = stream.read(&mut buf).unwrap();
+                let line = String::from_utf8_lossy(&buf[..read]).lines().next().unwrap_or("").to_owned();
+                if seen.send(line).is_err() {
+                    break;
+                }
+                stream
+                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+            }
+        });
+        let header = json!({"Authorization": "Bearer t0k"}).to_string();
+        let answers: Vec<_> = (0..2)
+            .map(|_| http_request_sync(format!("{api}/api/peers"), "get".to_owned(), None, header.clone()))
+            .collect();
+        set(&config::OVERWRITE_SETTINGS, "key", None);
+        set(&config::OVERWRITE_LOCAL_SETTINGS, "neodesk-telemetry-key-signed", None);
+        assert!(!answers.iter().any(|answer| {
+            answer.as_ref().map_or(false, |text| text.contains("\"status_code\":404") || text.contains("\"status_code\":200"))
+        }));
+        let requests: Vec<String> = requests.try_iter().collect();
+        assert!(requests.len() >= 2, "{requests:?}");
+        for line in requests {
+            assert!(line.starts_with("GET /api/telemetry/key "), "{line}");
+        }
+    }
+
     impl Drop for TestApiServer {
         fn drop(&mut self) {
             config::OVERWRITE_SETTINGS
@@ -4552,6 +4611,39 @@ mod kx_tests {
         assert!(conn.is_secured());
         assert_eq!(picked.await.unwrap(), 1);
         round_trip(&mut conn).await;
+    }
+
+    /// Whatever arrives in place of the server's key exchange ends the
+    /// connection, and nothing goes out on it.
+    #[tokio::test]
+    async fn without_the_servers_key_exchange_the_connection_ends() {
+        let (key, _) = server_key();
+        let mut other = RendezvousMessage::new();
+        other.set_test_nat_response(TestNatResponse::default());
+        for (case, first) in [
+            ("another message", Some(other.write_to_bytes().unwrap())),
+            ("an empty message", Some(Vec::new())),
+            ("no message of the protocol", Some(vec![0xff; 40])),
+            ("the connection's end", None),
+        ] {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let host = rendezvous_stub(move |mut s| async move {
+                if let Some(first) = first {
+                    s.send_raw(first).await.unwrap();
+                    tx.send(s.next_timeout(3000).await.is_none()).unwrap();
+                } else {
+                    tx.send(true).unwrap();
+                }
+            })
+            .await;
+            let mut conn = connect(&host).await;
+            let err = secure_tcp(&mut conn, &key).await.expect_err(case).to_string();
+            // The words that keep the window from trying again by itself
+            assert!(err.starts_with("Handshake failed"), "{case}: {err}");
+            assert!(!conn.is_secured(), "{case}");
+            drop(conn);
+            assert!(rx.await.unwrap(), "something went out after {case}");
+        }
     }
 
     #[tokio::test]

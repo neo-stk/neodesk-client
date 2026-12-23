@@ -495,6 +495,24 @@ pub fn verified_package(
     })
 }
 
+/// [`verified_package`] for a release that lies in a folder instead of on
+/// GitHub: its signed manifest names the version.
+#[cfg(any(target_os = "macos", test))]
+pub fn verified_offline_package(
+    sums: &[u8],
+    signature: &[u8],
+    manifest: &[u8],
+    query: &UpdateArtifactQuery<'_>,
+    public_key: &[u8; 32],
+    running_version: &str,
+) -> ResultType<VerifiedUpdateArtifact> {
+    let version = serde_json::from_slice::<Manifest>(manifest)
+        .context("invalid release manifest")?
+        .version;
+    let tag = format!("{RELEASE_TAG_PREFIX}{version}");
+    verified_package(&tag, sums, signature, manifest, query, public_key, running_version)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -767,6 +785,11 @@ mod tests {
         );
         assert_eq!(package.sha256, EXE_HASH);
         assert_eq!(package.size, 25586064);
+        let offline = verified_offline_package(
+            &f.sums, &signature, &f.manifest, &QUERY, &f.public, RUNNING,
+        )
+        .unwrap();
+        assert_eq!((offline.sha256, offline.size), (package.sha256.clone(), package.size));
         // The download URL passes the updater's own check of asset URLs.
         assert!(crate::updater::get_update_download_file_from_url(&package.url).is_some());
     }

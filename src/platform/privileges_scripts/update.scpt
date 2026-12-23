@@ -17,6 +17,7 @@
   set expected_sha256_q to quoted form of expected_sha256
   set daemon_plist_q to quoted form of daemon_plist
   set daemon_target_q to quoted form of ("system/" & daemon_label)
+  set expected_app_name to "RustDesk"
   ND_DMG_TOOLS
 
   set check_source to "if [ -n " & expected_sha256_q & " ]; then test -f " & source_path_q & "; else test -d " & source_path_q & "; fi;"
