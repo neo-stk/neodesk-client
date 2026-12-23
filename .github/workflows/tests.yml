@@ -90,6 +90,12 @@ jobs:
       - name: Portable launcher
         run: cargo test --locked --manifest-path libs/portable/Cargo.toml
 
+      # macOS only in the app, but std only: its tests run anywhere
+      - name: macOS launchd jobs
+        run: |
+          rustc --edition 2021 --test src/platform/macos/job_names.rs -o "$RUNNER_TEMP/job_names"
+          "$RUNNER_TEMP/job_names"
+
       - name: hbb_common
         run: cargo test --locked -p hbb_common --lib
 
