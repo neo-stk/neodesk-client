@@ -18,6 +18,7 @@
 //!
 //! Nothing here logs the hash or an answer.
 
+use crate::nd_packet;
 use hbb_common::{
     base64::{engine::general_purpose::STANDARD, Engine as _},
     config::{self, Config, LocalConfig},
@@ -31,7 +32,7 @@ use sha2::{Digest, Sha256};
 /// The capability the heartbeat names.
 pub const CAPABILITY: &str = "device_password_v1";
 
-/// The packet format this client takes.
+/// The packet format of crypto_box_seal; the other one is nd_packet.rs.
 const FORMAT: i64 = 1;
 
 /// How far past a packet's not_after the device's clock may be.
@@ -94,12 +95,12 @@ impl Refusal {
     }
 }
 
-/// Checks the opened plaintext of a packet for this device: the format,
+/// Checks the opened plaintext of a packet for this device: its `format`,
 /// its own ID, the clock and a serial higher than `last_serial` (the same
 /// serial is taken again without change, see [`handle_push`]).
-pub fn check_packet(plain: &[u8], device_id: &str, now: i64, last_serial: i64) -> Result<Packet, Refusal> {
+pub fn check_packet(plain: &[u8], format: i64, device_id: &str, now: i64, last_serial: i64) -> Result<Packet, Refusal> {
     let p: Packet = serde_json::from_slice(plain).map_err(|_| Refusal::BadPacket)?;
-    if p.v != FORMAT || p.device_id != device_id || p.serial <= 0 {
+    if p.v != format || p.device_id != device_id || p.serial <= 0 {
         return Err(Refusal::BadPacket);
     }
     match p.op.as_str() {
@@ -244,14 +245,30 @@ pub fn handle_push(push: &Value) {
         return;
     };
     let previous = load().unwrap_or_default();
-    let (mut sk, pk) = Config::get_key_pair();
-    let opened = open_packet(packet, &pk, &sk);
-    hbb_common::sodiumoxide::utils::memzero(&mut sk);
+    // Beside a packet of format 1 stands no format
+    let format = match push.get("format") {
+        None => FORMAT,
+        Some(format) => format.as_i64().unwrap_or_default(),
+    };
+    let opened = if format == FORMAT {
+        let (mut sk, pk) = Config::get_key_pair();
+        let opened = open_packet(packet, &pk, &sk);
+        hbb_common::sodiumoxide::utils::memzero(&mut sk);
+        opened
+    } else if format == nd_packet::FORMAT as i64 {
+        STANDARD
+            .decode(packet)
+            .ok()
+            .and_then(|packet| nd_packet::open_mine(&packet, nd_packet::Use::Password))
+    } else {
+        log::warn!("The server sent a device password in format {format}, which this app does not know");
+        return;
+    };
     let Some(mut plain) = opened else {
         log::warn!("The device password from the server does not open with this device's key");
         return;
     };
-    let checked = check_packet(&plain, &Config::get_id(), now_secs(), previous.serial);
+    let checked = check_packet(&plain, format, &Config::get_id(), now_secs(), previous.serial);
     let serial_seen = serde_json::from_slice::<Value>(&plain)
         .ok()
         .and_then(|v| v.get("serial")?.as_i64())
@@ -394,7 +411,7 @@ mod tests {
         assert_eq!(pk.0.to_vec(), unhex(&field("ed25519_public_hex")));
         let plain = open_packet(&field("packet_base64"), &pk.0, &sk.0).expect("opens");
         assert_eq!(String::from_utf8(plain.clone()).unwrap(), field("plaintext"));
-        let p = check_packet(&plain, "123456789", 1795000000, 0).expect("checks");
+        let p = check_packet(&plain, FORMAT, "123456789", 1795000000, 0).expect("checks");
         assert_eq!(p.op, "set");
         let h1 = h1_of(&p).unwrap();
         let mut hasher = Sha256::new();
@@ -417,11 +434,11 @@ mod tests {
     fn packets_for_another_device_old_or_late_are_refused() {
         let plain = field("plaintext");
         let plain = plain.as_bytes();
-        assert_eq!(check_packet(plain, "987654321", 1795000000, 0), Err(Refusal::BadPacket));
-        assert_eq!(check_packet(plain, "123456789", 1795000000, 1795000000124), Err(Refusal::Old));
-        assert!(check_packet(plain, "123456789", 1795000000, 1795000000123).is_ok());
-        assert_eq!(check_packet(plain, "123456789", 1795000600 + 3601, 0), Err(Refusal::Expired));
-        assert!(check_packet(plain, "123456789", 1795000600 + 3600, 0).is_ok());
+        assert_eq!(check_packet(plain, FORMAT, "987654321", 1795000000, 0), Err(Refusal::BadPacket));
+        assert_eq!(check_packet(plain, FORMAT, "123456789", 1795000000, 1795000000124), Err(Refusal::Old));
+        assert!(check_packet(plain, FORMAT, "123456789", 1795000000, 1795000000123).is_ok());
+        assert_eq!(check_packet(plain, FORMAT, "123456789", 1795000600 + 3601, 0), Err(Refusal::Expired));
+        assert!(check_packet(plain, FORMAT, "123456789", 1795000600 + 3600, 0).is_ok());
         for bad in [
             r#"{"v":2,"device_id":"123456789","op":"set","salt":"s","h1":"4rGyiGwWFVeoPaZNKCqzq3dAocw4cZhEl7C3ZEJ+OL0=","serial":1,"not_after":9999999999}"#,
             r#"{"v":1,"device_id":"123456789","op":"set","salt":"","h1":"4rGyiGwWFVeoPaZNKCqzq3dAocw4cZhEl7C3ZEJ+OL0=","serial":1,"not_after":9999999999}"#,
@@ -430,10 +447,14 @@ mod tests {
             r#"{"v":1,"device_id":"123456789","op":"clear","serial":0,"not_after":9999999999}"#,
             "not json",
         ] {
-            assert_eq!(check_packet(bad.as_bytes(), "123456789", 1, 0), Err(Refusal::BadPacket), "{bad}");
+            assert_eq!(check_packet(bad.as_bytes(), FORMAT, "123456789", 1, 0), Err(Refusal::BadPacket), "{bad}");
         }
         let clear = r#"{"v":1,"device_id":"123456789","op":"clear","salt":"","h1":"","serial":5,"not_after":9999999999}"#;
-        assert!(check_packet(clear.as_bytes(), "123456789", 1, 0).is_ok());
+        assert!(check_packet(clear.as_bytes(), FORMAT, "123456789", 1, 0).is_ok());
+        // The number inside is the one beside the packet
+        assert_eq!(check_packet(clear.as_bytes(), 2, "123456789", 1, 0), Err(Refusal::BadPacket));
+        let second = clear.replacen("\"v\":1", "\"v\":2", 1);
+        assert!(check_packet(second.as_bytes(), 2, "123456789", 1, 0).is_ok());
     }
 
     /// A console password stays applied while the stored password is the

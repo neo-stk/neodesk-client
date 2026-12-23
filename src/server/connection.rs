@@ -3479,7 +3479,7 @@ impl Connection {
     /// remote session that may use the keyboard gets it checked and typed;
     /// the answer goes out on this connection once the typing is done.
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-    fn on_nd_signin(&mut self, packet: &[u8]) {
+    fn on_nd_signin(&mut self, packet: &[u8], format: u64) {
         use nd_signin::Outcome;
         let tx = self.inner.tx.clone();
         let answer = move |msg: Message| {
@@ -3494,6 +3494,7 @@ impl Connection {
         }
         nd_signin_host::on_request(
             packet,
+            format,
             self.nd_relay_uuid.as_deref(),
             &mut self.nd_signin_gate,
             answer,
@@ -5373,7 +5374,9 @@ impl Connection {
                     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
                     Some(misc::Union::PluginRequest(p)) => {
                         if p.id == super::nd_signin::ID_SIGNIN {
-                            self.on_nd_signin(&p.content);
+                            self.on_nd_signin(&p.content, super::nd_signin::FORMAT);
+                        } else if p.id == super::nd_signin::ID_SIGNIN2 {
+                            self.on_nd_signin(&p.content, crate::nd_packet::FORMAT);
                         }
                     }
                     _ => {}
