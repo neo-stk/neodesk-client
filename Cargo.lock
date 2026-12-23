@@ -3721,6 +3721,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-recursion",
+ "aws-lc-rs",
  "backtrace",
  "base64 0.22.1",
  "bytes",
@@ -3748,7 +3749,6 @@ dependencies = [
  "protobuf-codegen",
  "rand 0.8.6",
  "regex",
- "rustls",
  "rustls-native-certs",
  "rustls-pki-types",
  "rustls-platform-verifier",
