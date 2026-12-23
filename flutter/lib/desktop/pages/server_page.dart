@@ -183,12 +183,24 @@ Future<void> _applyCmShape(CmShape shape, CmShape? before, bool wide) async {
       setMainWindowPlain(bar);
     }
     _cmFramelessBar = bar;
+    final size = _cmWindowSize(shape, wide);
+    if (isLinux) {
+      // Fixed by its limits: GTK keeps the height of the window's first size
+      // when resizing is turned off before a new size arrived, so the bar
+      // stayed tall
+      await windowManager.setMaximumSize(const Size(-1, -1));
+      await windowManager.setMinimumSize(size);
+      await windowManager.setMaximumSize(size);
+      await windowManager.setSize(size);
+      if (bar != barBefore || before == null) {
+        await windowManager.setAlwaysOnTop(true);
+        await windowManager.setSkipTaskbar(bar);
+        await alignCmWindow(shape, wide: wide);
+      }
+      return;
+    }
     await windowManager.setResizable(true);
-    await windowManager.setSize(switch (shape) {
-      CmShape.card => kConnectionManagerWindowSizeClosedChat,
-      CmShape.bar => wide ? kCmBarWindowWide : kCmBarWindow,
-      CmShape.barPanel => wide ? kCmBarWindowWidePanel : kCmBarWindowPanel,
-    });
+    await windowManager.setSize(size);
     if (bar != barBefore || before == null) {
       await windowManager.setAlwaysOnTop(true);
       await windowManager.setSkipTaskbar(bar);
@@ -199,6 +211,37 @@ Future<void> _applyCmShape(CmShape shape, CmShape? before, bool wide) async {
   } catch (e) {
     debugPrint('connection window shape: $e');
   }
+}
+
+Size _cmWindowSize(CmShape shape, bool wide) => switch (shape) {
+      CmShape.card => kConnectionManagerWindowSizeClosedChat,
+      CmShape.bar => wide ? kCmBarWindowWide : kCmBarWindow,
+      CmShape.barPanel => wide ? kCmBarWindowWidePanel : kCmBarWindowPanel,
+    };
+
+/// Puts the window at its place for [shape], by the size it is getting: on
+/// Linux it can still report the one before.
+Future<void> alignCmWindow(CmShape shape, {bool wide = false}) =>
+    windowManager.setSizeAlignment(_cmWindowSize(shape, wide),
+        shape == CmShape.card ? Alignment.topRight : Alignment.topCenter);
+
+/// The shape and width the connection window needs for the sessions it has
+/// now, before anyone expanded the bar.
+(CmShape, bool) cmShapeNow(ServerModel model, ChatModel chat) {
+  final clients = model.clients;
+  final wide = cmBarWide(currentCmBrand(),
+      recorded: clients.any((c) => cmActive(c) && c.recorded));
+  final primary =
+      cmBarClient(clients, model.tabController.state.value.selected);
+  if (primary == null ||
+      !cmBarAllowed(clients,
+          warns: (c) => cmScamWarningShown(c, model.approveMode))) {
+    return (CmShape.card, wide);
+  }
+  return (
+    chat.cmTabOf(primary.id) == CmTab.access ? CmShape.bar : CmShape.barPanel,
+    wide
+  );
 }
 
 /// A connection someone was let in on and that still runs.
