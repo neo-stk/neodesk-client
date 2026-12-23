@@ -349,9 +349,10 @@ jobs:
           name: neodesk-companion-generic-${{ github.sha }}
           path: out
 
-      # If this fails after the build (the publish of companion-v0.0.17 was
-      # refused with HTTP 403 on its reruns), publish the run's bundle with
-      # a new run instead of building again:
+      # GitHub can refuse this with HTTP 403 when main's workflow files
+      # changed during the build: scripts/release_target.sh then says how to
+      # go on. The bundle can also be published by a new run, without
+      # building again:
       #   gh workflow run neodesk-companion-publish.yml -f run_id=<this run>
       - name: Publish GitHub Release
         env:

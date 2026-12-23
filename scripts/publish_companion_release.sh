@@ -51,9 +51,10 @@ python3 scripts/generate_release_download_table.py \
 # server's client release cache serves. Not a pre-release either, since the
 # server's import skips pre-releases. Without the tag, the release tags the
 # commit that was built.
+target="$(bash scripts/release_target.sh "${tag}" "${commit}")"
 gh release create "${tag}" "${bundle}"/* \
   --repo "${GITHUB_REPOSITORY}" \
-  --target "${commit}" \
+  ${target:+--target "${target}"} \
   --title "${title}" \
   --notes-file "${notes_dir}/release-notes.md" \
   --latest=false
