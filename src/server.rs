@@ -269,8 +269,17 @@ pub async fn create_tcp_connection(
             "Refused an unencrypted connection from {}: the Companion, a Get help session and an installed app take encrypted connections only",
             addr
         );
-        tell_unencrypted_refused(&mut stream).await;
+        tell_refused(
+            &mut stream,
+            crate::onboard::companion_policy::UNENCRYPTED_REFUSED_REASON.to_owned(),
+        )
+        .await;
         bail!("unencrypted connection refused");
+    }
+    // Every other app follows the server's minimum (kx_minimum.rs): no
+    // encryption is less than version 1, so it counts as version 0
+    if !stream.is_secured() {
+        refuse_below_minimum(&mut stream, 0).await?;
     }
 
     #[cfg(target_os = "macos")]
@@ -297,13 +306,24 @@ pub async fn create_tcp_connection(
     Ok(())
 }
 
-/// Tells the controller of an unencrypted connection why it ends, so it shows
-/// a reason instead of a reset connection. The stream carries no key, so the
-/// close reason goes out in the clear, as everything else on it would have.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-async fn tell_unencrypted_refused(stream: &mut Stream) {
+/// Ends the connection when the controller's key exchange `version` is below
+/// the server's minimum (kx_minimum.rs), and tells the controller why.
+async fn refuse_below_minimum(stream: &mut Stream, version: u32) -> ResultType<()> {
+    if let Some(refusal) = crate::kx_minimum::refusal(version) {
+        log::warn!("Refused the controller: {refusal}");
+        let told = crate::kx_minimum::controller_told(version, crate::kx_minimum::minimum());
+        tell_refused(stream, told).await;
+        bail!(refusal);
+    }
+    Ok(())
+}
+
+/// Tells the controller why its connection ends, so it shows a reason instead
+/// of a reset connection. On a stream without a key the close reason goes out
+/// in the clear, as everything else on it would have.
+async fn tell_refused(stream: &mut Stream, reason: String) {
     let mut misc = Misc::new();
-    misc.set_close_reason(crate::onboard::companion_policy::UNENCRYPTED_REFUSED_REASON.to_owned());
+    misc.set_close_reason(reason);
     let mut msg_out = Message::new();
     msg_out.set_misc(misc);
     allow_err!(timeout(CONNECT_TIMEOUT, stream.send(&msg_out)).await);
@@ -372,18 +392,7 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()>
                             );
                             // The server's minimum (kx_minimum.rs): the
                             // controller hears why, under the key it picked
-                            if let Some(refusal) = crate::kx_minimum::refusal(pk.kx_version) {
-                                log::warn!("Refused the controller: {refusal}");
-                                let mut misc = Misc::new();
-                                misc.set_close_reason(crate::kx_minimum::controller_told(
-                                    pk.kx_version,
-                                    crate::kx_minimum::minimum(),
-                                ));
-                                let mut msg_out = Message::new();
-                                msg_out.set_misc(misc);
-                                allow_err!(timeout(CONNECT_TIMEOUT, stream.send(&msg_out)).await);
-                                bail!(refusal);
-                            }
+                            refuse_below_minimum(stream, pk.kx_version).await?;
                         } else if pk.asymmetric_value.is_empty() {
                             Config::set_key_confirmed(false);
                             log::info!("Force to update pk");
