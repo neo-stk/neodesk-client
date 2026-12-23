@@ -155,7 +155,8 @@ class _InstallPageBodyState extends State<_InstallPageBody>
           onStartMenu: (v) => startmenu.value = v,
           onDesktopIcon: (v) => desktopicon.value = v,
           onPrinter: (v) => printer.value = v,
-          showPrinter: isWindows,
+          showPrinter:
+              bind.mainGetCommonSync(key: 'is-support-printer-driver') == 'true',
           optionsOpen: _optionsOpen.value,
           onToggleOptions: () => _optionsOpen.value = !_optionsOpen.value,
           installing: showProgress.value,

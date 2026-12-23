@@ -674,7 +674,9 @@ jobs:
           Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
           mv -Force .\usbmmidd_v2 ./rustdesk
 
-          # Download printer driver files and extract them to ./rustdesk
+          # Download printer driver files and extract them to ./rustdesk. They are
+          # x64 files, so the arm64 app has no remote printer (libs/remote_printer).
+          if ("${{ matrix.job.arch }}" -ne "x86_64") { return }
           try {
             curl.exe --fail --location --retry 2 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 300 --output rustdesk_printer_driver_v4-1.4.zip https://github.com/rustdesk/hbb_common/releases/download/driver/rustdesk_printer_driver_v4-1.4.zip
             if ($LASTEXITCODE -ne 0) { throw 'Could not download rustdesk_printer_driver_v4-1.4.zip' }

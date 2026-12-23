@@ -6,6 +6,11 @@ pub use setup::{
     setup::{install_update_printer, uninstall_printer},
 };
 
+/// Whether the packages have the printer's driver and adapter: only the
+/// Windows x64 ones (flutter-build.yml).
+#[cfg(target_os = "windows")]
+pub const SUPPORTED: bool = cfg!(target_arch = "x86_64");
+
 #[cfg(target_os = "windows")]
 const RD_DRIVER_INF_PATH: &str = "drivers/RustDeskPrinterDriver/RustDeskPrinterDriver.inf";
 
