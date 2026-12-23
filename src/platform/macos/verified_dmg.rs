@@ -146,31 +146,52 @@ impl Drop for DmgGuard {
     }
 }
 
-fn detach_dmg(mount_point: &str) -> io::Result<ExitStatus> {
-    if super::major_version() >= HDIUTIL_DEPRECATED_MACOS_VERSION {
-        match Command::new("/usr/sbin/diskutil")
-            .args(["eject", "force", mount_point])
-            .status()
-        {
+/// diskutil where hdiutil is deprecated.
+fn diskutil() -> Option<&'static str> {
+    (super::major_version() >= HDIUTIL_DEPRECATED_MACOS_VERSION).then_some("/usr/sbin/diskutil")
+}
+
+/// Runs a disk command: `modern` with `diskutil`, or `legacy` with hdiutil
+/// without one and when it is missing.
+fn run_disk_tool<T>(
+    diskutil: Option<&str>,
+    modern: &[&str],
+    legacy: &[&str],
+    run: impl Fn(&mut Command) -> io::Result<T>,
+) -> io::Result<T> {
+    if let Some(diskutil) = diskutil {
+        match run(Command::new(diskutil).args(modern)) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                log::warn!(
-                    "/usr/sbin/diskutil not found; falling back to hdiutil: {}",
-                    err
-                );
+                log::warn!("{diskutil} not found; falling back to hdiutil: {err}");
             }
             result => return result,
         }
     }
-    Command::new("/usr/bin/hdiutil")
-        .args(["detach", mount_point, "-force"])
-        .status()
+    run(Command::new("/usr/bin/hdiutil").args(legacy))
+}
+
+fn detach_dmg(mount_point: &str) -> io::Result<ExitStatus> {
+    detach_dmg_with(diskutil(), mount_point)
+}
+
+pub(super) fn detach_dmg_with(diskutil: Option<&str>, mount_point: &str) -> io::Result<ExitStatus> {
+    run_disk_tool(
+        diskutil,
+        &["eject", "force", mount_point],
+        &["detach", mount_point, "-force"],
+        |command| command.status(),
+    )
 }
 
 pub(super) fn attach_dmg(dmg_path: &str) -> ResultType<DmgGuard> {
+    attach_dmg_with(diskutil(), dmg_path)
+}
+
+pub(super) fn attach_dmg_with(diskutil: Option<&str>, dmg_path: &str) -> ResultType<DmgGuard> {
     let guard = DmgGuard(Some(create_dmg_mount_point()?));
     let mount_point = guard.mount_point();
     // Update images are input only, so never mount them writable.
-    let output = attach_dmg_readonly(dmg_path, mount_point)?;
+    let output = attach_dmg_readonly(diskutil, dmg_path, mount_point)?;
     if !output.status.success() {
         bail!(
             "Failed to attach DMG image at {dmg_path} to {mount_point}: {}: {}",
@@ -181,39 +202,17 @@ pub(super) fn attach_dmg(dmg_path: &str) -> ResultType<DmgGuard> {
     Ok(guard)
 }
 
-fn attach_dmg_readonly(dmg_path: &str, mount_point: &str) -> io::Result<Output> {
-    if super::major_version() >= HDIUTIL_DEPRECATED_MACOS_VERSION {
-        match Command::new("/usr/sbin/diskutil")
-            .args([
-                "image",
-                "attach",
-                "--readOnly",
-                "--nobrowse",
-                "--mountPoint",
-                mount_point,
-                dmg_path,
-            ])
-            .output()
-        {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                log::warn!(
-                    "/usr/sbin/diskutil not found; falling back to hdiutil: {}",
-                    err
-                );
-            }
-            result => return result,
-        }
-    }
-    Command::new("/usr/bin/hdiutil")
-        .args([
-            "attach",
-            "-readonly",
-            "-nobrowse",
-            "-mountpoint",
-            mount_point,
-            dmg_path,
-        ])
-        .output()
+fn attach_dmg_readonly(
+    diskutil: Option<&str>,
+    dmg_path: &str,
+    mount_point: &str,
+) -> io::Result<Output> {
+    run_disk_tool(
+        diskutil,
+        &["image", "attach", "--readOnly", "--nobrowse", "--mountPoint", mount_point, dmg_path],
+        &["attach", "-readonly", "-nobrowse", "-mountpoint", mount_point, dmg_path],
+        |command| command.output(),
+    )
 }
 
 pub(super) fn create_dmg_mount_point() -> ResultType<String> {
@@ -292,7 +291,7 @@ pub(super) fn extract_dmg_with_detach(
     let mount_point = guard.mount_point();
     let app_name = format!("{}.app", crate::get_app_name());
     let src_path = format!("{}/{}", mount_point, app_name);
-    super::verify_update_app_identity(installed_app, Path::new(&src_path))?;
+    super::verify_update_app(installed_app, Path::new(&src_path), &crate::get_app_name())?;
     let dest_path = format!("{}/{}", target_dir, app_name);
     let copy_status = Command::new("/usr/bin/ditto")
         .args(&[&src_path, &dest_path])

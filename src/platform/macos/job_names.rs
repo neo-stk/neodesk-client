@@ -44,6 +44,13 @@ pub fn agent_plist(stem: &str) -> String {
     format!("/Library/LaunchAgents/{}.plist", agent_label(stem))
 }
 
+/// What a detached root update that rolled back left behind: its log, for the
+/// restarted daemon. One per product, so a failed Companion update doesn't
+/// hold Desktop's back.
+pub fn update_failure(stem: &str) -> String {
+    format!("/var/root/.{}.update-failed", daemon_label(stem))
+}
+
 /// `text`, a script or plist that names the jobs and sockets after `exe`,
 /// with the Companion's own names: `sk.neode.neodesk_` becomes
 /// `sk.neode.neodesk-companion_`, `/tmp/neodesk-` becomes

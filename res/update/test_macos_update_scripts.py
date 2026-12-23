@@ -4,6 +4,7 @@ import os
 import plistlib
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -42,12 +43,15 @@ def render_script(script, arguments, macos_version):
     return command
 
 
-def write_bundle_id(app, bundle_id):
+def write_bundle_id(app, bundle_id, executable=APP_NAME):
     if bundle_id is None:
         return
     info = app / "Contents/Info.plist"
-    info.parent.mkdir(parents=True)
-    info.write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle_id}))
+    (info.parent / "MacOS").mkdir(parents=True)
+    (info.parent / "MacOS" / APP_NAME).write_text("app")
+    info.write_bytes(plistlib.dumps(
+        {"CFBundleIdentifier": bundle_id, "CFBundleExecutable": executable}
+    ))
 
 
 class MacosUpdateScriptTests(unittest.TestCase):
@@ -72,12 +76,16 @@ class MacosUpdateScriptTests(unittest.TestCase):
         failures = (
             "wrong_hash", "wrong_mount", "wrong_staged",
             "attach_failed", "eject_failed", "rollback",
+            "other_product", "linked_app", "linked_plist", "linked_executable", "linked_service",
+            "copy_failed", "rename_failed",
         )
         for macos_version in ("15.0", "27.0"):
             for transaction, scenarios in (
                 ("manual", ("success", *failures)),
                 ("launchd", ("success", *failures, "stale_service", "stale_agent")),
             ):
+                if macos_version == "27.0":
+                    scenarios = (*scenarios, "missing_tool")
                 for scenario in scenarios:
                     with self.subTest(
                         macos_version=macos_version, transaction=transaction, scenario=scenario
@@ -103,11 +111,14 @@ class MacosUpdateScriptTests(unittest.TestCase):
             for plist, name in plists.items():
                 plist.write_text(f"original {name}")
             write_bundle_id(installed, BUNDLE_ID)
-            write_bundle_id(candidate, "example.other" if scenario == "wrong_mount" else BUNDLE_ID)
+            write_bundle_id(
+                candidate,
+                "example.other" if scenario == "wrong_mount" else BUNDLE_ID,
+                "NeoDesk Companion" if scenario == "other_product" else APP_NAME,
+            )
             (installed / "marker").write_text("original")
             (candidate / "marker").write_text("update")
             service = candidate / "Contents" / "MacOS" / "service"
-            service.parent.mkdir()
             service.write_text(
                 "#!/bin/sh\nset -e\n"
                 + "".join(
@@ -117,6 +128,14 @@ class MacosUpdateScriptTests(unittest.TestCase):
                 + ("exit 1\n" if scenario == "rollback" else "exit 0\n")
             )
             service.chmod(0o755)
+            linked = {
+                "linked_plist": candidate / "Contents/Info.plist",
+                "linked_executable": candidate / "Contents/MacOS" / APP_NAME,
+                "linked_service": service,
+            }.get(scenario)
+            if linked is not None:
+                linked.rename(root / "outside")
+                linked.symlink_to(root / "outside")
             dmg.write_bytes(b"fixture DMG")
             digest = hashlib.sha256(dmg.read_bytes()).hexdigest()
             if scenario == "wrong_hash":
@@ -133,13 +152,16 @@ class MacosUpdateScriptTests(unittest.TestCase):
 
             cp = shlex.quote(str(candidate))
             attach = stub("attach", record("attach")
-                          + f'/bin/cp -R {cp} "$ND_TEST_MOUNT/{APP_NAME}.app"; '
+                          + (f'/bin/ln -s {cp} "$ND_TEST_MOUNT/{APP_NAME}.app"; '
+                             if scenario == "linked_app"
+                             else f'/bin/cp -R {cp} "$ND_TEST_MOUNT/{APP_NAME}.app"; ')
                           + 'touch "$ND_TEST_MOUNT/.mounted"; '
                           + ("exit 1" if scenario == "attach_failed" else "exit 0"))
             eject = stub("eject", record("eject")
                          + ("exit 1" if scenario in ("attach_failed", "eject_failed")
                             else 'rm "$ND_TEST_MOUNT/.mounted"'))
             copy = stub("ditto", record("copy")
+                        + ("exit 1; " if scenario == "copy_failed" else "")
                         + '/usr/bin/ditto "$@"; '
                         + ('/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier example.other" '
                            '"$2/Contents/Info.plist"' if scenario == "wrong_staged" else "true"))
@@ -176,6 +198,8 @@ class MacosUpdateScriptTests(unittest.TestCase):
             script = script.replace("/Library/LaunchAgents/", str(launch_agents) + "/")
             script = script.replace("/Library/LaunchDaemons/", str(launch_daemons) + "/")
             command = render_script(script, args, macos_version)
+            if scenario == "missing_tool":
+                command = command.replace("/usr/sbin/diskutil", str(root / "no-diskutil"))
             # Replace only the effects that require root or a mounted volume.
             # Keep argument construction, validation, the trap and both swaps.
             command = re.sub(
@@ -209,6 +233,9 @@ class MacosUpdateScriptTests(unittest.TestCase):
                 f"chown() {{ {chown} \"$@\"; }}; "
                 f"ditto() {{ {copy} \"$@\"; }}; "
                 "xattr() { true; }; pgrep() { return 1; }; "
+                + ('mv() { case "$1" in *.new.*) return 1;; esac; /bin/mv "$@"; }; '
+                   if scenario == "rename_failed" else "")
+                +
                 "sleep() { /bin/sleep 0.05; }; launchctl() { echo 'state = running'; }; "
             )
             result = subprocess.run(
@@ -228,9 +255,20 @@ class MacosUpdateScriptTests(unittest.TestCase):
                 "rollback": ["attach", "copy", "eject", "copy"],
                 "stale_service": ["attach", "copy", "eject", "copy"],
                 "stale_agent": ["attach", "copy", "eject", "copy"],
+                "missing_tool": ["attach", "copy", "eject", "copy"],
+                "copy_failed": ["attach", "copy", "eject"],
+                "rename_failed": ["attach", "copy", "eject", "copy"],
+                **dict.fromkeys(
+                    ("other_product", "linked_app", "linked_plist", "linked_executable",
+                     "linked_service"),
+                    ["attach", "eject"],
+                ),
             }
             self.assertEqual(steps, expected[scenario], result.stderr)
-            if scenario == "success":
+            succeeds = scenario in ("success", "missing_tool")
+            if scenario == "missing_tool":
+                self.assertIn("UPDATE_DMG_FALLBACK", result.stdout)
+            if succeeds:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((installed / "marker").read_text(), "update")
             else:
@@ -238,7 +276,7 @@ class MacosUpdateScriptTests(unittest.TestCase):
                 self.assertEqual((installed / "marker").read_text(), "original")
             for plist, name in plists.items():
                 revision = (
-                    "updated" if scenario == "success" and transaction == "launchd" else "original"
+                    "updated" if succeeds and transaction == "launchd" else "original"
                 )
                 self.assertEqual(plist.read_text(), f"{revision} {name}")
             if stale_socket is not None:
@@ -248,6 +286,112 @@ class MacosUpdateScriptTests(unittest.TestCase):
                 self.assertIn(str(verified / "mount"), result.stderr)
             else:
                 self.assertFalse(verified.exists())
+
+
+ROOT_SCRIPT = "#!/bin/sh\nrollback_done=0" + MACOS_SOURCE.split(
+    'r#"#!/bin/sh\nrollback_done=0', 1
+)[1].split('"#,\n', 1)[0]
+
+
+class RootUpdateScriptTests(unittest.TestCase):
+    """The detached script of the silent update (update_as_root) with stand-ins
+    for launchd and the disk, so it runs on Linux too."""
+
+    def run_update(self, scenario):
+        directory = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        app = root / f"{APP_NAME}.app"
+        staging = root / "staging"
+        source = staging / f"{APP_NAME}.app"
+        daemon_plist, agent_plist = root / "daemon.plist", root / "agent.plist"
+        result_file = root / ".job.update-failed"
+        for bundle, marker in ((app, "original"), (source, "update")):
+            write_bundle_id(bundle, BUNDLE_ID)
+            (bundle / "marker").write_text(marker)
+            service = bundle / "Contents/MacOS/service"
+            service.write_text(
+                f"#!/bin/sh\necho updated > {shlex.quote(str(daemon_plist))}\n"
+                f"echo updated > {shlex.quote(str(agent_plist))}\n"
+            )
+            service.chmod(0o755)
+        for plist, backup in ((daemon_plist, "daemon.bak"), (agent_plist, "agent.bak")):
+            plist.write_text("original\n")
+            (staging / backup).write_text("original\n")
+        ipc_name = f"nd-test-{os.getpid()}-{scenario}"
+        sockets = Path(f"/tmp/{ipc_name}-service")
+        sockets.mkdir(mode=0o700)
+        self.addCleanup(shutil.rmtree, sockets)
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(str(sockets / "ipc_service"))
+        # What the restarted old daemon finds: launchd starts it in the rollback.
+        seen_by_daemon = root / "seen"
+        failing = {
+            "copy_failed": "ditto() { return 1; }",
+            "rename_failed": 'mv() { case "$1" in */staged.app) return 1;; esac; /bin/mv "$@"; }',
+            "restore_failed": 'mv() { case "$1" in */staged.app|*.bak) return 1;; esac; /bin/mv "$@"; }',
+        }.get(scenario, "true")
+        stubs = f"""
+sleep() {{ :; }}
+chown() {{ :; }}
+xattr() {{ :; }}
+ditto() {{ /bin/cp -R "$1" "$2"; }}
+daemon={shlex.quote(str(root / "running"))}
+launchctl() {{
+    case "$1" in
+        print) [ -e "$daemon" ] || return 1; echo "    pid = $$"; echo "    state = running";;
+        bootout) rm -f "$daemon";;
+        load) touch "$daemon"; cat {shlex.quote(str(result_file))} > {shlex.quote(str(seen_by_daemon))} 2>/dev/null; return 0;;
+    esac
+}}
+# The daemon's process is this shell; "stopped" is what launchd says.
+kill() {{ [ -e "$daemon" ]; }}
+touch "$daemon"
+{failing}
+"""
+        script = ROOT_SCRIPT.format(
+            app_name=APP_NAME, app_bundle=app, src_app=source, uid_list="",
+            daemon_plist=daemon_plist, agent_plist=agent_plist, tmp_dir=staging,
+            result_file=result_file, ipc_name=ipc_name, daemon_label="daemon",
+            agent_label="agent", daemon_plist_bak=staging / "daemon.bak",
+            agent_plist_bak=staging / "agent.bak",
+        )
+        result = subprocess.run(
+            ["/bin/sh", "-c", stubs + script], text=True, capture_output=True, timeout=30,
+        )
+        return result, app, staging, result_file, seen_by_daemon, (daemon_plist, agent_plist)
+
+    def test_success_replaces_the_app_and_clears_an_earlier_failure(self):
+        result, app, staging, result_file, _, plists = self.run_update("success")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((app / "marker").read_text(), "update")
+        self.assertEqual([p.read_text() for p in plists], ["updated\n"] * 2)
+        self.assertFalse(staging.exists())
+        self.assertFalse(result_file.exists())
+
+    def test_a_failed_swap_restores_the_app_and_leaves_its_reason(self):
+        for scenario, reason in (
+            ("copy_failed", "ditto failed"),
+            ("rename_failed", "replacement mv failed"),
+        ):
+            with self.subTest(scenario=scenario):
+                result, app, staging, result_file, seen, plists = self.run_update(scenario)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((app / "marker").read_text(), "original")
+                self.assertFalse(app.with_name(app.name + ".bak").exists())
+                self.assertEqual([p.read_text() for p in plists], ["original\n"] * 2)
+                self.assertIn(reason, seen.read_text())
+                self.assertIn(reason, result_file.read_text())
+                self.assertIn("verified healthy", result_file.read_text())
+                self.assertFalse(staging.exists(), "the staging folder stays behind")
+
+    def test_an_incomplete_rollback_keeps_the_staging_folder(self):
+        result, app, staging, result_file, _, _ = self.run_update("restore_failed")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rollback restoration failed", result_file.read_text())
+        self.assertTrue((staging / "daemon.bak").exists())
+        self.assertTrue(app.with_name(app.name + ".bak").exists())
 
 
 if __name__ == "__main__":
