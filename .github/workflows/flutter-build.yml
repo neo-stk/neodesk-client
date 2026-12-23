@@ -542,7 +542,8 @@ jobs:
 
       - name: Setup vcpkg
         id: setup-vcpkg
-        continue-on-error: ${{ inputs.release-build }}
+        # It clones vcpkg and downloads its binary without a retry of its own
+        continue-on-error: true
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: C:\vcpkg
@@ -550,7 +551,7 @@ jobs:
           doNotCache: ${{ inputs.release-build }}
 
       - name: Retry vcpkg setup
-        if: ${{ inputs.release-build && steps.setup-vcpkg.outcome == 'failure' }}
+        if: steps.setup-vcpkg.outcome == 'failure'
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: C:\vcpkg
@@ -1015,14 +1016,15 @@ jobs:
 
       - name: Setup vcpkg
         id: setup-vcpkg
-        continue-on-error: ${{ inputs.release-build }}
+        # It clones vcpkg and downloads its binary without a retry of its own
+        continue-on-error: true
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
           doNotCache: ${{ inputs.release-build }}
 
       - name: Retry vcpkg setup
-        if: ${{ inputs.release-build && steps.setup-vcpkg.outcome == 'failure' }}
+        if: steps.setup-vcpkg.outcome == 'failure'
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
@@ -1336,7 +1338,8 @@ jobs:
       - name: Setup vcpkg
         id: setup-vcpkg
         if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true'
-        continue-on-error: ${{ inputs.release-build }}
+        # It clones vcpkg and downloads its binary without a retry of its own
+        continue-on-error: true
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: /opt/artifacts/vcpkg
@@ -1344,7 +1347,7 @@ jobs:
           doNotCache: ${{ inputs.release-build }}
 
       - name: Retry vcpkg setup
-        if: ${{ inputs.release-build && steps.setup-vcpkg.outcome == 'failure' }}
+        if: steps.setup-vcpkg.outcome == 'failure'
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: /opt/artifacts/vcpkg

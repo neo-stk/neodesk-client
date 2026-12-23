@@ -592,6 +592,14 @@ class ServerModel with ChangeNotifier {
         onTap: () {},
         page: desktop.buildConnectionCard(client)));
     Future.delayed(Duration.zero, () async {
+      // On Linux raising the window takes the focus from the program the
+      // caller works in, and openCmWindow shows it when it has its size: only
+      // a new request in a window that is there already is raised
+      if (isLinux &&
+          desktopType == DesktopType.cm &&
+          (client.authorized || await windowManager.getOpacity() != 1)) {
+        return;
+      }
       if (!hideCm) windowOnTop(null);
     });
     parent.target?.chatModel

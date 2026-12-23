@@ -351,6 +351,8 @@ enum MessageInput {
     Key((KeyEvent, bool)),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Pointer((PointerDeviceEvent, i32)),
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    ReleaseKeys,
     BlockOn,
     BlockOff,
 }
@@ -1093,6 +1095,10 @@ impl Connection {
                             log::info!("Change permission {} -> {}", name, enabled);
                             if &name == "keyboard" {
                                 conn.keyboard = enabled;
+                                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                if !enabled && conn.authorized {
+                                    conn.tx_input.send(MessageInput::ReleaseKeys).ok();
+                                }
                                 conn.send_permission(Permission::Keyboard, enabled).await;
                                 conn.apply_switch_subscriptions(&name, effect);
                             } else if &name == "clipboard" {
@@ -1206,6 +1212,10 @@ impl Connection {
                                     );
                                 }
                                 _ => {
+                                    let clip = crate::clipboard_file::clear_file_size_flags_for_old_peer(
+                                        clip,
+                                        hbb_common::get_version_number(&conn.lr.version),
+                                    );
                                     allow_err!(conn.stream.send(&clip_2_msg(clip)).await);
                                 }
                             }
@@ -1340,7 +1350,7 @@ impl Connection {
                                 }
                             }
                             Err(err) =>  {
-                                conn.on_close(&err.to_string(), false).await;
+                                conn.on_close(&err.to_string(), true).await;
                                 break;
                             }
                         }
@@ -1369,7 +1379,7 @@ impl Connection {
                         }
                     }
                     if let Err(err) = conn.stream.send(&value as &Message).await {
-                        conn.on_close(&err.to_string(), false).await;
+                        conn.on_close(&err.to_string(), true).await;
                         break;
                     }
                 },
@@ -1424,7 +1434,7 @@ impl Connection {
                             #[cfg(not(target_os = "ios"))]
                             if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(&conn.lr.version, &conn.lr.my_platform, _multi_clipboards) {
                                 if let Err(err) = conn.stream.send(&msg_out).await {
-                                    conn.on_close(&err.to_string(), false).await;
+                                    conn.on_close(&err.to_string(), true).await;
                                     break;
                                 }
                                 continue;
@@ -1435,7 +1445,7 @@ impl Connection {
 
                     let msg: &Message = &msg;
                     if let Err(err) = conn.stream.send(msg).await {
-                        conn.on_close(&err.to_string(), false).await;
+                        conn.on_close(&err.to_string(), true).await;
                         break;
                     }
                 },
@@ -1614,6 +1624,8 @@ impl Connection {
     fn handle_input(receiver: std_mpsc::Receiver<MessageInput>, tx: Sender, conn_id: i32) {
         let mut block_input_mode = false;
         set_input_conn(conn_id);
+        #[cfg(windows)]
+        let mut sent_keys = false;
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             rdev::set_mouse_extra_info(enigo::ENIGO_INPUT_EXTRA_VALUE);
@@ -1642,6 +1654,10 @@ impl Connection {
                         );
                     }
                     MessageInput::Key((mut msg, press)) => {
+                        #[cfg(windows)]
+                        {
+                            sent_keys = true;
+                        }
                         // Set the press state to false, use `down` only in `handle_key()`.
                         msg.press = false;
                         if press {
@@ -1661,6 +1677,13 @@ impl Connection {
                     }
                     MessageInput::Pointer((msg, id)) => {
                         handle_pointer(&msg, id);
+                    }
+                    MessageInput::ReleaseKeys => {
+                        release_conn_keys(conn_id);
+                        #[cfg(windows)]
+                        if sent_keys {
+                            crate::portable_service::client::release_keys(true);
+                        }
                     }
                     MessageInput::BlockOn => {
                         let (ok, msg) = crate::platform::block_input(true);
@@ -1699,6 +1722,12 @@ impl Connection {
         }
         // The connection is gone: a key it held down stays pressed no longer
         release_conn_keys(conn_id);
+        // The capture helper holds the keys it typed itself, for all sessions
+        // together: only a session that typed lets go of them
+        #[cfg(windows)]
+        if sent_keys {
+            crate::portable_service::client::release_keys(true);
+        }
         #[cfg(target_os = "linux")]
         clear_remapped_keycode();
         log::debug!("Input thread exited");
@@ -6163,6 +6192,12 @@ impl Connection {
             msg_out.set_message_box(res);
             msg_out
         };
+
+        // Released controllers still offer the menu without keyboard permission: tell them.
+        if !self.peer_keyboard_enabled() {
+            self.send(make_msg("Peer denied".to_owned())).await;
+            return;
+        }
 
         if t.on {
             if !virtual_display_manager::is_virtual_display_supported() {
