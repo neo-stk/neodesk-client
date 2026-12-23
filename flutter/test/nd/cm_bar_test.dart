@@ -19,10 +19,11 @@ import 'package:flutter_hbb/desktop/pages/server_page.dart'
     show
         CmFileList,
         CmWindowShaper,
+        cmActive,
         cmBarActivity,
         cmBarAllowed,
         cmBarClient,
-        cmActive,
+        cmBarOrganization,
         cmBarPeople,
         cmTabLabel;
 import 'package:flutter_hbb/models/cm_file_model.dart';
@@ -48,11 +49,13 @@ Client _client(int id, String name, String peerId,
     {bool authorized = true,
     bool vouched = false,
     String namedVia = '',
+    String? company,
     bool file = false,
     bool disconnected = false}) {
   final c = Client(id, authorized, file, false, name, peerId, true, true, true);
   c.vouched = vouched;
   c.namedVia = namedVia;
+  c.company = company;
   c.disconnected = disconnected;
   return c;
 }
@@ -619,6 +622,60 @@ void main() {
     final unnamed = _client(2, 'Olga Operator', 'neodesk-web-k2j4h8');
     expect(cmBarPeople([unnamed], quickSupport: false), ['Someone unknown']);
     expect(cmConfirmedLine(of(''), vouched: false, named: false), isNull);
+  });
+
+  // #1184: the organization of the server's branding, as the notification of
+  // unattended access names it, only next to a name the server confirmed
+  test('the bar names the organization with one confirmed caller only', () {
+    useLanguage('en');
+    const it = 'Fernhill IT';
+    Client client(String name, String peerId,
+            {bool vouched = false, String namedVia = '', String? company = it}) =>
+        _client(1, name, peerId,
+            vouched: vouched, namedVia: namedVia, company: company);
+    String bar(List<Client> clients) => cmBarText(
+            cmBarPeople(clients, quickSupport: false),
+            organization: cmBarOrganization(clients, quickSupport: false))
+        .sentence;
+    const does = 'is viewing and controlling your computer';
+    for (final confirmed in [
+      client('Olga Operator', 'neodesk-web-k2j4h8', vouched: true),
+      client('Olga Operator', '828416401', namedVia: 'desktop'),
+    ]) {
+      expect(bar([confirmed]), 'Olga Operator (Fernhill IT) $does');
+      expect(bar([confirmed, _client(2, 'Mara', '702118446')]),
+          '2 people are connected');
+    }
+    // The service names none, or is one that doesn't send it
+    for (final none in [null, '', ' ']) {
+      expect(
+          bar([client('Olga Operator', '828416401', namedVia: 'desktop', company: none)]),
+          'Olga Operator $does');
+    }
+    // Nobody confirmed the caller: no organization, also none they claim
+    expect(bar([client('Mara', '828416401')]), 'Mara $does');
+    expect(bar([client('Olga Operator (Fernhill IT)', '828416401')]),
+        'Olga Operator $does');
+    expect(bar([client('(Fernhill IT)', '828416401')]), 'Someone unknown $does');
+  });
+
+  testWidgets('the bar says the organization once', (tester) async {
+    useLanguage('en');
+    Future<void> show(String organization) => pumpScreen(
+        tester,
+        CmBarWindow(
+            bar: CmSessionBar(
+                brand: const CmBrand(name: 'Fernhill IT'),
+                text: cmBarText(['Olga Operator'], organization: organization),
+                onStop: () {},
+                onExpand: () {})),
+        size: const Size(900, 80));
+    await show('Fernhill IT');
+    expect(find.textContaining('Fernhill IT', findRichText: true), findsOneWidget);
+    expect(find.text('Fernhill IT'), findsNothing);
+    // A caller nobody confirmed: the hoster's name stays at the left
+    await show('');
+    expect(find.text('Fernhill IT'), findsOneWidget);
   });
 
   test('a named caller is no vouched caller (#673)', () {

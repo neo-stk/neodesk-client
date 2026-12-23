@@ -108,6 +108,7 @@ class CmCaller {
       required this.line,
       this.lineIsId = false,
       this.unknown = false,
+      this.organization = '',
       this.warning});
 
   /// The name in the header and the title.
@@ -122,9 +123,23 @@ class CmCaller {
   /// The window does not name the caller: nothing of theirs is shown.
   final bool unknown;
 
+  /// The organization named with a caller the server confirmed: the company
+  /// of the server's branding, as in the notification at the start of an
+  /// unattended session. Empty for every other caller and without one.
+  final String organization;
+
   /// Shown above the switches when the caller is not confirmed.
   final String? warning;
 }
+
+/// [name] with [organization] in brackets; the name alone without one.
+String cmWithOrganization(String name, String organization) =>
+    organization.isEmpty ? name : '$name ($organization)';
+
+/// The name a caller gives itself without anything in brackets: only the
+/// server names an organization ([cmWithOrganization]).
+String cmOwnName(String name) =>
+    name.split(RegExp(r'[(\[{（［｛]')).first.trim();
 
 /// What the window says about a caller. A caller the server vouched for
 /// (A271) has the helper's name the server gave and "From the NeoDesk web
@@ -138,7 +153,8 @@ class CmCaller {
 /// unknown; elsewhere a desktop caller keeps its name and ID, and without
 /// a name (a managed computer never passes one on) only the ID.
 /// Unconfirmed, the window warns before Allow, and in quick support says
-/// that only the password lets someone in.
+/// that only the password lets someone in. [company] is the company the
+/// service sent with the session, named with a confirmed caller only.
 CmCaller cmCaller(
     {required String name,
     required String peerId,
@@ -146,10 +162,13 @@ CmCaller cmCaller(
     required bool quickSupport,
     required bool offersAllow,
     String vouchedVia = '',
-    String namedVia = ''}) {
+    String namedVia = '',
+    String? company}) {
+  final organization = company?.trim() ?? '';
   if (vouched && name.trim().isNotEmpty) {
     return CmCaller(
         name: name,
+        organization: organization,
         line: tr(vouchedVia == 'desktop'
             ? 'nd-cm-from-app'
             : 'nd-cm-from-console'));
@@ -157,6 +176,7 @@ CmCaller cmCaller(
   if (namedVia.isNotEmpty && name.trim().isNotEmpty) {
     return CmCaller(
         name: name,
+        organization: organization,
         line: tr(
             namedVia == 'desktop' ? 'nd-cm-from-app' : 'nd-cm-from-console'));
   }
@@ -166,11 +186,12 @@ CmCaller cmCaller(
           ? tr('nd-cm-password-only')
           : null;
   if (!quickSupport && cmPeerIsDevice(peerId)) {
+    final own = cmOwnName(name);
     return CmCaller(
-        name: name.isNotEmpty ? name : tr('nd-cm-unknown-caller'),
+        name: own.isNotEmpty ? own : tr('nd-cm-unknown-caller'),
         line: formatNdId(peerId),
         lineIsId: true,
-        unknown: name.isEmpty,
+        unknown: own.isEmpty,
         warning: warning);
   }
   return CmCaller(
@@ -418,6 +439,7 @@ class CmRequestBody extends StatefulWidget {
     required this.header,
     required this.name,
     required this.permissions,
+    this.organization = '',
     this.warning,
     this.scamWarning = false,
     this.sessionType = ClientType.remote,
@@ -426,6 +448,9 @@ class CmRequestBody extends StatefulWidget {
 
   final Widget header;
   final String name;
+
+  /// The confirmed caller's organization, next to the name in the title.
+  final String organization;
   final List<CmPermission> permissions;
   final String? warning;
 
@@ -447,6 +472,9 @@ class _CmRequestBodyState extends State<CmRequestBody> {
   /// True while the title holds the focus it was given on arrival.
   bool _arrivalFocus = false;
 
+  String get _sentence => tr('nd-cm-request-title',
+      [cmWithOrganization(widget.name, widget.organization)]);
+
   @override
   void initState() {
     super.initState();
@@ -456,8 +484,7 @@ class _CmRequestBodyState extends State<CmRequestBody> {
         _arrivalFocus = true;
         _titleFocus.requestFocus();
       }
-      ndAnnounce(context, tr('nd-cm-request-title', [widget.name]),
-          assertive: true);
+      ndAnnounce(context, _sentence, assertive: true);
     });
   }
 
@@ -471,7 +498,7 @@ class _CmRequestBodyState extends State<CmRequestBody> {
   Widget build(BuildContext context) {
     final t = context.ndText;
     final name = widget.name;
-    final title = Text(tr('nd-cm-request-title', [name]), style: t.titleMd);
+    final title = Text(_sentence, style: t.titleMd);
     final systemWantsRing = (MediaQuery.maybeAccessibleNavigationOf(context) ??
             false) ||
         (MediaQuery.maybeHighContrastOf(context) ?? false);
@@ -734,9 +761,12 @@ class _CmBarOrCardState extends State<CmBarOrCard> {
 
 /// The bar's sentence, with the part to set in bold.
 class CmBarText {
-  const CmBarText(this.sentence, {this.name = ''});
+  const CmBarText(this.sentence, {this.name = '', this.organization = ''});
   final String sentence;
   final String name;
+
+  /// The organization the sentence names with [name]; empty for none.
+  final String organization;
 }
 
 /// What one person does on this computer, as the bar says it: the most
@@ -759,16 +789,24 @@ String _barSentenceKey(CmBarActivity activity) => switch (activity) {
 /// terminal, the camera or a tunnel), or how many people are connected.
 /// The sentence stays the same while they use the mouse and keyboard, so
 /// the bar doesn't change size under them. A session that is recorded says
-/// so after it.
+/// so after it. [organization] is the one person's, when the server
+/// confirmed them (cmBarOrganization).
 CmBarText cmBarText(List<String> names,
-    {bool recorded = false, CmBarActivity activity = CmBarActivity.control}) {
+    {bool recorded = false,
+    CmBarActivity activity = CmBarActivity.control,
+    String organization = ''}) {
   final note = recorded ? '. ${tr('nd-recording-recorded')}' : '';
   if (names.length > 1) {
     return CmBarText(
         tr('nd-cm-bar-count', [NdFormat.number(names.length)]) + note);
   }
   final name = names.isEmpty ? '' : names.first;
-  return CmBarText(tr(_barSentenceKey(activity), [name]) + note, name: name);
+  return CmBarText(
+      tr(_barSentenceKey(activity),
+              [cmWithOrganization(name, organization)]) +
+          note,
+      name: name,
+      organization: organization);
 }
 
 /// The card's notice while the session is recorded, as long as it is.
@@ -783,7 +821,8 @@ class CmRecordedNotice extends StatelessWidget {
 }
 
 /// The bar at the top of the screen during a session: drag handle, the
-/// mark (or the hoster's picture and name), who is connected, the "Powered
+/// mark (or the hoster's picture and name, the name only when the sentence
+/// doesn't name the same organization), who is connected, the "Powered
 /// by NeoDesk" line when [brand] asks for it, Files once files move, Chat,
 /// Stop and Expand. When it appears, the screen reader says who is on the
 /// computer.
@@ -840,6 +879,8 @@ class _CmSessionBarState extends State<CmSessionBar> {
     final c = context.nd;
     final t = context.ndText;
     final brand = widget.brand;
+    final brandInSentence =
+        brand.named && brand.name == widget.text.organization;
     final sentence = widget.text.sentence;
     final name = widget.text.name;
     // The name in bold inside the translated sentence
@@ -879,8 +920,11 @@ class _CmSessionBarState extends State<CmSessionBar> {
           ),
         ),
         const SizedBox(width: 4),
-        if (!brand.named) ...[
+        if (!brand.named || (brandInSentence && brand.logo == null)) ...[
           const NdLogoMark(size: 18),
+          const SizedBox(width: 10),
+        ] else if (brandInSentence) ...[
+          SizedBox(height: 18, width: 18, child: brand.logo),
           const SizedBox(width: 10),
         ] else ...[
           if (brand.logo != null) ...[
