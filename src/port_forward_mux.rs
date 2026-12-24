@@ -749,9 +749,8 @@ mod tunnel {
         if let Some(reason) = told {
             report(Report::Ended(reason));
         }
-        if kcp.is_some() {
-            // Its end reaches the device only while this lives
-            hbb_common::sleep(1.0).await;
+        if let Some(kcp) = kcp {
+            kcp.finish().await;
         }
     }
 }

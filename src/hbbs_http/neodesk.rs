@@ -115,6 +115,7 @@ pub fn connection_policy_fields() -> Value {
 pub fn device_capabilities() -> Vec<&'static str> {
     let mut capabilities = vec![
         "remote_desktop",
+        crate::kcp_stream::CAP_TUNNEL_OVER_UDP,
         "telemetry.metrics",
         "inventory.hardware",
         "telemetry.services",

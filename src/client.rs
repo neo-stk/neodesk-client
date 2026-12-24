@@ -368,6 +368,12 @@ impl Client {
         }
     }
 
+    /// How long an attempt waits for the server to say which UDP port it sees,
+    /// from when it is connected to it over TCP. It goes on as soon as it knows,
+    /// and the attempt without UDP runs beside it, so only a network that blocks
+    /// UDP takes all of it and nobody waits for it there.
+    const UDP_PORT_WAIT: Duration = Duration::from_millis(400);
+
     async fn _start_inner(
         peer: String,
         key: String,
@@ -440,8 +446,7 @@ impl Client {
                 if port > 0 {
                     break;
                 }
-                // await for 0.5 RTT
-                if tm.elapsed() > rtt / 2 {
+                if tm.elapsed() > Self::UDP_PORT_WAIT {
                     break;
                 }
                 hbb_common::sleep(0.001).await;
@@ -4850,19 +4855,21 @@ async fn udp_nat_connect(
     typ: &'static str,
     ms_timeout: u64,
 ) -> ResultType<(Stream, Option<KcpStream>, &'static str)> {
-    crate::punch_udp(socket.clone(), false)
+    // One limit for both steps: the relay waits until every direct way failed
+    let limit = Duration::from_millis(ms_timeout);
+    let connect = async {
+        crate::punch_udp(socket.clone(), false).await?;
+        KcpStream::connect(socket, limit).await
+    };
+    let (kcp, stream) = tokio::time::timeout(limit, connect)
         .await
+        .map_err(|_| anyhow!("no {typ} connection within {limit:?}"))
+        .and_then(|res| res)
         .map_err(|err| {
-            log::debug!("{err}");
-            anyhow!(err)
+            log::debug!("Failed to connect over {typ}: {err}");
+            err
         })?;
-    let res = KcpStream::connect(socket, Duration::from_millis(ms_timeout))
-        .await
-        .map_err(|err| {
-            log::debug!("Failed to connect KCP stream: {}", err);
-            anyhow!(err)
-        })?;
-    Ok((res.1, Some(res.0), typ))
+    Ok((stream, Some(kcp), typ))
 }
 
 #[cfg(test)]

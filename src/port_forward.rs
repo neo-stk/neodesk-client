@@ -286,9 +286,8 @@ pub async fn listen<I: Interface>(
                                 Err(err) => interface.msgbox("error", "Error", &err.to_string(), ""),
                             }
                             log::info!("connection from {:?} closed", addr);
-                            if kcp.is_some() {
-                                // Its end reaches the device only while this lives
-                                hbb_common::sleep(1.0).await;
+                            if let Some(kcp) = kcp {
+                                kcp.finish().await;
                             }
                         });
                     }
