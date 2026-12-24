@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hbb_common::{config::{keys, Config}, lazy_static, log, tokio};
+use hbb_common::{config::Config, lazy_static, log, tokio};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::ipc::{self, Data, ResourcePolicyToken};
@@ -279,21 +279,14 @@ async fn fetch_and_report(base: &str, device_id: &str, token: &str) {
         return;
     }
     let status = resp.status().as_u16();
-    let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
-    let (signature, signed_at) = (header(signed_answer::SIGNATURE_HEADER), header(signed_answer::SIGNED_AT_HEADER));
+    let (signature, signed_at) = signed_answer::read_signature(&resp);
     let Ok(text) = resp.text().await else {
         log::debug!("resource rules unreadable");
         return;
     };
-    // The server signs the rules: a server that has shown a hybrid key must,
-    // and an answer it leaves unsigned is ignored (docs/signed-answers.md).
-    // GET, so the request body is empty.
-    let must_sign = super::neodesk::server_signs_answers();
-    let trusted = match signed_answer::server_key(&Config::get_option(keys::OPTION_KEY)) {
-        Some(key) => signed_answer::check(&key, Kind::ResourcePolicy, device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()).trusts(must_sign),
-        None => !must_sign,
-    };
-    if !trusted {
+    // A server that has shown a hybrid key must sign; an unsigned answer
+    // from such a server is ignored (docs/signed-answers.md). GET: no body.
+    if !signed_answer::trusted(Kind::ResourcePolicy, device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()) {
         log::warn!("resource rules not signed by the server; ignoring them");
         return;
     }

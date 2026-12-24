@@ -378,7 +378,11 @@ pub async fn ask(
         crate::hbbs_http::signed_answer::Kind::UnattendedCaller, device_id, &nonce, &request,
         answer.status, &answer.signature, &answer.signed_at, answer.raw.as_bytes(),
     ) {
-        log::warn!("Unattended caller answer not signed by the server; not vouching");
+        log::warn!(
+            "Unattended caller answer not signed by the server; not vouching (status {}, {})",
+            answer.status,
+            answer.body.get("error").and_then(serde_json::Value::as_str).unwrap_or("no error"),
+        );
         return None;
     }
     Some(answer)

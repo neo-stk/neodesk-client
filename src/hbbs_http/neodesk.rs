@@ -344,12 +344,29 @@ fn cached_key_usable(from: &str, base: &str, age: Duration, hybrid: bool) -> boo
 /// hybrid key, so a server that has shown one must sign; an answer it leaves
 /// unsigned is then ignored.
 pub(crate) fn server_signs_answers() -> bool {
+    let now = hbb_common::get_time() / 1000;
+    let server_key = Config::get_option(keys::OPTION_KEY);
     only_hybrid_keys()
-        || had_signed_key(
-            &LocalConfig::get_option(TELEMETRY_KEY_HYBRID),
-            &Config::get_option(keys::OPTION_KEY),
-            hbb_common::get_time() / 1000,
-        )
+        || had_signed_key(&LocalConfig::get_option(TELEMETRY_KEY_HYBRID), &server_key, now)
+        // The process that fetches may not be the one that seals heartbeats
+        // (the root service on Linux and macOS fetches the resource rules). So
+        // it learns the server signs from a signed answer of its own and
+        // remembers it, and asks for a signature from then on.
+        || had_signed_key(&LocalConfig::get_option(RULES_SIGNED), &server_key, now)
+}
+
+/// Remembers that this server signed an answer, so the next unsigned one is
+/// ignored. Kept per server key, for a day like the hybrid mark.
+pub(crate) fn note_server_signs_answers() {
+    let server_key = Config::get_option(keys::OPTION_KEY);
+    if server_key.is_empty() {
+        return;
+    }
+    let now = hbb_common::get_time() / 1000;
+    let noted = format!("{server_key} {now}");
+    if LocalConfig::get_option(RULES_SIGNED) != noted {
+        LocalConfig::set_option(RULES_SIGNED.to_owned(), noted);
+    }
 }
 
 /// Whether the server's minimum says that every request to it is sealed in
@@ -373,6 +390,11 @@ const TELEMETRY_KEY_SIGNED: &str = "neodesk-telemetry-key-signed";
 
 /// The same for a key of format 2 (telemetry_hybrid.rs).
 const TELEMETRY_KEY_HYBRID: &str = "neodesk-telemetry-key-hybrid";
+
+/// The server last signed a rule or caller answer this app saw, as
+/// "<server key> <unix seconds>", so the fetching process asks for a
+/// signature even when it is not the one that seals heartbeats (#731).
+const RULES_SIGNED: &str = "neodesk-rules-signed";
 
 /// How long after a signed key an answer without one is taken for an error.
 const TELEMETRY_KEY_SIGNED_FOR: i64 = 24 * 3600;
@@ -1028,19 +1050,14 @@ pub async fn sync_device_policy() {
         return;
     }
     let status = resp.status().as_u16();
-    let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
-    let (signature, signed_at) = (header(signed_answer::SIGNATURE_HEADER), header(signed_answer::SIGNED_AT_HEADER));
+    let (signature, signed_at) = signed_answer::read_signature(&resp);
     let Ok(text) = resp.text().await else {
         log::debug!("Companion policy unreadable");
         return;
     };
-    // A server that has shown a hybrid key must sign (docs/signed-answers.md)
-    let must_sign = server_signs_answers();
-    let trusted = match signed_answer::server_key(&Config::get_option(keys::OPTION_KEY)) {
-        Some(key) => signed_answer::check(&key, Kind::DevicePolicy, &device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()).trusts(must_sign),
-        None => !must_sign,
-    };
-    if !trusted {
+    // A server that has shown a hybrid key must sign; an unsigned answer from
+    // such a server is ignored (docs/signed-answers.md). GET: no request body.
+    if !signed_answer::trusted(Kind::DevicePolicy, &device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()) {
         log::warn!("device policy not signed by the server; ignoring it");
         return;
     }

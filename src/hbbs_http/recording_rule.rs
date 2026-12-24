@@ -118,16 +118,11 @@ pub async fn fetch() -> Option<Rule> {
         return None;
     }
     let status = resp.status().as_u16();
-    let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
-    let (signature, signed_at) = (header(signed_answer::SIGNATURE_HEADER), header(signed_answer::SIGNED_AT_HEADER));
+    let (signature, signed_at) = signed_answer::read_signature(&resp);
     let text = resp.text().await.ok()?;
-    // A server that has shown a hybrid key must sign (docs/signed-answers.md)
-    let must_sign = super::neodesk::server_signs_answers();
-    let trusted = match signed_answer::server_key(&Config::get_option(keys::OPTION_KEY)) {
-        Some(key) => signed_answer::check(&key, Kind::RecordingRule, &device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()).trusts(must_sign),
-        None => !must_sign,
-    };
-    if !trusted {
+    // A server that has shown a hybrid key must sign; an unsigned answer from
+    // such a server is ignored (docs/signed-answers.md). GET: no request body.
+    if !signed_answer::trusted(Kind::RecordingRule, &device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()) {
         log::warn!("recording rule not signed by the server; ignoring it");
         return None;
     }

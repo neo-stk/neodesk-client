@@ -174,11 +174,30 @@ pub fn trusted(
     let must_sign = super::neodesk::server_signs_answers();
     match server_key(&Config::get_option(keys::OPTION_KEY)) {
         Some(key) => {
-            check(&key, kind, device_id, nonce, request, status, signature, signed_at, body)
-                .trusts(must_sign)
+            let verdict =
+                check(&key, kind, device_id, nonce, request, status, signature, signed_at, body);
+            if verdict == Verdict::Trusted {
+                // This process learns the server signs and asks for a
+                // signature from now on, also after a restart.
+                super::neodesk::note_server_signs_answers();
+            }
+            verdict.trusts(must_sign)
         }
         None => !must_sign,
     }
+}
+
+/// The two signature headers of a response, empty when they are absent.
+pub fn read_signature(response: &reqwest::Response) -> (String, String) {
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned()
+    };
+    (header(SIGNATURE_HEADER), header(SIGNED_AT_HEADER))
 }
 
 /// 32 random bytes and their text for `?nonce=` (base64url without
@@ -218,9 +237,6 @@ mod tests {
         .unwrap()
     }
 
-    /// The shared vector (the same file the server records): the server key
-    /// verifies every answer, and a wrong device, nonce, status, request or
-    /// body does not.
     /// check() and the verdict: a held signature is Trusted and acted on; a
     /// missing one is Unsigned (ignored once the server must sign); a wrong one
     /// is Bad and never acted on.
@@ -261,6 +277,9 @@ mod tests {
         }
     }
 
+    /// The shared vector (the same file the server records): the server key
+    /// verifies every answer, and a wrong device, nonce, status, request or
+    /// body does not.
     #[test]
     fn the_shared_vector_verifies() {
         let v: Value =

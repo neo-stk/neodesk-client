@@ -402,7 +402,11 @@ pub async fn ask(session: &str, secret: &str, kind: Kind) -> Option<(u16, Value)
             crate::hbbs_http::signed_answer::Kind::ShellCaller, &device_id, &nonce, &request,
             answer.status, &answer.signature, &answer.signed_at, answer.raw.as_bytes(),
         ) {
-            log::warn!("Shell caller answer not signed by the server; not vouching");
+        log::warn!(
+            "Shell caller answer not signed by the server; not vouching (status {}, {})",
+            answer.status,
+            answer.body.get("error").and_then(serde_json::Value::as_str).unwrap_or("no error"),
+        );
             return None;
         }
         Some((answer.status, answer.body))

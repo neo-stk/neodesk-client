@@ -141,7 +141,11 @@ pub async fn ask(
         crate::hbbs_http::signed_answer::Kind::SessionCaller, device_id, &nonce, &request,
         answer.status, &answer.signature, &answer.signed_at, answer.raw.as_bytes(),
     ) {
-        log::info!("Caller's name: the answer was not signed by the server");
+        log::info!(
+            "Caller's name: the answer was not signed by the server (status {}, {})",
+            answer.status,
+            answer.body.get("error").and_then(serde_json::Value::as_str).unwrap_or("no error"),
+        );
         return None;
     }
     let named = named_of(&answer, device_id, &check.session);
