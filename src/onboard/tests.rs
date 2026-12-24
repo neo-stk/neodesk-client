@@ -27,6 +27,7 @@ use super::{
 struct Request {
     method: String,
     path: String,
+    query: String,
     headers: HashMap<String, String>,
     body: Value,
 }
@@ -108,6 +109,11 @@ fn serve(stream: TcpStream, handler: &Handler, kept: &Mutex<Vec<Request>>) {
         return;
     }
     let (method, path) = (method.to_owned(), path.to_owned());
+    // Route on the path; the query (e.g. ?nonce=) is kept apart, as a real server does
+    let (path, query) = match path.split_once('?') {
+        Some((p, q)) => (p.to_owned(), q.to_owned()),
+        None => (path, String::new()),
+    };
     let mut headers = HashMap::new();
     loop {
         let mut header = String::new();
@@ -133,6 +139,7 @@ fn serve(stream: TcpStream, handler: &Handler, kept: &Mutex<Vec<Request>>) {
     let request = Request {
         method,
         path,
+        query,
         headers,
         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
     };
@@ -721,7 +728,7 @@ fn quick_support_without_a_session_asks_for_no_feedback() {
 #[test]
 fn feedback_questions_are_taken_only_from_a_good_answer() {
     use super::feedback;
-    let answer = |status: u16, body: Value| http::Answer { status, body };
+    let answer = |status: u16, body: Value| http::Answer { status, body, ..Default::default() };
     let form = |questions: Value| json!({"success": true, "form": {"questions": questions}});
     let got = feedback::questions(&answer(200, form(json!([
         {"id": "a", "kind": "rating", "label": " How was it? ", "required": true},
@@ -780,7 +787,7 @@ fn feedback_answers_fit_the_questions() {
     assert_eq!(feedback::body(&questions, &json!({"stars": 6})), None);
     assert_eq!(feedback::body(&questions, &json!({"stars": 0})), None);
 
-    let answer = |status: u16, body: Value| http::Answer { status, body };
+    let answer = |status: u16, body: Value| http::Answer { status, body, ..Default::default() };
     assert_eq!(feedback::sent_state(&answer(200, json!({"success": true}))), "sent");
     assert_eq!(feedback::sent_state(&answer(409, json!({"error": "already_given"}))), "sent");
     assert_eq!(feedback::sent_state(&answer(400, json!({"error": "invalid_answers"}))), "failed");
@@ -829,7 +836,7 @@ fn quick_support_takes_only_the_password_unless_the_server_vouches() {
 
 /// An answer of the caller check, as the console sends it.
 fn caller_answer(status: u16, body: Value) -> http::Answer {
-    http::Answer { status, body }
+    http::Answer { status, body, ..Default::default() }
 }
 
 fn vouched(device_id: &str, session: &str, helper: &str) -> Value {
@@ -1053,6 +1060,7 @@ fn a_refusal_with_a_reason_is_said_in_the_clients_own_words() {
         status: 403,
         body: json!({"success": false, "error": "device_refused", "reason": reason,
                      "message": "This computer's ID was revoked on this server."}),
+        ..Default::default()
     };
     match answer("device_revoked").common_error() {
         Some(OnboardError::Refused(words)) => {
@@ -1932,6 +1940,7 @@ fn the_offer_installs_the_companion_with_the_sessions_admission() {
             "console": "https://desk.example.com",
             "receiver_offer": offer,
         }),
+        ..Default::default()
     };
     let console = Console::from_base("https://desk.example.com").unwrap();
     let redeemed = support::redeem_result(&answer(

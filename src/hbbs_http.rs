@@ -21,6 +21,7 @@ mod refusal_report;
 pub mod resource_policy;
 pub mod result_pace;
 pub mod seal_sequence;
+pub mod signed_answer;
 pub mod sealed_calls;
 #[cfg(not(target_os = "ios"))]
 pub mod sealed_turn;

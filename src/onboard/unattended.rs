@@ -358,18 +358,34 @@ pub async fn ask(
     secret: &str,
     wait: Duration,
 ) -> Option<Answer> {
+    let (nonce, nonce_text) = crate::hbbs_http::signed_answer::nonce();
+    let body = caller::request_body(session, secret);
+    let request = serde_json::to_vec(&body).unwrap_or_default();
     let asked = async {
         let http = Http::new(api.clone()).await.ok()?;
         http.post_with_headers(
-            PATH,
-            &caller::request_body(session, secret),
+            &format!("{PATH}?nonce={nonce_text}"),
+            &body,
             Some(token),
             &[("X-Device-Id".to_owned(), device_id.to_owned())],
         )
         .await
         .ok()
     };
-    tokio::time::timeout(wait, asked).await.ok().flatten()
+    let answer = tokio::time::timeout(wait, asked).await.ok().flatten()?;
+    // The vouch counts only when it is the server's (docs/signed-answers.md)
+    if !crate::hbbs_http::signed_answer::trusted(
+        crate::hbbs_http::signed_answer::Kind::UnattendedCaller, device_id, &nonce, &request,
+        answer.status, &answer.signature, &answer.signed_at, answer.raw.as_bytes(),
+    ) {
+        log::warn!(
+            "Unattended caller answer not signed by the server; not vouching (status {}, {})",
+            answer.status,
+            answer.body.get("error").and_then(serde_json::Value::as_str).unwrap_or("no error"),
+        );
+        return None;
+    }
+    Some(answer)
 }
 
 /// What came of the question about a login's caller.

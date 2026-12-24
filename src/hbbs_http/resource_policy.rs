@@ -254,7 +254,9 @@ async fn resource_client(url: &str) -> Option<reqwest::Client> {
 }
 
 async fn fetch_and_report(base: &str, device_id: &str, token: &str) {
-    let url = format!("{base}/api/nd/resource-policy");
+    use super::signed_answer::{self, Kind};
+    let (nonce, nonce_text) = signed_answer::nonce();
+    let url = format!("{base}/api/nd/resource-policy?nonce={nonce_text}");
     let Some(client) = resource_client(&url).await else {
         return;
     };
@@ -276,7 +278,19 @@ async fn fetch_and_report(base: &str, device_id: &str, token: &str) {
         log::debug!("resource rules HTTP {}", resp.status());
         return;
     }
-    let Some(policy) = resp.json::<Value>().await.ok().and_then(|answer| {
+    let status = resp.status().as_u16();
+    let (signature, signed_at) = signed_answer::read_signature(&resp);
+    let Ok(text) = resp.text().await else {
+        log::debug!("resource rules unreadable");
+        return;
+    };
+    // A server that has shown a hybrid key must sign; an unsigned answer
+    // from such a server is ignored (docs/signed-answers.md). GET: no body.
+    if !signed_answer::trusted(Kind::ResourcePolicy, device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()) {
+        log::warn!("resource rules not signed by the server; ignoring them");
+        return;
+    }
+    let Some(policy) = serde_json::from_str::<Value>(&text).ok().and_then(|answer| {
         if answer.get("device_id").and_then(Value::as_str) != Some(device_id) {
             return None;
         }

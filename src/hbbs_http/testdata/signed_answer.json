@@ -1,0 +1,58 @@
+{
+  "seed": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "server_key": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+  "device_id": "123456789",
+  "nonce": "ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoM=",
+  "signed_at": 1800000000123,
+  "answers": [
+    {
+      "kind": "resource-policy",
+      "request": "",
+      "status": 200,
+      "body": "{\"device_id\":\"123456789\",\"policy\":{\"usb\":{\"storage_policy\":\"block\"}},\"sources\":{\"usb\":\"device\"},\"updated_at\":\"2026-12-24T03:00:00.000Z\"}",
+      "signature": "HobJvkmQkE1fugakiRUTrhUbISoYXeDSoC3Imj/OqAFvgbSCcVKi4YRwElLLBv6E7cnDFulTkAQhR8aIlltLBg=="
+    },
+    {
+      "kind": "device-policy",
+      "request": "",
+      "status": 200,
+      "body": "{\"device_id\":\"123456789\",\"org_id\":\"\",\"policies\":{\"note\":\"Büro 3\"},\"shell\":{\"enabled\":false}}",
+      "signature": "j1LpMHN1AQ4ghl8G5+yFO4zAZHk2WE+TTHZ6BD/BGDJBVAD7jyadd3Yif+u8D10gNqG42s3w80/dgxo+4DnxBw=="
+    },
+    {
+      "kind": "recording-rule",
+      "request": "",
+      "status": 200,
+      "body": "{\"mode\":\"always\",\"can_record\":true}",
+      "signature": "dsxEh+AuOclPpci9OXupJgs6TtBKZZyo6CkDO0sHc+ycnU7JwHAg5UI6IyDxn09HhKrchZNQ4nCZ5/qw48GTCQ=="
+    },
+    {
+      "kind": "unattended-caller",
+      "request": "{\"session\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"secret\":\"c2VjcmV0\"}",
+      "status": 200,
+      "body": "{\"success\":true,\"vouched\":true,\"device_id\":\"123456789\",\"session\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"helper\":\"Jürgen Example\",\"helper_username\":\"juergen\",\"via\":\"console\"}",
+      "signature": "SBlD7tEIZKcm9gHvX+nWxLg8e/vYpXgT+OLqsTYRbn22P6ZA6u/yCBsZULm1KFmOEmAFHvyVk+tprva/AHSCDQ=="
+    },
+    {
+      "kind": "session-caller",
+      "request": "{\"session\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"secret\":\"c2VjcmV0\"}",
+      "status": 409,
+      "body": "{\"success\":false,\"error\":\"not_confirmed\",\"reason\":\"too_late\"}",
+      "signature": "56DNN18AmNbLrNuLgS3SpeEnbed+FgNxtYszlVsVKcVbTgl7QWFNB22k/Obl+tmngWwVHfmwG8O5Aya3v9P2Dw=="
+    },
+    {
+      "kind": "shell-caller",
+      "request": "{\"session\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"secret\":\"c2VjcmV0\",\"kind\":\"terminal\"}",
+      "status": 200,
+      "body": "{\"success\":true,\"vouched\":true,\"device_id\":\"123456789\",\"session\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"kind\":\"terminal\",\"helper\":\"Jürgen Example\",\"helper_username\":\"juergen\",\"via\":\"console\"}",
+      "signature": "8HW38Tem0AjOF/VJJSNd/Vb4FHMbalSe3oistp7h1D7djEiLAjtyf6JHgn9LktiACtawravwphZEjOltLLqmBg=="
+    },
+    {
+      "kind": "support-caller",
+      "request": "{\"session\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"secret\":\"c2VjcmV0\"}",
+      "status": 409,
+      "body": "{\"success\":false,\"error\":\"not_vouched\",\"reason\":\"no_permission\"}",
+      "signature": "EFGqMCspeMtILMBbtUQktqmqsaG9Pn9RnuMUmDWaiT3m1rXx5irPWL+qNta7gJFP4/gZBEnQnVz8ryhMDGsvDg=="
+    }
+  ]
+}

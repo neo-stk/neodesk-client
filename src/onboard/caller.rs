@@ -193,12 +193,27 @@ pub async fn ask(
     if secret.is_empty() {
         return None;
     }
+    let (nonce, nonce_text) = crate::hbbs_http::signed_answer::nonce();
+    let body = request_body(session, secret);
+    let request = serde_json::to_vec(&body).unwrap_or_default();
     let asked = async {
         let http = Http::new(channel.console.clone()).await.ok()?;
         let answer = http
-            .post(PATH, &request_body(session, secret), Some(channel.token.as_str()))
+            .post(&format!("{PATH}?nonce={nonce_text}"), &body, Some(channel.token.as_str()))
             .await
             .ok()?;
+        // Vouch only on the server's signed answer (docs/signed-answers.md)
+        if !crate::hbbs_http::signed_answer::trusted(
+            crate::hbbs_http::signed_answer::Kind::SupportCaller, device_id, &nonce, &request,
+            answer.status, &answer.signature, &answer.signed_at, answer.raw.as_bytes(),
+        ) {
+        log::warn!(
+            "Quick support caller answer not signed by the server; not vouching (status {}, {})",
+            answer.status,
+            answer.body.get("error").and_then(serde_json::Value::as_str).unwrap_or("no error"),
+        );
+            return None;
+        }
         vouched(&answer, device_id, session)
     };
     tokio::time::timeout(wait, asked).await.ok().flatten()

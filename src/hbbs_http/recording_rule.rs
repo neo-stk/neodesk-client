@@ -96,13 +96,16 @@ pub fn authorization() -> Option<String> {
 /// Reads the rule now; None when there is no token, no answer, or a server
 /// without recordings.
 pub async fn fetch() -> Option<Rule> {
+    use super::signed_answer::{self, Kind};
     let (base, token) = credentials()?;
-    let url = format!("{base}/api/nd/recording-rule");
+    let device_id = Config::get_id();
+    let (nonce, nonce_text) = signed_answer::nonce();
+    let url = format!("{base}/api/nd/recording-rule?nonce={nonce_text}");
     let client = create_http_client_async_with_url(&url).await;
     let resp = client
         .get(&url)
         .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-        .header("X-Device-Id", Config::get_id())
+        .header("X-Device-Id", &device_id)
         .timeout(FRESH_TIMEOUT)
         .send()
         .await
@@ -114,7 +117,16 @@ pub async fn fetch() -> Option<Rule> {
         }
         return None;
     }
-    let rule = resp.json::<Rule>().await.ok()?;
+    let status = resp.status().as_u16();
+    let (signature, signed_at) = signed_answer::read_signature(&resp);
+    let text = resp.text().await.ok()?;
+    // A server that has shown a hybrid key must sign; an unsigned answer from
+    // such a server is ignored (docs/signed-answers.md). GET: no request body.
+    if !signed_answer::trusted(Kind::RecordingRule, &device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()) {
+        log::warn!("recording rule not signed by the server; ignoring it");
+        return None;
+    }
+    let rule = serde_json::from_str::<Rule>(&text).ok()?;
     *RULE.lock().unwrap() = Some((Instant::now(), rule.clone()));
     Some(rule)
 }
