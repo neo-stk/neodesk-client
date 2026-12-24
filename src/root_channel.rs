@@ -236,7 +236,8 @@ fn left_now(paired: &Paired) -> Option<&'static str> {
 
 /// Before the service works for the server with `key`: what it kept of a
 /// former one goes. A new address of the same server changes nothing, and a
-/// file that is missing for a while neither: the same task would run twice.
+/// file that is missing for a while neither. Which tasks ran stays known for
+/// each server (fleet/mod.rs), or they would run twice after a way back.
 fn settle_server(key: &str) {
     let before = LocalConfig::get_option(SERVER_OPTION);
     if before == key {
