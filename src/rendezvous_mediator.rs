@@ -332,8 +332,10 @@ impl RendezvousMediator {
             }
         }
         crate::hbbs_http::sync::start();
+        // NeoDesk Headless doesn't update itself: Desktop's update list leaves
+        // it out, and install.ps1 of a newer release updates it
         #[cfg(target_os = "windows")]
-        if crate::platform::is_installed() && crate::is_server() {
+        if !crate::headless::ENABLED && crate::platform::is_installed() && crate::is_server() {
             crate::updater::start_auto_update();
         }
         check_zombie();

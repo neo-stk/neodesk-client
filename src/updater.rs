@@ -263,8 +263,9 @@ fn check_update(manually: bool) -> ResultType<()> {
         return companion::check_and_install(kind);
     }
     #[cfg(target_os = "windows")]
+    // Other builds have no update here, and some no uninstall entry to read
     let update_msi =
-        crate::platform::is_msi_installed()? && crate::common::is_neodesk_client_build();
+        crate::common::is_neodesk_client_build() && crate::platform::is_msi_installed()?;
     #[cfg(not(target_os = "windows"))]
     let update_msi = false;
     if !(manually || auto_update_allowed()) {
