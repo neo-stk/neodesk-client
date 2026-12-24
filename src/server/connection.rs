@@ -1462,6 +1462,15 @@ impl Connection {
                 },
                 Some(data) = rx_from_authed.recv() => {
                     match data {
+                        // Another session has turned privacy mode on
+                        ipc::Data::Close => {
+                            conn.send(crate::common::make_privacy_mode_msg(
+                                back_notification::PrivacyModeState::PrvOnByOther,
+                                String::new(),
+                            )).await;
+                            conn.on_close("privacy mode of another session", false).await;
+                            break;
+                        }
                         #[cfg(windows)]
                         ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffUnknown, impl_key)) => {
                             if privacy_mode::get_cur_impl_key().as_deref() == Some(impl_key.as_str()) {
@@ -1575,9 +1584,6 @@ impl Connection {
             }
         }
         video_service::notify_video_frame_fetched_by_conn_id(id, None);
-        if conn.authorized {
-            password::update_temporary_password();
-        }
         // The tunnel keeps the connection's own receiver of the device's
         // session ends: a new one would miss an end sent during the switch
         if let Err(err) = conn.try_port_forward_loop(&mut rx_from_cm, &mut hbbs_rx).await {
@@ -2620,6 +2626,10 @@ impl Connection {
         }
         self.authorized = true;
         self.unauthorized_id = None;
+        // One-time means gone once it has let a peer in, not once that peer
+        // leaves. This session's later logins come in on the password the
+        // session remembers, so they are not affected.
+        password::update_temporary_password();
         if !self.server_billing_activity.is_empty() && self.port_forward_socket.is_none() {
             self.idle_tracker = Some(IdleTracker::new(Instant::now()));
         }
@@ -6720,6 +6730,7 @@ impl Connection {
                             5_000,
                         );
                         if err_msg.is_empty() {
+                            privacy_mode::close_other_remote_sessions(self.inner.id);
                             crate::common::make_privacy_mode_msg(
                                 back_notification::PrivacyModeState::PrvOnSucceeded,
                                 impl_key,
@@ -6841,6 +6852,8 @@ impl Connection {
         crate::audio_service::set_voice_call_input_device(None, true);
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
         if lock && self.lock_after_session_end && self.keyboard {
+            #[cfg(target_os = "macos")]
+            privacy_mode::macos::turn_off_before_lock(self.inner.id());
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             lock_screen().await;
         }
@@ -9222,6 +9235,39 @@ mod test {
         }
     }
 
+    /// Privacy mode of one session ends the other remote desktops. Files,
+    /// terminals and tunnels don't show the screen and stay.
+    #[test]
+    fn privacy_mode_ends_the_other_remote_sessions() {
+        let mut told = Vec::new();
+        let conns: Vec<_> = [
+            (1, AuthConnType::Remote),
+            (2, AuthConnType::Remote),
+            (3, AuthConnType::FileTransfer),
+            (4, AuthConnType::Terminal),
+        ]
+        .into_iter()
+        .map(|(conn_id, conn_type)| {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            told.push((conn_id, receiver));
+            AuthedConn {
+                conn_id,
+                conn_type,
+                session_key: SessionKey { peer_id: "900200003".into(), name: "test".into(), session_id: conn_id as _ },
+                sender,
+                printer: false,
+                by_permanent_password: false,
+            }
+        })
+        .collect();
+        privacy_mode::close_other_remote_sessions_of(&conns, 1);
+        let ended: Vec<i32> = told
+            .iter_mut()
+            .filter_map(|(id, r)| matches!(r.try_recv(), Ok(Data::Close)).then_some(*id))
+            .collect();
+        assert_eq!(ended, [2]);
+    }
+
     /// The lag decision and the sweep read one record: the way in the
     /// session was admitted by (AUTHED_CONNS), not the session's current
     /// one, which a late Accept could change.
@@ -9324,7 +9370,8 @@ mod test {
     }
 
     // The registry is process-global and the harness runs tests in parallel threads, so every
-    // test that admits connections holds this first; a poisoned lock is still a lock.
+    // test that admits connections holds this first; a poisoned lock is still a lock. One that
+    // runs the handshake reads the device key and takes that lock second.
     static UNAUTHORIZED_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn unauthorized_count() -> usize {
@@ -9603,6 +9650,7 @@ mod test {
     #[tokio::test]
     async fn test_unauthorized_limit_bounds_live_handshakes() {
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _key = crate::ipc::device_key_tests::lock();
         let server = crate::server::new_for_test();
         let mut controllers = Vec::new();
         let mut handshakes = Vec::new();
@@ -9664,6 +9712,7 @@ mod test {
     #[tokio::test]
     async fn test_login_deadline_tells_the_controller_it_timed_out() {
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _key = crate::ipc::device_key_tests::lock();
         let server = crate::server::new_for_test();
         let (served, mut controller, _) = stalled_incoming().await;
         let addr: SocketAddr = "192.0.2.77:1".parse().unwrap();
@@ -9694,6 +9743,7 @@ mod test {
     #[tokio::test]
     async fn test_an_unencrypted_connection_refused_tells_the_controller_why() {
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _key = crate::ipc::device_key_tests::lock();
         crate::onboard::GENERIC_BUILD_FOR_TEST.with(|g| g.set(Some(true)));
         assert!(crate::onboard::refuses_unencrypted(false));
         let server = crate::server::new_for_test();
@@ -9736,6 +9786,7 @@ mod test {
     #[tokio::test]
     async fn test_an_unencrypted_connection_is_below_every_minimum_version() {
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _key = crate::ipc::device_key_tests::lock();
         assert!(!crate::platform::is_installed());
         assert_eq!(hbb_common::config::Config::get_option(crate::kx_minimum::OPTION), "");
         for (minimum, told) in [
@@ -9781,6 +9832,7 @@ mod test {
     async fn test_unauthorized_frame_is_refused_on_its_header() {
         use hbb_common::tokio::io::AsyncWriteExt;
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _key = crate::ipc::device_key_tests::lock();
         let server = crate::server::new_for_test();
         let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
             .await

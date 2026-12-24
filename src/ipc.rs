@@ -6,6 +6,9 @@ pub(crate) mod portable;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "ipc/fs.rs"]
 mod ipc_fs;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[path = "ipc/command.rs"]
+pub mod command;
 #[path = "ipc/lock.rs"]
 mod ipc_lock;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -15,8 +18,6 @@ use ipc_lock::Peer;
 pub use ipc_lock::{is_unlock_pin_set, unlock_process, unlock_with_pin};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use ipc_lock::response_release;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-pub use ipc_lock::unattended_clear;
 // The DRM/KMS capture producer, the `_drm` channel and its SCM_RIGHTS framing live in their own
 // module, declared the same way as the other pieces of this file, so the opt-in feature adds a
 // bounded, self-contained surface here instead of ~1800 lines in the middle of the shared IPC.
@@ -910,7 +911,8 @@ pub async fn start(postfix: &str) -> ResultType<()> {
                                 }
                                 Ok(Some(data)) => {
                                     // On Linux/macOS, the protected `_service` channel is used only for
-                                    // syncing config between root service and the active user process.
+                                    // syncing config between root service and the active user process,
+                                    // and for root's settings commands (ipc/command.rs).
                                     //
                                     // NOTE: `is_service_ipc_postfix()` also includes `_uinput_*`, but those
                                     // channels are handled by the dedicated uinput listener/protocol in
@@ -932,6 +934,8 @@ pub async fn start(postfix: &str) -> ResultType<()> {
                                                 | Data::ResourcePolicyToken(_)
                                         ) {
                                             handle_service_sync(data, &mut stream, &peer).await;
+                                        } else if command::is_command(&data, stream.peer_uid()) {
+                                            command::serve(data, &mut stream, &peer).await;
                                         } else {
                                             log::warn!(
                                                 "Rejected non-sync data on protected _service IPC channel: postfix={}, data_kind={:?}, peer_uid={:?}",
@@ -2643,6 +2647,23 @@ pub async fn set_config_async(name: &str, value: String) -> ResultType<()> {
     Ok(())
 }
 
+/// Saves the device's new ID in what runs. For root's commands that is the
+/// service first (ipc/command.rs).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub async fn save_id_async(id: String) -> ResultType<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if USE_USER_MAIN_IPC.with(|use_user_main| use_user_main.get()) {
+        return command::hand_over_async(&command::Change::Id(id)).await.map(|_| ());
+    }
+    set_config_async("id", id).await
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tokio::main(flavor = "current_thread")]
+pub async fn save_id(id: String) -> ResultType<()> {
+    save_id_async(id).await
+}
+
 #[tokio::main(flavor = "current_thread")]
 pub async fn set_data(data: &Data) -> ResultType<()> {
     set_data_async(data).await
@@ -2719,17 +2740,6 @@ pub fn get_fingerprint() -> String {
         .unwrap_or_default()
 }
 
-pub fn set_permanent_password(v: String) -> ResultType<()> {
-    if Config::is_disable_change_permanent_password() {
-        bail!("Changing the permanent password is turned off.");
-    }
-    if set_permanent_password_with_ack(v)? {
-        Ok(())
-    } else {
-        bail!("The service didn't take the new password.");
-    }
-}
-
 #[tokio::main(flavor = "current_thread")]
 pub async fn set_permanent_password_with_ack(v: String) -> ResultType<bool> {
     set_permanent_password_with_ack_async(v).await
@@ -2752,6 +2762,15 @@ async fn set_permanent_password_with_ack_async(v: String) -> ResultType<bool> {
 #[cfg(feature = "flutter")]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn set_unlock_pin(v: String, translate: bool) -> ResultType<()> {
+    let v = checked_unlock_pin(v, translate)?;
+    Config::set_unlock_pin(&v);
+    set_config("unlock-pin", v)
+}
+
+/// The unlock PIN as it is stored, or why it can't be one.
+#[cfg(feature = "flutter")]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn checked_unlock_pin(v: String, translate: bool) -> ResultType<String> {
     let v = v.trim().to_owned();
     let min_len = 4;
     let max_len = crate::ui_interface::max_encrypt_len();
@@ -2779,8 +2798,7 @@ pub fn set_unlock_pin(v: String, translate: bool) -> ResultType<()> {
             bail!(err);
         }
     }
-    Config::set_unlock_pin(&v);
-    set_config("unlock-pin", v)
+    Ok(v)
 }
 
 #[cfg(feature = "flutter")]
@@ -2890,14 +2908,6 @@ pub async fn set_options(value: HashMap<String, String>) -> ResultType<()> {
     }
     Config::set_options_from_other_process(value);
     Ok(())
-}
-
-/// For the CLI, a process that just loaded the config. With no `--server` up to apply the change,
-/// as right after an install, nothing else tells the service.
-#[cfg(all(target_os = "linux", feature = "drm"))]
-#[tokio::main(flavor = "current_thread")]
-pub async fn sync_drm_capture_to_service_blocking(was_on: bool) {
-    crate::platform::linux::sync_drm_capture_to_service(was_on).await
 }
 
 #[inline]
@@ -3822,11 +3832,21 @@ pub(crate) mod device_key_tests {
         value["salt"] = serde_json::json!(secrets.password.1);
         let config: Config = serde_json::from_value(value).unwrap();
         hbb_common::config::store_path(Config::file(), config).unwrap();
-        let mut config2 = hbb_common::config::load_path::<Config2>(Config2::file());
-        config2
-            .options
-            .insert(keys::OPTION_2FA.to_owned(), secrets.two_fa.clone());
-        hbb_common::config::store_path(Config2::file(), config2).unwrap();
+        // Another test that is storing its options right now can have read the
+        // file before this and write it after. From then on a store keeps the
+        // secret, so write until it stays.
+        for _ in 0..20 {
+            let mut config2 = hbb_common::config::load_path::<Config2>(Config2::file());
+            config2
+                .options
+                .insert(keys::OPTION_2FA.to_owned(), secrets.two_fa.clone());
+            hbb_common::config::store_path(Config2::file(), config2).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            let stored = hbb_common::config::load_path::<Config2>(Config2::file());
+            if stored.options.get(keys::OPTION_2FA) == Some(&secrets.two_fa) {
+                break;
+            }
+        }
     }
 
     /// The key pair in this process's config file, as JSON.
@@ -3860,7 +3880,8 @@ pub(crate) mod device_key_tests {
         }
     }
 
-    fn lock() -> std::sync::MutexGuard<'static, ()> {
+    /// For every test that reads or changes the device key.
+    pub(crate) fn lock() -> std::sync::MutexGuard<'static, ()> {
         DEVICE_KEY_TEST_LOCK
             .lock()
             .unwrap_or_else(|err| err.into_inner())
@@ -4010,8 +4031,10 @@ pub(crate) mod device_key_tests {
         let _lock = lock();
         let _files = ConfigFilesGuard::new();
         let legacy = TestSecrets::new("legacy-password");
-        write_secrets_to_files(&legacy);
+        // First: a holder of the secrets that stores its config, as other tests
+        // do meanwhile, writes over the ones in the files
         let _not_holder = NotSecretsHolder::new();
+        write_secrets_to_files(&legacy);
 
         // No answer (an older service): the copies stay for a later start
         assert!(!after_hand_over(None));
@@ -4020,7 +4043,17 @@ pub(crate) mod device_key_tests {
             "the copies left the profile before the service held the secrets"
         );
         let found = Config::secrets_in_files().expect("the profile holds copies");
-        assert!(found == legacy.handed(), "the copies found are not the ones stored");
+        // Other tests may store more secrets meanwhile, such as an unlock PIN
+        let stored = legacy.handed();
+        assert!(found.key_pair == stored.key_pair, "not the stored key pair");
+        assert!(
+            found.permanent_password == stored.permanent_password,
+            "not the stored password"
+        );
+        assert!(
+            found.options.get(keys::OPTION_2FA) == Some(&legacy.two_fa),
+            "not the stored 2FA secret"
+        );
 
         let (_, service_public) = test_key_pair();
         assert!(after_hand_over(Some(crate::encode64(&service_public))));
@@ -4043,8 +4076,8 @@ pub(crate) mod device_key_tests {
         let _lock = lock();
         let _files = ConfigFilesGuard::new();
         let legacy = test_key_pair();
-        write_key_pair_to_file(&legacy);
         let _not_holder = NotSecretsHolder::new();
+        write_key_pair_to_file(&legacy);
 
         let url = "http://127.0.0.1:9/api/pairing/redeem";
         let request = crate::hbbs_http::enrollment::sign_request(

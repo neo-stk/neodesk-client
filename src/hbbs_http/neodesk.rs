@@ -331,8 +331,16 @@ pub async fn fetch_server_key() -> ResultType<String> {
 /// server answers a heartbeat sealed to another key as if it were fine, so
 /// a device that moved to another server (or a server that was set up
 /// again) must not keep sealing to the old one.
-fn cached_key_usable(from: &str, base: &str, age: Duration) -> bool {
-    from == base && age < TELEMETRY_KEY_POLL_INTERVAL
+/// `hybrid` says whether it is one of format 2: at minimum 2 no other is
+/// used, also when the minimum rose after it was fetched.
+fn cached_key_usable(from: &str, base: &str, age: Duration, hybrid: bool) -> bool {
+    from == base && age < TELEMETRY_KEY_POLL_INTERVAL && (hybrid || !only_hybrid_keys())
+}
+
+/// Whether the server's minimum says that every request to it is sealed in
+/// format 2.
+fn only_hybrid_keys() -> bool {
+    crate::kx_minimum::minimum() >= kx2::VERSION
 }
 
 /// How old the key is: the longer of what the two clocks say. `Instant`
@@ -424,7 +432,8 @@ pub(crate) fn answers_no_telemetry_key(status: u16) -> bool {
 }
 
 /// The telemetry key of the API server, None when the server has none
-/// ([`answers_no_telemetry_key`]). Requests to such a server go unsealed.
+/// ([`answers_no_telemetry_key`]). Requests to such a server go unsealed, so
+/// at minimum 2, and within a day of a signed key, that answer is an error.
 /// The request falls back to the ID server's TCP proxy like the other API
 /// calls; the key's signature is checked against the configured server key.
 pub async fn telemetry_server_key() -> ResultType<Option<SealingKey>> {
@@ -433,7 +442,7 @@ pub async fn telemetry_server_key() -> ResultType<Option<SealingKey>> {
         let cache = TELEMETRY_SERVER_KEY.lock().unwrap();
         if let Some(cached) = cache.as_ref() {
             let age = key_age(cached.fetched_at.elapsed(), cached.fetched_on.elapsed().ok());
-            if cached_key_usable(&cached.from, &base, age) {
+            if cached_key_usable(&cached.from, &base, age, cached.key.hybrid.is_some()) {
                 return Ok(Some(cached.key.clone()));
             }
         }
@@ -445,7 +454,10 @@ pub async fn telemetry_server_key() -> ResultType<Option<SealingKey>> {
     {
         let absent = TELEMETRY_KEY_ABSENT.lock().unwrap();
         if let Some((absent_base, asked_at)) = absent.as_ref() {
-            if *absent_base == base && asked_at.elapsed() < TELEMETRY_KEY_ABSENT_INTERVAL {
+            if *absent_base == base
+                && asked_at.elapsed() < TELEMETRY_KEY_ABSENT_INTERVAL
+                && !only_hybrid_keys()
+            {
                 return Ok(None);
             }
         }
@@ -459,9 +471,11 @@ pub async fn telemetry_server_key() -> ResultType<Option<SealingKey>> {
     let server_key = Config::get_option(keys::OPTION_KEY);
     let now = hbb_common::get_time() / 1000;
     if answers_no_telemetry_key(status) {
-        // The configured server had one within the day: something is wrong
-        // with it or on the way, and the next call asks again
-        if had_signed_key(&LocalConfig::get_option(TELEMETRY_KEY_SIGNED), &server_key, now) {
+        // The configured server has one, or had one within the day: something
+        // is wrong with it or on the way, and the next call asks again
+        if only_hybrid_keys()
+            || had_signed_key(&LocalConfig::get_option(TELEMETRY_KEY_SIGNED), &server_key, now)
+        {
             bail!("the API server answered without its telemetry key: HTTP {status}");
         }
         *TELEMETRY_KEY_ABSENT.lock().unwrap() = Some((base, Instant::now()));
@@ -481,7 +495,7 @@ pub async fn telemetry_server_key() -> ResultType<Option<SealingKey>> {
     // A server that knows format 2 shows it at least once a day, and at
     // minimum 2 nothing less is taken at all
     let lesser = !had_signed_key(&LocalConfig::get_option(TELEMETRY_KEY_HYBRID), &server_key, now)
-        && crate::kx_minimum::minimum() < kx2::VERSION;
+        && !only_hybrid_keys();
     let key = read_key_answer(&serde_json::from_str(&text)?, &nonce, &signing_key, lesser)?;
     let noted = format!("{server_key} {now}");
     if key.hybrid.is_some() {
@@ -1434,6 +1448,8 @@ pub fn is_branding_managed_by_server() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_os = "ios"))]
+    use hbb_common::tokio;
 
     /// A store whose read and write are far apart, as the config's are
     /// (the config writes its file).
@@ -1482,13 +1498,50 @@ mod tests {
         assert_eq!(BRANDING_LOGO_MAX_BYTES, 512_000);
     }
 
+    /// Requests to a server without a key go unsealed. At minimum 2 the server
+    /// has one, so a 404 is an error there, also when the minimum rose after
+    /// the answer was noted; and a key of format 1 is used no longer.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn at_minimum_2_a_missing_key_opens_no_way_to_unsealed_requests() {
+        use std::io::{Read, Write};
+        let _config = crate::ipc::device_key_tests::DEVICE_KEY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0u8; 4096]);
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let before = Config::get_option("api-server");
+        Config::set_option("api-server".to_owned(), api.clone());
+        forget_telemetry_server_key();
+
+        let mut taken = Vec::new();
+        for minimum in [2, 1, 2] {
+            let _min = crate::kx_minimum::test_minimum(minimum);
+            taken.push(telemetry_server_key().await.map(|key| key.is_none()).ok());
+        }
+        forget_telemetry_server_key();
+        Config::set_option("api-server".to_owned(), before);
+        assert_eq!(taken, [None, Some(true), None]);
+
+        let _min = crate::kx_minimum::test_minimum(2);
+        assert!(!cached_key_usable(&api, &api, Duration::from_secs(60), false));
+        assert!(cached_key_usable(&api, &api, Duration::from_secs(60), true));
+    }
+
     #[test]
     fn the_telemetry_key_holds_only_for_its_server_and_an_hour() {
         let api = "https://desk.example.com/api";
-        assert!(cached_key_usable(api, api, Duration::from_secs(60)));
+        assert!(cached_key_usable(api, api, Duration::from_secs(60), false));
         // Joined to another server: fetch its key
-        assert!(!cached_key_usable(api, "https://other.example.com/api", Duration::from_secs(60)));
-        assert!(!cached_key_usable(api, api, TELEMETRY_KEY_POLL_INTERVAL));
+        assert!(!cached_key_usable(api, "https://other.example.com/api", Duration::from_secs(60), true));
+        assert!(!cached_key_usable(api, api, TELEMETRY_KEY_POLL_INTERVAL, true));
     }
 
     #[test]

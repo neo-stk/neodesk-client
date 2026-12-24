@@ -661,7 +661,6 @@ impl FlutterHandler {
 
 impl InvokeUiSession for FlutterHandler {
     fn set_cursor_data(&self, cd: CursorData) {
-        let colors = hbb_common::compress::decompress(&cd.colors);
         self.push_event(
             "cursor_data",
             &[
@@ -672,7 +671,7 @@ impl InvokeUiSession for FlutterHandler {
                 ("height", &cd.height.to_string()),
                 (
                     "colors",
-                    &serde_json::ser::to_string(&colors).unwrap_or("".to_owned()),
+                    &serde_json::ser::to_string(&cd.colors[..]).unwrap_or("".to_owned()),
                 ),
             ],
             &[],

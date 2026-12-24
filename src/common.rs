@@ -1014,6 +1014,16 @@ pub fn increase_port<T: std::string::ToString>(host: T, offset: i32) -> String {
     hbb_common::socket_client::increase_port(host, offset)
 }
 
+/// The ID of a relay session comes from the network and goes on to the relay.
+/// It is a key to pair two sides, so its form is left open.
+pub fn check_relay_uuid(uuid: &str) -> ResultType<()> {
+    let ok = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    if uuid.is_empty() || uuid.len() > 128 || !uuid.bytes().all(ok) {
+        bail!("invalid relay session ID ({} bytes)", uuid.len());
+    }
+    Ok(())
+}
+
 pub const POSTFIX_SERVICE: &'static str = "_service";
 
 #[inline]
@@ -1349,6 +1359,20 @@ fn tcp_proxy_log_target(url: &str) -> String {
         .unwrap_or_else(|| "<invalid-url>".to_owned())
 }
 
+fn api_error_for_log(url: &str, detail: impl std::fmt::Display) -> String {
+    // Polling URLs carry the login code, and proxy errors can echo credentials.
+    // When the initial POST hits reqwest's redirect limit, the error includes the
+    // last visited URL. Its query string may contain a login ticket.
+    // https://docs.rs/reqwest/0.12.28/src/reqwest/redirect.rs.html#332
+    if url::Url::parse(url).is_ok_and(|url| {
+        url.path().ends_with("/api/oidc/auth") || url.path().ends_with("/api/oidc/auth-query")
+    }) {
+        "OIDC error details omitted".to_owned()
+    } else {
+        detail.to_string()
+    }
+}
+
 #[inline]
 fn get_tcp_proxy_addr() -> String {
     check_port(Config::get_rendezvous_server(), RENDEZVOUS_PORT)
@@ -1569,7 +1593,7 @@ where
             http_result
                 .as_ref()
                 .map(|(s, _)| *s)
-                .map_err(|e| e.to_string()),
+                .map_err(|e| api_error_for_log(url, e)),
         );
         match tcp_fn.await {
             Ok(resp) => {
@@ -1579,7 +1603,10 @@ where
                 return Ok(resp);
             }
             Err(tcp_err) => {
-                log::warn!("TCP proxy fallback also failed: {:?}", tcp_err);
+                log::warn!(
+                    "TCP proxy fallback also failed: {}",
+                    api_error_for_log(url, format_args!("{tcp_err:?}"))
+                );
             }
         }
     }
@@ -1635,13 +1662,36 @@ fn forget_unreachable_over_http() {
     *UNREACHABLE_OVER_HTTP.lock().unwrap() = None;
 }
 
+/// The path and query of `url` after the API address `api`, None for a URL
+/// elsewhere. Compared parsed: the window's URLs have the host in lower case
+/// and no default port, whatever the settings say.
+#[cfg(not(target_os = "ios"))]
+fn path_after_api_server<'a>(url: &'a url::Url, api: &str) -> Option<&'a str> {
+    let api = url::Url::parse(api).ok()?;
+    if url.scheme() != api.scheme()
+        || url.host_str() != api.host_str()
+        || url.port_or_known_default() != api.port_or_known_default()
+    {
+        return None;
+    }
+    url[url::Position::BeforePath..url::Position::AfterQuery]
+        .strip_prefix(api.path().trim_end_matches('/'))
+        .filter(|rest| rest.starts_with('/'))
+}
+
+/// Whether a call to `url` goes to the API server of the settings and is one
+/// that is sealed.
 #[cfg(not(target_os = "ios"))]
 fn neodesk_api_url(url: &str) -> bool {
-    let api = get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    );
-    if api.is_empty() || !url.starts_with(&api) || !url.contains("/api/") {
+    is_sealed_api_url(url, &configured_api_server())
+}
+
+#[cfg(not(target_os = "ios"))]
+fn is_sealed_api_url(url: &str, api: &str) -> bool {
+    let on_server = url::Url::parse(url).map_or(false, |parsed| {
+        path_after_api_server(&parsed, api).map_or(false, |path| path.contains("/api/"))
+    });
+    if !on_server {
         return false;
     }
     ![
@@ -1950,8 +2000,8 @@ async fn post_request_(
                 {
                     if danger_accept_invalid_cert.is_none() {
                         log::warn!(
-                            "HTTP request failed: {:?}, try again, danger accept invalid cert",
-                            e
+                            "HTTP request failed: {}, try again, danger accept invalid cert",
+                            api_error_for_log(url, format_args!("{e:?}"))
                         );
                         post_request_(
                             url,
@@ -1964,7 +2014,10 @@ async fn post_request_(
                         )
                         .await
                     } else {
-                        log::warn!("HTTP request failed: {:?}, try again with native-tls", e);
+                        log::warn!(
+                            "HTTP request failed: {}, try again with native-tls",
+                            api_error_for_log(url, format_args!("{e:?}"))
+                        );
                         post_request_(
                             url,
                             tls_url,
@@ -2071,8 +2124,8 @@ async fn get_http_response_async(
                 {
                     if danger_accept_invalid_cert.is_none() {
                         log::warn!(
-                            "HTTP request failed: {:?}, try again, danger accept invalid cert",
-                            e
+                            "HTTP request failed: {}, try again, danger accept invalid cert",
+                            api_error_for_log(url, format_args!("{e:?}"))
                         );
                         get_http_response_async(
                             url,
@@ -2086,7 +2139,10 @@ async fn get_http_response_async(
                         )
                         .await
                     } else {
-                        log::warn!("HTTP request failed: {:?}, try again with native-tls", e);
+                        log::warn!(
+                            "HTTP request failed: {}, try again with native-tls",
+                            api_error_for_log(url, format_args!("{e:?}"))
+                        );
                         get_http_response_async(
                             url,
                             tls_url,
@@ -2298,12 +2354,9 @@ where
     Fut: Future<Output = Option<Result<String, String>>>,
 {
     use crate::hbbs_http::sealed_calls;
-    let api = get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    );
-    let Some(path) =
-        sealed_calls::path_and_query(url, &api).filter(|path| sealed_calls::allows(method, path))
+    let parsed = url::Url::parse(url)?;
+    let Some(path) = path_after_api_server(&parsed, &configured_api_server())
+        .filter(|path| sealed_calls::allows(method, path))
     else {
         bail!(
             "only the device's server process sends sealed requests like {method} {}",
@@ -3611,6 +3664,21 @@ pub fn is_valid_untrusted_peer_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relay_session_id_has_only_letters_digits_and_dashes() {
+        for uuid in [
+            "e4c181d0-41c7-4ae6-8ef0-36581b6b2b12",
+            "E4C181D0-41C7-4AE6-8EF0-36581B6B2B12",
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        ] {
+            assert!(check_relay_uuid(uuid).is_ok(), "refused {uuid:?}");
+        }
+        let too_long = "a".repeat(129);
+        for uuid in ["", "\r\nPING\r\n", "a b", "a\0", too_long.as_str()] {
+            assert!(check_relay_uuid(uuid).is_err(), "taken {uuid:?}");
+        }
+    }
     use hbb_common::tokio::{
         self,
         time::{interval, interval_at, sleep, Duration, Instant, Interval},
@@ -3910,6 +3978,21 @@ mod tests {
         assert!(!is_public("hello-rustdesk.com"));
         assert!(!is_public("api.rustdesk.com.evil.test"));
         assert!(!is_public("https://rustdesk.com@evil.test"));
+    }
+
+    #[test]
+    fn oidc_retry_logs_omit_error_details() {
+        let auth_url = "https://example.test/tenant/api/oidc/auth";
+        let redirect_error = "too many redirects for https://idp.test/login?ticket=sample-ticket";
+        assert!(!api_error_for_log(auth_url, redirect_error).contains("sample-ticket"));
+
+        let detail = "failed to poll https://example.test/?code=sample-code";
+        let url = "https://example.test/tenant/api/oidc/auth-query?id=sample-id";
+        assert!(!api_error_for_log(url, detail).contains("sample-code"));
+        assert_eq!(
+            api_error_for_log("https://example.test/api/version", detail),
+            detail
+        );
     }
 
     #[test]
@@ -4930,6 +5013,34 @@ mod kx_tests {
         let mut lowered = ex.clone();
         lowered.version = 0;
         assert!(check_server_kx_version(&lowered, &their_pk, &rs_pk).is_err());
+    }
+
+    /// The settings keep the API address as it was typed; the window's URLs
+    /// come in the form Dart gives them. Both mean the same server, and a call
+    /// that isn't recognised as one to it goes out unsealed.
+    #[test]
+    fn a_call_is_sealed_however_the_api_address_is_written() {
+        for (api, url, sealed) in [
+            ("https://desk.example.com", "https://desk.example.com/api/peers?current=1", true),
+            ("https://Desk.Example.com", "https://desk.example.com/api/peers", true),
+            ("HTTPS://desk.example.com", "https://desk.example.com/api/peers", true),
+            ("https://desk.example.com:443", "https://desk.example.com/api/peers", true),
+            ("http://desk.example.com:80", "http://desk.example.com/api/peers", true),
+            ("https://Desk.example.com:443/client-api", "https://desk.example.com/client-api/api/peers", true),
+            ("http://10.10.10.74:21121", "http://10.10.10.74:21121/api/users", true),
+            // Another server, or another place on the same one
+            ("https://desk.example.com", "http://desk.example.com/api/peers", false),
+            ("https://desk.example.com", "https://desk.example.com:8443/api/peers", false),
+            ("https://desk.example.com", "https://desk.example.com.evil.example/api/peers", false),
+            ("http://10.10.10.74:2112", "http://10.10.10.74:21121/api/peers", false),
+            ("https://desk.example.com/client-api", "https://desk.example.com/client-apis/api/peers", false),
+            ("", "https://desk.example.com/api/peers", false),
+            // Calls that are never sealed, and none of the API
+            ("https://Desk.example.com", "https://desk.example.com/api/login", false),
+            ("https://desk.example.com", "https://desk.example.com/logo.png", false),
+        ] {
+            assert_eq!(is_sealed_api_url(url, api), sealed, "{api:?} {url}");
+        }
     }
 
     /// A sealed request is bound to this path, and the ID server takes no

@@ -635,6 +635,26 @@ pub fn is_privacy_mode_supported() -> bool {
     !DEFAULT_PRIVACY_MODE_IMPL.is_empty()
 }
 
+/// Ends the other remote desktop sessions once `owner_id` has privacy mode
+/// on: the picture is only its own from then on. A new session is refused
+/// for the same reason (`check_privacy_mode_on` in server/connection.rs).
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn close_other_remote_sessions(owner_id: i32) {
+    // Another session can have taken it over since
+    if get_privacy_mode_conn_id() == Some(owner_id) {
+        close_other_remote_sessions_of(&crate::server::AUTHED_CONNS.lock().unwrap(), owner_id);
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn close_other_remote_sessions_of(conns: &[crate::server::AuthedConn], owner_id: i32) {
+    for conn in conns {
+        if conn.conn_type == crate::server::AuthConnType::Remote && conn.conn_id != owner_id {
+            conn.sender.send(crate::ipc::Data::Close).ok();
+        }
+    }
+}
+
 #[inline]
 pub fn get_privacy_mode_conn_id() -> Option<i32> {
     PRIVACY_MODE
