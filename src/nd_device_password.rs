@@ -297,6 +297,7 @@ pub fn note_answer(push: Option<&Value>, server_key: &str, approved: bool) {
     if former.is_some() && !approved {
         return;
     }
+    let before = current_fingerprint();
     if let Some(push) = push {
         handle_push(push, server_key);
     }
@@ -304,7 +305,43 @@ pub fn note_answer(push: Option<&Value>, server_key: &str, approved: bool) {
         end_former(&former, server_key);
     }
     publish();
+    if current_fingerprint() != before {
+        pass_password_to_service();
+    }
 }
+
+/// The root process at the login window writes a changed device password only
+/// to the file, so it passes it to the service; the session host, which holds
+/// the secrets in memory, syncs its own changes (neo-stk/neodesk#472).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn pass_password_to_service() {
+    // Only the installed root login-window server has a separate service to
+    // tell. The session host holds the secrets in memory and syncs itself; an
+    // uninstalled app runs its server as the person (not root); and NeoDesk
+    // Headless is the service itself, with none to reach. Those leave quietly.
+    if !(crate::is_server()
+        && !Config::secrets_in_memory()
+        && crate::platform::is_root()
+        && !crate::headless::ENABLED)
+    {
+        return;
+    }
+    std::thread::spawn(move || {
+        for _ in 0..30 {
+            // Read the password on each try, so a change that arrives while the
+            // service is away doesn't let an older thread put an old one back.
+            let (storage, salt) = Config::get_local_permanent_password_storage_and_salt();
+            if crate::ipc::send_device_password_to_service(storage, salt).is_ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        log::warn!("Could not pass the console's device password to the service");
+    });
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn pass_password_to_service() {}
 
 /// Ends the password `former` stands for, when it is still the permanent
 /// one, and forgets it.

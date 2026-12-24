@@ -22,6 +22,10 @@ pub(crate) struct Peer {
     /// macOS; at `_service` on Linux also a process the root service
     /// started (the person's server process).
     privileged: bool,
+    /// Root itself at `_service`, by the socket's peer credentials, not a
+    /// session host: the only peer allowed to pass a console password the
+    /// root login-window process applied (neo-stk/neodesk#472).
+    is_root: bool,
 }
 
 /// The listener of the tests that holds the lock as the service on
@@ -39,16 +43,31 @@ pub(crate) const TEST_SERVICE_POSTFIX: &str = "_nd_settings_lock_service";
 #[cfg(test)]
 pub(crate) const TEST_SESSION_HOST_POSTFIX: &str = "_nd_session_host_service";
 
+/// The listener of the tests that is the root service at `_service` for a
+/// root peer: the login-window process (neo-stk/neodesk#472).
+#[cfg(test)]
+pub(crate) const TEST_ROOT_POSTFIX: &str = "_nd_root_service";
+
 impl Peer {
     /// The peer of a connection to the listener of `postfix`.
     #[allow(unused_variables)]
     pub(crate) fn of(stream: &Connection, postfix: &str) -> Self {
+        #[cfg(test)]
+        if postfix == TEST_ROOT_POSTFIX {
+            return Self {
+                pid: stream.peer_pid(),
+                holds_lock: true,
+                privileged: true,
+                is_root: true,
+            };
+        }
         #[cfg(test)]
         if postfix == TEST_SESSION_HOST_POSTFIX {
             return Self {
                 pid: stream.peer_pid(),
                 holds_lock: true,
                 privileged: true,
+                is_root: false,
             };
         }
         #[cfg(test)]
@@ -57,6 +76,7 @@ impl Peer {
                 pid: stream.peer_pid(),
                 holds_lock: true,
                 privileged: false,
+                is_root: false,
             };
         }
         #[cfg(windows)]
@@ -71,6 +91,7 @@ impl Peer {
                 pid: stream.peer_pid(),
                 holds_lock,
                 privileged: holds_lock && stream.peer_uid() == Some(0),
+                is_root: holds_lock && stream.peer_uid() == Some(0),
             };
         }
         // The root service, which takes the config of its own server
@@ -91,12 +112,14 @@ impl Peer {
                 pid,
                 holds_lock,
                 privileged: holds_lock && (uid == Some(0) || session_host()),
+                is_root: holds_lock && uid == Some(0),
             };
         }
         Self {
             pid: None,
             holds_lock: false,
             privileged: false,
+            is_root: false,
         }
     }
 
@@ -115,12 +138,21 @@ impl Peer {
             pid,
             holds_lock,
             privileged,
+            is_root: false,
         }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn is_service_peer(&self) -> bool {
         self.holds_lock && self.privileged
+    }
+
+    /// Whether the peer is root itself at `_service` (not a session host),
+    /// the only one allowed to pass a console password the login-window
+    /// process applied (neo-stk/neodesk#472).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn is_root(&self) -> bool {
+        self.is_root
     }
 
     /// Whether the peer may change the locked settings: always where this
@@ -445,7 +477,7 @@ mod response_rights_tests {
     /// unlocked it for the other locked settings.
     #[test]
     fn only_an_administrator_overrides_the_response_lock() {
-        let peer = |holds_lock, privileged| Peer { pid: Some(4242), holds_lock, privileged };
+        let peer = |holds_lock, privileged| Peer { pid: Some(4242), holds_lock, privileged, is_root: false };
         assert!(!peer(true, false).may_override_response());
         assert!(peer(true, true).may_override_response());
         // Where this process holds no lock, nothing is protected anyway
