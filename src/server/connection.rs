@@ -583,7 +583,10 @@ pub struct Connection {
     follow_remote_window: bool,
     multi_ui_session: bool,
     tx_from_authed: mpsc::UnboundedSender<ipc::Data>,
-    printer_data: Vec<(Instant, String, Vec<u8>)>,
+    #[cfg(all(target_os = "windows", feature = "flutter"))]
+    print_notes: Arc<remote_printer::callers::Notes>,
+    #[cfg(all(target_os = "windows", feature = "flutter"))]
+    print_offers: remote_printer::callers::Offers,
     // For post requests that need to be sent sequentially.
     // eg. post_conn_audit
     tx_post_seq: mpsc::UnboundedSender<(String, Value)>,
@@ -871,6 +874,8 @@ impl Connection {
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let tx_cloned = tx.clone();
+        #[cfg(all(target_os = "windows", feature = "flutter"))]
+        let print_notes: Arc<remote_printer::callers::Notes> = Default::default();
         let mut conn = Self {
             inner: ConnInner {
                 id,
@@ -965,7 +970,10 @@ impl Connection {
             #[cfg(target_os = "macos")]
             retina: Retina::default(),
             tx_from_authed,
-            printer_data: Vec::new(),
+            #[cfg(all(target_os = "windows", feature = "flutter"))]
+            print_offers: remote_printer::callers::Offers::new(print_notes.clone()),
+            #[cfg(all(target_os = "windows", feature = "flutter"))]
+            print_notes,
             tx_post_seq,
             cm_read_job_ids: HashSet::new(),
             terminal_service_id: "".to_owned(),
@@ -1585,6 +1593,7 @@ impl Connection {
                             if Self::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &conn.control_permissions) {
                                 conn.send_printer_request(data).await;
                             } else {
+                                conn.print_notes.done(data.len());
                                 conn.send_remote_printing_disallowed().await;
                             }
                         }
@@ -1612,6 +1621,11 @@ impl Connection {
                     conn.nd_sync_recorded();
                     #[cfg(windows)]
                     conn.portable_check();
+                    #[cfg(all(target_os = "windows", feature = "flutter"))]
+                    {
+                        let jobs = &conn.read_jobs;
+                        conn.print_offers.tidy(|id| jobs.iter().any(|job| job.id() == id), std::time::Instant::now());
+                    }
                     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
                     conn.nd_send_logon_state().await;
                     #[cfg(windows)]
@@ -2690,6 +2704,8 @@ impl Connection {
             self.tx_from_authed.clone(),
             self.lr.clone(),
             ends_when_unattended_off(self.conn_audit_primary_auth),
+            #[cfg(all(target_os = "windows", feature = "flutter"))]
+            self.print_notes.clone(),
         ));
         // The server's decision may have arrived after the check above,
         // while the login waited for its terminal, tunnel or recording
@@ -4643,6 +4659,7 @@ impl Connection {
                     }
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if self.peer_keyboard_enabled() {
+                        self.note_input();
                         if is_left_up(&me) {
                             CLICK_TIME.store(get_time(), Ordering::SeqCst);
                         } else {
@@ -4706,6 +4723,7 @@ impl Connection {
                     }
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if self.peer_keyboard_enabled() {
+                        self.note_input();
                         MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
                         self.input_pointer(pde, self.inner.id());
                     }
@@ -4774,6 +4792,7 @@ impl Connection {
                         return true;
                     }
                     if self.peer_keyboard_enabled() {
+                        self.note_input();
                         // Every remote key press counts as a click for the
                         // connection manager (checkClickTime), not only
                         // Enter: its controls take keyboard focus, and Space
@@ -5155,12 +5174,21 @@ impl Connection {
                                         }
                                     }
                                     JobType::Printer => {
-                                        if let Some((_, _, data)) = self
-                                            .printer_data
-                                            .iter()
-                                            .position(|(_, p, _)| *p == path)
-                                            .map(|index| self.printer_data.remove(index))
-                                        {
+                                        #[cfg(all(target_os = "windows", feature = "flutter"))]
+                                        let data = {
+                                            // It may have been taken back since the offer
+                                            let allowed = Self::permission(
+                                                keys::OPTION_ENABLE_REMOTE_PRINTER,
+                                                &self.control_permissions,
+                                            );
+                                            if !allowed {
+                                                self.send_remote_printing_disallowed().await;
+                                            }
+                                            self.print_offers.fetch(&path, id, allowed)
+                                        };
+                                        #[cfg(not(all(target_os = "windows", feature = "flutter")))]
+                                        let data: Option<Vec<u8>> = None;
+                                        if let Some(data) = data {
                                             let data_source = fs::DataSource::MemoryCursor(
                                                 std::io::Cursor::new(data),
                                             );
@@ -7919,6 +7947,13 @@ impl Connection {
         try_empty_clipboard_files(ClipboardSide::Host, self.inner.id());
     }
 
+    /// The caller controls the computer: what is printed on it now is theirs.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn note_input(&self) {
+        #[cfg(all(target_os = "windows", feature = "flutter"))]
+        self.print_notes.input(get_time());
+    }
+
     #[cfg(all(target_os = "windows", feature = "flutter"))]
     async fn send_printer_request(&mut self, data: Vec<u8>) {
         // This path is only used to identify the printer job.
@@ -7926,9 +7961,7 @@ impl Connection {
 
         let msg = fs::new_send(0, fs::JobType::Printer, path.clone(), 1, false);
         self.send(msg).await;
-        self.printer_data
-            .retain(|(t, _, _)| t.elapsed().as_secs() < 60);
-        self.printer_data.push((Instant::now(), path, data));
+        self.print_offers.add(path, data, std::time::Instant::now());
     }
 
     #[cfg(all(target_os = "windows", feature = "flutter"))]
@@ -8441,17 +8474,48 @@ pub fn recording_stopped(reason: &str) {
     }
 }
 
+/// The callers who can print: connected, with an app that can, and allowed
+/// to by the session's permission, the policy and the setting as they are
+/// now. A connection that its controller replaced doesn't count.
 #[cfg(all(target_os = "windows", feature = "flutter"))]
-pub fn on_printer_data(data: Vec<u8>) {
-    crate::server::AUTHED_CONNS
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|c| c.printer)
-        .next()
-        .map(|c| {
-            c.sender.send(Data::PrinterData(data)).ok();
-        });
+pub fn print_callers() -> Vec<remote_printer::callers::Caller> {
+    let callers: Vec<_> = {
+        let conns = AUTHED_CONNS.lock().unwrap();
+        conns
+            .iter()
+            .filter(|c| c.printer)
+            .filter(|c| !conns.iter().any(|n| raii::AuthedConnID::is_newer_session_remote(n, c.conn_id, &c.session_key)))
+            .map(|c| c.print_notes.caller(c.conn_id))
+            .collect()
+    };
+    callers
+        .into_iter()
+        .filter(|caller| {
+            let permissions = CONTROL_PERMISSIONS_ARRAY
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(conn, _)| *conn == caller.id)
+                .map(|(_, permissions)| permissions.clone());
+            Connection::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &permissions)
+        })
+        .collect()
+}
+
+/// Sends a job to the caller `to`; false when they are gone or may not print
+/// any more.
+#[cfg(all(target_os = "windows", feature = "flutter"))]
+pub fn on_printer_data(to: i32, data: Vec<u8>) -> bool {
+    if !print_callers().iter().any(|caller| caller.id == to) {
+        return false;
+    }
+    let conns = AUTHED_CONNS.lock().unwrap();
+    let Some(conn) = conns.iter().find(|c| c.conn_id == to) else {
+        return false;
+    };
+    // Before it is sent: the connection counts it off again
+    conn.print_notes.wait(data.len());
+    conn.sender.send(Data::PrinterData(data)).is_ok()
 }
 
 #[cfg(windows)]
@@ -8603,6 +8667,8 @@ pub struct AuthedConn {
     pub session_key: SessionKey,
     pub sender: mpsc::UnboundedSender<Data>,
     pub printer: bool,
+    #[cfg(all(target_os = "windows", feature = "flutter"))]
+    pub print_notes: Arc<remote_printer::callers::Notes>,
     /// The permanent password let the session in (`auth:
     /// permanent_password` in its audit line).
     pub by_permanent_password: bool,
@@ -8656,6 +8722,7 @@ mod raii {
             sender: mpsc::UnboundedSender<Data>,
             lr: LoginRequest,
             by_permanent_password: bool,
+            #[cfg(all(target_os = "windows", feature = "flutter"))] print_notes: Arc<remote_printer::callers::Notes>,
         ) -> Self {
             let printer = conn_type == crate::server::AuthConnType::Remote
                 && crate::is_support_remote_print(&lr.version)
@@ -8668,6 +8735,8 @@ mod raii {
                 session_key,
                 sender,
                 printer,
+                #[cfg(all(target_os = "windows", feature = "flutter"))]
+                print_notes,
                 by_permanent_password,
             });
             Self::check_wake_lock();
@@ -9682,6 +9751,8 @@ mod test {
                 session_key: SessionKey { peer_id: "900200003".into(), name: "test".into(), session_id: conn_id as _ },
                 sender,
                 printer: false,
+                #[cfg(all(target_os = "windows", feature = "flutter"))]
+                print_notes: Default::default(),
                 by_permanent_password: false,
             }
         })
@@ -9707,6 +9778,8 @@ mod test {
             session_key: SessionKey { peer_id: "900200002".into(), name: "test".into(), session_id: 1040 },
             sender: mpsc::unbounded_channel().0,
             printer: false,
+            #[cfg(all(target_os = "windows", feature = "flutter"))]
+            print_notes: Default::default(),
             by_permanent_password: true,
         });
         assert!(admitted_by_permanent_password(id));
@@ -10004,6 +10077,8 @@ mod test {
             session_key,
             sender: mpsc::unbounded_channel().0,
             printer: false,
+            #[cfg(all(target_os = "windows", feature = "flutter"))]
+            print_notes: Default::default(),
             by_permanent_password: false,
         };
         let (mine, remote) = (key(7, "peer"), AuthConnType::Remote);

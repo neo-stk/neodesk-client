@@ -117,10 +117,9 @@
           "texts/usbmmidd.txt"
         ]
       }
-    ],
-    "printer": []
+    ]
   },
-  "by-source-comment": "open, see the owner's decision. Only these three; a new part needs a licence.",
+  "by-source-comment": "open, see the owner's decision. Only these two; a new part needs a licence.",
   "by-source": {
     "hwcodec": {
       "line": "hwcodec, by RustDesk, from github.com/rustdesk-org/hwcodec. It contains code under these licences:",
@@ -130,10 +129,6 @@
     },
     "impersonate_system": {
       "line": "impersonate_system, from github.com/rustdesk-org/impersonate-system.",
-      "texts": []
-    },
-    "printer": {
-      "line": "RustDesk printer driver and printer adapter (RustDeskPrinterDriver, printer_driver_adapter.dll), by RustDesk, from the releases of github.com/rustdesk/hbb_common, unchanged except for the signature our build adds to the DLL.",
       "texts": []
     }
   }

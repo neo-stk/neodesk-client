@@ -782,7 +782,8 @@ pub struct InstallSteps<'a> {
     pub sleep: &'a str,
 }
 
-/// The exe installer's script.
+/// The exe installer's script. The printer is set up before `after_install`
+/// starts the service, which would open the one of the version before.
 pub fn install_script(s: &InstallSteps) -> String {
     format!(
         "
@@ -815,9 +816,9 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
 {dels}
 {marker_font}
 {import_config}
+{install_remote_printer}
 {after_install}
 {mark_exe_install}
-{install_remote_printer}
 {sleep}
 {replaced_check}
     ",
@@ -914,6 +915,21 @@ chcp 65001
     )
 }
 
+/// Removes the printer driver and adapter that versions up to 1.6.1 brought
+/// along: an update copies its files over the old ones and removes none.
+/// `path` is the install folder.
+pub fn remove_printer_files(path: &str) -> String {
+    let adapter = quoted(&format!("{path}\\printer_driver_adapter.dll"));
+    let driver = quoted(&format!("{path}\\drivers\\RustDeskPrinterDriver"));
+    let drivers = quoted(&format!("{path}\\drivers"));
+    // The last one goes only when nothing else is in it
+    format!(
+        "if exist {adapter} del /f /q {adapter}\n\
+         if exist {driver} rd /s /q {driver}\n\
+         if exist {drivers} rd {drivers} >nul 2>&1"
+    )
+}
+
 /// Removes the installed app's version, quietly when there is none.
 /// `for_reinstall` keeps the choice about the firewall rules, which is
 /// beside it: an install that breaks off after this line must not lose it.
@@ -931,6 +947,16 @@ pub fn version_needs_writing(found: Option<&str>, version: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_removes_only_the_printers_files() {
+        assert_eq!(
+            remove_printer_files(r"C:\Program Files\NeoDesk Desktop"),
+            r#"if exist "C:\Program Files\NeoDesk Desktop\printer_driver_adapter.dll" del /f /q "C:\Program Files\NeoDesk Desktop\printer_driver_adapter.dll"
+if exist "C:\Program Files\NeoDesk Desktop\drivers\RustDeskPrinterDriver" rd /s /q "C:\Program Files\NeoDesk Desktop\drivers\RustDeskPrinterDriver"
+if exist "C:\Program Files\NeoDesk Desktop\drivers" rd "C:\Program Files\NeoDesk Desktop\drivers" >nul 2>&1"#
+        );
+    }
 
     /// #1161: XCOPY /C says nothing about a library it
     /// couldn't replace.
@@ -1129,13 +1155,14 @@ mod tests {
             marker_font: "",
             import_config: "",
             after_install: "AFTER-INSTALL",
-            install_remote_printer: "",
+            install_remote_printer: "SET-UP-PRINTER",
             sleep: "",
         });
         let at = |part: &str| script.find(part).unwrap_or_else(|| panic!("{part} missing"));
         assert!(at("UNINSTALL-OLD") < at("XCOPY-PROGRAM"));
         assert!(at("XCOPY-PROGRAM") < at("fc /b"), "the version after the copy");
-        assert!(at("fc /b") < at("AFTER-INSTALL"));
+        assert!(at("fc /b") < at("SET-UP-PRINTER"));
+        assert!(at("SET-UP-PRINTER") < at("AFTER-INSTALL"), "the service opens the new printer");
         // The entry may come back only once all of it is there, and not from
         // the moment something takes it away (app_entry.rs)
         let mark = r#"reg add "HKEY_CLASSES_ROOT\.neodesk desktop" /f /v EXEINSTALL /t REG_SZ /d "1""#;

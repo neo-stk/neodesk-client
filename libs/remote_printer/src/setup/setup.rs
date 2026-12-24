@@ -1,94 +1,79 @@
 use super::{
-    driver::{get_installed_driver_version, install_driver, uninstall_driver},
+    driver::{install_windows_driver, uninstall_driver},
     port::{check_add_local_port, check_delete_local_port},
-    printer::{add_printer, delete_printer},
+    printer::{add_printer, check_spooler, delete_printer, is_driver_of_another},
 };
-use hbb_common::{allow_err, bail, lazy_static, log, ResultType};
-use std::{path::PathBuf, sync::Mutex};
+use hbb_common::{allow_err, anyhow, lazy_static, log, ResultType};
+use std::{io, sync::Mutex, time::Duration};
+use winapi::shared::winerror::{ERROR_BUSY, ERROR_PRINTER_DRIVER_IN_USE};
 use windows_strings::PCWSTR;
 
 lazy_static::lazy_static!(
     static ref SETUP_MTX: Mutex<()> = Mutex::new(());
 );
 
-fn get_driver_inf_abs_path() -> ResultType<PathBuf> {
-    use crate::RD_DRIVER_INF_PATH;
-
-    let exe_file = std::env::current_exe()?;
-    let abs_path = match exe_file.parent() {
-        Some(parent) => parent.join(RD_DRIVER_INF_PATH),
-        None => bail!(
-            "Invalid exe parent for {}",
-            exe_file.to_string_lossy().as_ref()
-        ),
-    };
-    if !abs_path.exists() {
-        bail!(
-            "The driver inf file \"{}\" does not exists",
-            RD_DRIVER_INF_PATH
-        )
-    }
-    Ok(abs_path)
-}
+/// How often to try to remove what versions up to 1.6.1 left, a second apart.
+const OLD_PARTS_ATTEMPTS: u32 = 10;
 
 // Note: This function must be called in a separate thread.
 // Because many functions in this module are blocking or synchronous.
 // Calling this function from a thread that manages interaction with the user interface could make the application appear to be unresponsive.
-// Steps:
-// 1. Add the local port.
-// 2. Check if the driver is installed.
-//    Uninstall the existing driver if it is installed.
-//    We should not check the driver version because the driver is deployed with the application.
-//    It's better to uninstall the existing driver and install the driver from the application.
-// 3. Add the printer.
+/// Sets the printer up anew: one that is there already may be of a version
+/// with a driver of its own.
 pub fn install_update_printer(app_name: &str) -> ResultType<()> {
-    let printer_name = crate::get_printer_name(app_name);
-    let driver_name = crate::get_driver_name();
-    let port = crate::get_port_name(app_name);
-    let rd_printer_name = PCWSTR::from_raw(printer_name.as_ptr());
-    let rd_printer_driver_name = PCWSTR::from_raw(driver_name.as_ptr());
-    let rd_printer_port = PCWSTR::from_raw(port.as_ptr());
-
-    let inf_file = get_driver_inf_abs_path()?;
-    let inf_file: Vec<u16> = inf_file
-        .to_string_lossy()
-        .as_ref()
-        .encode_utf16()
-        .chain(Some(0).into_iter())
-        .collect();
+    uninstall_printer(app_name);
+    let (name, port) = (crate::wide(&crate::printer_name(app_name)), crate::wide(crate::PORT));
     let _lock = SETUP_MTX.lock().unwrap();
-
-    check_add_local_port(&rd_printer_port)?;
-
-    let should_install_driver = match get_installed_driver_version(&rd_printer_driver_name)? {
-        Some(_version) => {
-            delete_printer(&rd_printer_name)?;
-            allow_err!(uninstall_driver(&rd_printer_driver_name));
-            true
+    let port = PCWSTR::from_raw(port.as_ptr());
+    check_add_local_port(&port)?;
+    let name = PCWSTR::from_raw(name.as_ptr());
+    let mut result = Ok(());
+    for driver in crate::DRIVERS {
+        let wide = crate::wide(driver);
+        let wide = PCWSTR::from_raw(wide.as_ptr());
+        result = install_windows_driver(&wide).and_then(|_| add_printer(&name, &wide, &port));
+        match &result {
+            Ok(()) => break,
+            Err(err) => log::warn!("No printer with {driver}: {err}"),
         }
-        None => true,
-    };
-
-    if should_install_driver {
-        allow_err!(install_driver(&rd_printer_driver_name, inf_file.as_ptr()));
     }
-
-    add_printer(&rd_printer_name, &rd_printer_driver_name, &rd_printer_port)?;
-
-    Ok(())
+    result
 }
 
+/// Removes the printer, and the driver and port of versions up to 1.6.1. The
+/// driver of Windows and the port `nul:` stay: others may use them.
 pub fn uninstall_printer(app_name: &str) {
-    let printer_name = crate::get_printer_name(app_name);
-    let driver_name = crate::get_driver_name();
-    let port = crate::get_port_name(app_name);
-    let rd_printer_name = PCWSTR::from_raw(printer_name.as_ptr());
-    let rd_printer_driver_name = PCWSTR::from_raw(driver_name.as_ptr());
-    let rd_printer_port = PCWSTR::from_raw(port.as_ptr());
-
+    let (name, old_driver) = (crate::wide(&crate::printer_name(app_name)), crate::wide(crate::OLD_DRIVER));
+    let name = PCWSTR::from_raw(name.as_ptr());
     let _lock = SETUP_MTX.lock().unwrap();
+    if let Err(err) = check_spooler() {
+        // Stopped or switched off: every step would wait for it in vain
+        log::warn!("The printer can't be removed, Windows' print spooler doesn't answer: {err}");
+        return;
+    }
+    allow_err!(delete_printer(&name));
+    let old_driver = PCWSTR::from_raw(old_driver.as_ptr());
+    // Desktop and the Companion had one driver together: it stays for the other
+    let keep_driver = is_driver_of_another(&old_driver, &name).unwrap_or(false);
+    // While something still has the printer open, such as a program that lists
+    // printers, Windows keeps it, and with it the driver and the port
+    for attempt in 1..=OLD_PARTS_ATTEMPTS {
+        let driver = if keep_driver { Ok(()) } else { uninstall_driver(&old_driver) };
+        let port = check_delete_local_port(&name);
+        if driver.is_ok() && port.is_ok() {
+            break;
+        }
+        let errors: Vec<_> = [driver, port].into_iter().filter_map(Result::err).collect();
+        log::warn!("Old printer parts stay, attempt {attempt}: {errors:?}");
+        if attempt == OLD_PARTS_ATTEMPTS || !errors.iter().any(is_in_use) {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
 
-    allow_err!(delete_printer(&rd_printer_name));
-    allow_err!(uninstall_driver(&rd_printer_driver_name));
-    allow_err!(check_delete_local_port(&rd_printer_port));
+/// Whether waiting can help.
+fn is_in_use(err: &anyhow::Error) -> bool {
+    let code = err.downcast_ref::<io::Error>().and_then(io::Error::raw_os_error).unwrap_or_default() as u32;
+    [ERROR_BUSY, ERROR_PRINTER_DRIVER_IN_USE].contains(&code)
 }

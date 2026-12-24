@@ -6,8 +6,13 @@ use winapi::{
     shared::{
         minwindef::{BOOL, DWORD, FALSE, LPBYTE, LPDWORD},
         ntdef::{LPCWSTR, LPWSTR},
+        winerror::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS},
     },
-    um::winbase::{lstrcmpiW, lstrlenW},
+    um::{
+        winbase::{lstrcmpiW, lstrlenW},
+        winnt::KEY_READ,
+        winreg::{RegCloseKey, RegOpenKeyExW, HKEY_LOCAL_MACHINE},
+    },
 };
 use windows_strings::PCWSTR;
 
@@ -16,11 +21,25 @@ mod port;
 pub(crate) mod printer;
 pub(crate) mod setup;
 
-#[inline]
+/// Whether our printer is set up. From the registry: Windows lists it only
+/// for accounts that may print on it at the moment (access.rs).
 pub fn is_rd_printer_installed(app_name: &str) -> ResultType<bool> {
-    let printer_name = crate::get_printer_name(app_name);
-    let rd_printer_name = PCWSTR::from_raw(printer_name.as_ptr());
-    printer::is_printer_added(&rd_printer_name)
+    let path = crate::wide(&format!(
+        "SYSTEM\\CurrentControlSet\\Control\\Print\\Printers\\{}",
+        crate::printer_name(app_name)
+    ));
+    let mut key = null_mut();
+    let result = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ, &mut key) } as u32;
+    match result {
+        ERROR_SUCCESS => {
+            unsafe { RegCloseKey(key) };
+            Ok(true)
+        }
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(false),
+        // There, but not for everybody to read
+        ERROR_ACCESS_DENIED => Ok(true),
+        err => bail!("The printers in the registry can't be read: {}", io::Error::from_raw_os_error(err as _)),
+    }
 }
 
 fn get_wstr_bytes(p: LPWSTR) -> Vec<u16> {
@@ -47,17 +66,11 @@ fn is_name_equal(name: &PCWSTR, name_from_api: LPCWSTR) -> bool {
     unsafe { lstrcmpiW(name.as_ptr(), name_from_api) == 0 }
 }
 
-fn common_enum<T, R: Sized>(
+pub(crate) fn common_enum<T, R: Sized>(
     enum_name: &str,
-    enum_fn: fn(
-        Level: DWORD,
-        pDriverInfo: LPBYTE,
-        cbBuf: DWORD,
-        pcbNeeded: LPDWORD,
-        pcReturned: LPDWORD,
-    ) -> BOOL,
+    enum_fn: impl Fn(DWORD, LPBYTE, DWORD, LPDWORD, LPDWORD) -> BOOL,
     level: DWORD,
-    on_data: impl Fn(&T) -> Option<R>,
+    mut on_data: impl FnMut(&T) -> Option<R>,
     on_no_data: impl Fn() -> Option<R>,
 ) -> ResultType<Option<R>> {
     let mut needed = 0;
@@ -67,21 +80,20 @@ fn common_enum<T, R: Sized>(
         return Ok(on_no_data());
     }
 
-    let mut buffer = vec![0u8; needed as usize];
-    if FALSE
-        == enum_fn(
-            level,
-            buffer.as_mut_ptr(),
-            needed,
-            &mut needed,
-            &mut returned,
-        )
-    {
-        bail!(
-            "Failed to call {}, error: {}",
-            enum_name,
-            io::Error::last_os_error()
-        )
+    let mut buffer;
+    let mut attempts = 0;
+    loop {
+        buffer = vec![0u8; needed as usize];
+        let size = needed;
+        if FALSE != enum_fn(level, buffer.as_mut_ptr(), size, &mut needed, &mut returned) {
+            break;
+        }
+        // The list can grow between the two calls
+        let err = io::Error::last_os_error();
+        attempts += 1;
+        if err.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as _) || attempts == 5 {
+            bail!("Failed to call {}, error: {}", enum_name, err)
+        }
     }
 
     // to-do: how to free the buffers in *const T?

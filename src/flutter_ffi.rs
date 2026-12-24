@@ -2877,10 +2877,7 @@ pub fn main_get_common(key: String) -> String {
         #[cfg(not(target_os = "windows"))]
         return false.to_string();
     } else if key == "is-support-printer-driver" {
-        #[cfg(target_os = "windows")]
-        return remote_printer::SUPPORTED.to_string();
-        #[cfg(not(target_os = "windows"))]
-        return false.to_string();
+        return cfg!(target_os = "windows").to_string();
     } else if key == "cm-remote-keys-blocked" {
         // The connection manager's controls may take keyboard focus while a
         // remote computer has the keyboard (server_page.dart).

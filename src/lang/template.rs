@@ -1293,6 +1293,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-desktop", ""),
         ("nd-install-printer", ""),
         ("nd-install-printer-hint", ""),
+        ("nd-print-nobody", ""),
+        ("nd-print-too-large", ""),
         ("nd-install-run-without", ""),
         ("nd-install-accept", ""),
         ("nd-install-licence", ""),

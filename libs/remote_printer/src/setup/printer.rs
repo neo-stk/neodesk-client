@@ -1,5 +1,5 @@
 use super::{common_enum, get_wstr_bytes, is_name_equal};
-use hbb_common::{bail, ResultType};
+use hbb_common::{bail, log, ResultType};
 use std::{io, ptr::null_mut};
 use winapi::{
     shared::{
@@ -7,11 +7,11 @@ use winapi::{
         ntdef::HANDLE,
         winerror::ERROR_INVALID_PRINTER_NAME,
     },
-    um::winspool::{
+    um::{winnt::DELETE, winspool::{
         AddPrinterW, ClosePrinter, DeletePrinter, EnumPrintersW, OpenPrinterW, SetPrinterW,
-        PRINTER_ALL_ACCESS, PRINTER_ATTRIBUTE_LOCAL, PRINTER_CONTROL_PURGE, PRINTER_DEFAULTSW,
-        PRINTER_ENUM_LOCAL, PRINTER_INFO_1W, PRINTER_INFO_2W,
-    },
+        PRINTER_ACCESS_ADMINISTER, PRINTER_ATTRIBUTE_KEEPPRINTEDJOBS, PRINTER_ATTRIBUTE_LOCAL, PRINTER_CONTROL_PURGE, PRINTER_DEFAULTSW,
+        PRINTER_ENUM_LOCAL, PRINTER_INFO_2W,
+    }},
 };
 use windows_strings::{w, PCWSTR};
 
@@ -41,23 +41,6 @@ fn enum_local_printer(
 }
 
 #[inline]
-pub fn is_printer_added(name: &PCWSTR) -> ResultType<bool> {
-    let r = common_enum(
-        "EnumPrintersW",
-        enum_local_printer,
-        1,
-        |info: &PRINTER_INFO_1W| {
-            if is_name_equal(name, info.pName) {
-                Some(true)
-            } else {
-                None
-            }
-        },
-        || None,
-    )?;
-    Ok(r.unwrap_or(false))
-}
-
 // Only return the first matched printer
 pub fn get_printer_installed_on_port(port: &PCWSTR) -> ResultType<Option<Vec<u16>>> {
     common_enum(
@@ -75,7 +58,33 @@ pub fn get_printer_installed_on_port(port: &PCWSTR) -> ResultType<Option<Vec<u16
     )
 }
 
+/// An error when Windows' print spooler doesn't run.
+pub fn check_spooler() -> io::Result<()> {
+    let mut server: HANDLE = null_mut();
+    if unsafe { OpenPrinterW(null_mut(), &mut server, null_mut()) } == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    unsafe { ClosePrinter(server) };
+    Ok(())
+}
+
+/// Whether a printer other than `name` uses the driver.
+pub fn is_driver_of_another(driver: &PCWSTR, name: &PCWSTR) -> ResultType<bool> {
+    let another = common_enum(
+        "EnumPrintersW",
+        enum_local_printer,
+        2,
+        |info: &PRINTER_INFO_2W| {
+            (is_name_equal(driver, info.pDriverName) && !is_name_equal(name, info.pPrinterName)).then_some(())
+        },
+        || None,
+    )?;
+    Ok(another.is_some())
+}
+
 pub fn add_printer(name: &PCWSTR, driver: &PCWSTR, port: &PCWSTR) -> ResultType<()> {
+    // Until the service lets somebody
+    let rights = crate::access::Rights::new(None)?;
     let mut printer_info = PRINTER_INFO_2W {
         pServerName: null_mut(),
         pPrinterName: name.as_ptr() as _,
@@ -90,7 +99,8 @@ pub fn add_printer(name: &PCWSTR, driver: &PCWSTR, port: &PCWSTR) -> ResultType<
         pDatatype: w!("RAW").as_ptr() as _,
         pParameters: null_mut(),
         pSecurityDescriptor: null_mut(),
-        Attributes: PRINTER_ATTRIBUTE_LOCAL,
+        // A printed job stays until we took it (jobs.rs)
+        Attributes: PRINTER_ATTRIBUTE_LOCAL | PRINTER_ATTRIBUTE_KEEPPRINTEDJOBS,
         Priority: 0,
         DefaultPriority: 0,
         StartTime: 0,
@@ -111,15 +121,24 @@ pub fn add_printer(name: &PCWSTR, driver: &PCWSTR, port: &PCWSTR) -> ResultType<
                 io::Error::last_os_error()
             ))
         }
+        // Not through pSecurityDescriptor above: a printer added with these
+        // rights in it was open to everybody on Server 2022
+        let closed = crate::access::set_rights(h_printer, &rights);
+        if closed.is_err() && DeletePrinter(h_printer) == FALSE {
+            log::error!("A printer that is open to everybody stays: {}", io::Error::last_os_error());
+        }
+        ClosePrinter(h_printer);
+        closed
     }
-    Ok(())
 }
 
 pub fn delete_printer(name: &PCWSTR) -> ResultType<()> {
     let mut dft = PRINTER_DEFAULTSW {
         pDataType: null_mut(),
         pDevMode: null_mut(),
-        DesiredAccess: PRINTER_ALL_ACCESS,
+        // Not PRINTER_ALL_ACCESS: it includes printing, which administrators
+        // may not while the printer is closed (access.rs)
+        DesiredAccess: DELETE | PRINTER_ACCESS_ADMINISTER,
     };
     let mut h_printer: HANDLE = null_mut();
     unsafe {

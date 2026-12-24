@@ -108,7 +108,7 @@ pub mod install_progress;
 mod installer_shell;
 mod verified_update;
 mod msi_registry;
-pub(crate) use acl::current_process_user_sid_string;
+pub(crate) use acl::{current_process_user_sid_string, token_user_sid_string};
 pub use acl::{grant_program_files, own_program_files};
 use installer_files::ProtectedInstallFile;
 use installer_handoff::{run_cmds, InstallCommands};
@@ -781,6 +781,8 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
         log::error!("The service stops: {err}");
     }
     crate::device_audit::service_stopped();
+    #[cfg(feature = "flutter")]
+    crate::server::printer_service::close();
     // Always reported, so Windows never keeps a service that no longer
     // takes control requests as running
     status_handle.set_service_status(ServiceStatus {
@@ -1505,7 +1507,7 @@ pub fn get_active_username() -> String {
         .to_owned()
 }
 
-fn get_current_session_username() -> Option<String> {
+pub fn get_current_session_username() -> Option<String> {
     let Some(sid) = get_current_process_session_id() else {
         log::error!("get_current_process_session_id failed");
         return None;
@@ -2368,7 +2370,7 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{start_menu}\\\"
         );
         reg_value_start_menu_shortcuts = "1".to_owned();
     }
-    let install_printer = remote_printer::SUPPORTED && options.contains("printer");
+    let install_printer = options.contains("printer");
     if install_printer {
         reg_value_printer = "1".to_owned();
     }
@@ -3372,6 +3374,48 @@ pub fn get_win_key_state() -> bool {
 pub fn quit_gui() {
     std::process::exit(0);
     // unsafe { PostQuitMessage(0) }; // some how not work
+}
+
+/// Shows a box of Windows' own in `session`. With `wait` it returns what was
+/// pressed, or 32000 when `seconds` ran out; 0 seconds: no limit.
+pub fn show_box(session: u32, title: &str, body: &str, style: u32, seconds: u32, wait: bool) -> io::Result<u32> {
+    #[link(name = "wtsapi32")]
+    extern "system" {
+        fn WTSSendMessageW(
+            server: *mut std::ffi::c_void,
+            session_id: u32,
+            title: *const u16,
+            title_len: u32,
+            message: *const u16,
+            message_len: u32,
+            style: u32,
+            timeout: u32,
+            response: *mut u32,
+            wait: i32,
+        ) -> i32;
+    }
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
+    // Windows draws the box's text as it is: no markup, no links
+    let (title, body) = (wide(title), wide(&body.replace('\n', "\r\n")));
+    let mut response = 0u32;
+    let ok = unsafe {
+        WTSSendMessageW(
+            std::ptr::null_mut(),
+            session,
+            title.as_ptr(),
+            (title.len() * 2) as u32,
+            body.as_ptr(),
+            (body.len() * 2) as u32,
+            style,
+            seconds,
+            &mut response,
+            wait as i32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(response)
 }
 
 pub fn get_user_token(session_id: u32, as_user: bool) -> HANDLE {
@@ -4883,16 +4927,13 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
     let (uninstall_printer_cmd, install_printer_cmd) = if is_printer_installed {
         (
             format!("\"{}\" --uninstall-remote-printer", &src_exe),
-            // An older arm64 version may have set it up
-            if remote_printer::SUPPORTED {
-                format!("\"{}\" --install-remote-printer", &src_exe)
-            } else {
-                "".to_owned()
-            },
+            format!("\"{}\" --install-remote-printer", &src_exe),
         )
     } else {
         ("".to_owned(), "".to_owned())
     };
+    let uninstall_printer_cmd =
+        format!("{uninstall_printer_cmd}\n{}", install_commands::remove_printer_files(&path));
 
     // We do not try to remove all files in the old version.
     // Because I don't know whether additional files will be installed here after installation, such as drivers.
