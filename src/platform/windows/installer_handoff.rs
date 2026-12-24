@@ -179,19 +179,20 @@ pub(super) fn run_cmds_within(
     // The reason has to be in the log: nothing else shows that the program
     // can't do it on this computer, the script did it all the same.
     if let Some(by_script) = install_commands::by_script(exit_code) {
+        let reason = match by_script.error {
+            Some(install_commands::PROGRAM_NOT_THERE) => "the program was gone when the script called it".to_owned(),
+            Some(code) => io::Error::from_raw_os_error(code as i32).to_string(),
+            None => "it ended without a Windows error".to_owned(),
+        };
         log::warn!(
-            "{tip}: {} couldn't set up its service itself ({}), the script {}",
+            "{tip}: {} couldn't set up its service itself ({reason}), the script {}",
             crate::get_app_name(),
-            match by_script.error {
-                Some(install_commands::PROGRAM_NOT_THERE) => "the program was gone when the script called it".to_owned(),
-                Some(code) => io::Error::from_raw_os_error(code as i32).to_string(),
-                None => "it ended without a Windows error".to_owned(),
-            },
             if by_script.done { "did it" } else { "couldn't either" },
         );
         if by_script.done {
             return Ok(());
         }
+        bail!(failure_text(&reason));
     }
     if exit_code != 0 {
         bail!(failure_text(&format!(
