@@ -17,18 +17,15 @@
 use super::{
     get_custom_icon, get_directory_size_kb, get_install_info, get_reg_of_hkcr, get_subkey,
     install_commands,
-    installer_shell::{get_known_folder, get_system_executable, shortcut_bytes},
+    installer_shell::{get_known_folder, shortcut_bytes},
     msi_registry, HKLM_PREFIX, REG_NAME_INSTALL_DESKTOPSHORTCUTS,
     REG_NAME_INSTALL_STARTMENUSHORTCUTS,
 };
 use hbb_common::{config, log, ResultType};
 use std::{
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
-use winapi::um::winbase::CREATE_NO_WINDOW;
 use windows::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_PublicDesktop};
 use winreg::{
     enums::{HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, KEY_WRITE},
@@ -65,37 +62,48 @@ pub(super) fn restore() {
         Ok(false) => {}
         Err(err) => log::warn!("The app's entry under Apps is missing: {err}"),
     }
-    if let Err(err) = save_firewall_choice(&app_name) {
-        log::warn!("The choice about the firewall rules is not saved: {err}");
+    if let Err(err) = save_firewall_choice(&app_name, &path) {
+        log::warn!("The registry doesn't take the choice about the firewall rules, it stays beside the program: {err}");
     }
 }
 
-/// Saves whether the install has its firewall rules when that isn't noted:
-/// the next update and install go by it.
-fn save_firewall_choice(app_name: &str) -> ResultType<()> {
-    if super::saved_firewall_rules(app_name)?.is_some() {
+/// Whether an exe install is there that nobody began to remove, for an update
+/// that gives it the mark: a removal takes the chosen options away with the
+/// app's file class, right after the service.
+pub(super) fn is_complete_exe_install(app_name: &str) -> bool {
+    let ext = format!(".{}", app_name.to_lowercase());
+    get_reg_of_hkcr(&ext, REG_NAME_INSTALL_DESKTOPSHORTCUTS).is_some()
+        && matches!(msi_registry::find_product_code(app_name), Ok(None))
+}
+
+/// Hands the choice beside the program
+/// (install_commands::FIREWALL_CHOICE_FILE) in to the registry, where the MSI
+/// and older versions look. Without that file nothing is written: whether
+/// rules exist says nothing about what the person chose.
+fn save_firewall_choice(app_name: &str, path: &str) -> ResultType<()> {
+    let file = Path::new(path).join(install_commands::FIREWALL_CHOICE_FILE);
+    let Some(choice) = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| install_commands::read_firewall_choice(&text))
+    else {
+        if super::registry_firewall_rules(app_name)?.is_none() {
+            log::info!("No choice about the firewall rules is saved");
+        }
         return Ok(());
-    }
-    // Ends with 1 when no rule has the name
-    let rules = std::process::Command::new(get_system_executable("netsh.exe")?)
-        .args(["advfirewall", "firewall", "show", "rule"])
-        .arg(format!("name={app_name} Service"))
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
-    let choice = match rules.code() {
-        Some(0) => "1",
-        Some(1) => "0",
-        code => hbb_common::bail!("netsh ended with {code:?}"),
     };
-    let (key, _) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey_with_flags(
-        install_commands::version_subkey(app_name),
-        KEY_WRITE | KEY_WOW64_64KEY,
-    )?;
-    key.set_value(install_commands::FIREWALL_RULES_VALUE, &choice)?;
-    log::info!("The choice about the firewall rules was not saved and is now: {choice}");
+    if super::registry_firewall_rules(app_name)? != Some(choice) {
+        let (key, _) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey_with_flags(
+            install_commands::version_subkey(app_name),
+            KEY_WRITE | KEY_WOW64_64KEY,
+        )?;
+        let value = if choice { "1" } else { "0" };
+        key.set_value(install_commands::FIREWALL_RULES_VALUE, &value)?;
+        log::info!("The choice about the firewall rules was missing in the registry and is back: {value}");
+    }
+    // A "no" stays beside the program too
+    if choice {
+        std::fs::remove_file(&file)?;
+    }
     Ok(())
 }
 

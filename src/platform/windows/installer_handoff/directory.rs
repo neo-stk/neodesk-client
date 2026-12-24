@@ -1,8 +1,12 @@
 #[cfg(test)]
 #[path = "directory/tests/security.rs"]
 mod security_tests;
+#[cfg(test)]
+#[path = "directory/tests/clean_up.rs"]
+mod clean_up_tests;
 
 use super::super::{
+    install_background::OneAtATime,
     installer_shell::{get_known_folder, get_system_executable, path_for_cmd_environment},
     wide_string,
 };
@@ -40,11 +44,19 @@ pub(in crate::platform::windows) fn path() -> ResultType<PathBuf> {
 /// How the names of the installer's protected files and folders start.
 const PREFIX: &str = "neodesk-install-";
 
+/// [`remove_abandoned`] in the background, not again while the last one runs.
+pub(in crate::platform::windows) fn clean_up_in_the_background() {
+    static CLEAN_UP: OneAtATime = OneAtATime::new();
+    if !CLEAN_UP.start(remove_abandoned) {
+        log::debug!("The last clean-up after installers still runs");
+    }
+}
+
 /// Removes what a declined prompt or a crash left in the folders [`path`]
 /// names, and the scripts of installers before this one in System32, once it
 /// is an hour old. Only administrators and SYSTEM can, so the service calls
 /// it.
-pub(in crate::platform::windows) fn remove_abandoned() {
+fn remove_abandoned() {
     const HOUR: std::time::Duration = std::time::Duration::from_secs(60 * 60);
     let system = get_system_executable("").ok();
     let temporary = system.as_ref().and_then(|p| Some(p.parent()?.join("Temp")));
@@ -69,7 +81,17 @@ fn remove_abandoned_in(parent: &Path, prefix: &str, older_than: std::time::Durat
         if !age.is_some_and(|age| age >= older_than) {
             continue;
         }
-        let path = entry.path();
+        let mut path = entry.path();
+        if metadata.is_dir() {
+            // Windows renames no folder that is still in use, so an installer
+            // that waits for an answer keeps its files
+            let aside = parent.join(format!("{prefix}{}", uuid::Uuid::new_v4().simple()));
+            if let Err(err) = fs::rename(&path, &aside) {
+                log::debug!("{} is still in use: {err}", path.display());
+                continue;
+            }
+            path = aside;
+        }
         // Neither follows a link, on the way in or below
         let removed = if metadata.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
         match removed {
@@ -77,6 +99,53 @@ fn remove_abandoned_in(parent: &Path, prefix: &str, older_than: std::time::Durat
             Err(err) => log::debug!("{} stays: {err}", path.display()),
         }
     }
+}
+
+/// Copies of a person's settings in a folder only administrators can write
+/// to. They go when this is dropped.
+pub(in crate::platform::windows) struct SettingsCopy {
+    folder: PathBuf,
+    config: PathBuf,
+}
+
+impl SettingsCopy {
+    pub(in crate::platform::windows) fn config(&self) -> &Path {
+        &self.config
+    }
+}
+
+impl Drop for SettingsCopy {
+    fn drop(&mut self) {
+        if let Err(err) = fs::remove_dir_all(&self.folder) {
+            log::warn!("{} stays until the next clean-up: {err}", self.folder.display());
+        }
+    }
+}
+
+/// Copies the config at `config` and what belongs to it, with their dates: an
+/// import goes by them.
+pub(in crate::platform::windows) fn copy_settings(config: &Path) -> ResultType<SettingsCopy> {
+    let folder = path()?.with_extension("settings");
+    create(&folder)?;
+    copy_settings_to(config, folder)
+}
+
+fn copy_settings_to(config: &Path, folder: PathBuf) -> ResultType<SettingsCopy> {
+    let (Some(from), Some(name), Some(stem)) =
+        (config.parent(), config.file_name(), config.file_stem().and_then(|stem| stem.to_str()))
+    else {
+        bail!("{} is no settings file", config.display());
+    };
+    let copy = SettingsCopy { config: folder.join(name), folder };
+    fs::copy(config, &copy.config)?;
+    // The options, the local ones and the counter of the sealed requests
+    for name in [format!("{stem}2.toml"), format!("{stem}_local.toml"), format!("{stem}_sequence")] {
+        match fs::copy(from.join(&name), copy.folder.join(&name)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+            _ => {}
+        }
+    }
+    Ok(copy)
 }
 
 fn temporary_parent(temporary: &Path) -> ResultType<PathBuf> {

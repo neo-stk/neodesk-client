@@ -477,9 +477,13 @@ for name, commands, handed_over in (
     for needle in (commands, "marker_font: &marker_font,", handed_over):
         require(f"src/platform/windows.rs, {name}", body.group(0), needle)
 # Antivirus programs end installers that use these (neo-stk/neodesk#1276)
-for relative in ("install_commands.rs", "installer_files.rs", "installer_handoff.rs", "installer_shell.rs", "verified_update.rs"):
-    if re.search(r"certutil|findstr", read(f"src/platform/windows/{relative}")):
-        failures.append(f"src/platform/windows/{relative}: uses certutil or findstr")
+for path in [ROOT / "src/platform/windows.rs", *sorted((ROOT / "src/platform/windows").rglob("*.rs"))]:
+    relative = path.relative_to(ROOT).as_posix()
+    if re.search(r"certutil|findstr", read(relative)):
+        failures.append(f"{relative}: uses certutil or findstr")
+# The service step answers a setup script without the libraries of the window
+require("flutter/windows/CMakeLists.txt", read("flutter/windows/CMakeLists.txt"), "/DELAYLOAD:flutter_windows.dll")
+require("flutter/windows/CMakeLists.txt", read("flutter/windows/CMakeLists.txt"), "/DELAYLOAD:$<TARGET_FILE_NAME:${PLUGIN}_plugin>")
 require("src/core_main.rs", read("src/core_main.rs"), "crate::platform::macos::ensure_marker_font();")
 
 # The rename of 2026-11-29 ("NeoDesk Client" to NeoDesk Desktop, "NeoDesk

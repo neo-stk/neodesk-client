@@ -19,6 +19,16 @@ using ServiceHandle = std::unique_ptr<std::remove_pointer_t<SC_HANDLE>,
                                       decltype(&CloseServiceHandle)>;
 constexpr DWORD kStopTimeoutMilliseconds = 30000;
 constexpr DWORD kPollIntervalMilliseconds = 100;
+// A setup script waits for this process, and Windows can take any time to
+// answer: longer than a service may take to stop and to start.
+constexpr DWORD kCommandTimeoutMilliseconds = 90000;
+
+// Ends the process with ERROR_TIMEOUT, so the script does the step itself.
+inline DWORD WINAPI EndWhenTooLong(void*) {
+  Sleep(kCommandTimeoutMilliseconds);
+  TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);
+  return 0;
+}
 
 inline DWORD StopService(SC_HANDLE service) {
   SERVICE_STATUS_PROCESS status{};
@@ -197,6 +207,10 @@ inline std::optional<DWORD> HandleCommand(const wchar_t* command_line) {
       (arguments.size() > option.size() && arguments[option.size()] != L' ' &&
        arguments[option.size()] != L'\t')) {
     return std::nullopt;
+  }
+  if (HANDLE timer = CreateThread(nullptr, 0, EndWhenTooLong, nullptr, 0,
+                                  nullptr)) {
+    CloseHandle(timer);
   }
   int count = 0;
   wchar_t** args = CommandLineToArgvW(GetCommandLineW(), &count);

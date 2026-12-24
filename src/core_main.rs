@@ -988,16 +988,11 @@ pub fn core_main() -> Option<CoreMainAction> {
 /// so it can't stand in for the settings the Server and Security pages
 /// keep under Unlock.
 /// `administrator`: the settings are those of an administrator's account.
-pub(crate) fn import_config_command(path: &str, is_root: bool, administrator: bool) -> Result<(), &'static str> {
+fn import_config_command(path: &str, is_root: bool, administrator: bool) -> Result<(), &'static str> {
     if !is_root {
         return Err(CLI_NEEDS_ADMIN);
     }
-    // A new configuration can change the servers: an administrator's
-    // import releases the block and the isolation of the device's IT first
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    if crate::ipc::response_release().is_err() {
-        crate::response::release_offline();
-    }
+    release_for_import();
     let path = std::path::Path::new(path);
     let filepath = if path.is_absolute() {
         path.to_path_buf()
@@ -1008,10 +1003,19 @@ pub(crate) fn import_config_command(path: &str, is_root: bool, administrator: bo
     Ok(())
 }
 
+/// A new configuration can change the servers: an administrator's import
+/// releases the block and the isolation of the device's IT first.
+pub(crate) fn release_for_import() {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    if crate::ipc::response_release().is_err() {
+        crate::response::release_offline();
+    }
+}
+
 /// `--import-config`, run as the service by an install, or by the service
 /// itself (platform/windows.rs take_over_settings): see
 /// [`config::Config::import_profile`].
-fn import_config(path: &str, administrator: bool) {
+pub(crate) fn import_config(path: &str, administrator: bool) {
     log::info!("import config from {path:?}");
     let outcome = config::Config::import_profile(std::path::Path::new(path));
     log::info!("import config: {outcome:?}");

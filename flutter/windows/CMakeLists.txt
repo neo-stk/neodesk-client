@@ -67,6 +67,16 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# Flutter and the plugins load when the window first calls them, not with the
+# program: `neodesk.exe --service-control` (runner/service_control.h) must
+# answer a setup script when one of them is missing. Windows would show a
+# message box nobody sees instead, and the script would wait for it.
+foreach(PLUGIN ${FLUTTER_PLUGIN_LIST})
+  target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:$<TARGET_FILE_NAME:${PLUGIN}_plugin>")
+endforeach()
+target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:flutter_windows.dll")
+target_link_libraries(${BINARY_NAME} PRIVATE delayimp)
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can
