@@ -18,11 +18,13 @@ namespace RemotePrinter
 {
 #define HRESULT_ERR_ELEMENT_NOT_FOUND 0x80070490
 
-    // Windows' own driver, from its driver store, and a port that forgets the
+    // Windows' own drivers, from its driver store, the first one there is
+    // taken (libs/remote_printer/src/lib.rs says why), and a port that forgets the
     // pages: the queue keeps them for the service (libs/remote_printer/src/jobs.rs).
     // Only the printer carries the app name, and that arrives at runtime so one
     // dll serves every custom client.
-    LPCWCH PRINTER_DRIVER_NAME = L"Microsoft XPS Class Driver";
+    LPCWCH PRINTER_DRIVER_NAMES[] = {
+        L"Microsoft Print To PDF", L"Microsoft Software Printer Driver", L"Microsoft XPS Class Driver"};
     LPCWCH PRINTER_PORT = L"nul:";
     // The driver of versions up to 1.6.1. Its port had the printer's name.
     LPCWCH OLD_PRINTER_DRIVER_NAME = L"RustDesk v4 Printer Driver";
@@ -423,16 +425,19 @@ namespace RemotePrinter
             WcaLog(LOGMSG_STANDARD, "Failed to add the printer's port, error (%d)\n", GetLastError());
             return;
         }
-        if (!installWindowsDriver(PRINTER_DRIVER_NAME))
+        for (LPCWCH driver : PRINTER_DRIVER_NAMES)
         {
-            return;
-        }
-        if (!addPrinter(printerName.c_str(), PRINTER_DRIVER_NAME, PRINTER_PORT))
-        {
+            if (!installWindowsDriver(driver))
+            {
+                continue;
+            }
+            if (addPrinter(printerName.c_str(), driver, PRINTER_PORT))
+            {
+                WcaLog(LOGMSG_STANDARD, "Printer installed successfully\n");
+                return;
+            }
             WcaLog(LOGMSG_STANDARD, "Failed to add the printer, error (%d)\n", GetLastError());
-            return;
         }
-        WcaLog(LOGMSG_STANDARD, "Printer installed successfully\n");
     }
 
     VOID uninstallPrinter(const std::wstring &appName)

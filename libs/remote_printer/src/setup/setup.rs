@@ -18,13 +18,22 @@ lazy_static::lazy_static!(
 /// with a driver of its own.
 pub fn install_update_printer(app_name: &str) -> ResultType<()> {
     uninstall_printer(app_name);
-    let (name, driver, port) =
-        (crate::wide(&crate::printer_name(app_name)), crate::wide(crate::DRIVER), crate::wide(crate::PORT));
+    let (name, port) = (crate::wide(&crate::printer_name(app_name)), crate::wide(crate::PORT));
     let _lock = SETUP_MTX.lock().unwrap();
     let port = PCWSTR::from_raw(port.as_ptr());
     check_add_local_port(&port)?;
-    install_windows_driver(&PCWSTR::from_raw(driver.as_ptr()))?;
-    add_printer(&PCWSTR::from_raw(name.as_ptr()), &PCWSTR::from_raw(driver.as_ptr()), &port)
+    let name = PCWSTR::from_raw(name.as_ptr());
+    let mut result = Ok(());
+    for driver in crate::DRIVERS {
+        let wide = crate::wide(driver);
+        let wide = PCWSTR::from_raw(wide.as_ptr());
+        result = install_windows_driver(&wide).and_then(|_| add_printer(&name, &wide, &port));
+        match &result {
+            Ok(()) => break,
+            Err(err) => log::warn!("No printer with {driver}: {err}"),
+        }
+    }
+    result
 }
 
 /// Removes the printer, and the driver and port of versions up to 1.6.1. The

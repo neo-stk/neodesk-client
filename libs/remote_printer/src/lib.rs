@@ -10,9 +10,13 @@ pub use setup::{
     setup::{install_update_printer, uninstall_printer},
 };
 
-/// Writes a job as XPS, which the caller's app prints. Windows brings it
-/// along since Windows 8, on x64 and arm64.
-const DRIVER: &str = "Microsoft XPS Class Driver";
+/// Drivers that come with Windows, on x64 and arm64; the first one there is
+/// taken. The queue keeps a job of each as XPS, which the caller's app prints:
+/// the first makes its PDF only on the way to the port. It has all usual paper
+/// sizes, but an organisation can turn it off. The second has A4 and Letter,
+/// the last also a margin of 1.27 cm.
+const DRIVERS: [&str; 3] =
+    ["Microsoft Print To PDF", "Microsoft Software Printer Driver", "Microsoft XPS Class Driver"];
 /// Takes the pages and forgets them; the queue keeps them (jobs.rs).
 const PORT: &str = "nul:";
 /// The driver of versions up to 1.6.1, which an install and an uninstall
