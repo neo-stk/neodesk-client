@@ -1,15 +1,18 @@
 use super::{
     driver::{install_windows_driver, uninstall_driver},
     port::{check_add_local_port, check_delete_local_port},
-    printer::{add_printer, delete_printer},
+    printer::{add_printer, delete_printer, is_driver_of_another},
 };
 use hbb_common::{allow_err, lazy_static, log, ResultType};
-use std::sync::Mutex;
+use std::{sync::Mutex, time::Duration};
 use windows_strings::PCWSTR;
 
 lazy_static::lazy_static!(
     static ref SETUP_MTX: Mutex<()> = Mutex::new(());
 );
+
+/// How often to try to remove what versions up to 1.6.1 left, a second apart.
+const OLD_PARTS_ATTEMPTS: u32 = 10;
 
 // Note: This function must be called in a separate thread.
 // Because many functions in this module are blocking or synchronous.
@@ -43,6 +46,20 @@ pub fn uninstall_printer(app_name: &str) {
     let name = PCWSTR::from_raw(name.as_ptr());
     let _lock = SETUP_MTX.lock().unwrap();
     allow_err!(delete_printer(&name));
-    allow_err!(uninstall_driver(&PCWSTR::from_raw(old_driver.as_ptr())));
-    allow_err!(check_delete_local_port(&name));
+    let old_driver = PCWSTR::from_raw(old_driver.as_ptr());
+    // Desktop and the Companion had one driver together: it stays for the other
+    let keep_driver = is_driver_of_another(&old_driver, &name).unwrap_or(false);
+    // While something still has the printer open, such as a program that lists
+    // printers, Windows keeps it, and with it the driver and the port
+    for attempt in 1..=OLD_PARTS_ATTEMPTS {
+        let driver = if keep_driver { Ok(()) } else { uninstall_driver(&old_driver) };
+        let port = check_delete_local_port(&name);
+        if driver.is_ok() && port.is_ok() {
+            break;
+        }
+        log::warn!("Old printer parts stay, attempt {attempt}: {:?}, {:?}", driver.err(), port.err());
+        if attempt < OLD_PARTS_ATTEMPTS {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
 }

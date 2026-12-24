@@ -58,6 +58,20 @@ pub fn get_printer_installed_on_port(port: &PCWSTR) -> ResultType<Option<Vec<u16
     )
 }
 
+/// Whether a printer other than `name` uses the driver.
+pub fn is_driver_of_another(driver: &PCWSTR, name: &PCWSTR) -> ResultType<bool> {
+    let another = common_enum(
+        "EnumPrintersW",
+        enum_local_printer,
+        2,
+        |info: &PRINTER_INFO_2W| {
+            (is_name_equal(driver, info.pDriverName) && !is_name_equal(name, info.pPrinterName)).then_some(())
+        },
+        || None,
+    )?;
+    Ok(another.is_some())
+}
+
 pub fn add_printer(name: &PCWSTR, driver: &PCWSTR, port: &PCWSTR) -> ResultType<()> {
     // Until the service lets somebody
     let rights = crate::access::Rights::new(None)?;

@@ -31,6 +31,8 @@ namespace RemotePrinter
     LPCWCH CLOSED_PRINTER = L"D:P(A;;0xF000C;;;SY)(A;OIIO;0xF0030;;;SY)(A;;0xF0004;;;BA)(A;OIIO;0xF0030;;;BA)(A;OIIO;0xF0030;;;CO)";
     // The driver of versions up to 1.6.1. Its port had the printer's name.
     LPCWCH OLD_PRINTER_DRIVER_NAME = L"RustDesk v4 Printer Driver";
+    // How often to try to remove them, a second apart
+    const int OLD_PARTS_ATTEMPTS = 10;
     LPCWCH RD_DEFAULT_APP_NAME = L"RustDesk";
     LPCWCH XCV_MONITOR_LOCAL_PORT = L",XcvMonitor Local Port";
 
@@ -370,6 +372,19 @@ namespace RemotePrinter
         }
     }
 
+    // Whether a printer other than `name` uses the driver
+    BOOL isDriverOfAnother(LPCWSTR driver, LPCWSTR name)
+    {
+        auto onData = [driver, name](const PRINTER_INFO_2W &info)
+        {
+            const bool another = isNameEqual(driver, info.pDriverName) == TRUE && isNameEqual(name, info.pPrinterName) == FALSE;
+            return another ? std::shared_ptr<BOOL>(new BOOL(TRUE)) : std::shared_ptr<BOOL>(nullptr);
+        };
+        auto onNoData = []()
+        { return nullptr; };
+        return commonEnum<PRINTER_INFO_2W, BOOL>(L"EnumPrintersW", enumLocalPrinter, 2, onData, onNoData) == nullptr ? FALSE : TRUE;
+    }
+
     BOOL addPrinter(LPCWSTR name, LPCWSTR driver, LPCWSTR port)
     {
         PRINTER_INFO_2W printerInfo = {0};
@@ -466,9 +481,24 @@ namespace RemotePrinter
 
         deletePrinter(printerName.c_str());
         WcaLog(LOGMSG_STANDARD, "Deleted the printer\n");
-        uninstallDriver(OLD_PRINTER_DRIVER_NAME);
-        WcaLog(LOGMSG_STANDARD, "Uninstalled the printer driver\n");
-        checkDeleteLocalPort(printerName.c_str());
-        WcaLog(LOGMSG_STANDARD, "Deleted the local port\n");
+        // Desktop and the Companion had one driver together: it stays for the other
+        const BOOL keepDriver = isDriverOfAnother(OLD_PRINTER_DRIVER_NAME, printerName.c_str());
+        // While something still has the printer open, such as a program that
+        // lists printers, Windows keeps it, and with it the driver and the port
+        for (int attempt = 1; attempt <= OLD_PARTS_ATTEMPTS; attempt++)
+        {
+            const BOOL driverGone = keepDriver ? TRUE : uninstallDriver(OLD_PRINTER_DRIVER_NAME);
+            const BOOL portGone = checkDeleteLocalPort(printerName.c_str());
+            if (driverGone && portGone)
+            {
+                WcaLog(LOGMSG_STANDARD, "No old printer driver or port is left\n");
+                return;
+            }
+            if (attempt < OLD_PARTS_ATTEMPTS)
+            {
+                Sleep(1000);
+            }
+        }
+        WcaLog(LOGMSG_STANDARD, "An old printer driver or port stays\n");
     }
 }
