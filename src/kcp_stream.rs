@@ -12,7 +12,7 @@ use hbb_common::{
     tokio_util, ResultType, Stream,
 };
 use kcp_sys::{
-    endpoint::KcpEndpoint,
+    endpoint::{ConnId, KcpEndpoint},
     packet_def::{KcpPacket, KcpPacketHeader},
     stream,
 };
@@ -37,7 +37,8 @@ const END_GAP: Duration = Duration::from_millis(50);
 /// what is still on its way is lost: call [`KcpStream::finish`] instead of
 /// dropping it.
 pub struct KcpStream {
-    _endpoint: KcpEndpoint,
+    endpoint: KcpEndpoint,
+    conn_id: ConnId,
     /// True once the end of the connection went out, which is after the peer
     /// acknowledged everything before it.
     ended: watch::Receiver<bool>,
@@ -80,7 +81,8 @@ impl KcpStream {
         if let Some(stream) = stream::KcpStream::new(&endpoint, conn_id) {
             Ok((
                 Self {
-                    _endpoint: endpoint,
+                    endpoint,
+                    conn_id,
                     ended,
                     stop_sender: Some(stop_sender),
                 },
@@ -111,7 +113,8 @@ impl KcpStream {
         if let Some(stream) = stream::KcpStream::new(&endpoint, conn_id) {
             Ok((
                 Self {
-                    _endpoint: endpoint,
+                    endpoint,
+                    conn_id,
                     ended,
                     stop_sender: Some(stop_sender),
                 },
@@ -120,6 +123,14 @@ impl KcpStream {
         } else {
             Err(anyhow::anyhow!("Failed to create KcpStream"))
         }
+    }
+
+    /// How long nothing came from the peer, `None` once the connection is gone.
+    /// The library asks a quiet peer every two seconds whether it is there, and
+    /// apps with an older one answer that too. It doesn't depend on the session
+    /// reading, so it also holds while that is busy sending.
+    pub fn silent_for(&self) -> Option<Duration> {
+        self.endpoint.peer_silent_for(&self.conn_id)
     }
 
     /// Waits until the peer has everything that was sent and knows that the
