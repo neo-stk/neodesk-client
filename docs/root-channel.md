@@ -134,7 +134,7 @@ than 24 hours ahead of the server's clock is refused. The response key is made
 for this one request.
 
 The payload is `{"id", "version", "service_key", "device_proof", "computer",
-"results", "snapshots", "response_report"}`: the key once more;
+"results", "snapshots", "response_report", "app_missing"}`: the key once more;
 `device_proof`, the signature of the device's key under
 `neodesk root service key|<id>|<service_key>|<the server's public key>`;
 `computer` with `name`, `model`, `serial` and `system`; the results of earlier commands as in the telemetry of
