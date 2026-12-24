@@ -553,7 +553,10 @@ pub fn core_main() -> Option<CoreMainAction> {
                     None => None,
                     Some(_) if !is_root() => cli_refuse(CLI_NEEDS_ADMIN),
                     Some(Err(why)) => cli_refuse(why),
-                    Some(Ok(file)) => Some(file),
+                    Some(Ok(file)) => match crate::onboard::mac_managed_plain(file) {
+                        Ok(file) => Some(file),
+                        Err(why) => cli_refuse(why),
+                    },
                 };
                 if !crate::platform::macos::install_service_and_wait(managed) {
                     log::error!("The background service was not installed");

@@ -440,13 +440,20 @@ pub(crate) fn seal_payload_with_response_key(
         &response_public_key,
         next_sequence()?,
         "",
+        &device_signing_key()?,
     )
 }
 
-/// Seals `payload` to the server's key and signs it with the device's. The
+fn device_signing_key() -> Result<sign::SecretKey, String> {
+    sign::SecretKey::from_slice(&Config::get_key_pair().0)
+        .ok_or_else(|| "device signing key unavailable".to_owned())
+}
+
+/// Seals `payload` to the server's key and signs it with `signer`. The
 /// server answers to `response_public_key`. `channel` is empty for the app,
-/// [`ROOT_CHANNEL`] for the root service (root_channel.rs); each channel
-/// has a counter of its own, which `sequence` comes from.
+/// which signs with the device's key, and [`ROOT_CHANNEL`] for the root
+/// service with a key of its own (root_channel.rs); each channel has a
+/// counter of its own, which `sequence` comes from.
 pub(crate) fn seal_envelope(
     payload: &Value,
     server_key_id: &str,
@@ -455,6 +462,7 @@ pub(crate) fn seal_envelope(
     response_public_key: &box_::PublicKey,
     sequence: u64,
     channel: &str,
+    signer: &sign::SecretKey,
 ) -> Result<Value, String> {
     let server_public_bytes = STANDARD
         .decode(server_public_key)
@@ -489,10 +497,7 @@ pub(crate) fn seal_envelope(
     } else {
         format!("{channel}|{signing_message}")
     };
-    let key_pair = Config::get_key_pair();
-    let secret_key = sign::SecretKey::from_slice(&key_pair.0)
-        .ok_or_else(|| "device signing key unavailable".to_owned())?;
-    let signature = sign::sign_detached(signing_message.as_bytes(), &secret_key);
+    let signature = sign::sign_detached(signing_message.as_bytes(), signer);
 
     let mut envelope = json!({
         "version": 1,

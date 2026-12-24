@@ -11,14 +11,18 @@
 //! - each request makes a response key of its own. The answer opens with
 //!   that key alone and carries the signature of the server's key, so it is
 //!   the paired server's, for this device, and made after the question;
-//! - the answer names the device's id and key once more, and a task runs
+//! - it signs with a key of its own ([`ServiceKey`]), which only root can read.
+//!   The person's app has the device's key, so somebody has to approve the
+//!   service's key on the server before it gives work for it;
+//! - the answer names the device's id and that key once more, and a task runs
 //!   once: the service keeps its own ledger (fleet/mod.rs).
 //!
 //! It works for the server the device is with now, by the server's key as
 //! everywhere (kx_minimum.rs): it reads the file again before every request
 //! and before it runs what came back. When that names another server, or
-//! none, the service ends and launchd starts it anew; what belonged to the
-//! former server is forgotten then ([`settle_server`]).
+//! none, the service ends and launchd starts it anew. It then waits for a
+//! file that names one; what belonged to a former server is forgotten once
+//! another one is named ([`settle_server`]).
 //!
 //! The person's process only learns that there is work and tells the service
 //! to ask now ([`ask_now`]). That message carries nothing, so the worst it
@@ -30,11 +34,17 @@ use std::{
 };
 
 use hbb_common::{
-    base64::{engine::general_purpose::STANDARD, Engine as _},
+    base64::{
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        Engine as _,
+    },
     bail,
     config::{keys, Config, LocalConfig},
     log,
-    sodiumoxide::crypto::{box_, sign},
+    sodiumoxide::{
+        crypto::{box_, sign},
+        randombytes::randombytes,
+    },
     tokio, ResultType,
 };
 use serde::{Deserialize, Serialize};
@@ -46,6 +56,7 @@ use crate::{
     onboard::install_file::InstallFile,
     response::wire,
     telemetry::{self, SealedAnswer, ROOT_CHANNEL},
+    telemetry_hybrid::{self, Call},
 };
 
 /// The capability of a device whose root service takes its work itself.
@@ -55,6 +66,10 @@ pub const CHECK_FIELD: &str = "root_check";
 
 /// A server from before the channel answers a request of it in clear.
 const NO_CHANNEL: &str = "the server gave no sealed answer: it may be older than this app";
+/// Nobody has approved the service's key on the server yet.
+const KEY_WAITS: &str = "this service's key waits for approval on the server";
+/// Somebody refused the key there, or took the approval back.
+const KEY_REFUSED: &str = "the server doesn't take this service's key";
 
 /// How often the service asks without being told to.
 const POLL: Duration = Duration::from_secs(300);
@@ -70,6 +85,12 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const SERVER_OPTION: &str = "nd-root-server";
 /// The local option with the key of the server that has answered the channel.
 const ANSWERED_OPTION: &str = "nd-root-answered";
+/// The local option with the key of the server that showed a key of format 2,
+/// and when (neodesk::had_signed_key).
+const HYBRID_OPTION: &str = "nd-root-hybrid";
+/// What the device's key signs, so a request for approval of the service's
+/// key comes from the computer the server knows.
+const PROOF_LABEL: &str = "neodesk root service key";
 /// How long the app keeps what the service said about itself.
 const STATUS_FOR: Duration = Duration::from_secs(30);
 /// And how long when the service doesn't answer, as while it restarts.
@@ -95,7 +116,7 @@ lazy_static::lazy_static! {
 /// that is down change nothing: the server would hand the work to the app
 /// then, which has to refuse it.
 struct Contact {
-    /// The server has answered the channel, now or before a restart
+    /// The server has given work over the channel, now or before a restart
     known: bool,
     /// Since when work waits that the service has not fetched
     unfetched: Option<Instant>,
@@ -116,6 +137,14 @@ impl Contact {
 
     fn answered(&mut self) {
         *self = Self { known: true, unfetched: None };
+    }
+
+    /// Only the server's own word ends the channel at once. An answer in
+    /// clear can come from anyone on the way.
+    fn failed(&mut self, err: &str) {
+        if matches!(err, KEY_WAITS | KEY_REFUSED) {
+            self.known = false;
+        }
     }
 }
 
@@ -159,13 +188,19 @@ impl Paired {
             .decode(&key_text)
             .ok()
             .and_then(|bytes| sign::PublicKey::from_slice(&bytes))?;
-        let api = file.api_or_default();
-        let url = url::Url::parse(&api).ok()?;
-        if !file.companion || !matches!(url.scheme(), "https" | "http") || url.host_str().is_none() {
+        if !file.companion {
             return None;
         }
-        Some(Self { api, key_text, key })
+        Some(Self { api: plain_api(&file.api_or_default())?, key_text, key })
     }
+}
+
+/// An API address the way the requests use it, None for one that reads as
+/// another one (server_rights.rs).
+pub fn plain_api(address: &str) -> Option<String> {
+    let url = crate::server_rights::real_host(address.trim())?;
+    let plain = matches!(url.scheme(), "https" | "http") && url.query().is_none() && url.fragment().is_none();
+    plain.then(|| url.as_str().trim_end_matches('/').to_owned())
 }
 
 /// The server in the install-time file as it is now, None when there is no
@@ -185,7 +220,7 @@ fn left(paired: &Paired, file: Option<&Paired>, key: &str, api: &str) -> Option<
     if file != Some(paired) {
         return Some("the install-time file names it no more");
     }
-    if key.trim() != paired.key_text || api.trim_end_matches('/') != paired.api {
+    if key.trim() != paired.key_text || plain_api(api).as_ref() != Some(&paired.api) {
         return Some("the app is with another server");
     }
     None
@@ -199,9 +234,9 @@ fn left_now(paired: &Paired) -> Option<&'static str> {
     left(paired, paired_now().as_ref(), &Config::get_option(keys::OPTION_KEY), &api)
 }
 
-/// At the start: what the service kept of a former server goes when the
-/// device is with another one now, or with none. A new address of the same
-/// server changes nothing.
+/// Before the service works for the server with `key`: what it kept of a
+/// former one goes. A new address of the same server changes nothing, and a
+/// file that is missing for a while neither: the same task would run twice.
 fn settle_server(key: &str) {
     let before = LocalConfig::get_option(SERVER_OPTION);
     if before == key {
@@ -209,6 +244,12 @@ fn settle_server(key: &str) {
     }
     if !before.is_empty() {
         log::info!("root channel: this computer is no longer with the server it was with");
+    }
+    #[cfg(target_os = "macos")]
+    if let Err(err) = std::fs::remove_file(crate::platform::macos::service_key_path()) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            log::warn!("root channel: the former key is still there: {err}");
+        }
     }
     LocalConfig::set_option(ANSWERED_OPTION.to_owned(), String::new());
     LocalConfig::set_option(SERVER_OPTION.to_owned(), key.to_owned());
@@ -227,19 +268,97 @@ fn keep(waiting: &mut Vec<Value>, more: Vec<Value>) {
     }
 }
 
+/// The service's own signing key. The device's key is in the app's memory
+/// too, which belongs to the person.
+struct ServiceKey {
+    public: sign::PublicKey,
+    secret: sign::SecretKey,
+}
+
+impl ServiceKey {
+    /// The key in the file at `path`, or a new one. A file that isn't
+    /// `trusted`, which means root's alone, or is broken makes way for a new
+    /// key, which has to be approved again.
+    fn load(path: &std::path::Path, trusted: impl Fn(&std::path::Path) -> bool) -> ResultType<Self> {
+        let kept = trusted(path)
+            .then(|| std::fs::read_to_string(path).ok())
+            .flatten()
+            .and_then(|text| STANDARD.decode(text.trim()).ok())
+            .and_then(|bytes| sign::SecretKey::from_slice(&bytes));
+        if let Some(secret) = kept {
+            return Ok(Self { public: secret.public_key(), secret });
+        }
+        let (public, secret) = sign::gen_keypair();
+        crate::response::write_private(path, STANDARD.encode(&secret.0).as_bytes())?;
+        Ok(Self { public, secret })
+    }
+
+    fn text(&self) -> String {
+        STANDARD.encode(self.public.0)
+    }
+}
+
+/// The device's word that `service_key` is this computer's, for the server
+/// with the signing key `server_key`.
+fn proof(device_id: &str, service_key: &str, server_key: &str, device: &sign::SecretKey) -> String {
+    let message = format!("{PROOF_LABEL}|{device_id}|{service_key}|{server_key}");
+    STANDARD.encode(sign::sign_detached(message.as_bytes(), device).as_ref())
+}
+
+/// What helps to recognise the computer when its key is approved.
+fn computer() -> Value {
+    #[cfg(target_os = "macos")]
+    let (model, serial, system) = crate::platform::macos::model_serial_system();
+    #[cfg(not(target_os = "macos"))]
+    let (model, serial, system) = (String::new(), String::new(), String::new());
+    json!({"name": crate::common::hostname(), "model": model, "serial": serial, "system": system})
+}
+
+/// What opens the answer to one request: a key made for it.
+enum Reply {
+    /// Format 1, with the id of the server's telemetry key
+    Box(box_::SecretKey, String),
+    /// Format 2 (telemetry_hybrid.rs)
+    Hybrid(telemetry_hybrid::Reply),
+}
+
 /// What the service asks with and checks the answer against.
 struct Question {
     device_id: String,
+    /// The fingerprint of the service's key
     key_fp: String,
-    /// The id of the server's telemetry key, which the server key signed
-    server_key_id: String,
-    secret: box_::SecretKey,
+    reply: Reply,
+}
+
+impl Question {
+    /// Opens `envelope` when the paired server made it for this question.
+    fn open(&self, envelope: &Value, paired: &Paired) -> Result<Value, String> {
+        match &self.reply {
+            Reply::Box(secret, server_key_id) => {
+                let sealed = SealedAnswer::read(envelope)?;
+                sealed.verify(&paired.key)?;
+                if sealed.device_id != self.device_id {
+                    return Err("the answer is for another device".to_owned());
+                }
+                if sealed.server_key_id != server_key_id {
+                    return Err("the answer names another server key".to_owned());
+                }
+                sealed.open(secret)
+            }
+            Reply::Hybrid(reply) => {
+                let text = telemetry_hybrid::open(envelope, &self.device_id, &paired.key, reply)?;
+                serde_json::from_slice(&text).map_err(|_| "the answer is no JSON".to_owned())
+            }
+        }
+    }
 }
 
 /// What the server gave root to do.
 #[derive(Debug, Default, PartialEq)]
 struct Work {
     commands: Vec<Value>,
+    /// Results for the commands the service doesn't know
+    refused: Vec<Value>,
     response_state: Option<Value>,
 }
 
@@ -261,15 +380,7 @@ fn read_answer(text: &str, paired: &Paired, question: &Question) -> Result<Work,
     let Some(envelope) = answer.get("neodesk_envelope") else {
         return Err(NO_CHANNEL.to_owned());
     };
-    let sealed = SealedAnswer::read(envelope)?;
-    sealed.verify(&paired.key)?;
-    if sealed.device_id != question.device_id {
-        return Err("the answer is for another device".to_owned());
-    }
-    if sealed.server_key_id != question.server_key_id {
-        return Err("the answer names another server key".to_owned());
-    }
-    let content = sealed.open(&question.secret)?;
+    let content = question.open(envelope, paired)?;
     let text = |key: &str| content.get(key).and_then(Value::as_str);
     if content.get("root_channel").and_then(Value::as_i64) != Some(1) {
         return Err("the answer is none for the root service".to_owned());
@@ -277,34 +388,37 @@ fn read_answer(text: &str, paired: &Paired, question: &Question) -> Result<Work,
     if text("device_id") != Some(&question.device_id) || text("key_fp") != Some(&question.key_fp) {
         return Err("the answer is for another device".to_owned());
     }
+    match text("service_key") {
+        Some("approved") => {}
+        Some("waiting") => return Err(KEY_WAITS.to_owned()),
+        _ => return Err(KEY_REFUSED.to_owned()),
+    }
     let server_time = text("server_time")
         .and_then(wire::parse_time)
         .ok_or_else(|| "the answer has no time".to_owned())?;
-    let commands = content
-        .get("commands")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|command| {
-            // By the server's clock: this Mac's never decides
-            let valid = command
-                .get("expires_at")
-                .and_then(Value::as_str)
-                .and_then(wire::parse_time)
-                .map_or(false, |expires| expires > server_time);
-            if !valid || !takes(command) {
-                log::warn!(
-                    "root channel: left out command {} ({})",
-                    command.get("id").unwrap_or(&Value::Null),
-                    if valid { "none for root" } else { "expired" }
-                );
-                return false;
-            }
-            true
-        })
-        .cloned()
-        .collect();
-    Ok(Work { commands, response_state: content.get("response_state").cloned() })
+    let mut work = Work { response_state: content.get("response_state").cloned(), ..Default::default() };
+    for command in content.get("commands").and_then(Value::as_array).into_iter().flatten() {
+        // By the server's clock: this Mac's never decides
+        let valid = command
+            .get("expires_at")
+            .and_then(Value::as_str)
+            .and_then(wire::parse_time)
+            .map_or(false, |expires| expires > server_time);
+        if !valid {
+            log::warn!("root channel: left out command {}, it expired", command.get("id").unwrap_or(&Value::Null));
+        } else if takes(command) {
+            work.commands.push(command.clone());
+        } else if let Some(id) = command.get("id").and_then(Value::as_i64) {
+            // A newer server's: it hears so, and doesn't send it for ever
+            log::warn!("root channel: command {id} is none for this service");
+            work.refused.push(json!({
+                "id": id,
+                "status": "unsupported",
+                "result": {"code": "unsupported_type", "run_id": command.pointer("/args/run_id")},
+            }));
+        }
+    }
+    Ok(work)
 }
 
 /// Sends a request to the paired server, over https only with a
@@ -324,36 +438,55 @@ const TOO_LARGE: &str = "the request was too large for the server (HTTP 413)";
 
 /// One question to the server: hands over `results` and returns the work.
 /// Ok only for its sealed answer to this question, so then it has them.
-async fn ask_server(paired: &Paired, results: &[Value]) -> ResultType<Work> {
-    let url = format!("{}/api/telemetry/key", paired.api);
+async fn ask_server(paired: &Paired, key: &ServiceKey, results: &[Value]) -> ResultType<Work> {
+    let nonce = randombytes(32);
+    let url = format!("{}/api/telemetry/key?nonce={}", paired.api, URL_SAFE_NO_PAD.encode(&nonce));
     let (status, text) = send(|client| client.get(&url), &url).await?;
     if status != 200 {
         bail!("telemetry key: HTTP {status}");
     }
-    let (server_key_id, server_key) =
-        crate::hbbs_http::neodesk::signed_telemetry_key(&text, &paired.key_text)?;
+    let now = hbb_common::get_time() / 1000;
+    // As the app does it: a server that knows format 2 shows it at least once
+    // a day (neodesk::telemetry_server_key)
+    let lesser = !crate::hbbs_http::neodesk::had_signed_key(
+        &LocalConfig::get_option(HYBRID_OPTION),
+        &paired.key_text,
+        now,
+    ) && !crate::hbbs_http::neodesk::only_hybrid_keys();
+    let server_key = crate::hbbs_http::neodesk::read_key_answer(
+        &serde_json::from_str(&text)?,
+        &nonce,
+        &paired.key,
+        lesser,
+    )?;
+    if server_key.hybrid.is_some() {
+        LocalConfig::set_option(HYBRID_OPTION.to_owned(), format!("{} {now}", paired.key_text));
+    }
 
-    let (public, secret) = box_::gen_keypair();
-    let question = Question {
-        device_id: Config::get_id(),
-        key_fp: wire::key_fingerprint(&Config::get_key_pair().1),
-        server_key_id,
-        secret,
-    };
-    let mut payload = json!({"id": question.device_id, "version": crate::VERSION, "results": results});
+    let device_id = Config::get_id();
+    let service_key = key.text();
+    let device_key = sign::SecretKey::from_slice(&Config::get_key_pair().0)
+        .ok_or_else(|| hbb_common::anyhow::anyhow!("the device's key is unavailable"))?;
+    let mut payload = json!({
+        "id": device_id,
+        "version": crate::VERSION,
+        "results": results,
+        "service_key": service_key,
+        "device_proof": proof(&device_id, &service_key, &paired.key_text, &device_key),
+        "computer": computer(),
+    });
     if let Some(report) = crate::response::report() {
         payload["response_report"] = report;
     }
-    let envelope = telemetry::seal_envelope(
-        &payload,
-        &question.server_key_id,
-        &server_key,
-        &question.device_id,
-        &public,
-        next_sequence()?,
-        ROOT_CHANNEL,
-    )
-    .map_err(|err| hbb_common::anyhow::anyhow!(err))?;
+    let (mut envelope, reply) = seal(&payload, &server_key, &device_id, key, next_sequence()?)
+        .map_err(|err| hbb_common::anyhow::anyhow!(err))?;
+    // The server looks up who signed; the payload names the key once more
+    envelope["service_key"] = json!(service_key);
+    let question = Question {
+        key_fp: wire::key_fingerprint(&key.public.0),
+        device_id,
+        reply,
+    };
     let body = json!({"id": question.device_id, "neodesk_envelope": envelope}).to_string();
     let url = format!("{}/api/heartbeat", paired.api);
     let (status, text) = send(
@@ -373,6 +506,35 @@ async fn ask_server(paired: &Paired, results: &[Value]) -> ResultType<Work> {
         bail!("HTTP {status}");
     }
     read_answer(&text, paired, &question).map_err(|err| hbb_common::anyhow::anyhow!(err))
+}
+
+/// Seals a request in the best format the server has a key for, signed with
+/// the service's own key.
+fn seal(
+    payload: &Value,
+    server: &crate::hbbs_http::neodesk::SealingKey,
+    device_id: &str,
+    key: &ServiceKey,
+    sequence: u64,
+) -> Result<(Value, Reply), String> {
+    if let Some(hybrid) = &server.hybrid {
+        let text = serde_json::to_vec(payload).map_err(|err| err.to_string())?;
+        let (envelope, reply) =
+            telemetry_hybrid::seal(&text, device_id, &key.secret, sequence, hybrid, &Call::root())?;
+        return Ok((envelope, Reply::Hybrid(reply)));
+    }
+    let (public, secret) = box_::gen_keypair();
+    let envelope = telemetry::seal_envelope(
+        payload,
+        &server.id,
+        &server.public_key,
+        device_id,
+        &public,
+        sequence,
+        ROOT_CHANNEL,
+        &key.secret,
+    )?;
+    Ok((envelope, Reply::Box(secret, server.id.clone())))
 }
 
 /// The number of the next request: the time, or one above the last number
@@ -407,31 +569,57 @@ pub(crate) fn start_root_service() {
     if !SUPPORTED {
         return;
     }
-    let Some(paired) = paired_now() else {
-        log::info!("root channel: no server manages this computer");
-        settle_server("");
-        return;
-    };
-    if let Some(why) = left_now(&paired) {
-        log::error!("root channel: takes no work of {}, {why}", paired.api);
-        return;
-    }
-    if let Some(why) = unfit() {
-        log::error!("root channel: takes no work, {why}");
-        return;
-    }
-    settle_server(&paired.key_text);
-    log::info!("root channel: takes work of {}", paired.api);
-    let started = std::thread::Builder::new()
-        .name("root-channel".to_owned())
-        .spawn(move || service_loop(paired));
+    let started = std::thread::Builder::new().name("root-channel".to_owned()).spawn(|| {
+        let paired = wait_for_server();
+        settle_server(&paired.key_text);
+        #[cfg(target_os = "macos")]
+        let (path, trusted) =
+            (crate::platform::macos::service_key_path(), crate::platform::macos::is_private_to_root);
+        #[cfg(not(target_os = "macos"))]
+        let (path, trusted) = (std::path::PathBuf::new(), |_: &std::path::Path| false);
+        match ServiceKey::load(&path, trusted) {
+            Ok(key) => {
+                log::info!("root channel: takes work of {}", paired.api);
+                service_loop(paired, key);
+            }
+            Err(err) => log::error!("root channel: takes no work, its key was not saved: {err}"),
+        }
+    });
     if let Err(err) = started {
         log::error!("root channel: the thread did not start: {err}");
     }
 }
 
+/// How often the service looks whether a server may manage this computer.
+const LOOK: Duration = Duration::from_secs(10);
+
+/// Waits until a server may manage this computer. A device management system
+/// can bring the install-time file after the service has started.
+fn wait_for_server() -> Paired {
+    let mut said = String::new();
+    loop {
+        let paired = paired_now();
+        if paired.is_some() {
+            // Its server is fixed in this process from now on
+            crate::onboard::companion::load_install_file();
+        }
+        let why = match paired {
+            None => "no server manages this computer".to_owned(),
+            Some(paired) => match left_now(&paired).map(str::to_owned).or_else(unfit) {
+                None => return paired,
+                Some(why) => format!("takes no work of {}, {why}", paired.api),
+            },
+        };
+        if why != said {
+            log::info!("root channel: {why}");
+            said = why;
+        }
+        std::thread::sleep(LOOK);
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn service_loop(paired: Paired) {
+async fn service_loop(paired: Paired, key: ServiceKey) {
     let mut last: Option<Instant> = None;
     let mut wait = Duration::ZERO;
     let mut asked = false;
@@ -460,7 +648,7 @@ async fn service_loop(paired: Paired) {
         asked = false;
         last = Some(Instant::now());
         let results = pace.take(&mut waiting, 0, Instant::now());
-        match ask_server(&paired, &results).await {
+        match ask_server(&paired, &key, &results).await {
             Ok(work) => {
                 pace.after(Outcome::Delivered, results, false, Instant::now());
                 // The answer took its time: the administrator may have
@@ -474,15 +662,14 @@ async fn service_loop(paired: Paired) {
                 if LocalConfig::get_option(ANSWERED_OPTION) != paired.key_text {
                     LocalConfig::set_option(ANSWERED_OPTION.to_owned(), paired.key_text.clone());
                 }
+                keep(&mut waiting, work.refused);
                 let arrived = Instant::now();
                 keep(&mut waiting, telemetry::process_commands_at(&work.commands, arrived, &paired.key_text));
             }
             Err(err) => {
                 wait = RETRY;
                 let err = err.to_string();
-                if err == NO_CHANNEL {
-                    CONTACT.lock().unwrap().known = false;
-                }
+                CONTACT.lock().unwrap().failed(&err);
                 let outcome = if err == TOO_LARGE { Outcome::TooLarge } else { Outcome::Failed };
                 let again = pace.after(outcome, results, false, Instant::now());
                 waiting.splice(0..0, again);
@@ -529,7 +716,7 @@ fn capabilities_of_service() -> Vec<String> {
 
 /// In the app, before a heartbeat: asks the service how it is.
 pub(crate) async fn refresh() {
-    if !SUPPORTED || !crate::onboard::is_installed_companion() || crate::fleet::host_is_elevated() {
+    if !SUPPORTED || !crate::onboard::is_installed_companion() {
         return;
     }
     let fresh = HEARD
@@ -621,15 +808,14 @@ mod tests {
         let q = Question {
             device_id: "123456789".to_owned(),
             key_fp: "aa".repeat(32),
-            server_key_id: "k1".to_owned(),
-            secret,
+            reply: Reply::Box(secret, "k1".to_owned()),
         };
         (q, public)
     }
 
     fn content(q: &Question) -> Value {
         json!({
-            "root_channel": 1, "device_id": q.device_id, "key_fp": q.key_fp,
+            "root_channel": 1, "device_id": q.device_id, "key_fp": q.key_fp, "service_key": "approved",
             "server_time": "2026-12-23T20:00:00.000Z",
             "commands": [
                 {"id": 1, "command": "fleet.run", "args": {"run_id": 1, "type": "install", "script": "jq"}, "expires_at": "2026-12-23T20:10:00.000Z"},
@@ -649,7 +835,83 @@ mod tests {
         let work = read_answer(&answer, &server.paired(), &q).unwrap();
         // Neither the script, the expired restart, the file nor the task
         // without an end
-        assert_eq!(work.commands.iter().map(|c| c["id"].as_i64().unwrap()).collect::<Vec<_>>(), [1]);
+        let ids = |list: &[Value]| list.iter().map(|c| c["id"].as_i64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(ids(&work.commands), [1]);
+        // What it doesn't know it says so for, or the task waits for ever
+        assert_eq!(ids(&work.refused), [2, 4]);
+        assert!(work.refused.iter().all(|r| r["status"] == "unsupported"));
+    }
+
+    #[test]
+    fn root_takes_nothing_until_its_key_is_approved() {
+        let server = Server::new();
+        let (q, to) = question();
+        for (state, why) in [(Some("waiting"), KEY_WAITS), (Some("refused"), KEY_REFUSED), (None, KEY_REFUSED)] {
+            let mut content = content(&q);
+            content["service_key"] = json!(state);
+            let answer = server.seal(&q.device_id, "k1", &to, &content).to_string();
+            assert_eq!(read_answer(&answer, &server.paired(), &q).unwrap_err(), why);
+        }
+    }
+
+    /// The person's app has the device's key, so the service signs with one of
+    /// its own, in both formats.
+    #[test]
+    fn a_request_carries_the_service_keys_signature() {
+        let (public, secret) = sign::gen_keypair();
+        let key = ServiceKey { public, secret };
+        let payload = json!({"id": "123456789"});
+        let (server_public, _) = box_::gen_keypair();
+        let hybrid_key = hbb_common::hybrid::PrivateKey::generate().unwrap();
+        let mut server = crate::hbbs_http::neodesk::SealingKey {
+            id: "k1".to_owned(),
+            public_key: STANDARD.encode(server_public.0),
+            hybrid: None,
+        };
+        let (envelope, reply) = seal(&payload, &server, "123456789", &key, 5).unwrap();
+        assert!(matches!(reply, Reply::Box(..)));
+        let text = |name: &str| envelope[name].as_str().unwrap().to_owned();
+        let signed = format!(
+            "root|1|123456789|5|k1|{}|{}|{}|{}",
+            text("ephemeral_public_key"), text("nonce"), text("ciphertext"), text("response_public_key"),
+        );
+        let signature = sign::Signature::from_bytes(&STANDARD.decode(text("signature")).unwrap()).unwrap();
+        assert!(sign::verify_detached(&signature, signed.as_bytes(), &key.public));
+
+        server.hybrid = Some(hybrid_key.public_key().to_vec());
+        let (envelope, reply) = seal(&payload, &server, "123456789", &key, 6).unwrap();
+        assert_eq!((envelope["version"].as_i64(), envelope["channel"].as_str()), (Some(2), Some(ROOT_CHANNEL)));
+        // Its answer opens, and another request's doesn't
+        let paired_server = Server::new();
+        let question = Question { device_id: "123456789".to_owned(), key_fp: "aa".repeat(32), reply };
+        let answer = |to: &[u8]| {
+            let sealed = telemetry_hybrid::tests::seal_answer(
+                content(&question).to_string().as_bytes(),
+                "123456789",
+                &telemetry_hybrid::hash(hybrid_key.public_key()),
+                to,
+                &paired_server.secret,
+            );
+            json!({"neodesk_envelope": sealed}).to_string()
+        };
+        let to = STANDARD.decode(envelope["response_key"].as_str().unwrap()).unwrap();
+        let work = read_answer(&answer(&to), &paired_server.paired(), &question).unwrap();
+        assert_eq!(work.commands.len(), 1);
+        let other = hbb_common::hybrid::PrivateKey::generate().unwrap();
+        assert!(read_answer(&answer(other.public_key()), &paired_server.paired(), &question).is_err());
+    }
+
+    #[test]
+    fn a_key_somebody_else_could_have_read_is_replaced() {
+        let path = std::env::temp_dir().join(format!("nd-service-key-{}", std::process::id()));
+        let load = |trusted: bool| ServiceKey::load(&path, |_| trusted).unwrap().text();
+        let first = load(true);
+        assert_eq!(load(true), first, "kept over a restart");
+        let second = load(false);
+        assert_ne!(second, first);
+        std::fs::write(&path, "broken").unwrap();
+        assert_ne!(load(true), second);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
@@ -715,6 +977,13 @@ mod tests {
         assert!(!contact.ready(later(100_900)));
         contact.answered();
         assert!(contact.ready(later(100_900)));
+        // Anyone on the way can answer in clear; only the server says that
+        // the key counts no more
+        contact.failed(NO_CHANNEL);
+        contact.failed("HTTP 502");
+        assert!(contact.ready(later(100_900)));
+        contact.failed(KEY_REFUSED);
+        assert!(!contact.ready(later(100_900)));
 
         let mut heard = Heard { tried: None, status: None };
         let ready = Status { ready: true, capabilities: vec![CAPABILITY.to_owned()] };
@@ -756,6 +1025,9 @@ mod tests {
             InstallFile { key: STANDARD.encode([7u8; 31]), ..whole.clone() },
             InstallFile { server: String::new(), ..whole.clone() },
             InstallFile { api: "ftp://desk.example".to_owned(), ..whole.clone() },
+            // It reads as another address than the one the requests go to
+            InstallFile { api: r"https://other.example\@desk.example".to_owned(), ..whole.clone() },
+            InstallFile { api: "https://desk.example@other.example".to_owned(), ..whole.clone() },
         ] {
             assert!(Paired::from_file(&broken).is_none(), "{broken:?}");
         }

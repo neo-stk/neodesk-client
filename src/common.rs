@@ -1781,6 +1781,7 @@ fn sealed_call(
         method: method.to_uppercase(),
         path,
         authorization,
+        root: false,
     })
 }
 

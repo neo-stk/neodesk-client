@@ -794,6 +794,31 @@ pub fn mac_managed_file(as_root: bool) -> Option<install_file::InstallFile> {
             .flatten()
             .filter(|file| file.api.starts_with("https://"))
     })
+    .and_then(|file| mac_managed_plain(file).ok())
+}
+
+/// `file` with its API address as the requests use it, which is what an
+/// administrator reads in the prompt ([`mac_managed_hosts`]). Err for an
+/// address that reads as another one.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn mac_managed_plain(
+    mut file: install_file::InstallFile,
+) -> Result<install_file::InstallFile, &'static str> {
+    file.api = file.api_or_default();
+    let plain = mac_managed_hosts(&file).and_then(|_| {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return crate::root_channel::plain_api(&file.api);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        return None::<String>;
+    });
+    file.api = plain.ok_or("The server's address has to be plain, such as https://desk.example.com")?;
+    Ok(file)
+}
+
+/// Every host of the server in `file` that this computer connects to.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn mac_managed_hosts(file: &install_file::InstallFile) -> Option<String> {
+    crate::server_rights::Shown::named(&file.server, &file.api, &file.key)?.hosts()
 }
 
 /// The install-time file `--update` adds to an install folder that has

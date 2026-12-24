@@ -220,6 +220,29 @@ pub(crate) mod tests {
         hybrid::PrivateKey::from_stored(&stored).unwrap()
     }
 
+    /// An answer the way the server seals it, to the response key `to`.
+    pub fn seal_answer(
+        plain: &[u8],
+        device_id: &str,
+        server_key: &[u8; 32],
+        to: &[u8],
+        server: &sign::SecretKey,
+    ) -> Value {
+        let (kem, secret) = hybrid::encapsulate(to).unwrap();
+        let sequence = 7u64.to_le_bytes();
+        let mut parts: Vec<&[u8]> = vec![device_id.as_bytes(), &sequence, server_key, &kem, to];
+        let sealed = secretbox::seal(plain, &NONCE, &secret.key(ANSWER, &parts).unwrap());
+        parts.push(&sealed);
+        let signature = sign::sign_detached(&hybrid::frame(ANSWER_SIGNED, &parts), server);
+        json!({
+            "version": 2, "device_id": device_id, "sequence": 7,
+            "server_key_id": hex::encode(server_key),
+            "kem_ciphertext": STANDARD.encode(&kem),
+            "ciphertext": STANDARD.encode(&sealed),
+            "signature": STANDARD.encode(signature.as_ref()),
+        })
+    }
+
     /// Opens a request the way the server does, for the call it came as.
     fn open_request(
         e: &Value,
@@ -243,10 +266,11 @@ pub(crate) mod tests {
             &kem,
             &response,
         ];
-        let key = server.decapsulate(&kem).unwrap().key(REQUEST, &parts).unwrap();
+        let (label, signed_label) = call.labels();
+        let key = server.decapsulate(&kem).unwrap().key(label, &parts).unwrap();
         parts.push(&sealed);
         let signature = sign::Signature::from_bytes(&bytes(&e["signature"])).unwrap();
-        if !sign::verify_detached(&signature, &hybrid::frame(REQUEST_SIGNED, &parts), device) {
+        if !sign::verify_detached(&signature, &hybrid::frame(signed_label, &parts), device) {
             return None;
         }
         secretbox::open(&sealed, &NONCE, &key).ok()
@@ -267,6 +291,7 @@ pub(crate) mod tests {
                 method: text("method"),
                 path: text("path"),
                 authorization: text("authorization"),
+                root: false,
             };
             let theirs = &message["body"]["neodesk_envelope"];
             assert_eq!(open_request(theirs, &call, &device, &server).unwrap(), plain.as_bytes());
@@ -283,6 +308,8 @@ pub(crate) mod tests {
                 Call { method: "DELETE".into(), ..call.clone() },
                 Call { path: format!("{}&x=1", call.path), ..call.clone() },
                 Call { authorization: "Bearer other".into(), ..call.clone() },
+                // The app's request is none of the root service's
+                Call { root: true, ..call.clone() },
             ] {
                 assert_eq!(open_request(&ours, &other, &device, &server), None, "{other:?}");
             }

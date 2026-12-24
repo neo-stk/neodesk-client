@@ -1,9 +1,10 @@
 //! The installed Companion's install-time file on a Mac
 //! (onboard/install_file.rs): `companion=Y` with the server that manages
 //! the computer, its key and its API address. The app and its background
-//! service run from /Applications, which every administrator's process can
-//! write, and take their settings from the signed-in person. So the file
-//! lies where only root writes, and it counts only while that is so.
+//! service take their settings from the signed-in person. So the file lies
+//! where only root writes, and it counts only while that is so. The same goes
+//! for the key the service signs with (root_channel.rs), which nobody else may
+//! read either.
 //!
 //! It is written with an administrator's password, by the background
 //! service's install, or by an administrator or a device management system
@@ -15,6 +16,7 @@
 use std::path::{Path, PathBuf};
 
 const FILE_NAME: &str = "neodesk-install.txt";
+const KEY_NAME: &str = "service-key";
 /// The most of the file that is read
 const MAX_SIZE: u64 = 16 * 1024;
 
@@ -27,25 +29,78 @@ pub fn path(app_name: &str) -> PathBuf {
     folder(app_name).join(FILE_NAME)
 }
 
+/// The file with the service's own key.
+pub fn key_path(app_name: &str) -> PathBuf {
+    folder(app_name).join(KEY_NAME)
+}
+
 /// What decides whether only root can change an entry of the file system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub uid: u32,
     pub mode: u32,
     pub link: bool,
+    /// It has an access control list that allows somebody something, beyond
+    /// the mode
+    pub allows: bool,
 }
 
 /// Whether only root can change `entry`: root's own, no link, writable by
-/// no group and nobody else.
+/// no group and nobody else, and with no list that says otherwise.
 pub fn only_root_writes(entry: Entry) -> bool {
-    entry.uid == 0 && !entry.link && entry.mode & 0o022 == 0
+    entry.uid == 0 && !entry.link && !entry.allows && entry.mode & 0o022 == 0
+}
+
+/// Whether the entry at `path` has a list with an entry that allows. The
+/// lists macOS itself puts on folders only deny (`group:everyone deny
+/// delete`). A list that can't be read counts as one that allows.
+#[cfg(target_os = "macos")]
+fn has_allowing_list(path: &Path) -> bool {
+    use std::ffi::{c_char, c_int, c_void, CString};
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn acl_get_link_np(path: *const c_char, kind: c_int) -> *mut c_void;
+        fn acl_get_entry(list: *mut c_void, which: c_int, entry: *mut *mut c_void) -> c_int;
+        fn acl_get_tag_type(entry: *mut c_void, tag: *mut c_int) -> c_int;
+        fn acl_free(list: *mut c_void) -> c_int;
+    }
+    // sys/acl.h
+    const ACL_TYPE_EXTENDED: c_int = 0x100;
+    const ACL_FIRST_ENTRY: c_int = 0;
+    const ACL_NEXT_ENTRY: c_int = -1;
+    const ACL_EXTENDED_DENY: c_int = 2;
+    const ENOENT: i32 = 2;
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return true;
+    };
+    unsafe {
+        let list = acl_get_link_np(path.as_ptr(), ACL_TYPE_EXTENDED);
+        if list.is_null() {
+            // No list at all
+            return std::io::Error::last_os_error().raw_os_error() != Some(ENOENT);
+        }
+        let (mut allows, mut which) = (false, ACL_FIRST_ENTRY);
+        let mut entry = std::ptr::null_mut();
+        while !allows && acl_get_entry(list, which, &mut entry) == 0 {
+            let mut tag = 0;
+            allows = acl_get_tag_type(entry, &mut tag) != 0 || tag != ACL_EXTENDED_DENY;
+            which = ACL_NEXT_ENTRY;
+        }
+        acl_free(list);
+        allows
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn has_allowing_list(_: &Path) -> bool {
+    false
 }
 
 #[cfg(unix)]
 fn entry_of(path: &Path) -> std::io::Result<Entry> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::symlink_metadata(path)?;
-    Ok(Entry { uid: meta.uid(), mode: meta.mode(), link: meta.file_type().is_symlink() })
+    Ok(Entry { uid: meta.uid(), mode: meta.mode(), link: meta.file_type().is_symlink(), allows: has_allowing_list(path) })
 }
 
 /// The first of `path` and the folders above it, up to and with `top`, that
@@ -90,32 +145,40 @@ pub fn read(path: &Path) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
+/// Whether the file at `path` is root's alone, to read as well.
+#[cfg(unix)]
+pub fn is_private_to_root(path: &Path) -> bool {
+    entry_of(path).map_or(false, |entry| entry.mode & 0o077 == 0)
+        && matches!(writable_by_others(path, Path::new("/")), Ok(None))
+}
+
 /// `text` as one word for /bin/sh.
 fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// The commands, run as root, that write `text` as the file of `app_name`
-/// and give root the app's bundle: whoever could change the bundle could
-/// change what the service runs as root.
+/// The commands, run as root, that write `text` as the file of `app_name`.
+/// The file takes its place whole: the service may read it at any time.
 pub fn write_commands(app_name: &str, text: &str) -> String {
     let folder = quoted(&folder(app_name).to_string_lossy());
     let file = quoted(&path(app_name).to_string_lossy());
-    let bundle = quoted(&format!("/Applications/{app_name}.app"));
+    let new = quoted(&format!("{}.new", path(app_name).to_string_lossy()));
     format!(
         "if [ -L {folder} ]; then /bin/rm {folder}; fi; \
-         /bin/mkdir -p {folder} && /usr/sbin/chown root:wheel {folder} && /bin/chmod 0755 {folder} && \
-         /bin/rm -f {file} && printf '%s' {text} > {file} && \
-         /usr/sbin/chown root:wheel {file} && /bin/chmod 0644 {file}; \
-         if [ -d {bundle} ]; then /usr/sbin/chown -hR root:wheel {bundle}; /bin/chmod -R go-w {bundle}; fi;",
+         /bin/mkdir -p {folder} && {own} {folder} && /bin/chmod -N {folder} && /bin/chmod 0755 {folder} && \
+         /bin/rm -f {new} && printf '%s' {text} > {new} && {own} {new} && /bin/chmod 0644 {new} && \
+         /bin/mv -f {new} {file};",
+        own = "/usr/sbin/chown root:wheel",
         text = quoted(text),
     )
 }
 
-/// The command, run as root, that removes the file: without the service
-/// nothing manages the computer any more, and the person can pick a server.
+/// The command, run as root, that removes the file and the service's key:
+/// without the service nothing manages the computer any more, and the person
+/// can pick a server.
 pub fn remove_command(app_name: &str) -> String {
-    format!("/bin/rm -f {};", quoted(&path(app_name).to_string_lossy()))
+    let quoted = |path: PathBuf| quoted(&path.to_string_lossy());
+    format!("/bin/rm -f {} {};", quoted(path(app_name)), quoted(key_path(app_name)))
 }
 
 #[cfg(all(test, unix))]
@@ -124,7 +187,7 @@ mod tests {
 
     #[test]
     fn only_what_root_alone_can_change_counts() {
-        let root = Entry { uid: 0, mode: 0o100644, link: false };
+        let root = Entry { uid: 0, mode: 0o100644, link: false, allows: false };
         assert!(only_root_writes(root));
         for changed in [
             Entry { uid: 501, ..root },
@@ -133,6 +196,8 @@ mod tests {
             // A sticky folder everyone writes to, as /tmp is
             Entry { mode: 0o41777, ..root },
             Entry { link: true, ..root },
+            // The mode says nothing about an access list
+            Entry { allows: true, ..root },
         ] {
             assert!(!only_root_writes(changed), "{changed:?}");
         }

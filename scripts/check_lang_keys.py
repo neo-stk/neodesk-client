@@ -100,6 +100,7 @@ NOT_TEXT = {
     "nd-min-kx-version": "kx_minimum.rs OPTION, the server's minimum key exchange version",
     "nd-sealed-server": "kx_minimum.rs SERVER_OPTION, the server whose sealed answer the device keeps",
     "nd-root-answered": "root_channel.rs ANSWERED_OPTION, the server that has answered the root channel",
+    "nd-root-hybrid": "root_channel.rs HYBRID_OPTION, when its server last showed a key of format 2",
     "nd-root-server": "root_channel.rs SERVER_OPTION, the server the root service last worked for",
     "nd-unattended-access": "kOptionNdUnattendedAccess / onboard/unattended_off.rs OPTION, the server's decision about unattended access",
     "nd-console-password": "kOptionNdConsolePassword / nd_device_password.rs OPTION, how it stands with the password the server's console set",

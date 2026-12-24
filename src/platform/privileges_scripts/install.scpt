@@ -8,7 +8,11 @@ on run {place_copy, cleanup, prefs_dir}
 
   set sh3 to "umask 077; mkdir -p " & root_prefs_dir & " && cp -n " & prefs_toml & " " & root_prefs_dir & ";"
 
-  set sh4 to "cp -n " & prefs2_toml & " " & root_prefs_dir & ";"
+  -- Whom an administrator allowed to manage this Mac is the service's own
+  -- note (server_rights.rs), so the person's settings bring none. The server
+  -- of a person who is no administrator isn't allowed by the install.
+  set root_toml to root_prefs_dir & "RustDesk2.toml"
+  set sh4 to "if [ ! -e " & root_toml & " ]; then cp " & prefs2_toml & " " & root_toml & " && /usr/bin/sed -i '' '/^nd-allowed-server *=/d' " & root_toml & "; if ! /usr/sbin/dseditgroup -o checkmember -m \"$(/usr/bin/stat -f %Su " & prefs2_toml & ")\" admin >/dev/null 2>&1; then /usr/bin/sed -i '' 's/^\\[options\\]$/&\\" & linefeed & "nd-allowed-server = \"none\"/' " & root_toml & "; fi; fi;"
 
   -- launchd removes the old service in its own time: starting the new one
   -- before it is gone fails without a word (neodesk#1222). Fails when no

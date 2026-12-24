@@ -328,17 +328,51 @@ pub fn companion_install_file_text() -> Option<String> {
     }
 }
 
-/// The part of this program's path, up to its bundle, that someone other
-/// than root can change; None when there is none.
+/// The part of this program's path that someone other than root can change;
+/// None when there is none. The service runs from a copy that root alone can
+/// change (service_copy.rs).
 pub fn program_changeable() -> Option<String> {
-    let bundle = std::path::PathBuf::from(format!("/Applications/{}.app", crate::get_app_name()));
     let changeable = std::env::current_exe()
-        .and_then(|exe| managed_file::writable_by_others(&exe, &bundle));
+        .and_then(|exe| managed_file::writable_by_others(&exe, std::path::Path::new("/")));
     match changeable {
         Ok(None) => None,
         Ok(Some(part)) => Some(part.display().to_string()),
         Err(err) => Some(format!("this program ({err})")),
     }
+}
+
+/// The file with the key the service signs its requests with.
+pub fn service_key_path() -> std::path::PathBuf {
+    managed_file::key_path(&crate::get_app_name())
+}
+
+pub use managed_file::is_private_to_root;
+
+/// The model, the serial number and the macOS version of this Mac.
+pub fn model_serial_system() -> (String, String, String) {
+    lazy_static::lazy_static! {
+        static ref FACTS: (String, String, String) = {
+            let run = |program: &str, args: &[&str]| {
+                std::process::Command::new(program)
+                    .args(args)
+                    .output()
+                    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+                    .unwrap_or_default()
+            };
+            let registry = run("/usr/sbin/ioreg", &["-rd1", "-c", "IOPlatformExpertDevice"]);
+            let serial = registry
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("\"IOPlatformSerialNumber\" = "))
+                .map(|value| value.trim_matches('"').to_owned())
+                .unwrap_or_default();
+            (
+                run("/usr/sbin/sysctl", &["-n", "hw.model"]),
+                serial,
+                format!("macOS {}", run("/usr/bin/sw_vers", &["-productVersion"])),
+            )
+        };
+    }
+    FACTS.clone()
 }
 
 /// Whether the Companion's service runs while no administrator has let the
@@ -437,7 +471,7 @@ fn install_daemon(wait: bool, given: Option<crate::onboard::install_file::Instal
                 "nd-mac-prompt-manage",
                 &[
                     crate::get_app_name().as_str(),
-                    crate::onboard::install_file::url_host(&file.api_or_default()).as_str(),
+                    crate::onboard::mac_managed_hosts(file).unwrap_or_default().as_str(),
                 ],
             ),
             None => with_admin_prompt(&s, "nd-mac-prompt-install"),
