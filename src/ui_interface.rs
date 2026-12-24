@@ -1205,7 +1205,7 @@ pub fn deploy_device(token: String, new_id: Option<String>) -> DeployResult {
                         Config::set_id(&new_id);
                     }
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                    if let Err(err) = ipc::set_config("id", new_id) {
+                    if let Err(err) = ipc::save_id(new_id) {
                         return DeployResult::Error(format!(
                             "Couldn't save the deployed ID on this computer: {}",
                             err
@@ -1684,7 +1684,10 @@ pub async fn change_id_shared_(id: String, old_id: String) -> &'static str {
     let err = *err.lock().unwrap();
     if err.is_empty() {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        crate::ipc::set_config_async("id", id.to_owned()).await.ok();
+        if let Err(err) = crate::ipc::save_id_async(id.to_owned()).await {
+            log::error!("The server has the new ID, but it was not saved here: {err}");
+            return UNKNOWN_ERROR;
+        }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             Config::set_key_confirmed(false);
