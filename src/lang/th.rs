@@ -1608,6 +1608,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "ฝ่ายไอทีของคุณแยกคอมพิวเตอร์เครื่องนี้ออกจากเครือข่าย: เครื่องนี้เข้าถึงได้เฉพาะเซิร์ฟเวอร์ที่ฝ่ายไอทีอนุญาต"),
         ("nd-response-isolated-name", "ฝ่ายไอทีของคุณ ({}) แยกคอมพิวเตอร์เครื่องนี้ออกจากเครือข่าย: เครื่องนี้เข้าถึงได้เฉพาะเซิร์ฟเวอร์ที่ฝ่ายไอทีอนุญาต"),
         ("nd-response-isolated-until", "การแยกจะสิ้นสุดใน {}"),
+        ("nd-paste-names-refused", "Windows ไม่อนุญาตให้ใช้ชื่อเหล่านี้ จึงไม่ได้วาง:\n{}"),
         ("sessions_blocked", "ถูกบล็อกโดยฝ่ายไอทีของคุณ"),
         ("Remote terminal access requires an active desktop session", "การเข้าถึงเทอร์มินัลจากระยะไกลต้องใช้เซสชันเดสก์ท็อปที่กำลังใช้งานอยู่"),
         ("Enable Unicode input", "เปิดใช้งานการป้อนข้อมูล Unicode"),

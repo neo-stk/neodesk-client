@@ -1608,6 +1608,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "已被您的 IT 部門隔離：這台電腦只能連線到 IT 部門允許的伺服器。"),
         ("nd-response-isolated-name", "已被您的 IT 部門（{}）隔離：這台電腦只能連線到 IT 部門允許的伺服器。"),
         ("nd-response-isolated-until", "隔離將於 {} 結束。"),
+        ("nd-paste-names-refused", "Windows 不允許使用這些名稱，因此未貼上：\n{}"),
         ("sessions_blocked", "已被您的 IT 部門封鎖"),
         ("Remote terminal access requires an active desktop session", "若要存取遠端終端機，必須有作用中的桌面工作階段"),
         ("Enable Unicode input", "啟用 Unicode 輸入"),

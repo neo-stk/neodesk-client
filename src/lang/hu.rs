@@ -1608,6 +1608,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "Az informatikai részlege elkülönítette: ez a számítógép csak az informatikai részlege által engedélyezett kiszolgálókat éri el."),
         ("nd-response-isolated-name", "Az informatikai részlege elkülönítette ({}): ez a számítógép csak az informatikai részlege által engedélyezett kiszolgálókat éri el."),
         ("nd-response-isolated-until", "Az elkülönítés vége: {}."),
+        ("nd-paste-names-refused", "A Windows nem engedi ezeket a neveket, ezért nem lettek beillesztve:\n{}"),
         ("sessions_blocked", "Az informatikai részlege letiltotta"),
         ("Remote terminal access requires an active desktop session", "A terminál távoli eléréséhez aktív asztali munkamenet szükséges"),
         ("Enable Unicode input", "Unicode-bevitel engedélyezése"),

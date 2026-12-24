@@ -1608,6 +1608,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "I izoluar nga departamenti juaj i IT-së: ky kompjuter mund të arrijë vetëm serverët që lejon departamenti juaj i IT-së."),
         ("nd-response-isolated-name", "I izoluar nga departamenti juaj i IT-së ({}): ky kompjuter mund të arrijë vetëm serverët që lejon departamenti juaj i IT-së."),
         ("nd-response-isolated-until", "Izolimi përfundon më {}."),
+        ("nd-paste-names-refused", "Windows nuk i lejon këta emra, prandaj nuk u ngjitën:\n{}"),
         ("sessions_blocked", "I bllokuar nga departamenti juaj i IT-së"),
         ("Remote terminal access requires an active desktop session", "Për të hyrë në terminal nga larg, nevojitet një sesion aktiv i desktopit"),
         ("Enable Unicode input", "Aktivizo hyrjen Unicode"),

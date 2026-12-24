@@ -1608,6 +1608,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "உங்கள் IT துறை இந்தக் கணினியைத் தனிமைப்படுத்தியுள்ளது: IT துறை அனுமதிக்கும் சேவையகங்களை மட்டுமே இது அணுக முடியும்."),
         ("nd-response-isolated-name", "உங்கள் IT துறை ({}) இந்தக் கணினியைத் தனிமைப்படுத்தியுள்ளது: IT துறை அனுமதிக்கும் சேவையகங்களை மட்டுமே இது அணுக முடியும்."),
         ("nd-response-isolated-until", "தனிமைப்படுத்தல் {} அன்று முடிவடையும்."),
+        ("nd-paste-names-refused", "Windows இந்தப் பெயர்களை அனுமதிக்காததால் அவை ஒட்டப்படவில்லை:\n{}"),
         ("sessions_blocked", "உங்கள் IT துறை தடுத்துள்ளது"),
         ("Remote terminal access requires an active desktop session", "முனையத்தைத் தொலைவிலிருந்து அணுக, செயலில் உள்ள டெஸ்க்டாப் அமர்வு தேவை"),
         ("Enable Unicode input", "Unicode உள்ளீட்டை இயக்கு"),

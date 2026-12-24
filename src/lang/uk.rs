@@ -1608,6 +1608,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "Ізольовано вашим ІТ-відділом: цей компʼютер може підключатися лише до серверів, які дозволяє ваш ІТ-відділ."),
         ("nd-response-isolated-name", "Ізольовано вашим ІТ-відділом ({}): цей компʼютер може підключатися лише до серверів, які дозволяє ваш ІТ-відділ."),
         ("nd-response-isolated-until", "Ізоляція закінчиться {}."),
+        ("nd-paste-names-refused", "Windows не дозволяє такі назви, тому ці файли не було вставлено:\n{}"),
         ("sessions_blocked", "Заблоковано вашим ІТ-відділом"),
         ("Remote terminal access requires an active desktop session", "Для віддаленого доступу до термінала потрібен активний сеанс стільниці"),
         ("Enable Unicode input", "Увімкнути введення Unicode"),

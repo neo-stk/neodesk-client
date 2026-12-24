@@ -1608,6 +1608,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "מחלקת ה-IT שלך בודדה את המחשב: הוא יכול להתחבר רק לשרתים שמחלקת ה-IT מאשרת."),
         ("nd-response-isolated-name", "מחלקת ה-IT שלך ({}) בודדה את המחשב: הוא יכול להתחבר רק לשרתים שמחלקת ה-IT מאשרת."),
         ("nd-response-isolated-until", "הבידוד מסתיים ב-{}."),
+        ("nd-paste-names-refused", "Windows לא מתיר את השמות האלה, ולכן הם לא הודבקו:\n{}"),
         ("sessions_blocked", "נחסם על ידי מחלקת ה-IT שלך"),
         ("Remote terminal access requires an active desktop session", "כדי לגשת למסוף מרחוק נדרשת הפעלת שולחן עבודה פעילה"),
         ("Enable Unicode input", "אפשר קלט Unicode"),

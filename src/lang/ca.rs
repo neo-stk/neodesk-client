@@ -1608,6 +1608,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "Aïllat pel vostre departament d'informàtica: aquest ordinador només pot accedir als servidors que el vostre departament d'informàtica permet."),
         ("nd-response-isolated-name", "Aïllat pel vostre departament d'informàtica ({}): aquest ordinador només pot accedir als servidors que el vostre departament d'informàtica permet."),
         ("nd-response-isolated-until", "L'aïllament acaba el {}."),
+        ("nd-paste-names-refused", "Windows no permet aquests noms, per això no s'han enganxat:\n{}"),
         ("sessions_blocked", "Blocat pel vostre departament d'informàtica"),
         ("Remote terminal access requires an active desktop session", "Per accedir al terminal de manera remota cal una sessió d’escriptori activa"),
         ("Enable Unicode input", "Habilita l'entrada Unicode"),

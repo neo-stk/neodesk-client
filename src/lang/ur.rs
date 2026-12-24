@@ -1628,6 +1628,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "آپ کے آئی ٹی شعبے نے اس کمپیوٹر کو الگ کر دیا ہے: یہ صرف انہی سرورز تک پہنچ سکتا ہے جن کی آئی ٹی شعبہ اجازت دیتا ہے۔"),
         ("nd-response-isolated-name", "آپ کے آئی ٹی شعبے ({}) نے اس کمپیوٹر کو الگ کر دیا ہے: یہ صرف انہی سرورز تک پہنچ سکتا ہے جن کی آئی ٹی شعبہ اجازت دیتا ہے۔"),
         ("nd-response-isolated-until", "علیحدگی {} کو ختم ہوگی۔"),
+        ("nd-paste-names-refused", "Windows ان ناموں کی اجازت نہیں دیتا، اس لیے انہیں پیسٹ نہیں کیا گیا:\n{}"),
         ("sessions_blocked", "آپ کے آئی ٹی شعبے نے بلاک کر دیا"),
         ("Remote terminal access requires an active desktop session", "ٹرمینل تک ریموٹ رسائی کے لیے ایک فعال ڈیسک ٹاپ سیشن درکار ہے"),
         ("Enable Unicode input", "Unicode ان پٹ کو فعال کریں"),

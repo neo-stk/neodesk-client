@@ -524,6 +524,22 @@ extern "C" {
     pub(crate) fn empty_cliprdr(context: *mut CliprdrClientContext, connID: UINT32) -> BOOL;
     #[cfg(test)]
     fn wf_cliprdr_file_descriptor_name_valid(name: *const WCHAR) -> BOOL;
+    #[cfg(test)]
+    fn wf_cliprdr_keep_valid_names(
+        group: *mut u8,
+        count: UINT,
+        indexes: *mut UINT,
+        refused: *mut RefusedNames,
+    ) -> UINT;
+}
+
+/// wfRefusedNames of wf_cliprdr.c.
+#[cfg(test)]
+#[repr(C)]
+struct RefusedNames {
+    count: UINT,
+    len: size_t,
+    text: [WCHAR; 10 * 261 + 5],
 }
 
 unsafe impl Send for CliprdrClientContext {}
@@ -1400,6 +1416,83 @@ mod tests {
             unsafe { wf_cliprdr_file_descriptor_name_valid(wide_name.as_ptr()) },
             FALSE
         );
+    }
+
+    /// The names left of a FILEGROUPDESCRIPTORW with `names`, their places in
+    /// the original list, and the text about the others.
+    fn keep_valid_names(names: &[&str]) -> (Vec<String>, Vec<UINT>, String) {
+        // FILEDESCRIPTORW: 72 bytes, then cFileName; the list starts with cItems
+        const NAME_OFFSET: usize = 72;
+        const ENTRY: usize = NAME_OFFSET + FILE_NAME_CODE_UNITS * 2;
+        let mut list = vec![0u32; (4 + names.len() * ENTRY).div_ceil(4)];
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(list.as_mut_ptr() as *mut u8, list.len() * 4)
+        };
+        bytes[..4].copy_from_slice(&(names.len() as u32).to_le_bytes());
+        for (i, name) in names.iter().enumerate() {
+            for (j, unit) in name.encode_utf16().enumerate() {
+                let at = 4 + i * ENTRY + NAME_OFFSET + j * 2;
+                bytes[at..at + 2].copy_from_slice(&unit.to_le_bytes());
+            }
+        }
+        let mut indexes = vec![UINT::MAX; names.len()];
+        let mut refused: Box<RefusedNames> = Box::new(unsafe { std::mem::zeroed() });
+        let kept = unsafe {
+            wf_cliprdr_keep_valid_names(
+                bytes.as_mut_ptr(),
+                names.len() as UINT,
+                indexes.as_mut_ptr(),
+                &mut *refused,
+            )
+        } as usize;
+        assert_eq!(bytes[..4], (kept as u32).to_le_bytes());
+        let names = (0..kept)
+            .map(|i| {
+                let units: Vec<u16> = bytes[4 + i * ENTRY + NAME_OFFSET..4 + (i + 1) * ENTRY]
+                    .chunks(2)
+                    .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                    .take_while(|unit| *unit != 0)
+                    .collect();
+                String::from_utf16(&units).unwrap()
+            })
+            .collect();
+        indexes.truncate(kept);
+        (
+            names,
+            indexes,
+            String::from_utf16(&refused.text[..refused.len as usize]).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_refused_name_leaves_the_other_files_in_the_list() {
+        let (names, indexes, refused) = keep_valid_names(&[
+            "a:b.txt",
+            "report.txt",
+            "photos",
+            "photos\\one.jpg",
+            "10:30",
+            "10:30\\notes.txt",
+            "10:30\\more\\notes.txt",
+            "photos\\two?.jpg",
+            "bad\nname",
+            "last.txt",
+        ]);
+        assert_eq!(names, ["report.txt", "photos", "photos\\one.jpg", "last.txt"]);
+        assert_eq!(indexes, [1, 2, 3, 9]);
+        assert_eq!(refused, "\na:b.txt\n10:30\nphotos\\two?.jpg\nbad?name");
+    }
+
+    #[test]
+    fn a_list_of_only_refused_names_ends_after_ten() {
+        let long: Vec<String> = (0..12)
+            .map(|i| format!("{i:02}:{}", "x".repeat(256)))
+            .collect();
+        let (names, _, refused) =
+            keep_valid_names(&long.iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(names.is_empty());
+        assert_eq!(refused, format!("\n{}\n...", long[..10].join("\n")));
+        assert!(keep_valid_names(&["CON", "ok"]).0 == ["ok"]);
     }
 
     #[link(name = "user32")]

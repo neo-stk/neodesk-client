@@ -1602,6 +1602,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", ""),
         ("nd-response-isolated-name", ""),
         ("nd-response-isolated-until", ""),
+        ("nd-paste-names-refused", ""),
         ("sessions_blocked", ""),
         ("Remote terminal access requires an active desktop session", ""),
         ("Enable Unicode input", ""),

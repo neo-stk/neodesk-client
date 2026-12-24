@@ -1608,6 +1608,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "Diisolasi oleh tim TI Anda: komputer ini hanya dapat menjangkau server yang diizinkan tim TI Anda."),
         ("nd-response-isolated-name", "Diisolasi oleh tim TI Anda ({}): komputer ini hanya dapat menjangkau server yang diizinkan tim TI Anda."),
         ("nd-response-isolated-until", "Isolasi berakhir pada {}."),
+        ("nd-paste-names-refused", "Windows tidak mengizinkan nama-nama ini, jadi tidak ditempelkan:\n{}"),
         ("sessions_blocked", "Diblokir oleh tim TI Anda"),
         ("Remote terminal access requires an active desktop session", "Akses terminal jarak jauh memerlukan sesi desktop yang aktif"),
         ("Enable Unicode input", "Aktifkan input Unicode"),

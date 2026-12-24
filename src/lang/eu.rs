@@ -1608,6 +1608,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "Zure IT sailak isolatu du: ordenagailu honek zure IT sailak baimentzen dituen zerbitzarietara soilik konekta daiteke."),
         ("nd-response-isolated-name", "Zure IT sailak ({}) isolatu du: ordenagailu honek zure IT sailak baimentzen dituen zerbitzarietara soilik konekta daiteke."),
         ("nd-response-isolated-until", "Isolamendua {} amaituko da."),
+        ("nd-paste-names-refused", "Windowsek ez ditu izen hauek onartzen, beraz ez dira itsatsi:\n{}"),
         ("sessions_blocked", "Zure IT sailak blokeatua"),
         ("Remote terminal access requires an active desktop session", "Terminalera urrunetik sartzeko, mahaigaineko saio aktibo bat behar da"),
         ("Enable Unicode input", "Gaitu Unicode sarrera"),
