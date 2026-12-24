@@ -1281,6 +1281,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Prijímať pripojenia"),
         ("nd-devices-no-service", "Služba NeoDesk na tomto počítači nebeží, preto sa zoznam počítačov nedá načítať. Spustite službu a potom kliknite na Zopakovať."),
         ("nd-devices-envelope-rejected", "Server neprijal podpísanú požiadavku tohto počítača na zoznam počítačov. Stále ste prihlásení. O chvíľu kliknite na Zopakovať."),
+        ("nd-devices-key-refused", "NeoDesk nedokázal overiť kľúč servera, preto sa zoznam počítačov nedá načítať. Opýtajte sa správcu, či je kľúč v nastaveniach stále správny."),
+        ("nd-devices-server-busy", "Server dostáva príliš veľa požiadaviek. Počkajte minútu a potom kliknite na Zopakovať."),
         ("nd-chat-title", "Chat s podporou"),
         ("nd-chat-open", "Chat s podporou"),
         ("nd-chat-new", "Nové: {}"),

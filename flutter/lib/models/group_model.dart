@@ -300,6 +300,8 @@ class GroupModel {
   }
 
   Map<String, dynamic> _jsonDecodeResp(String body, int statusCode) {
+    final error = groupPullStatusError(statusCode);
+    if (error != null) throw error;
     try {
       Map<String, dynamic> json = jsonDecode(body);
       return json;

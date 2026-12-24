@@ -1281,6 +1281,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Atzeta connessiones"),
         ("nd-devices-no-service", "Su servìtziu de NeoDesk no est in funtzione in custu elaboradore, duncas s'elencu de elaboradores non si podet carrigare. Allughe su servìtziu, e a pustis incarca Torra a proare."),
         ("nd-devices-envelope-rejected", "Su serbidore no at atzetadu sa dimanda firmada de custu elaboradore pro s'elencu de elaboradores. Ses galu intradu. Incarca Torra a proare intre pagu."),
+        ("nd-devices-key-refused", "NeoDesk no at pòdidu averiguare sa crae de su serbidore, duncas s'elencu de elaboradores non si podet carrigare. Pedi a s'amministradore tuo si sa crae in sas impostatziones est galu giusta."),
+        ("nd-devices-server-busy", "Su serbidore est retzende tropu dimandas. Iseta unu minutu, e a pustis incarca Torra a proare."),
         ("nd-chat-title", "Tzarrada cun s'assistèntzia"),
         ("nd-chat-open", "Tzarrada cun s'assistèntzia"),
         ("nd-chat-new", "{} noos"),

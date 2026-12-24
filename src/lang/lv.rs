@@ -1345,6 +1345,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Pieņemt savienojumus"),
         ("nd-devices-no-service", "NeoDesk serviss šajā datorā nedarbojas, tāpēc datoru sarakstu nevar ielādēt. Startējiet servisu un noklikšķiniet uz Mēģināt vēlreiz."),
         ("nd-devices-envelope-rejected", "Serveris nepieņēma šī datora parakstīto pieprasījumu pēc datoru saraksta. Pierakstīšanās joprojām ir aktīva. Pēc brīža noklikšķiniet uz Mēģināt vēlreiz."),
+        ("nd-devices-key-refused", "NeoDesk nevarēja pārbaudīt servera atslēgu, tāpēc datoru sarakstu nevar ielādēt. Pajautājiet administratoram, vai atslēga iestatījumos joprojām ir pareiza."),
+        ("nd-devices-server-busy", "Serveris saņem pārāk daudz pieprasījumu. Uzgaidiet minūti un noklikšķiniet uz Mēģināt vēlreiz."),
         ("nd-chat-title", "Tērzēt ar atbalstu"),
         ("nd-chat-open", "Tērzēt ar atbalstu"),
         ("nd-chat-new", "Jaunas: {}"),

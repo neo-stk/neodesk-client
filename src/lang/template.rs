@@ -1341,6 +1341,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", ""),
         ("nd-devices-no-service", ""),
         ("nd-devices-envelope-rejected", ""),
+        ("nd-devices-key-refused", ""),
+        ("nd-devices-server-busy", ""),
         ("nd-chat-title", ""),
         ("nd-chat-open", ""),
         ("nd-chat-new", ""),

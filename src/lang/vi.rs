@@ -1345,6 +1345,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Nhận kết nối"),
         ("nd-devices-no-service", "Dịch vụ NeoDesk không chạy trên máy tính này nên không tải được danh sách máy tính. Hãy bắt đầu dịch vụ, rồi nhấn Thử lại."),
         ("nd-devices-envelope-rejected", "Máy chủ không nhận yêu cầu đã ký của máy tính này để lấy danh sách máy tính. Bạn vẫn đang đăng nhập. Hãy nhấn Thử lại sau giây lát."),
+        ("nd-devices-key-refused", "NeoDesk không xác minh được khóa của máy chủ nên không tải được danh sách máy tính. Hãy hỏi quản trị viên xem khóa trong Cài đặt có còn đúng không."),
+        ("nd-devices-server-busy", "Máy chủ đang nhận quá nhiều yêu cầu. Hãy đợi một phút, rồi nhấn Thử lại."),
         ("nd-chat-title", "Trò chuyện với đội hỗ trợ"),
         ("nd-chat-open", "Trò chuyện với đội hỗ trợ"),
         ("nd-chat-new", "{} mới"),

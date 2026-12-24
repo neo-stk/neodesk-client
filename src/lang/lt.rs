@@ -1281,6 +1281,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Priimti ryšius"),
         ("nd-devices-no-service", "Šiame kompiuteryje neveikia NeoDesk paslauga, todėl kompiuterių sąrašo įkelti nepavyksta. Paleiskite paslaugą, tada spustelėkite „Bandykite dar kartą“."),
         ("nd-devices-envelope-rejected", "Serveris nepriėmė pasirašytos šio kompiuterio užklausos dėl kompiuterių sąrašo. Jūs vis dar prisijungę. Po akimirkos spustelėkite „Bandykite dar kartą“."),
+        ("nd-devices-key-refused", "NeoDesk negalėjo patikrinti serverio rakto, todėl kompiuterių sąrašo įkelti nepavyksta. Paklauskite administratoriaus, ar raktas nustatymuose vis dar teisingas."),
+        ("nd-devices-server-busy", "Serveris gauna per daug užklausų. Palaukite minutę, tada spustelėkite „Bandykite dar kartą“."),
         ("nd-chat-title", "Pokalbis su pagalba"),
         ("nd-chat-open", "Pokalbis su pagalba"),
         ("nd-chat-new", "Naujų: {}"),

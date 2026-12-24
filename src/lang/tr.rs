@@ -1345,6 +1345,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Bağlantıları kabul et"),
         ("nd-devices-no-service", "NeoDesk hizmeti bu bilgisayarda çalışmadığı için bilgisayar listesi yüklenemiyor. Hizmeti başlatın, sonra Tekrar Dene'ye tıklayın."),
         ("nd-devices-envelope-rejected", "Sunucu, bu bilgisayarın bilgisayar listesi için gönderdiği imzalı isteği kabul etmedi. Hâlâ giriş yapmış durumdasınız. Biraz sonra Tekrar Dene'ye tıklayın."),
+        ("nd-devices-key-refused", "NeoDesk sunucunun anahtarını doğrulayamadığı için bilgisayar listesi yüklenemiyor. Ayarlardaki anahtarın hâlâ doğru olup olmadığını yöneticinize sorun."),
+        ("nd-devices-server-busy", "Sunucuya çok fazla istek geliyor. Bir dakika bekleyin, sonra Tekrar Dene'ye tıklayın."),
         ("nd-chat-title", "Destek ile sohbet"),
         ("nd-chat-open", "Destek ile sohbet"),
         ("nd-chat-new", "{} yeni"),

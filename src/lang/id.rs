@@ -1345,6 +1345,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Terima koneksi"),
         ("nd-devices-no-service", "Layanan NeoDesk tidak berjalan di komputer ini, jadi daftar komputer tidak dapat dimuat. Mulai layanan, lalu klik Coba lagi."),
         ("nd-devices-envelope-rejected", "Server tidak menerima permintaan bertanda tangan dari komputer ini untuk daftar komputer. Anda masih masuk. Klik Coba lagi sebentar lagi."),
+        ("nd-devices-key-refused", "NeoDesk tidak dapat memverifikasi kunci server, jadi daftar komputer tidak dapat dimuat. Tanyakan kepada admin Anda apakah kunci di Pengaturan masih benar."),
+        ("nd-devices-server-busy", "Server menerima terlalu banyak permintaan. Tunggu satu menit, lalu klik Coba lagi."),
         ("nd-chat-title", "Obrolan dengan dukungan"),
         ("nd-chat-open", "Obrolan dengan dukungan"),
         ("nd-chat-new", "{} baru"),

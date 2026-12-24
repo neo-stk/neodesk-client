@@ -1345,6 +1345,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "연결 받기"),
         ("nd-devices-no-service", "이 컴퓨터에서 NeoDesk 서비스가 실행되고 있지 않아 컴퓨터 목록을 불러올 수 없습니다. 서비스를 시작한 다음 재시도를 클릭하세요."),
         ("nd-devices-envelope-rejected", "서버가 컴퓨터 목록을 요청한 이 컴퓨터의 서명된 요청을 받아들이지 않았습니다. 로그인 상태는 그대로입니다. 잠시 후 재시도를 클릭하세요."),
+        ("nd-devices-key-refused", "NeoDesk에서 서버의 키를 확인할 수 없어 컴퓨터 목록을 불러올 수 없습니다. 설정에 있는 키가 아직 맞는지 관리자에게 문의하세요."),
+        ("nd-devices-server-busy", "서버에 요청이 너무 많습니다. 1분 동안 기다린 다음 재시도를 클릭하세요."),
         ("nd-chat-title", "지원팀과 채팅"),
         ("nd-chat-open", "지원팀과 채팅"),
         ("nd-chat-new", "새 메시지 {}"),
