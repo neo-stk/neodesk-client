@@ -89,20 +89,8 @@ fn info(pid: i32) -> Option<(u32, u64)> {
     (n == size).then_some((info.pbi_uid, info.pbi_start_tvsec))
 }
 
-/// The bundle NeoDesk runs from, which the watcher leaves alone.
-fn own_bundle() -> String {
-    std::env::current_exe()
-        .ok()
-        .map(|exe| exe.display().to_string())
-        .and_then(|exe| {
-            exe.find(".app/")
-                .map(|end| exe[..end + ".app/".len()].to_owned())
-        })
-        .unwrap_or_default()
-}
-
 fn watch(list: List, since: u64, stop: Arc<AtomicBool>) {
-    let own = own_bundle();
+    let own = crate::get_app_name();
     let mut ended: BTreeMap<(i32, u64), Instant> = BTreeMap::new();
     while !stop.load(Ordering::Relaxed) {
         for pid in pids() {
@@ -113,7 +101,9 @@ fn watch(list: List, since: u64, stop: Arc<AtomicBool>) {
                 continue;
             }
             let path = path(pid);
-            if !own.is_empty() && path.starts_with(&own) {
+            // NeoDesk itself stays: the app the person runs, and the copy
+            // that runs as root
+            if crate::platform::macos::service_copy::is_of_installed(std::path::Path::new(&path), &own) {
                 continue;
             }
             let Some(app) = programs::macos_app(&path) else {

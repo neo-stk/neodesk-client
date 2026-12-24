@@ -57,12 +57,19 @@ pub fn bundle_of_program(program: &Path) -> Option<PathBuf> {
 /// Whether `one` and `other` are folders of programs of the installed app:
 /// the one in /Applications, or the copy's.
 pub fn both_installed(one: &Path, other: &Path, app: &str) -> bool {
-    let installed = |dir: &Path| {
-        [Path::new("/Applications").join(format!("{app}.app")), bundle(Path::new(LIBRARY), app)]
-            .iter()
-            .any(|bundle| bundle.join("Contents/MacOS") == dir)
-    };
+    let installed = |dir: &Path| installed_bundles(app).iter().any(|bundle| bundle.join("Contents/MacOS") == dir);
     installed(one) && installed(other)
+}
+
+/// The installed app: the one in /Applications, which the signed-in person
+/// runs, and the copy.
+fn installed_bundles(app: &str) -> [PathBuf; 2] {
+    [Path::new("/Applications").join(format!("{app}.app")), bundle(Path::new(LIBRARY), app)]
+}
+
+/// Whether a program is one of the installed app's.
+pub fn is_of_installed(program: &Path, app: &str) -> bool {
+    installed_bundles(app).iter().any(|bundle| program.starts_with(bundle))
 }
 
 /// Whether a launchd plist starts the copy.
@@ -71,13 +78,18 @@ pub fn starts_copy(plist: &str, app: &str) -> bool {
 }
 
 /// Whether version `one` is above `other`: 1.6.2 is above 1.6.2-rc.10, and
-/// that above 1.6.2-rc.9. A text without a number is no version and above
-/// nothing.
+/// that above 1.6.2-rc.9. A text without a number is no version: above
+/// nothing, and nothing is above it.
 pub fn newer(one: &str, other: &str) -> bool {
     match (version(one), version(other)) {
         (Some(one), Some(other)) => one > other,
-        (one, _) => one.is_some(),
+        _ => false,
     }
+}
+
+/// Whether a text is a version [`newer`] can compare.
+pub fn is_version(text: &str) -> bool {
+    version(text).is_some()
 }
 
 /// The numbers of a version, then whether it is a release, then the numbers
@@ -128,6 +140,67 @@ pub fn requirement(identifier: &str, team: &str) -> Option<String> {
             "=anchor apple generic and identifier \"{identifier}\" and certificate leaf[subject.OU] = \"{team}\""
         )
     })
+}
+
+/// The programs and frameworks of an app, each with the hash of its code (as
+/// base64) that the app's signature holds: from its CodeResources.
+///
+/// macOS checks a program inside an app only against its name and team, so an
+/// older one of ours in a newer app passes `codesign --verify --deep`. Its
+/// hash is another one.
+pub fn sealed_code(resources: &str) -> Result<Vec<(String, String)>, String> {
+    let odd = || "its signature lists the programs in an unknown way".to_owned();
+    let files = resources.split_once("<key>files2</key>").ok_or_else(odd)?.1;
+    let files = files.split_once("<key>rules</key>").map_or(files, |(files, _)| files);
+    let between = |text: &str, from: &str, to: &str| {
+        let text = text.split_once(from)?.1;
+        Some(text.split_once(to)?.0.to_owned())
+    };
+    let mut found = Vec::new();
+    let mut rest = files;
+    while let Some((before, after)) = rest.split_once("<key>cdhash</key>") {
+        // The entry's own key stands before the dictionary that holds the hash
+        let (names, _) = before.rsplit_once("<dict>").ok_or_else(odd)?;
+        let (_, name) = names.rsplit_once("<key>").ok_or_else(odd)?;
+        let (name, gap) = name.split_once("</key>").ok_or_else(odd)?;
+        let hash = between(after, "<data>", "</data>").ok_or_else(odd)?;
+        let hash: String = hash.split_whitespace().collect();
+        if !gap.trim().is_empty() || name.contains(['&', '<']) || name.split('/').any(|part| part == "..") || hash.is_empty() {
+            return Err(odd());
+        }
+        found.push((name.to_owned(), hash));
+        rest = after;
+    }
+    if !found.iter().any(|(name, _)| name == "MacOS/service") {
+        return Err(odd());
+    }
+    Ok(found)
+}
+
+/// The hash of a program's code in what `codesign -d --verbose=4` says of it,
+/// in hex. None for a program with parts for several processors: only one of
+/// them has the hash that the app's signature holds.
+pub fn code_hash(said: &str) -> Option<&str> {
+    let value = |name: &str| said.lines().find_map(|line| line.strip_prefix(name));
+    let format = value("Format=")?;
+    let processors = format.rsplit_once('(')?.1.strip_suffix(')')?;
+    if processors.split_whitespace().count() != 1 {
+        return None;
+    }
+    value("CDHash=").filter(|hash| hash.len() == 40)
+}
+
+/// Shell words that end the shell unless the `service` in the app of the shell
+/// variable `app` is the one its signature holds ([`sealed_code`]). For
+/// scripts that start it as root: it checks the rest of the app itself.
+pub fn service_check(app: &str) -> String {
+    format!(
+        "sealed=$(/usr/libexec/PlistBuddy -c 'Print :files2:MacOS/service:cdhash' \"${app}/Contents/_CodeSignature/CodeResources\" 2>/dev/null | /usr/bin/xxd -p -l 20); \
+         said=$(/usr/bin/codesign -d --verbose=4 \"${app}/Contents/MacOS/service\" 2>&1 || true); \
+         runs=$(printf '%s\\n' \"$said\" | /usr/bin/sed -n 's/^CDHash=//p'); \
+         if [ -z \"$sealed\" ] || [ \"$sealed\" != \"$runs\" ] || ! printf '%s\\n' \"$said\" | /usr/bin/grep -q '^Format=Mach-O thin '; then \
+         echo 'The background service in this app is not the one it was signed with. Download NeoDesk again.' >&2; exit 1; fi; "
+    )
 }
 
 /// Copies `source` to root's folder and lets the copy take the place of the
@@ -197,20 +270,48 @@ fn private_folder(path: &Path) -> Result<(), String> {
         .map_err(|err| format!("{}: {err}", path.display()))
 }
 
+/// The new copy and the one before change places in one step, so a power cut
+/// leaves one of them there: launchd starts nothing else.
 fn swap_in(library: &Path, app: &str, new: &Path) -> Result<(), String> {
     let (live, old) = (bundle(library, app), before(library, app));
     let say = |err: std::io::Error| format!("{}: {err}", live.display());
     remove(&old)?;
-    let replaces = fs::symlink_metadata(&live).is_ok();
-    if replaces {
-        fs::rename(&live, &old).map_err(say)?;
+    if fs::symlink_metadata(&live).is_err() {
+        return fs::rename(new, &live).map_err(say);
     }
-    fs::rename(new, &live).map_err(|err| {
-        if replaces {
-            fs::rename(&old, &live).ok();
+    exchange(new, &live).map_err(say)?;
+    fs::rename(new, &old).map_err(say)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn exchange(one: &Path, other: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::raw::c_char, os::raw::c_int, os::raw::c_uint, os::unix::ffi::OsStrExt};
+    let path = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(std::io::Error::from);
+    let (one, other) = (path(one)?, path(other)?);
+    #[cfg(target_os = "macos")]
+    let done = {
+        extern "C" {
+            fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
         }
-        say(err)
-    })
+        const RENAME_SWAP: c_uint = 2;
+        unsafe { renamex_np(one.as_ptr(), other.as_ptr(), RENAME_SWAP) }
+    };
+    // For the tests, which run on Linux
+    #[cfg(target_os = "linux")]
+    let done = {
+        extern "C" {
+            fn renameat2(a: c_int, from: *const c_char, b: c_int, to: *const c_char, flags: c_uint) -> c_int;
+        }
+        const AT_FDCWD: c_int = -100;
+        const RENAME_EXCHANGE: c_uint = 2;
+        unsafe { renameat2(AT_FDCWD, one.as_ptr(), AT_FDCWD, other.as_ptr(), RENAME_EXCHANGE) }
+    };
+    if done == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn exchange(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(ErrorKind::Unsupported.into())
 }
 
 /// Removes what [`take`] kept of the copy before, and what a run of it that
@@ -244,7 +345,67 @@ fn remove(path: &Path) -> Result<(), String> {
 pub fn restore_commands(app: &str) -> String {
     let library = Path::new(LIBRARY);
     let (live, old) = (quoted(&bundle(library, app)), quoted(&before(library, app)));
-    format!("if [ -d {old} ]; then /bin/rm -rf {live} && /bin/mv {old} {live}; fi")
+    let failed = quoted(&folder(library, app).join(".new.failed"));
+    format!(
+        "if [ -d {old} ]; then /bin/rm -rf {failed}; {{ [ ! -e {live} ] || /bin/mv {live} {failed}; }} && \
+         /bin/mv {old} {live} && /bin/rm -rf {failed}; fi"
+    )
+}
+
+/// The jobs and the socket of the service ([`super::job_names`]).
+pub struct Jobs<'a> {
+    pub daemon: &'a str,
+    pub daemon_plist: &'a str,
+    pub socket: &'a str,
+    pub agent_plist: &'a str,
+}
+
+/// The file that names the version which didn't start ([`start_commands`]).
+pub fn refused_note(library: &Path, app: &str) -> PathBuf {
+    folder(library, app).join(".refused")
+}
+
+/// Shell commands that start the service anew after its copy changed. When it
+/// doesn't come up and stay up, the copy before comes back and `version`, as
+/// the service names what it took in, goes into the note. At the login window
+/// the app runs as root from the copy too, so it starts anew as well.
+pub fn start_commands(app: &str, jobs: &Jobs, version: &str) -> String {
+    let Jobs { daemon, daemon_plist, socket, agent_plist } = jobs;
+    let library = Path::new(LIBRARY);
+    let (daemon_plist, agent_plist, socket) = (shell(daemon_plist), shell(agent_plist), shell(socket));
+    format!(
+        "start() {{ launchctl bootout system/{daemon} 2>/dev/null || true; \
+         for _ in $(/usr/bin/seq 1 30); do launchctl print system/{daemon} >/dev/null 2>&1 || break; sleep 1; done; \
+         launchctl bootstrap system {daemon_plist} 2>/dev/null || launchctl load -w {daemon_plist}; }}; \
+         runs() {{ info=$(launchctl print system/{daemon} 2>/dev/null) || return 1; \
+         printf '%s\\n' \"$info\" | grep -Eq '^[[:space:]]*state = running[[:space:]]*$' || return 1; \
+         [ -S {socket} ] && /usr/sbin/lsof -a -U -- {socket} >/dev/null 2>&1 || return 1; \
+         printf '%s\\n' \"$info\" | awk '/^[[:space:]]*pid = / {{print $3; exit}}'; }}; \
+         stays() {{ for _ in $(/usr/bin/seq 1 60); do one=$(runs) && [ -n \"$one\" ] && sleep 10 && \
+         [ \"$(runs)\" = \"$one\" ] && return 0; sleep 1; done; return 1; }}; \
+         start; if ! stays && [ -d {before} ]; then {restore}; printf '%s\\n' {version} > {note}; start; fi; \
+         if pgrep -u 0 -f {window} >/dev/null 2>&1; then \
+         asid=$(launchctl print user/0 2>/dev/null | awk '/^[[:space:]]*asid = [0-9]+[[:space:]]*$/ {{print $3; exit}}'); \
+         launchctl unload -S LoginWindow {agent_plist} 2>/dev/null || true; \
+         [ -z \"$asid\" ] || launchctl bootout login/\"$asid\" {agent_plist} 2>/dev/null || true; \
+         pkill -u 0 -f {window} 2>/dev/null || true; sleep 2; \
+         launchctl load -w -S LoginWindow {agent_plist} 2>/dev/null || true; fi",
+        before = quoted(&before(library, app)),
+        restore = restore_commands(app),
+        version = shell(version),
+        note = quoted(&refused_note(library, app)),
+        window = shell(&format!("/Contents/MacOS/{} --server$", plain_pattern(app))),
+    )
+}
+
+/// `text` as a pattern of pgrep that matches only itself.
+fn plain_pattern(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            let plain = c.is_alphanumeric() || " _-".contains(c);
+            (!plain).then_some('\\').into_iter().chain(Some(c))
+        })
+        .collect()
 }
 
 /// Shell commands of an update that is through.
@@ -273,8 +434,9 @@ pub fn install_commands(app: &str, requirement: Option<&str>, write: &str) -> St
     let program = shell(app);
     let check = requirement.map_or_else(String::new, |requirement| {
         format!(
-            "/usr/bin/codesign --verify --deep --strict -R {} \"$copy\" || {{ echo 'The signature of the app in /Applications does not verify. Download NeoDesk again.' >&2; exit 1; }}; ",
-            shell(requirement)
+            "/usr/bin/codesign --verify --deep --strict -R {} \"$copy\" || {{ echo 'The signature of the app in /Applications does not verify. Download NeoDesk again.' >&2; exit 1; }}; {}",
+            shell(requirement),
+            service_check("copy")
         )
     });
     format!(
@@ -306,6 +468,8 @@ mod tests {
     use std::{cell::RefCell, os::unix::fs::symlink, process::Command};
 
     const APP: &str = "NeoDesk Companion";
+    /// What codesign says of a program whose hash is ABCDEFGHIJKLMNOPQRST.
+    const SEALED: &str = "Format=Mach-O thin (arm64)\nCDHash=4142434445464748494a4b4c4d4e4f5051525354";
 
     struct Place(PathBuf);
 
@@ -437,6 +601,12 @@ mod tests {
         shell(&here(settle_commands(APP)));
         shell(&here(restore_commands(APP)));
         assert_eq!(place.runs().as_deref(), Some("3"));
+        // Cut off between its two steps, a rollback has the old copy left
+        take_it(&place, &place.app("fourth.app", "4"), &|_| Ok(())).unwrap();
+        fs::remove_dir_all(bundle(&place.library(), APP)).unwrap();
+        shell(&here(restore_commands(APP)));
+        assert_eq!(place.runs().as_deref(), Some("3"));
+        assert_eq!(place.left(), ["NeoDesk Companion.app"]);
         shell(&here(remove_commands(APP)));
         assert!(!place.library().join(APP).exists());
     }
@@ -454,6 +624,8 @@ mod tests {
         ] {
             assert!(!both_installed(Path::new(other), &copy, APP), "{other}");
         }
+        assert!(is_of_installed(&apps.join(APP), APP) && is_of_installed(&copy.join("service"), APP));
+        assert!(!is_of_installed(Path::new("/Applications/NeoDesk Companion.app.x/Contents/MacOS/x"), APP));
         assert_eq!(bundle_of_program(&copy.join("service")), Some(bundle(Path::new(LIBRARY), APP)));
         assert_eq!(bundle_of_program(Path::new("/usr/local/bin/service")), None);
     }
@@ -470,6 +642,80 @@ mod tests {
     }
 
     #[test]
+    fn every_program_of_an_app_has_the_hash_its_signature_holds() {
+        let entry = |name: &str, hash: &str| {
+            format!("<key>{name}</key>\n<dict>\n<key>cdhash</key>\n<data>\n\t{hash}\n</data>\n<key>requirement</key>\n<string>anchor</string>\n</dict>\n")
+        };
+        let file = "<key>Resources/a.png</key>\n<dict>\n<key>hash2</key>\n<data>\nAAAA\n</data>\n</dict>\n";
+        let seal = |entries: &str| format!("<key>files</key><dict></dict><key>files2</key>\n<dict>\n{entries}</dict>\n<key>rules</key><dict></dict>");
+        let good = seal(&format!("{}{file}{}", entry("Frameworks/A.framework", "mzLD="), entry("MacOS/service", "8QNduB")));
+        assert_eq!(
+            sealed_code(&good).unwrap(),
+            [("Frameworks/A.framework".to_owned(), "mzLD=".to_owned()), ("MacOS/service".to_owned(), "8QNduB".to_owned())]
+        );
+        // Without the service, with a way out of the app, or in another form
+        for bad in [
+            seal(&entry("Frameworks/A.framework", "mzLD=")),
+            seal(&format!("{}{}", entry("../x", "mzLD="), entry("MacOS/service", "8QNduB"))),
+            seal(&entry("MacOS/service", "")),
+            "<key>files2</key>".to_owned(),
+            String::new(),
+        ] {
+            assert!(sealed_code(&bad).is_err(), "{bad}");
+        }
+
+        assert_eq!(code_hash(&format!("Executable=/x\nIdentifier=a\n{SEALED}\nSigned=1")), Some("4142434445464748494a4b4c4d4e4f5051525354"));
+        assert!(code_hash(&SEALED.replace("Mach-O thin (arm64)", "bundle with Mach-O universal (x86_64)")).is_some());
+        assert_eq!(code_hash(&SEALED.replace("(arm64)", "(x86_64 arm64)")), None);
+        assert_eq!(code_hash("x: code object is not signed at all"), None);
+    }
+
+    /// The commands after a new copy, with stand-ins for launchd: a version
+    /// that doesn't stay up makes room for the one before.
+    #[test]
+    fn a_version_that_does_not_stay_up_goes_back() {
+        let run = |case: &str, starts: &str, version: &str| {
+            let place = Place::new(case);
+            take_it(&place, &place.app("first.app", "1"), &|_| Ok(())).unwrap();
+            take_it(&place, &place.app("second.app", "2"), &|_| Ok(())).unwrap();
+            let socket = place.0.join("socket");
+            let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            let socket = socket.to_string_lossy();
+            let jobs = Jobs { daemon: "job", daemon_plist: "/d.plist", socket: &*socket, agent_plist: "/a.plist" };
+            let commands = start_commands(APP, &jobs, version)
+                .replace("/usr/sbin/lsof", "true")
+                .replace(LIBRARY, &place.library().to_string_lossy());
+            // launchd starts what lies in the copy; the window's process is there
+            let live = quoted(&bundle(&place.library(), APP).join("Contents/MacOS/service"));
+            let calls = place.0.join("calls");
+            let stand_ins = format!(
+                "up=0; again() {{ printf x >> {pids}; }}; again; launchctl() {{ echo \"$*\" >> {calls}; case \"$1 $2\" in \
+                 'bootout system/job') up=0;; 'bootstrap system') up=1; again;; \
+                 'print system/job') [ $up = 1 ] && {{ {starts}; }} && echo '  state = running' && echo \"  pid = $(wc -c < {pids} | tr -d ' ')\";; \
+                 'print user/0') echo '  asid = 7';; esac; }}; \
+                 sleep() {{ :; }}; pgrep() {{ echo \"pgrep $*\" >> {calls}; }}; pkill() {{ echo \"pkill $*\" >> {calls}; }}; live() {{ cat {live}; }}; ",
+                calls = quoted(&calls),
+                pids = quoted(&place.0.join("pids")),
+            );
+            assert!(Command::new("sh").args(["-c", &format!("{stand_ins}{commands}")]).status().unwrap().success());
+            let note = fs::read_to_string(refused_note(&place.library(), APP)).ok();
+            (place.runs().unwrap(), note, fs::read_to_string(calls).unwrap())
+        };
+        let (runs, note, calls) = run("stays", "true", "1.6.2 17");
+        assert_eq!((runs.as_str(), note), ("2", None));
+        // The window at the sign-in screen starts anew from the new copy
+        assert!(calls.contains("pkill -u 0 -f /Contents/MacOS/NeoDesk Companion --server$"), "{calls}");
+        assert!(calls.contains("bootout login/7 /a.plist"), "{calls}");
+        assert!(calls.trim_end().ends_with("load -w -S LoginWindow /a.plist"), "{calls}");
+
+        let (runs, note, _) = run("fails", "[ \"$(live)\" = 1 ]", "1.6.2 17");
+        assert_eq!((runs.as_str(), note.as_deref()), ("1", Some("1.6.2 17\n")));
+        // launchd starts it again and again: it never stays
+        let (runs, _, _) = run("loops", "[ \"$(live)\" = 1 ] || again", "1.6.2 17");
+        assert_eq!(runs, "1");
+    }
+
+    #[test]
     fn only_a_higher_version_is_newer() {
         for (one, other) in [("1.6.2", "1.6.1"), ("1.10.0", "1.9.9"), ("1.6.2", "1.6.2-rc.4"), ("1.6.2-rc.10", "1.6.2-rc.9"), ("1.6.2-rc.1", "1.6.1"), ("2", "1.9")] {
             assert!(newer(one, other), "{one} {other}");
@@ -479,7 +725,9 @@ mod tests {
         assert!(!newer("1.6", "1.6.0"));
         assert!(!newer("", "1.6.0"));
         assert!(!newer("$(ND_VERSION)", "1.6.0"));
-        assert!(newer("1.6.0", ""));
+        // Without its own version the service knows nothing to be newer
+        assert!(!newer("1.6.0", ""));
+        assert!(is_version("1.6.2-rc.4") && !is_version(""));
     }
 
     #[test]
@@ -504,9 +752,15 @@ mod tests {
         let tools = place.0.join("tools");
         fs::create_dir_all(&tools).unwrap();
         fs::write(tools.join("ditto"), "#!/bin/sh\nshift 4\ncp -R \"$1\" \"$2\" && chmod 755 \"$2/Contents/MacOS/service\"\n").unwrap();
-        fs::write(tools.join("codesign"), "#!/bin/sh\n[ \"$SIGNED\" = yes ]\n").unwrap();
+        // -d says what a program is, --verify holds the app against its maker
+        fs::write(
+            tools.join("codesign"),
+            "#!/bin/sh\nif [ \"$1\" = -d ]; then echo \"$SAID\" >&2; else [ \"$SIGNED\" != no ]; fi\n",
+        )
+        .unwrap();
+        fs::write(tools.join("buddy"), "#!/bin/sh\nprintf 'ABCDEFGHIJKLMNOPQRST\\n'\n").unwrap();
         fs::write(tools.join("nothing"), "#!/bin/sh\nexit 0\n").unwrap();
-        for tool in ["ditto", "codesign", "nothing"] {
+        for tool in ["ditto", "codesign", "buddy", "nothing"] {
             assert!(Command::new("chmod").arg("755").arg(tools.join(tool)).status().unwrap().success());
         }
         let tool = |name: &str| tools.join(name).to_string_lossy().into_owned();
@@ -514,6 +768,7 @@ mod tests {
             install_commands(APP, requirement, "--write-own-plists")
                 .replace("/usr/bin/ditto", &tool("ditto"))
                 .replace("/usr/bin/codesign", &tool("codesign"))
+                .replace("/usr/libexec/PlistBuddy", &tool("buddy"))
                 .replace("/usr/sbin/chown", &tool("nothing"))
                 .replace("/bin/chmod", &tool("nothing"))
                 .replace("/usr/bin/mktemp", "mktemp")
@@ -527,6 +782,7 @@ mod tests {
                 .args(["-c", &commands(requirement)])
                 .env("OUT", &out)
                 .env("SIGNED", signed)
+                .env("SAID", if signed == "yes" { SEALED } else { signed })
                 .stderr(std::process::Stdio::null())
                 .status()
                 .unwrap()
@@ -539,6 +795,15 @@ mod tests {
         assert!(started.starts_with(&*place.library().to_string_lossy()), "{started}");
         assert!(started.trim_end().ends_with("/service --write-own-plists"), "{started}");
         assert_eq!(run(needs.as_deref(), "no"), (false, String::new()));
+        // Signed by us, but another service than the one of this app, or one
+        // that brings another for a second processor
+        for said in [
+            "Format=Mach-O thin (arm64)\nCDHash=778fa77c1b6a004b9213402adc0e102a5a8b37b4",
+            "Format=Mach-O universal (x86_64 arm64)\nCDHash=4142434445464748494a4b4c4d4e4f5051525354",
+            "",
+        ] {
+            assert_eq!(run(needs.as_deref(), said), (false, String::new()), "{said}");
+        }
         // An app nobody signed: the administrator's word counts
         assert!(run(None, "no").0);
         // Nothing stays behind

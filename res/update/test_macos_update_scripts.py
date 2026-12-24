@@ -34,6 +34,8 @@ BUNDLE_ID = "sk.neode.neodesk"
 
 def render_script(script, arguments, macos_version):
     script = script.replace("ND_DMG_TOOLS", DMG_TOOLS).replace("RustDesk", APP_NAME)
+    # The words are service_copy::service_check's, which has its own test
+    script = script.replace("ND_SERVICE_CHECK", '"[ $ND_TEST_SERVICE = sealed ] || exit 1; "')
     # Choose the disk tool without requiring a runner for each OS version.
     script = script.replace("/usr/bin/sw_vers -productVersion", f"echo {macos_version}")
     script = re.sub(r"do shell script sh with prompt .*", "return sh", script)
@@ -77,7 +79,7 @@ class MacosUpdateScriptTests(unittest.TestCase):
             "wrong_hash", "wrong_mount", "wrong_staged",
             "attach_failed", "eject_failed", "rollback",
             "other_product", "linked_app", "linked_plist", "linked_executable", "linked_service",
-            "copy_failed", "rename_failed", "wrong_signer",
+            "copy_failed", "rename_failed", "wrong_signer", "wrong_service",
         )
         for macos_version in ("15.0", "27.0"):
             for transaction, scenarios in (
@@ -123,6 +125,8 @@ class MacosUpdateScriptTests(unittest.TestCase):
             # rollback brings the one before back (service_copy.rs)
             root_copy = root / "root-copy"
             root_copy.write_text("original")
+            # What an earlier update left isn't what a rollback goes back to
+            (root / "root-copy.before").write_text("older")
             started_from = root / "started-from"
             service.write_text(
                 "#!/bin/sh\nset -e\n"
@@ -256,7 +260,8 @@ class MacosUpdateScriptTests(unittest.TestCase):
             result = subprocess.run(
                 ["/bin/sh", "-c", prefix + command],
                 env={**os.environ, "ND_TEST_MOUNT": str(verified / "mount"),
-                     "ND_TEST_INSTALLED": str(installed)},
+                     "ND_TEST_INSTALLED": str(installed),
+                     "ND_TEST_SERVICE": "other" if scenario == "wrong_service" else "sealed"},
                 text=True, capture_output=True, timeout=10,
             )
             steps = trace.read_text().splitlines() if trace.exists() else []
@@ -265,6 +270,8 @@ class MacosUpdateScriptTests(unittest.TestCase):
                 "wrong_hash": [],
                 "wrong_mount": ["attach", "eject"],
                 "wrong_staged": ["attach", "copy", "eject"],
+                "wrong_signer": ["attach", "copy", "eject"],
+                "wrong_service": ["attach", "copy", "eject"],
                 "attach_failed": ["attach", "eject"],
                 "eject_failed": ["attach", "copy", "eject", "eject"],
                 "rollback": ["attach", "copy", "eject", "copy"],
@@ -296,7 +303,10 @@ class MacosUpdateScriptTests(unittest.TestCase):
                 self.assertEqual(plist.read_text(), f"{revision} {name}")
             if transaction == "launchd":
                 self.assertEqual(root_copy.read_text(), "update" if succeeds else "original")
-                self.assertFalse((root / "root-copy.before").exists())
+                left = root / "root-copy.before"
+                # Until the transaction starts nothing is touched
+                self.assertIn(left.exists() and left.read_text(), (False, "older"))
+                self.assertFalse(succeeds and left.exists())
                 if succeeds:
                     # Root starts nothing from /Applications
                     self.assertEqual(
@@ -332,6 +342,8 @@ class RootUpdateScriptTests(unittest.TestCase):
         result_file = root / ".job.update-failed"
         root_copy = root / "root-copy"
         root_copy.write_text("original\n")
+        # What an earlier update left isn't what a rollback goes back to
+        (root / "root-copy.before").write_text("older\n")
         for bundle, marker in ((app, "original"), (source, "update")):
             write_bundle_id(bundle, BUNDLE_ID)
             (bundle / "marker").write_text(marker)

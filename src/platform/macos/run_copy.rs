@@ -6,9 +6,14 @@ use super::{
     bundle_layout, get_bundle_id, is_root, job_names, job_stem, read_bundle_plist_value,
     renamed_bundle, service_copy, validate_update_tree, write_plists,
 };
-use hbb_common::{anyhow::anyhow, bail, libc, log, ResultType};
+use hbb_common::{
+    anyhow::anyhow,
+    bail,
+    base64::{engine::general_purpose::STANDARD, Engine as _},
+    libc, log, ResultType,
+};
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     ffi::OsStr,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -18,13 +23,19 @@ use std::{
 
 /// The team that signs NeoDesk's releases (scripts/macos_codesign.sh).
 const NEODESK_TEAM: &str = "8ZANF9LQ39";
-/// The version of the build in its Info.plist. CFBundleShortVersionString
-/// has no suffix of a release candidate, and is Desktop's in a Companion.
+/// The version of the build in its Info.plist. CFBundleShortVersionString is
+/// no stand-in for it: that has no suffix of a release candidate, and is
+/// Desktop's in a Companion, so an older Companion would count as newer.
 const VERSION_KEY: &str = "NDVersion";
 /// How often the service looks at /Applications.
 const LOOK: Duration = Duration::from_secs(60);
 /// A new version waits this long for the end of the sessions.
 const PATIENCE: Duration = Duration::from_secs(24 * 3600);
+/// A version that was refused is tried again after this long: what was wrong
+/// can have been a copy that wasn't through yet, or a full disk.
+const AGAIN: Duration = Duration::from_secs(3600);
+/// And one that didn't start after this long.
+const AGAIN_AFTER_START: Duration = Duration::from_secs(24 * 3600);
 /// The longest a system tool may take, for a folder nobody vouches for.
 const TOOL_LIMIT: Duration = Duration::from_secs(600);
 
@@ -49,11 +60,15 @@ fn runs_from_copy() -> bool {
     std::env::current_exe().map_or(false, |exe| is_in_copy(&exe))
 }
 
-/// Whether launchd starts the copy. The jobs of a release from before it
-/// start the app in /Applications.
+/// Whether launchd starts the copy, and it is there. The jobs of a release
+/// from before it start the app in /Applications.
 pub fn jobs_start_copy() -> bool {
-    std::fs::read_to_string(job_names::daemon_plist(&job_stem()))
-        .map_or(false, |plist| service_copy::starts_copy(&plist, &crate::get_app_name()))
+    let stem = job_stem();
+    copy_of_app().join("Contents/MacOS/service").is_file()
+        && [job_names::daemon_plist(&stem), job_names::agent_plist(&stem)].iter().all(|plist| {
+            std::fs::read_to_string(plist)
+                .map_or(false, |plist| service_copy::starts_copy(&plist, &crate::get_app_name()))
+        })
 }
 
 /// Whether an administrator has to install the service again: launchd still
@@ -142,6 +157,27 @@ pub fn check_signature(app: &Path, requirement: &str) -> Result<(), String> {
     ))
 }
 
+/// Whether every program in an app that passed [`check_signature`] is the one
+/// it was signed with, and not another one of ours (service_copy::sealed_code).
+pub fn check_programs(app: &Path) -> Result<(), String> {
+    let contents = app.join("Contents");
+    let resources = std::fs::read_to_string(contents.join("_CodeSignature/CodeResources"))
+        .map_err(|err| format!("its signature can't be read: {err}"))?;
+    for (name, sealed) in service_copy::sealed_code(&resources)? {
+        let sealed = STANDARD.decode(&sealed).map(hex::encode).map_err(|err| format!("{name}: {err}"))?;
+        let said = Command::new("/usr/bin/codesign")
+            .args(["-d", "--verbose=4"])
+            .arg(contents.join(&name))
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|err| format!("codesign: {err}"))?;
+        if service_copy::code_hash(&String::from_utf8_lossy(&said.stderr)) != Some(sealed.as_str()) {
+            return Err(format!("{name} is not the one it was signed with"));
+        }
+    }
+    Ok(())
+}
+
 fn run_tool(tool: &str, args: &[&OsStr]) -> Result<(), String> {
     let mut child = Command::new(tool)
         .args(args)
@@ -175,7 +211,7 @@ fn check_copy(copy: &Path) -> Result<(), String> {
     }
     validate_update_tree(copy, None).map_err(|err| err.to_string())?;
     match own_requirement() {
-        Some(requirement) => check_signature(copy, &requirement),
+        Some(requirement) => check_signature(copy, &requirement).and_then(|_| check_programs(copy)),
         None => Ok(()),
     }
 }
@@ -200,15 +236,13 @@ pub fn place_own() -> ResultType<()> {
     Ok(())
 }
 
-/// The version of an app. What isn't an app of its own files has none.
+/// The version of an app. What isn't an app of its own files has none, nor has
+/// a release from before [`VERSION_KEY`]: it knows nothing of the copy either.
 fn version_of(app: &Path) -> String {
     if bundle_layout::check(app, &crate::get_app_name()).is_err() {
         return String::new();
     }
-    [VERSION_KEY, "CFBundleShortVersionString"]
-        .iter()
-        .find_map(|key| read_bundle_plist_value(app, key).ok())
-        .unwrap_or_default()
+    read_bundle_plist_value(app, VERSION_KEY).unwrap_or_default()
 }
 
 /// In the root service, for as long as it runs.
@@ -218,7 +252,11 @@ pub fn watch() {
     }
     let started = std::thread::Builder::new().name("run-copy".to_owned()).spawn(|| {
         if runs_from_copy() {
-            look_at_applications();
+            if renew_plists() {
+                start_anew(&named(&(version_of(&copy_of_app()), changed_at(&app_in_applications()))));
+            } else {
+                look_at_applications();
+            }
         } else {
             std::thread::sleep(Duration::from_secs(5));
             move_into_copy();
@@ -226,6 +264,21 @@ pub fn watch() {
     });
     if let Err(err) = started {
         log::error!("The watch over /Applications did not start: {err}");
+    }
+}
+
+/// A version that was taken in finds the launchd files of the one before, which
+/// start the copy as well. True when it wrote its own in their place.
+fn renew_plists() -> bool {
+    if update_runs() || super::plists_are_own() {
+        return false;
+    }
+    match write_plists() {
+        Ok(()) => super::plists_are_own(),
+        Err(err) => {
+            log::warn!("The launchd files stay as they are: {err}");
+            false
+        }
     }
 }
 
@@ -245,7 +298,7 @@ fn move_into_copy() {
         return;
     }
     log::info!("The service moves to the copy that runs as root");
-    start_anew();
+    start_anew("");
 }
 
 fn update_runs() -> bool {
@@ -258,9 +311,9 @@ fn update_runs() -> bool {
 
 fn look_at_applications() {
     let (app, name) = (app_in_applications(), crate::get_app_name());
-    let own = version_of(&copy_of_app());
-    // What was refused, by its version and its time, isn't tried again
-    let mut refused = HashSet::new();
+    let mut own = version_of(&copy_of_app());
+    // What was refused, by its version and its time, waits
+    let mut refused: HashMap<Seen, Instant> = did_not_start().into_iter().collect();
     let mut waits: Option<Instant> = None;
     let mut gone = service_copy::Gone::default();
     let mut first = true;
@@ -274,16 +327,23 @@ fn look_at_applications() {
                 log::warn!("The copy of before stays: {err}");
             }
         }
-        let there = match std::fs::symlink_metadata(&app) {
+        // Without its own version nothing says what is newer
+        if !service_copy::is_version(&own) {
+            own = version_of(&copy_of_app());
+        }
+        // A link counts as the app it leads to, which can lie on a disk that
+        // isn't connected
+        let there = match (std::fs::metadata(&app), std::fs::symlink_metadata(&app)) {
             _ if update_runs() => None,
-            Ok(found) => Some(found.is_dir()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            (Ok(found), _) => Some(found.is_dir()),
+            (Err(_), Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
                 std::fs::read_dir(renamed_bundle::APPLICATIONS).is_ok().then_some(false)
             }
-            Err(_) => None,
+            _ => None,
         };
         // On a managed Mac deleting the app is no way out of the management
-        if gone.tick(there, LOOK) && !crate::onboard::is_installed_companion() {
+        let stays = crate::onboard::device_managed() || crate::onboard::is_companion_package();
+        if gone.tick(there, LOOK) && !stays {
             log::warn!("{} has been gone for an hour: the service removes itself", app.display());
             remove_itself();
             return;
@@ -291,7 +351,8 @@ fn look_at_applications() {
         if there == Some(true) {
             let version = version_of(&app);
             let seen = (version.clone(), changed_at(&app));
-            if service_copy::newer(&version, &own) && !refused.contains(&seen) {
+            refused.retain(|_, until| *until > Instant::now());
+            if service_copy::newer(&version, &own) && !refused.contains_key(&seen) {
                 let since = *waits.get_or_insert_with(Instant::now);
                 // At its start the service takes it at once, so a Mac that
                 // always has a session gets it too
@@ -299,12 +360,12 @@ fn look_at_applications() {
                     log::info!("Version {version} lies in /Applications, the service runs {own}");
                     match take_in(&app, &own) {
                         Ok(()) => {
-                            start_anew();
+                            start_anew(&named(&seen));
                             return;
                         }
                         Err(err) => {
                             log::warn!("The service stays with {own}: {err}");
-                            refused.insert(seen);
+                            refused.insert(seen, Instant::now() + AGAIN);
                             waits = None;
                         }
                     }
@@ -318,20 +379,42 @@ fn look_at_applications() {
     }
 }
 
-fn changed_at(app: &Path) -> Option<std::time::SystemTime> {
-    std::fs::symlink_metadata(app.join("Contents/Info.plist")).and_then(|found| found.modified()).ok()
+/// A version in /Applications, and when it was made, in seconds.
+type Seen = (String, u64);
+
+fn changed_at(app: &Path) -> u64 {
+    std::fs::symlink_metadata(app.join("Contents/Info.plist"))
+        .and_then(|found| found.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_secs())
+}
+
+fn named(seen: &Seen) -> String {
+    format!("{} {}", seen.0, seen.1)
+}
+
+/// The version that didn't start, after which the one before came back
+/// (service_copy::start_commands), and until when it waits.
+fn did_not_start() -> Option<(Seen, Instant)> {
+    let note = service_copy::refused_note(library(), &crate::get_app_name());
+    let age = std::fs::metadata(&note).and_then(|found| found.modified()).ok()?.elapsed().unwrap_or_default();
+    let left = AGAIN_AFTER_START.checked_sub(age)?;
+    let text = std::fs::read_to_string(&note).ok()?;
+    let (version, at) = text.trim().split_once(' ')?;
+    log::warn!("Version {version} did not start, the one before runs again");
+    Some(((version.to_owned(), at.parse().ok()?), Instant::now() + left))
 }
 
 /// Takes in a newer version from /Applications without an administrator:
-/// only one signed as the copy that runs, and only a higher one. Then the
-/// new version writes the launchd files.
+/// only one signed as the copy that runs, and only a higher one. Nothing of it
+/// runs before launchd starts it: the launchd files start the copy already.
 fn take_in(app: &Path, own: &str) -> ResultType<()> {
-    let Some(requirement) = own_requirement() else {
+    if own_requirement().is_none() {
         bail!("nobody signed this build, so an administrator has to install the new one");
-    };
+    }
     let accept = |copy: &Path| {
         check_copy(copy)?;
-        check_signature(copy, &requirement)?;
         // Looked up again in the copy: the app can have changed since
         let version = version_of(copy);
         if !service_copy::newer(&version, own) {
@@ -339,31 +422,26 @@ fn take_in(app: &Path, own: &str) -> ResultType<()> {
         }
         Ok(())
     };
-    service_copy::take(library(), &crate::get_app_name(), app, &accept, &run_tool)
-        .map_err(|err| anyhow!(err))?;
-    let written = Command::new(copy_of_app().join("Contents/MacOS/service"))
-        .arg("--write-plists")
-        .stdin(Stdio::null())
-        .status();
-    if !written.map_or(false, |status| status.success()) {
-        run_tool("/bin/sh", &[OsStr::new("-c"), OsStr::new(&service_copy::restore_commands(&crate::get_app_name()))])
-            .map_err(|err| anyhow!("the new version did not start, and the one before is not back: {err}"))?;
-        bail!("the new version did not write the launchd files");
+    if !jobs_start_copy() {
+        write_plists()?;
     }
-    Ok(())
+    service_copy::take(library(), &crate::get_app_name(), app, &accept, &run_tool).map_err(|err| anyhow!(err))
 }
 
-/// Has launchd read the file of the service again and start it. The sessions
-/// of the signed-in people run in a process of their own and go on.
-fn start_anew() {
+/// Has launchd read the file of the service again and start it, and brings the
+/// copy before back when it doesn't stay up. `version`: what was taken in. The
+/// sessions of the signed-in people run in a process of their own and go on.
+fn start_anew(version: &str) {
     let stem = job_stem();
-    detached(&format!(
-        "launchctl bootout system/{label} 2>/dev/null || true; \
-         for _ in $(/usr/bin/seq 1 30); do launchctl print system/{label} >/dev/null 2>&1 || break; sleep 1; done; \
-         launchctl bootstrap system '{plist}' 2>/dev/null || launchctl load -w '{plist}'",
-        label = job_names::daemon_label(&stem),
-        plist = job_names::daemon_plist(&stem),
-    ));
+    let (daemon, daemon_plist, agent_plist) =
+        (job_names::daemon_label(&stem), job_names::daemon_plist(&stem), job_names::agent_plist(&stem));
+    let jobs = service_copy::Jobs {
+        daemon: &daemon,
+        daemon_plist: &daemon_plist,
+        socket: &format!("/tmp/{stem}-service/ipc_service"),
+        agent_plist: &agent_plist,
+    };
+    detached(&service_copy::start_commands(&crate::get_app_name(), &jobs, version));
 }
 
 /// Removes the service, its launchd files and the copy. The settings stay.

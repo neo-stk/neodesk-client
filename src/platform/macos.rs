@@ -77,7 +77,7 @@ const PRIVILEGED_DMG_TOOLS: &str = r#"
     end if
     set validate_candidate to "validate_candidate() { for part in \"$1\" \"$1/Contents\" \"$1/Contents/MacOS\"; do if [ -L \"$part\" ] || [ ! -d \"$part\" ]; then echo \"Update app has no directory of its own at $part\" >&2; return 1; fi; done; for part in \"$1/Contents/Info.plist\" \"$1/Contents/MacOS/\"" & quoted form of expected_app_name & "; do if [ -L \"$part\" ] || [ ! -f \"$part\" ]; then echo \"Update app has no file of its own at $part\" >&2; return 1; fi; done; if [ -L \"$1/Contents/MacOS/service\" ]; then echo 'Update app service is a link' >&2; return 1; fi; candidate_executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' \"$1/Contents/Info.plist\") || return 1; if [ \"$candidate_executable\" != " & quoted form of expected_app_name & " ]; then echo 'Update app is another product' >&2; return 1; fi; candidate_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$1/Contents/Info.plist\") || return 1; if [ -z \"$expected_bundle_id\" ] || [ \"$candidate_bundle_id\" != \"$expected_bundle_id\" ]; then echo 'Update app bundle identifier mismatch' >&2; return 1; fi; };"
     -- signer: what the installed app is signed with, as codesign takes it, or nothing
-    set check_signer to "signer=" & quoted form of signer & "; if [ -n \"$signer\" ] && ! /usr/bin/codesign --verify --deep --strict -R \"$signer\" \"$verified_app\" >&2; then echo 'The update is not signed by the maker of the installed app' >&2; exit 1; fi;"
+    set check_signer to "signer=" & quoted form of signer & "; if [ -n \"$signer\" ] && ! /usr/bin/codesign --verify --deep --strict -R \"$signer\" \"$verified_app\" >&2; then echo 'The update is not signed by the maker of the installed app' >&2; exit 1; fi; if [ -n \"$signer\" ]; then " & ND_SERVICE_CHECK & " fi;"
     set cleanup_verified to "if [ \"${dmg_attached:-0}\" -eq 1 ]; then " & detach_dmg & " || cleanup_status=1; fi; if [ -n \"${temp_bundle:-}\" ]; then rm -rf \"$temp_bundle\" || cleanup_status=1; fi; if [ -n \"${verified_dir:-}\" ]; then if [ -n \"${dmg_mount:-}\" ] && [ -e \"$dmg_mount\" ] && { ! mount_dev=$(/usr/bin/stat -f %d \"$dmg_mount\") || ! staging_dev=$(/usr/bin/stat -f %d \"$verified_dir\") || [ \"$mount_dev\" != \"$staging_dev\" ]; }; then printf 'Update image may still be mounted at %s\\n' \"$dmg_mount\" >&2; cleanup_status=1; else rm -rf \"$verified_dir\" || cleanup_status=1; fi; fi;"
 "#;
 
@@ -541,7 +541,9 @@ fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) ->
 
 fn prepare_privileged_update_script(script: &str) -> String {
     with_admin_prompt(
-        &script.replace("ND_DMG_TOOLS", PRIVILEGED_DMG_TOOLS),
+        &script
+            .replace("ND_DMG_TOOLS", PRIVILEGED_DMG_TOOLS)
+            .replace("ND_SERVICE_CHECK", &applescript_string(&service_copy::service_check("verified_app"))),
         "nd-mac-prompt-update",
     )
 }
@@ -619,26 +621,36 @@ pub fn write_own_plists() -> ResultType<()> {
     write_plists_named(crate::onboard::is_companion_package())
 }
 
-fn write_plists_named(own: bool) -> ResultType<()> {
+/// The launchd files this version writes, by their paths.
+fn plists_named(own: bool) -> ResultType<[(String, String); 2]> {
     let stem = job_names::stem(hbb_common::config::EXE_NAME, own);
-    let daemon_plist_path = job_names::daemon_plist(&stem);
-    let agent_plist_path = job_names::agent_plist(&stem);
-    let Some(daemon_plist) = PRIVILEGES_SCRIPTS_DIR.get_file("daemon.plist") else {
-        bail!("daemon.plist not found in embedded resources");
+    let body = |name: &str| {
+        PRIVILEGES_SCRIPTS_DIR
+            .get_file(name)
+            .and_then(|file| file.contents_utf8())
+            .map(|text| correct_app_name_for(text, own))
+            .ok_or_else(|| anyhow!("{name} not found in embedded resources"))
     };
-    let Some(daemon_plist_body) = daemon_plist.contents_utf8().map(|s| correct_app_name_for(s, own)) else {
-        bail!("Failed to read daemon.plist");
-    };
-    let Some(agent_plist) = PRIVILEGES_SCRIPTS_DIR.get_file("agent.plist") else {
-        bail!("agent.plist not found in embedded resources");
-    };
-    let Some(agent_plist_body) = agent_plist.contents_utf8().map(|s| correct_app_name_for(s, own)) else {
-        bail!("Failed to read agent.plist");
-    };
+    Ok([
+        (job_names::daemon_plist(&stem), body("daemon.plist")?),
+        (job_names::agent_plist(&stem), body("agent.plist")?),
+    ])
+}
+
+/// Whether the launchd files in place are the ones this version writes.
+fn plists_are_own() -> bool {
+    plists_named(uses_own_jobs()).map_or(false, |plists| {
+        plists.iter().all(|(path, body)| std::fs::read_to_string(path).map_or(false, |found| found == *body))
+    })
+}
+
+fn write_plists_named(own: bool) -> ResultType<()> {
+    let plists = plists_named(own)?;
     // They start the copy that runs as root, so it comes first
     run_copy::place_own()?;
-    write_plist_atomically(&daemon_plist_path, &daemon_plist_body)?;
-    write_plist_atomically(&agent_plist_path, &agent_plist_body)?;
+    for (path, body) in &plists {
+        write_plist_atomically(path, body)?;
+    }
     log::info!("[write-plists] Wrote daemon and agent plists");
     Ok(())
 }
@@ -1644,6 +1656,7 @@ fn update_as_root(package_path: &str, tar_gz: bool, expected_version: Option<&st
     verify_update_app(Path::new(&app_bundle), Path::new(&src_app), &app_name)?;
     if let Some(requirement) = run_copy::own_requirement() {
         run_copy::check_signature(Path::new(&src_app), &requirement)
+            .and_then(|_| run_copy::check_programs(Path::new(&src_app)))
             .map_err(|err| anyhow!("[root-update] refused the update bundle: {err}"))?;
     }
 
@@ -2107,6 +2120,8 @@ for agent_uid in {uid_list}; do
         fi
     done
 done
+# A copy an earlier update left is not the one to go back to
+{settle_copy} || true
 if ! capture_agent_snapshot; then
     echo "[root-update] old LaunchAgent readiness check failed before shutdown" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
