@@ -1210,6 +1210,34 @@ pub fn somebody_is_signed_in() -> bool {
     }
 }
 
+/// Whether anybody has a session on this Mac, at the screen, behind it after
+/// fast user switching, or one that never was on it, as macOS's own remote
+/// management opens. Asks other programs, so not every moment. What can't be
+/// told counts as a session.
+pub fn anybody_has_a_session() -> bool {
+    if somebody_is_signed_in() {
+        return true;
+    }
+    let who = std::process::Command::new("/usr/bin/who").output();
+    let Some(names) = who.ok().filter(|out| out.status.success()).map(|out| names_in_who(&String::from_utf8_lossy(&out.stdout)))
+    else {
+        return true;
+    };
+    names.iter().any(|name| {
+        // Somebody who came over SSH alone has no such domain
+        let Some(account) = as_account::uid_of(name) else { return true };
+        std::process::Command::new("/bin/launchctl")
+            .args(["print", &format!("gui/{account}")])
+            .output()
+            .map_or(true, |out| out.status.success())
+    })
+}
+
+/// The accounts in what `who` prints, each once.
+fn names_in_who(text: &str) -> std::collections::BTreeSet<String> {
+    text.lines().filter_map(|line| line.split_whitespace().next()).map(str::to_owned).collect()
+}
+
 /// The login window records itself as `loginwindow` with uid 0.
 fn real_console_user(name: String, uid: u32) -> Option<(String, u32)> {
     (uid != 0 && !name.is_empty() && name != "loginwindow").then_some((name, uid))
@@ -3233,5 +3261,12 @@ mod console_user_tests {
         let login_window = || Some(("loginwindow".to_owned(), 0));
         assert_eq!(user_behind_root_owner(|| Some(0), login_window), None);
         assert_eq!(user_behind_root_owner(|| Some(0), || None), None);
+    }
+
+    #[test]
+    fn who_names_each_account_once() {
+        let text = "anna  console  Dec 25 09:00 \nben   console  Dec 25 09:10 \nanna  ttys001  Dec 25 09:12 (192.0.2.7)\n";
+        assert_eq!(names_in_who(text).into_iter().collect::<Vec<_>>(), ["anna", "ben"]);
+        assert!(names_in_who("").is_empty());
     }
 }

@@ -235,8 +235,11 @@ one.
 - **The proof.** The server takes the question only with a signature of the
   service's key, approved at that moment. Only root reads that key, so the app
   of a signed-in person can't ask.
-- **The end.** The session ends when somebody signs in, with the programs it
-  started. Each session is an audit session of its own, whose number its
+- **Nobody signed in** also means nobody in the background. While somebody
+  still has a session open there, as after fast user switching, the Mac
+  refuses and says so.
+- **The end.** The session ends when somebody signs in, or when somebody's
+  session begins elsewhere on the Mac, with the programs it started. Each session is an audit session of its own, whose number its
   programs inherit and only root can change. Root notes the number before the
   session gives root's rights up, and both the app at the login window and the
   background service end everything that has it. A Mac that doesn't tell the

@@ -6,7 +6,7 @@
 //! nothing goes on with root's rights.
 
 use super::session_mark::{self, Noted, Programs, Running};
-use crate::signed_out::{may_run_as, own_word, somebody_is_signed_in, Account};
+use crate::signed_out::{anybody_has_a_session, may_run_as, own_word, Account, SESSION_OPEN};
 use hbb_common::{anyhow::anyhow, bail, libc, ResultType};
 use std::{
     ffi::{CString, OsStr},
@@ -50,6 +50,10 @@ pub fn find(name: &str) -> Option<Account> {
             name,
         })
     }
+}
+
+pub fn uid_of(name: &str) -> Option<u32> {
+    find(name).map(|account| account.uid)
 }
 
 /// Whether an administrator disabled the account. One that can't be asked
@@ -329,9 +333,9 @@ fn start(name: &str, note: &str, what: &[String]) -> ResultType<()> {
     }
     // The note is there from here on, so root's service ends this session at a
     // sign-in. One before that is seen here
-    if somebody_is_signed_in() {
+    if anybody_has_a_session() {
         forget(&file);
-        bail!("somebody signed in meanwhile");
+        bail!(SESSION_OPEN);
     }
     leave_roots_files(&account);
     become_account(&account)?;

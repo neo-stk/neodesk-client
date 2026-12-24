@@ -122,6 +122,9 @@ fn words(reason: &str, kind: Kind) -> String {
     }
 }
 
+/// Why a Mac whose login window shows still refuses.
+pub const SESSION_OPEN: &str = "somebody still has a session open on this Mac, maybe in the background";
+
 const ROOT_NOT_ALLOWED: &str = "this Mac allows no session as root. Install its service again with --allow-root-shell";
 
 /// An account of this Mac, as the system has it.
@@ -230,8 +233,9 @@ mod on_a_mac {
         };
         watch();
         let sign_ins = SIGN_INS.load(Ordering::SeqCst);
-        if somebody_is_signed_in() {
-            return Err("Somebody signed in there meanwhile. Connect again.".to_owned());
+        if tokio::task::spawn_blocking(anybody_has_a_session).await.unwrap_or(true) {
+            log::warn!("signed out: refused {}: {SESSION_OPEN}", kind.wire());
+            return Err(words_of(SESSION_OPEN, kind));
         }
         let server = crate::root_channel::managing_server().ok_or_else(|| refused("no server manages this Mac"))?;
         let device_id = Config::get_id();
@@ -322,8 +326,31 @@ mod on_a_mac {
         Ok((service, args))
     }
 
-    pub fn somebody_is_signed_in() -> bool {
-        crate::platform::macos::somebody_is_signed_in()
+    pub fn anybody_has_a_session() -> bool {
+        crate::platform::macos::anybody_has_a_session()
+    }
+
+    /// Looks for a sign-in at the screen every time, and for a session
+    /// elsewhere now and then: that asks other programs.
+    #[derive(Default)]
+    struct Look {
+        last: Option<std::time::Instant>,
+        found: bool,
+    }
+
+    impl Look {
+        fn anybody(&mut self) -> bool {
+            if crate::platform::macos::somebody_is_signed_in() {
+                self.found = true;
+                self.last = None;
+                return true;
+            }
+            if self.last.map_or(true, |at| at.elapsed() >= Duration::from_secs(5)) {
+                self.found = anybody_has_a_session();
+                self.last = Some(std::time::Instant::now());
+            }
+            self.found
+        }
     }
 
     /// Whether somebody signed in since the session was let in.
@@ -337,9 +364,16 @@ mod on_a_mac {
         static WATCH: Once = Once::new();
         WATCH.call_once(|| {
             std::thread::spawn(|| {
-                let mut before = false;
+                let (mut before, mut look) = (false, Look::default());
                 loop {
-                    let signed_in = somebody_is_signed_in();
+                    // Without a session here only the screen counts, which
+                    // tells the next one that somebody was there
+                    let signed_in = if as_account::has_notes() {
+                        look.anybody()
+                    } else {
+                        look = Look::default();
+                        crate::platform::macos::somebody_is_signed_in()
+                    };
                     if signed_in {
                         if !before {
                             log::info!("signed out: somebody signed in, the sessions end");
@@ -370,10 +404,16 @@ mod on_a_mac {
     /// Root's service looks after the sessions as well: macOS may end the app
     /// at the login window before it ended them.
     pub fn start_in_service() {
-        std::thread::spawn(|| loop {
-            std::thread::sleep(Duration::from_secs(1));
-            if as_account::has_notes() {
-                say(as_account::end_those_over(somebody_is_signed_in()));
+        std::thread::spawn(|| {
+            let mut look = Look::default();
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                if as_account::has_notes() {
+                    say(as_account::end_those_over(look.anybody()));
+                } else {
+                    // The next session starts with a look of its own
+                    look = Look::default();
+                }
             }
         });
     }
