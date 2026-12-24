@@ -1828,9 +1828,20 @@ async fn secure_neodesk_post(
 /// go out once more ([`unsealed_answer`]).
 #[cfg(not(target_os = "ios"))]
 fn unwrap_neodesk_response(body: String, reply: &ReplyKey) -> ResultType<Option<String>> {
+    Ok(unwrap_neodesk_answer(0, body, reply)?.map(|(_, body)| body))
+}
+
+/// [`unwrap_neodesk_response`] with the HTTP status, which counts from inside
+/// the envelope when there is one.
+#[cfg(not(target_os = "ios"))]
+fn unwrap_neodesk_answer(
+    status: u16,
+    body: String,
+    reply: &ReplyKey,
+) -> ResultType<Option<(u16, String)>> {
     let value = serde_json::from_str::<Value>(&body).unwrap_or_default();
     let Some(envelope) = value.get("neodesk_envelope") else {
-        return Ok((!unsealed_answer(&body, reply)?).then_some(body));
+        return Ok((!unsealed_answer(&body, reply)?).then_some((status, body)));
     };
     let response = crate::telemetry::open_response(envelope, reply)
         .map_err(|err| anyhow!("NeoDesk response decryption failed: {err}"))?;
@@ -1844,9 +1855,62 @@ fn unwrap_neodesk_response(body: String, reply: &ReplyKey) -> ResultType<Option<
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("NeoDesk secure response body missing"))?;
         let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)?;
-        return Ok(Some(String::from_utf8_lossy(&bytes).to_string()));
+        let status = response
+            .get("status_code")
+            .and_then(Value::as_u64)
+            .and_then(|status| u16::try_from(status).ok())
+            .ok_or_else(|| anyhow!("NeoDesk secure response status missing"))?;
+        return Ok(Some((status, String::from_utf8_lossy(&bytes).to_string())));
     }
-    Ok(Some(serde_json::to_string(&response)?))
+    Ok(Some((status, serde_json::to_string(&response)?)))
+}
+
+/// What became of a [`sealed_post_with_status`].
+pub enum SealedPost {
+    /// The server's HTTP status and answer.
+    Answer(u16, String),
+    /// Nothing was sent: the server's key is refused or can't be had.
+    NoKey(String),
+    /// Nothing was sent: the URL isn't one of the API server of the settings.
+    OtherServer,
+    Failed(String),
+}
+
+/// POST `body` to the NeoDesk API at `url`, sealed, and as it is only for a
+/// server that has no key ([`crate::hbbs_http::neodesk::telemetry_server_key`]).
+/// Unlike [`post_request`] it gives the status, and says when nothing went out.
+#[cfg(not(target_os = "ios"))]
+pub async fn sealed_post_with_status(url: &str, body: &str) -> SealedPost {
+    if !neodesk_api_url(url) {
+        return SealedPost::OtherServer;
+    }
+    for _ in 0..2 {
+        match crate::hbbs_http::neodesk::telemetry_server_key().await {
+            Ok(Some(_)) if !seals_neodesk_requests() => {
+                return SealedPost::NoKey("this process does not seal requests".to_owned());
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return match post_request_with_status(url.to_owned(), body.to_owned(), "").await {
+                    Ok((status, text)) => SealedPost::Answer(status, text),
+                    Err(err) => SealedPost::Failed(err.to_string()),
+                };
+            }
+            Err(err) => return SealedPost::NoKey(err.to_string()),
+        }
+        let answer = async {
+            let (body, header, reply) = secure_neodesk_post(url, body, "").await?;
+            let (status, text) = post_request_with_status(url.to_owned(), body, &header).await?;
+            unwrap_neodesk_answer(status, text, &reply)
+        };
+        match answer.await {
+            Ok(Some((status, text))) => return SealedPost::Answer(status, text),
+            // The server has no key for it, which the next round fetches
+            Ok(None) => {}
+            Err(err) => return SealedPost::Failed(err.to_string()),
+        }
+    }
+    SealedPost::Failed("the server did not take the request, it has no key for it".to_owned())
 }
 
 /// POST request with raw TCP proxy support.
