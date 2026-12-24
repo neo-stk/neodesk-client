@@ -2,14 +2,14 @@
 # (cargo build --release --features headless, no Flutter). Linux: packed
 # as deb, rpm and portable tar.gz by packaging/headless/build-packages.sh.
 # Windows (Server Core too): a zip of neodesk.exe and install.ps1, which
-# sets up the service; tested on the runner as SYSTEM and installed once.
+# sets up the service; installed once on the runner.
 # The same toolchain, vcpkg and Ubuntu 18.04 container as the desktop's
 # Linux job (flutter-build.yml), so the packages run on the same systems.
 # The install job installs the deb and the rpm on current Ubuntu, Debian,
 # Fedora and AlmaLinux (packaging/headless/test-install.sh).
 #
-# Runs on pull requests that touch the headless parts, by hand, and from a
-# release workflow (workflow_call with the version).
+# Runs on pull requests that touch the packages, by hand, every night
+# (nightly.yml) and from a release workflow (workflow_call with the version).
 name: Build NeoDesk Headless
 
 on:
@@ -28,19 +28,20 @@ on:
       version:
         type: string
         default: ""
+  # Pull requests that change the packages. The code itself is tested by the
+  # Tests and the Windows unit tests workflows.
   pull_request:
     paths:
-      - "src/headless.rs"
-      - "src/headless/**"
-      - "src/server/file_helper.rs"
-      - "src/server/file_helper/**"
       - "packaging/headless/**"
-      - "src/platform/windows.rs"
-      - "src/server/terminal_helper.rs"
       - ".github/workflows/neodesk-headless.yml"
 
 permissions:
   contents: read
+
+# A newer push to a pull request ends the build of the one before
+concurrency:
+  group: headless-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   VCPKG_BINCACHE: "${{ github.workspace }}/vcpkg-bincache"
@@ -66,9 +67,11 @@ jobs:
           - { arch: x86_64, target: x86_64-unknown-linux-gnu, distro: ubuntu18.04, on: ubuntu-22.04, vcpkg-triplet: x64-linux }
           - { arch: aarch64, target: aarch64-unknown-linux-gnu, distro: ubuntu18.04, on: ubuntu-22.04-arm, vcpkg-triplet: arm64-linux }
     steps:
+      # Removing the folders takes two to three minutes, so it runs beside
+      # the next steps
       - name: Maximize build space
         run: |
-          sudo rm -rf /opt/ghc /usr/local/lib/android /usr/share/dotnet
+          nohup sudo rm -rf /opt/ghc /usr/local/lib/android /usr/share/dotnet >/dev/null 2>&1 &
           sudo apt-get -o Acquire::Retries=3 update -y
           sudo apt-get -o Acquire::Retries=3 install -y nasm libva-dev
 
@@ -189,8 +192,7 @@ jobs:
             export VCPKG_ROOT=/opt/artifacts/vcpkg
             JOBS=""
             if [ "${{ matrix.job.arch }}" = aarch64 ]; then JOBS="--jobs 3"; fi
-            cargo build --locked --release $JOBS --features headless
-            cargo test --locked --release $JOBS --features headless --lib -- headless:: file_helper::
+            cargo build --locked --release $JOBS --features headless --bin rustdesk
             strip target/release/rustdesk
             python3 scripts/licences.py file --crates "licence-crates/headless-${{ matrix.job.target }}.json" \
               --vcpkg "$VCPKG_ROOT/installed/${{ matrix.job.vcpkg-triplet }}" --out THIRD-PARTY-LICENSES.txt
@@ -245,8 +247,8 @@ jobs:
     needs: [licences]
     name: NeoDesk Headless windows x86_64
     runs-on: windows-2022
-    # The build takes about 20 minutes, the tests 15; a hang ends here
-    timeout-minutes: 75
+    # The build takes about 20 minutes; a hang ends here
+    timeout-minutes: 60
     env:
       LLVM_VERSION: "15.0.6"
     steps:
@@ -343,74 +345,7 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cargo build --locked --release --features headless
-
-      - name: Unit tests
-        shell: bash
-        run: cargo test --locked --release --features headless --lib -- "headless::" "file_helper::"
-
-      # The tests that start a shell or a file helper as another account
-      # need SYSTEM (the S4U logon) and an account that is no administrator:
-      # a scheduled task runs them as SYSTEM with a throwaway local account
-      - name: Tests as SYSTEM
-        shell: pwsh
-        timeout-minutes: 15
-        run: |
-          $bytes = New-Object byte[] 24
-          [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-          $password = ConvertTo-SecureString ([Convert]::ToBase64String($bytes) + 'aA1!') -AsPlainText -Force
-          New-LocalUser -Name ndshell -Password $password -PasswordNeverExpires | Out-Null
-          Add-LocalGroupMember -Group Users -Member ndshell
-          $exe = cargo test --locked --release --features headless --lib --no-run --message-format=json |
-            ForEach-Object { $_ | ConvertFrom-Json } |
-            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -and $_.target.name -eq 'librustdesk' } |
-            ForEach-Object { $_.executable } | Select-Object -First 1
-          if (-not $exe) { throw 'no test binary' }
-          Write-Output "Test binary: $exe"
-          # The account runs the test binary as the helper: Users may read
-          # its folder and the binary itself
-          icacls (Split-Path $exe) /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
-          icacls $exe /grant '*S-1-5-32-545:RX' | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "icacls on the test binary: exit code $LASTEXITCODE" }
-          # SYSTEM writes the output here; the step reads it while it grows
-          $out = Join-Path $env:RUNNER_TEMP 'system-tests.txt'
-          $cmd = Join-Path $env:RUNNER_TEMP 'system-tests.cmd'
-          Remove-Item -Force $out -ErrorAction Ignore
-          icacls $env:RUNNER_TEMP /grant '*S-1-5-18:(OI)(CI)F' | Out-Null
-          Set-Content -Encoding ascii -Path $cmd -Value @(
-            '@echo off',
-            'set NEODESK_TEST_S4U_USER=ndshell',
-            "`"$exe`" headless::windows:: server::file_helper::windows:: --test-threads 1 --nocapture > `"$out`" 2>&1",
-            "echo EXIT %ERRORLEVEL% >> `"$out`""
-          )
-          schtasks /create /tn ndtests /tr $cmd /sc once /st 23:59 /ru SYSTEM /rl HIGHEST /f
-          if ($LASTEXITCODE -ne 0) { throw "schtasks /create: exit code $LASTEXITCODE" }
-          schtasks /run /tn ndtests
-          if ($LASTEXITCODE -ne 0) { throw "schtasks /run: exit code $LASTEXITCODE" }
-          # The output as far as it is written; cmd may hold the file open
-          function Read-Output {
-            if (-not (Test-Path $out)) { return '' }
-            try {
-              $stream = [IO.File]::Open($out, 'Open', 'Read', 'ReadWrite')
-              try { return (New-Object IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
-            } catch { return '' }
-          }
-          $until = (Get-Date).AddMinutes(10)
-          while ((Read-Output) -notmatch '(?m)^EXIT ') {
-            if ((Get-Date) -gt $until) {
-              Write-Output (Read-Output)
-              schtasks /query /tn ndtests /v /fo list
-              throw 'the tests as SYSTEM did not end'
-            }
-            Start-Sleep -Seconds 2
-          }
-          $text = Read-Output
-          Write-Output $text
-          schtasks /delete /tn ndtests /f | Out-Null
-          if ($text -notmatch '(?m)^EXIT 0\s*$') { throw 'a test as SYSTEM failed' }
-          # Every test that needs SYSTEM ran
-          if ($text -match 'skipped: ') { throw 'a test as SYSTEM skipped' }
-          if ($text -notmatch 'test result: ok\. [1-9]') { throw 'no test as SYSTEM ran' }
+        run: cargo build --locked --release --features headless --bin rustdesk
 
       - name: Fetch the licences of the crates
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

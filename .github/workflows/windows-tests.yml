@@ -1,8 +1,8 @@
 # The Windows-only unit tests of privacy mode, its registry recovery, the
 # virtual display, the portable service's pipe, shared memory and file
-# rights, where the fleet tasks write files, and the file clipboard. The
-# Tests workflow runs on Linux and can't run them, and the Headless
-# workflow builds far more than they need. This job builds the library's
+# rights, where the fleet tasks write files, the file clipboard, and
+# Headless's shell and file helper, which start as another account. The
+# Tests workflow runs on Linux and can't run them. This job builds the library's
 # test binary once, without optimisation, and runs only these modules.
 #
 # Runs on pull requests that touch the tested code or what it calls, and
@@ -11,6 +11,7 @@ name: Windows unit tests
 
 on:
   workflow_dispatch:
+  workflow_call:
   pull_request:
     paths:
       - "src/privacy_mode.rs"
@@ -29,13 +30,19 @@ on:
       - "libs/clipboard/**"
       - "src/fleet/place.rs"
       - "src/fleet/wazuh/win.rs"
+      - "src/headless.rs"
+      - "src/headless/**"
+      - "src/server/file_helper.rs"
+      - "src/server/file_helper/**"
+      - "src/server/terminal_helper.rs"
+      - ".github/scripts/windows-system-tests.ps1"
       - ".github/workflows/windows-tests.yml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-tests-${{ github.event.pull_request.number || github.ref }}
+  group: windows-tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -126,6 +133,18 @@ jobs:
           "server::clipboard_service::" "privacy_mode::" "reg_display_settings::" "virtual_display_manager::"
           "ipc::portable::" "server::portable_service::" "platform::windows::acl::"
           "fleet::place::" "fleet::wazuh::win::"
+          "headless::" "file_helper::"
+
+      - name: Tests as SYSTEM
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $exe = cargo test --locked --features headless --lib --no-run --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.profile.test -and $_.target.name -eq 'librustdesk' } |
+            ForEach-Object { $_.executable } | Select-Object -First 1
+          if (-not $exe) { throw 'no test binary' }
+          .github/scripts/windows-system-tests.ps1 $exe
 
       # A library of its own, so the run above doesn't hold its tests
       - name: Run the file clipboard's tests
