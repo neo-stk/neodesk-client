@@ -1775,7 +1775,7 @@ struct ConnToken {
 }
 
 /// Login config handler for [`Client`].
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct LoginConfigHandler {
     id: String,
     pub conn_type: ConnType,
@@ -1833,6 +1833,39 @@ impl Deref for LoginConfigHandler {
 }
 
 impl LoginConfigHandler {
+    /// The state of one connection through a tunnel to `target`. Several of
+    /// them log in at the same time, each with its own target, challenge and
+    /// caller secret; [`Self::take_login`] brings a login back.
+    pub fn for_tunnel_connection(&self, target: (String, i32)) -> Self {
+        Self {
+            port_forward: target,
+            hash: Default::default(),
+            nd_caller_secret: String::new(),
+            direct: None,
+            received: false,
+            ..self.clone()
+        }
+    }
+
+    /// Takes over what the login of a tunnel's connection found out, so the
+    /// next one logs in the same way without asking.
+    pub fn take_login(&mut self, connection: &Self) {
+        self.hash = connection.hash.clone();
+        self.password = connection.password.clone();
+        self.password_source = connection.password_source.clone();
+        self.password_from_last_login = connection.password_from_last_login;
+        self.shared_password = connection.shared_password.clone();
+        self.remember = connection.remember;
+        self.version = connection.version;
+        self.features = connection.features.clone();
+        self.supported_encoding = connection.supported_encoding.clone();
+        self.peer_info = connection.peer_info.clone();
+        self.direct = connection.direct;
+        self.received = connection.received;
+        // The connection saved the device's name and password there
+        self.config = self.load_config();
+    }
+
     /// Keeps the hashed `password` that goes out with the login, and whether
     /// it is `last`, the one this session logged in with before.
     fn note_sent_password(&mut self, password: Vec<u8>, last: &[u8]) {
@@ -4766,6 +4799,37 @@ mod password_changed_tests {
 #[cfg(test)]
 mod nd_caller_secret_tests {
     use super::*;
+
+    /// Tunnels open at the same time log in at the same time: each asks for
+    /// its own target, with the caller secret of its own relay response, and
+    /// the login one of them made is there for the next.
+    #[test]
+    fn connections_of_two_tunnels_keep_their_own_target_and_secret() {
+        let _config = crate::ipc::device_key_tests::lock();
+        let mut session = LoginConfigHandler::default();
+        session.id = "tunnel-state-test".to_owned();
+        session.conn_type = ConnType::PORT_FORWARD;
+        let mut web = session.for_tunnel_connection(("".to_owned(), 80));
+        let mut database = session.for_tunnel_connection(("db".to_owned(), 5432));
+        for (connection, secret) in [(&mut web, "secret-web"), (&mut database, "secret-database")] {
+            let mut rr = RelayResponse::new();
+            rr.nd_caller_secret = secret.to_owned();
+            connection.note_relay_response(&rr);
+        }
+        let asks = |connection: &LoginConfigHandler| {
+            let msg = connection.create_login_msg(String::new(), String::new(), Vec::new());
+            let request = msg.login_request();
+            (request.port_forward().host.clone(), request.port_forward().port, request.nd_caller_secret.clone())
+        };
+        assert_eq!(asks(&web), ("".to_owned(), 80, "secret-web".to_owned()));
+        assert_eq!(asks(&database), ("db".to_owned(), 5432, "secret-database".to_owned()));
+
+        web.note_sent_password(vec![7; 32], &[]);
+        session.take_login(&web);
+        let next = session.for_tunnel_connection(("db".to_owned(), 5432));
+        assert_eq!(next.password, vec![7; 32]);
+        assert_eq!(asks(&next), ("db".to_owned(), 5432, "".to_owned()));
+    }
 
     /// The controller copies the caller secret of signal's relay response
     /// into its login request, and a later response without one clears it

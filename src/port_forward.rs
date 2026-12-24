@@ -69,17 +69,17 @@ fn rdp_display_name(lc: &Arc<RwLock<LoginConfigHandler>>, id: &str) -> String {
     }
 }
 
-pub async fn listen(
+/// Listens on `port` and forwards every connection through a session of its
+/// own, whose state `connection` makes; `lc` is the tunnel's own state.
+pub async fn listen<I: Interface>(
     id: String,
     password: String,
     port: i32,
-    interface: impl Interface,
+    connection: impl Fn() -> I,
     ui_receiver: mpsc::UnboundedReceiver<Data>,
     key: &str,
     token: &str,
     lc: Arc<RwLock<LoginConfigHandler>>,
-    remote_host: String,
-    remote_port: i32,
 ) -> ResultType<()> {
     let listener = tcp::new_listener(format!("127.0.0.1:{}", port), true).await?;
     let addr = listener.local_addr()?;
@@ -93,14 +93,14 @@ pub async fn listen(
         tokio::select! {
             Ok((forward, addr)) = listener.accept() => {
                 log::info!("new connection from {:?}", addr);
-                lc.write().unwrap().port_forward = (remote_host.clone(), remote_port);
+                let interface = connection();
                 let id = id.clone();
                 let password = password.clone();
                 let mut forward = Framed::new(forward, BytesCodec::new());
                 let mut close_port_forward = false;
                 match connect_and_login(&id, &password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward).await {
                     Ok(Some((stream, frames))) => {
-                        let interface = interface.clone();
+                        lc.write().unwrap().take_login(&interface.get_lch().read().unwrap());
                         tokio::spawn(async move {
                             match run_forward(forward, stream, frames).await {
                                 // The device ended the tunnel on purpose
