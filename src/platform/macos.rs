@@ -5,6 +5,8 @@
 mod bundle_layout;
 pub mod job_names;
 mod renamed_bundle;
+mod run_copy;
+pub mod service_copy;
 mod update_temp;
 mod verified_dmg;
 
@@ -43,6 +45,7 @@ use std::{
     process::{Command, Stdio},
     sync::Mutex,
 };
+pub use run_copy::{needs_install as service_needs_install, run_agent};
 pub use update_temp::try_remove_temp_update_dir;
 use verified_dmg::{
     copy_and_verify_dmg_file, extract_dmg_inner, verified_dmg_path, verify_stored_dmg,
@@ -73,6 +76,8 @@ const PRIVILEGED_DMG_TOOLS: &str = r#"
         end if
     end if
     set validate_candidate to "validate_candidate() { for part in \"$1\" \"$1/Contents\" \"$1/Contents/MacOS\"; do if [ -L \"$part\" ] || [ ! -d \"$part\" ]; then echo \"Update app has no directory of its own at $part\" >&2; return 1; fi; done; for part in \"$1/Contents/Info.plist\" \"$1/Contents/MacOS/\"" & quoted form of expected_app_name & "; do if [ -L \"$part\" ] || [ ! -f \"$part\" ]; then echo \"Update app has no file of its own at $part\" >&2; return 1; fi; done; if [ -L \"$1/Contents/MacOS/service\" ]; then echo 'Update app service is a link' >&2; return 1; fi; candidate_executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' \"$1/Contents/Info.plist\") || return 1; if [ \"$candidate_executable\" != " & quoted form of expected_app_name & " ]; then echo 'Update app is another product' >&2; return 1; fi; candidate_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$1/Contents/Info.plist\") || return 1; if [ -z \"$expected_bundle_id\" ] || [ \"$candidate_bundle_id\" != \"$expected_bundle_id\" ]; then echo 'Update app bundle identifier mismatch' >&2; return 1; fi; };"
+    -- signer: what the installed app is signed with, as codesign takes it, or nothing
+    set check_signer to "signer=" & quoted form of signer & "; if [ -n \"$signer\" ] && ! /usr/bin/codesign --verify --deep --strict -R \"$signer\" \"$verified_app\" >&2; then echo 'The update is not signed by the maker of the installed app' >&2; exit 1; fi;"
     set cleanup_verified to "if [ \"${dmg_attached:-0}\" -eq 1 ]; then " & detach_dmg & " || cleanup_status=1; fi; if [ -n \"${temp_bundle:-}\" ]; then rm -rf \"$temp_bundle\" || cleanup_status=1; fi; if [ -n \"${verified_dir:-}\" ]; then if [ -n \"${dmg_mount:-}\" ] && [ -e \"$dmg_mount\" ] && { ! mount_dev=$(/usr/bin/stat -f %d \"$dmg_mount\") || ! staging_dev=$(/usr/bin/stat -f %d \"$verified_dir\") || [ \"$mount_dev\" != \"$staging_dev\" ]; }; then printf 'Update image may still be mounted at %s\\n' \"$dmg_mount\" >&2; cleanup_status=1; else rm -rf \"$verified_dir\" || cleanup_status=1; fi; fi;"
 "#;
 
@@ -80,7 +85,7 @@ const PRIVILEGED_DMG_TOOLS: &str = r#"
 // App-only update transaction used when launchd jobs are absent or intentionally stopped.
 // Keep its verification, staging, bundle rollback, and cleanup aligned with update.scpt.
 const PRIVILEGED_UPDATE_BODY: &str = r#"
-	on run {app_name, cur_pid, source_path, user_name, restore_owner, expected_sha256, expected_bundle_id}
+	on run {app_name, cur_pid, source_path, user_name, restore_owner, expected_sha256, expected_bundle_id, signer}
 	    set app_bundle to "/Applications/" & app_name & ".app"
 	    set expected_app_name to app_name
 	    set app_bundle_q to quoted form of app_bundle
@@ -95,8 +100,8 @@ const PRIVILEGED_UPDATE_BODY: &str = r#"
 	    set check_source to "if [ -n " & expected_sha256_q & " ]; then test -f " & source_path_q & "; else test -d " & source_path_q & "; fi;"
 	    set kill_others to "pids=$(pgrep -x '" & app_name & "' | grep -vx " & cur_pid & " || true); if [ -n \"$pids\" ]; then echo \"$pids\" | xargs kill -9 || true; fi;"
 	    -- Rehash the root-owned copy in a clean environment before staging bytes.
-	    set prepare_verified to validate_candidate & "expected_bundle_id=" & expected_bundle_id_q & "; verified_dir=$(/usr/bin/mktemp -d /tmp/.rustdeskupdate-verified.XXXXXX); /bin/chmod 0700 \"$verified_dir\"; verified_app=\"$verified_dir/" & app_name & ".app\"; dmg_attached=0; if [ -n " & expected_sha256_q & " ]; then verified_dmg=\"$verified_dir/update.dmg\"; /bin/cp " & source_path_q & " \"$verified_dmg\"; /usr/sbin/chown root:wheel \"$verified_dmg\"; /bin/chmod 0400 \"$verified_dmg\"; actual_sha256=$(/usr/bin/env -i /usr/bin/shasum -a 256 \"$verified_dmg\"); actual_sha256=${actual_sha256%% *}; if [ \"$actual_sha256\" != " & expected_sha256_q & " ]; then echo 'Update DMG SHA256 mismatch' >&2; exit 1; fi; dmg_mount=\"$verified_dir/mount\"; /bin/mkdir \"$dmg_mount\"; dmg_attached=1; " & attach_dmg & "; mounted_app=\"$dmg_mount/" & app_name & ".app\"; validate_candidate \"$mounted_app\"; /usr/bin/ditto \"$mounted_app\" \"$verified_app\"; " & detach_dmg & "; dmg_attached=0; /bin/rm -f \"$verified_dmg\"; else validate_candidate " & source_path_q & "; /usr/bin/ditto " & source_path_q & " \"$verified_app\"; fi; /usr/sbin/chown -R root:wheel \"$verified_app\"; /bin/chmod -R go-w \"$verified_app\";"
-	    set validate_verified_app to "validate_candidate \"$verified_app\"; if [ -e " & app_bundle_q & " ]; then installed_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' " & installed_info_q & "); if [ \"$installed_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Installed app bundle identifier mismatch' >&2; exit 1; fi; fi;"
+	    set prepare_verified to validate_candidate & "expected_bundle_id=" & expected_bundle_id_q & "; verified_dir=$(/usr/bin/mktemp -d /tmp/.rustdeskupdate-verified.XXXXXX); /bin/chmod 0700 \"$verified_dir\"; verified_app=\"$verified_dir/" & app_name & ".app\"; dmg_attached=0; if [ -n " & expected_sha256_q & " ]; then verified_dmg=\"$verified_dir/update.dmg\"; /bin/cp " & source_path_q & " \"$verified_dmg\"; /usr/sbin/chown root:wheel \"$verified_dmg\"; /bin/chmod 0400 \"$verified_dmg\"; actual_sha256=$(/usr/bin/env -i /usr/bin/shasum -a 256 \"$verified_dmg\"); actual_sha256=${actual_sha256%% *}; if [ \"$actual_sha256\" != " & expected_sha256_q & " ]; then echo 'Update DMG SHA256 mismatch' >&2; exit 1; fi; dmg_mount=\"$verified_dir/mount\"; /bin/mkdir \"$dmg_mount\"; dmg_attached=1; " & attach_dmg & "; mounted_app=\"$dmg_mount/" & app_name & ".app\"; validate_candidate \"$mounted_app\"; /usr/bin/ditto \"$mounted_app\" \"$verified_app\"; " & detach_dmg & "; dmg_attached=0; /bin/rm -f \"$verified_dmg\"; else validate_candidate " & source_path_q & "; /usr/bin/ditto --noacl " & source_path_q & " \"$verified_app\"; fi; /bin/chmod -RN \"$verified_app\"; /usr/sbin/chown -hR root:wheel \"$verified_app\"; /bin/chmod -R go-w \"$verified_app\";"
+	    set validate_verified_app to check_signer & "validate_candidate \"$verified_app\"; if [ -e " & app_bundle_q & " ]; then installed_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' " & installed_info_q & "); if [ \"$installed_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Installed app bundle identifier mismatch' >&2; exit 1; fi; fi;"
 	    set prepare_swap_paths to "temp_bundle=" & app_bundle_q & ".new.$$; old_bundle=" & app_bundle_q & ".old.$$;"
 	    set cleanup_swap_paths to "rm -rf \"$temp_bundle\" \"$old_bundle\";"
 	    set stage_bundle to "ditto \"$verified_app\" \"$temp_bundle\";"
@@ -371,28 +376,22 @@ fn install_daemon(wait: bool) -> bool {
     else {
         return false;
     };
-
-    let Some(daemon_plist) = PRIVILEGES_SCRIPTS_DIR.get_file("daemon.plist") else {
-        return false;
-    };
-    let Some(daemon_plist_body) = daemon_plist.contents_utf8().map(|s| correct_app_name_for(s, own)) else {
-        return false;
-    };
-
-    let Some(agent_plist) = PRIVILEGES_SCRIPTS_DIR.get_file("agent.plist") else {
-        return false;
-    };
-    let Some(agent_plist_body) = agent_plist.contents_utf8().map(|s| correct_app_name_for(s, own)) else {
-        return false;
-    };
+    // Root checks the app and takes a copy of it before anything of it runs
+    // as root (service_copy.rs)
+    let place_copy = service_copy::install_commands(
+        &crate::get_app_name(),
+        run_copy::own_requirement().as_deref(),
+        "--write-own-plists",
+    );
+    if is_root() && !run_copy::signed_by_neodesk() {
+        println!("{}", crate::lang::translate("nd-mac-prompt-unsigned".to_owned()));
+    }
 
     let job = move || {
         match std::process::Command::new("osascript")
             .arg("-e")
             .arg(install_script_body)
-            .arg(daemon_plist_body)
-            .arg(agent_plist_body)
-            .arg(&get_active_username())
+            .arg(&place_copy)
             .arg(&cleanup)
             .arg(&prefs_dir)
             .status()
@@ -448,7 +447,7 @@ fn install_daemon(wait: bool) -> bool {
 /// does, macOS asks for no password; otherwise it asks for an
 /// administrator's. True when the jobs start this app afterwards.
 pub fn install_service_and_wait() -> bool {
-    if is_installed_daemon(false) {
+    if is_installed_daemon(false) && run_copy::jobs_start_copy() {
         return true;
     }
     install_daemon(true)
@@ -498,6 +497,7 @@ fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) ->
 
     let current_pid = std::process::id().to_string();
     let (update_source_path, expected_sha256) = update_source.into_script_args();
+    let signer = run_copy::installed_requirement().unwrap_or_default();
     let func = move || -> ResultType<()> {
         let mut binding = std::process::Command::new("osascript");
         let cmd = binding
@@ -506,7 +506,10 @@ fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) ->
             .arg(&get_active_username())
             .arg(&current_pid)
             .arg(update_source_path)
-            .arg(expected_sha256);
+            .arg(expected_sha256)
+            .arg(signer)
+            .arg(service_copy::restore_commands(&crate::get_app_name()))
+            .arg(service_copy::settle_commands(&crate::get_app_name()));
         match cmd.output() {
             Err(e) => {
                 log::error!("run osascript failed: {}", e);
@@ -551,7 +554,12 @@ const ADMIN_PROMPT_PLACEHOLDER: &str = "\"ND_ADMIN_PROMPT\"";
 /// app's language, in place of the placeholder.
 fn with_admin_prompt(script: &str, key: &str) -> String {
     let app_name = crate::get_app_name();
-    let text = crate::lang::translate_with(key, &[app_name.as_str()]);
+    let mut text = crate::lang::translate_with(key, &[app_name.as_str()]);
+    // An administrator who makes root run this app has to know when it is
+    // somebody else's build, or a changed one
+    if key != "nd-mac-prompt-uninstall" && !run_copy::signed_by_neodesk() {
+        text = format!("{text} {}", crate::lang::translate("nd-mac-prompt-unsigned".to_owned()));
+    }
     script.replace(ADMIN_PROMPT_PLACEHOLDER, &applescript_string(&text))
 }
 
@@ -627,6 +635,8 @@ fn write_plists_named(own: bool) -> ResultType<()> {
     let Some(agent_plist_body) = agent_plist.contents_utf8().map(|s| correct_app_name_for(s, own)) else {
         bail!("Failed to read agent.plist");
     };
+    // They start the copy that runs as root, so it comes first
+    run_copy::place_own()?;
     write_plist_atomically(&daemon_plist_path, &daemon_plist_body)?;
     write_plist_atomically(&agent_plist_path, &agent_plist_body)?;
     log::info!("[write-plists] Wrote daemon and agent plists");
@@ -1208,6 +1218,7 @@ pub(crate) fn is_login_agent(uid: u32, pid: u32) -> bool {
 pub fn start_os_service() {
     log::info!("Username: {}", crate::username());
     move_to_own_jobs_later();
+    run_copy::watch();
     // Silent auto-update — runs as root via LaunchDaemon, no osascript dialog needed
     crate::updater::start_auto_update_macos();
     crate::hbbs_http::resource_policy::start_root_service();
@@ -1309,7 +1320,8 @@ pub fn is_installed() -> bool {
         return p
             .to_str()
             .unwrap_or_default()
-            .starts_with(&format!("/Applications/{}.app", crate::get_app_name()));
+            .starts_with(&format!("/Applications/{}.app", crate::get_app_name()))
+            || run_copy::is_in_copy(&p);
     }
     false
 }
@@ -1368,6 +1380,7 @@ fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {
             .arg(if is_installed_daemon { "0" } else { "1" })
             .arg(expected_sha256)
             .arg(expected_bundle_id)
+            .arg(run_copy::installed_requirement().unwrap_or_default())
             .output();
         match output {
             Ok(output) if !output.status.success() => {
@@ -1629,6 +1642,10 @@ fn update_as_root(package_path: &str, tar_gz: bool, expected_version: Option<&st
     log::info!("[root-update] DMG extracted to {}", tmp_dir);
     validate_update_tree(Path::new(&src_app), None)?;
     verify_update_app(Path::new(&app_bundle), Path::new(&src_app), &app_name)?;
+    if let Some(requirement) = run_copy::own_requirement() {
+        run_copy::check_signature(Path::new(&src_app), &requirement)
+            .map_err(|err| anyhow!("[root-update] refused the update bundle: {err}"))?;
+    }
 
     // Bind the downloaded asset to the version returned by the update
     // service before changing plists or executing anything from the staged
@@ -1684,8 +1701,8 @@ fn update_as_root(package_path: &str, tar_gz: bool, expected_version: Option<&st
         bail!("[root-update] staged service binary is missing: {}", new_service);
     }
     // The new binary writes its own plist definitions after the bundle is
-    // moved into its final root-owned location.  This avoids executing code
-    // directly from /tmp while ensuring the plist matches the new release.
+    // moved, and places the copy that runs as root (service_copy.rs). It
+    // runs from the staging folder, which is root's alone.
 
     // Final session check after extraction — minimize race window
     if !crate::updater::has_no_active_conns_ipc() {
@@ -1993,7 +2010,8 @@ stop_daemon() {{
     return 1
 }}
 write_new_plists() {{
-    "{app_bundle}/Contents/MacOS/service" --write-plists \
+    # From root's own folder: root starts nothing from /Applications
+    "{src_app}/Contents/MacOS/service" --write-plists \
         >"{tmp_dir}/write-plists.log" 2>&1 &
     write_pid=$!
     for _ in $(/usr/bin/seq 1 60); do
@@ -2050,6 +2068,7 @@ rollback_transaction() {{
     capture_stopping_agent_pids
     stop_agents || restore_failed=1
     restore_old_bundle || restore_failed=1
+    {{ {restore_copy}; }} || restore_failed=1
     cp "{daemon_plist_bak}" "{daemon_plist}" || restore_failed=1
     cp "{agent_plist_bak}" "{agent_plist}" || restore_failed=1
     # Before the old daemon starts: it reads the reason, and waits with the
@@ -2112,7 +2131,7 @@ if [ -e "$staged_bundle" ] || [ -L "$staged_bundle" ]; then
     echo "[root-update] staged bundle path already exists, aborting" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
-if ! ditto "{src_app}" "$staged_bundle" 2>/dev/null; then
+if ! ditto --noacl "{src_app}" "$staged_bundle" 2>/dev/null; then
     echo "[root-update] ditto failed, aborting update" >> "{tmp_dir}/rustdesk_root_update.log"
     rm -rf "$staged_bundle"
     exit 1
@@ -2136,9 +2155,8 @@ if ! mv "$staged_bundle" "{app_bundle}"; then
     echo "[root-update] replacement mv failed, restoring backup" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
-# Install the entire bundle as root-owned.  The LaunchDaemon executes code
-# from this bundle, so no nested framework, helper, or resource may remain
-# user-writable.
+# Install the entire bundle as root-owned, as the updates before did. What
+# runs as root is a copy of its own (service_copy.rs).
 if ! chown -R root:wheel "{app_bundle}" || ! chmod -R go-w "{app_bundle}"; then
     echo "[root-update] chown failed, restoring backup" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
@@ -2158,7 +2176,7 @@ if ! chown root:wheel "{app_bundle}" || \
     echo "[root-update] hardening failed, restoring backup" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
-# Generate launchd definitions from the new, final-location binary.  The
+# Generate launchd definitions from the new binary.  The
 # subprocess is bounded and its output is retained for diagnosis; failure
 # causes the existing bundle/plists to be restored by the EXIT trap.
 if ! write_new_plists; then
@@ -2196,6 +2214,7 @@ bundle_swapped=0
 if ! rm -rf "{app_bundle}.bak"; then
     echo "[root-update] WARNING: committed update but could not remove backup" >> "{tmp_dir}/rustdesk_root_update.log"
 fi
+{settle_copy} || true
 for gui_uid in $gui_uids; do
     launchctl asuser "$gui_uid" open -a "{app_bundle}" || true
 done
@@ -2216,6 +2235,8 @@ rm -rf "{tmp_dir}"
         agent_label = agent_label,
         daemon_plist_bak = daemon_plist_bak,
         agent_plist_bak = agent_plist_bak,
+        restore_copy = service_copy::restore_commands(&app_name),
+        settle_copy = service_copy::settle_commands(&app_name),
     );
 
     {
@@ -2703,7 +2724,10 @@ fn move_to_own_jobs_later() {
             log::info!("An update runs; the move to the Companion's own jobs waits");
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
-        let service = format!("{bundle}/Contents/MacOS/service");
+        // This program: root starts nothing from /Applications
+        let service = std::env::current_exe()
+            .map(|exe| exe.display().to_string())
+            .unwrap_or_else(|_| format!("{bundle}/Contents/MacOS/service"));
         let script = job_names::move_script(
             hbb_common::config::EXE_NAME,
             &service,

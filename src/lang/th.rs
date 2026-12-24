@@ -1497,6 +1497,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-mac-prompt-install", "{} ต้องใช้รหัสผ่านของคุณเพื่อติดตั้งเซอร์วิสเบื้องหลัง"),
         ("nd-mac-prompt-update", "{} ต้องใช้รหัสผ่านของคุณเพื่ออัปเดต"),
         ("nd-mac-prompt-uninstall", "{} ต้องใช้รหัสผ่านของคุณเพื่อลบเซอร์วิสเบื้องหลัง"),
+        ("nd-mac-prompt-unsigned", "เวอร์ชันนี้ไม่ได้ลงนามโดย NeoDesk"),
         ("nd-install-error-msi", "NeoDesk บนคอมพิวเตอร์เครื่องนี้ติดตั้งจากแพ็กเกจ MSI ให้อัปเดตด้วยแพ็กเกจ MSI"),
         ("nd-install-error-disabled", "การติดตั้งถูกปิดไว้สำหรับแอปนี้"),
         ("nd-install-error-not-older", "NeoDesk ที่ติดตั้งอยู่ไม่ได้เก่ากว่าไฟล์นี้"),

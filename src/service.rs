@@ -6,6 +6,11 @@ fn main() {}
 #[cfg(target_os = "macos")]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // launchd starts the app through this in each session. Nothing before it:
+    // it only becomes the app
+    if args.get(1).map(String::as_str) == Some("--agent") {
+        std::process::exit(librustdesk::platform::macos::run_agent());
+    }
     // The monitor rule's screen helper, which the root service starts in
     // the person's session
     if let Some(code) = librustdesk::resource_screens(&args[1..]) {

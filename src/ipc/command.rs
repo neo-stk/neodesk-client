@@ -391,15 +391,14 @@ fn service_runs() -> bool {
     runs(|exe, arg, own| {
         // The daemon of the macOS app is a program of its own next to it
         let daemon = cfg!(target_os = "macos")
-            && exe.parent() == own.parent()
-            && exe.file_name().map_or(false, |name| name == "service");
+            && super::is_same_installed_program(exe, &own.with_file_name("service"));
         daemon || (exe == own && arg == Some("--service"))
     })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn server_runs() -> bool {
-    runs(|exe, arg, own| exe == own && arg == Some("--server"))
+    runs(|exe, arg, own| super::is_same_installed_program(exe, own) && arg == Some("--server"))
 }
 
 /// Whether a process other than this one is what `is_it` looks for, by its

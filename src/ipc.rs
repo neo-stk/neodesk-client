@@ -2061,6 +2061,21 @@ fn select_server_uid_for_user_main_ipc(
     bail!("Multiple --server processes found for user main IPC");
 }
 
+/// Whether two programs are the same one of the installed app. On macOS that
+/// is there twice: in /Applications, and as the copy that runs as root.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn is_same_installed_program(one: &std::path::Path, other: &std::path::Path) -> bool {
+    #[cfg(target_os = "macos")]
+    if let (Some(one_dir), Some(other_dir)) = (one.parent(), other.parent()) {
+        if one.file_name() == other.file_name()
+            && crate::platform::macos::service_copy::both_installed(one_dir, other_dir, &crate::get_app_name())
+        {
+            return true;
+        }
+    }
+    one == other
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn running_server_uids_for_current_exe() -> ResultType<Vec<u32>> {
     let current_exe = std::env::current_exe()?;
@@ -2079,7 +2094,7 @@ fn running_server_uids_for_current_exe() -> ResultType<Vec<u32>> {
         let Ok(process_path) = std::fs::canonicalize(process.exe()) else {
             continue;
         };
-        if process_path != current_exe_path {
+        if !is_same_installed_program(&process_path, &current_exe_path) {
             continue;
         }
         let Some(uid) = process.user_id().map(|uid| **uid as u32) else {

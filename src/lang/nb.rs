@@ -1561,6 +1561,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-mac-prompt-install", "{} trenger passordet ditt for å installere bakgrunnstjenesten sin."),
         ("nd-mac-prompt-update", "{} trenger passordet ditt for å oppdatere."),
         ("nd-mac-prompt-uninstall", "{} trenger passordet ditt for å fjerne bakgrunnstjenesten sin."),
+        ("nd-mac-prompt-unsigned", "Denne versjonen er ikke signert av NeoDesk."),
         ("nd-install-error-msi", "NeoDesk ble installert fra MSI-pakken på denne datamaskinen. Oppdater den med MSI-pakken"),
         ("nd-install-error-disabled", "Installering er slått av for denne appen"),
         ("nd-install-error-not-older", "Den installerte NeoDesk-versjonen er ikke eldre enn denne filen"),

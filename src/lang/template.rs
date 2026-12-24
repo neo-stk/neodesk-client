@@ -1577,6 +1577,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-mac-prompt-install", ""),
         ("nd-mac-prompt-update", ""),
         ("nd-mac-prompt-uninstall", ""),
+        ("nd-mac-prompt-unsigned", ""),
         ("nd-install-error-msi", ""),
         ("nd-install-error-disabled", ""),
         ("nd-install-error-not-older", ""),
