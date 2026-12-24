@@ -1892,6 +1892,12 @@ impl LoginConfigHandler {
         self.config = self.load_config();
     }
 
+    /// The device's salt and challenge, for a login the person typed before
+    /// they came.
+    pub fn set_hash(&mut self, hash: Hash) {
+        self.hash = hash;
+    }
+
     /// Keeps the hashed `password` that goes out with the login, and whether
     /// it is `last`, the one this session logged in with before.
     fn note_sent_password(&mut self, password: Vec<u8>, last: &[u8]) {

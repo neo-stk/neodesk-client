@@ -1,6 +1,7 @@
 use std::sync::{Arc, RwLock};
 
 use crate::client::*;
+use crate::kcp_stream::KcpStream;
 use crate::tunnel_frames::{Received, TunnelStream};
 use hbb_common::{
     allow_err, bail,
@@ -71,9 +72,10 @@ fn rdp_display_name(lc: &Arc<RwLock<LoginConfigHandler>>, id: &str) -> String {
 
 /// How setting up a connection through the tunnel ended.
 enum Setup {
-    /// Logged in: the connection, and whether both sides do frames for the
-    /// tunnel (tunnel_frames.rs).
-    Ready(Stream, bool),
+    /// Logged in: the connection, whether both sides do frames for the
+    /// tunnel (tunnel_frames.rs), and what drives a connection over UDP: the
+    /// connection ends with it.
+    Ready(Stream, bool, Option<KcpStream>),
     /// The program here closed its side before.
     Left,
     /// The device turned the login down for good; the person was told.
@@ -132,7 +134,7 @@ pub async fn listen<I: Interface>(
             }
             Some((result, forward, interface, addr)) = connecting.next(), if !connecting.is_empty() => {
                 match result {
-                    Ok(Setup::Ready(stream, frames)) => {
+                    Ok(Setup::Ready(stream, frames, kcp)) => {
                         logged_in = true;
                         lc.write().unwrap().take_login(&interface.get_lch().read().unwrap());
                         tokio::spawn(async move {
@@ -146,6 +148,10 @@ pub async fn listen<I: Interface>(
                                 Err(err) => interface.msgbox("error", "Error", &err.to_string(), ""),
                             }
                             log::info!("connection from {:?} closed", addr);
+                            if kcp.is_some() {
+                                // Its end reaches the device only while this lives
+                                hbb_common::sleep(1.0).await;
+                            }
                         });
                     }
                     Ok(Setup::CloseTunnel) => {
@@ -194,7 +200,7 @@ async fn connect_and_login(
     } else {
         ConnType::PORT_FORWARD
     };
-    let ((mut stream, direct, _pk, _kcp, _stream_type), (feedback, rendezvous_server)) =
+    let ((mut stream, direct, _pk, kcp, _stream_type), (feedback, rendezvous_server)) =
         Client::start(id, key, token, conn_type, interface.clone()).await?;
     interface.update_direct(Some(direct));
     // Also for direct IP access, which is never encrypted (neodeskapp/neodesk#786)
@@ -206,6 +212,10 @@ async fn connect_and_login(
     let mut buffer = Vec::new();
     let mut received = false;
     let frames;
+    // The password prompt's answer goes to every connection. One that comes
+    // before this device's challenge waits for it
+    let mut challenged = false;
+    let mut early_login = None;
 
     let _keep_it = hc_connection(feedback, rendezvous_server, token).await;
 
@@ -223,7 +233,11 @@ async fn connect_and_login(
                     let msg_in = Message::parse_from_bytes(&bytes)?;
                     match msg_in.union {
                         Some(message::Union::Hash(hash)) => {
-                            if !interface.handle_hash(password, hash, &mut stream).await {
+                            challenged = true;
+                            if let Some((os_username, os_password, password, remember)) = early_login.take() {
+                                interface.get_lch().write().unwrap().set_hash(hash);
+                                interface.handle_login_from_ui(os_username, os_password, password, remember, &mut stream).await;
+                            } else if !interface.handle_hash(password, hash, &mut stream).await {
                                 return Ok(Setup::Refused);
                             }
                         }
@@ -258,6 +272,7 @@ async fn connect_and_login(
             },
             d = ui_receiver.recv() => {
                 match d {
+                    Some(Data::Login(login)) if !challenged => early_login = Some(login),
                     Some(Data::Login((os_username, os_password, password, remember))) => {
                         interface.handle_login_from_ui(os_username, os_password, password, remember, &mut stream).await;
                     }
@@ -283,7 +298,7 @@ async fn connect_and_login(
                 .await
         );
     }
-    Ok(Setup::Ready(stream, frames))
+    Ok(Setup::Ready(stream, frames, kcp))
 }
 
 /// Forwards until either side closes; the reason when the device ended the
