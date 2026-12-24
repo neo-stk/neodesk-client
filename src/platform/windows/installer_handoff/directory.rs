@@ -123,10 +123,29 @@ impl Drop for SettingsCopy {
 }
 
 /// Copies the config at `config` and what belongs to it, with their dates: an
-/// import goes by them.
+/// import goes by them. The folder only administrators and SYSTEM can write
+/// to, so the service stages a copy here no one can tamper with before it
+/// imports it.
 pub(in crate::platform::windows) fn copy_settings(config: &Path) -> ResultType<SettingsCopy> {
     let folder = path()?.with_extension("settings");
     create(&folder)?;
+    copy_settings_to(config, folder)
+}
+
+/// Copies the person's settings into a local folder the service can read,
+/// for a profile the service can't reach itself: one on a network share or a
+/// mapped drive, which lives in the person's session. The installer runs
+/// this as that person, so it reads the share. The folder is this person's
+/// own, not the administrators-only one of [`copy_settings`] (which they
+/// could not write into), under the same parent and with the same prefix so
+/// a later clean-up removes it. It holds only a copy of settings the person
+/// already has, which an import trusts no more than it trusts them.
+pub(in crate::platform::windows) fn stage_settings_for_service(
+    config: &Path,
+) -> ResultType<SettingsCopy> {
+    let folder = path()?.with_extension("settings");
+    fs::create_dir(&folder)
+        .map_err(|err| anyhow!("Failed to create staging directory {}: {err}", folder.display()))?;
     copy_settings_to(config, folder)
 }
 
