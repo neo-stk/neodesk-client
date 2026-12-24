@@ -770,6 +770,9 @@ pub enum Data {
     ControllingSessionCount(usize),
     #[cfg(target_os = "linux")]
     TerminalSessionCount(usize),
+    /// How many audit records the server doesn't have yet; None asks
+    #[cfg(target_os = "linux")]
+    UndeliveredAuditRecords(Option<usize>),
     #[cfg(target_os = "windows")]
     PortForwardSessionCount(Option<usize>),
     SocksWs(Option<Box<(Option<config::Socks5Server>, String)>>),
@@ -1273,6 +1276,7 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                     // Its turn-off also drains the displays given back
                     let _ = privacy_mode::turn_off_privacy(0, Some(PrivacyModeState::OffByPeer));
                     privacy_mode::drain_pending_displays();
+                    crate::server::audit_outbox::log_lost();
                 }
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if crate::is_main() {
@@ -1751,6 +1755,11 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
         Data::TerminalSessionCount(_) => {
             let count = crate::terminal_service::get_terminal_session_count(true);
             allow_err!(stream.send(&Data::TerminalSessionCount(count)).await);
+        }
+        #[cfg(target_os = "linux")]
+        Data::UndeliveredAuditRecords(None) => {
+            let count = crate::server::audit_outbox::undelivered();
+            allow_err!(stream.send(&Data::UndeliveredAuditRecords(Some(count))).await);
         }
         #[cfg(feature = "hwcodec")]
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3187,6 +3196,36 @@ pub async fn update_controlling_session_count(count: usize) -> ResultType<()> {
 #[cfg(target_os = "linux")]
 #[tokio::main(flavor = "current_thread")]
 pub async fn get_terminal_session_count() -> ResultType<usize> {
+    ask_server_process("terminal session count", &Data::TerminalSessionCount(0), |answer| {
+        match answer {
+            Data::TerminalSessionCount(count) => Some(*count),
+            _ => None,
+        }
+    })
+    .await
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::main(flavor = "current_thread")]
+pub async fn get_undelivered_audit_records() -> ResultType<usize> {
+    ask_server_process(
+        "undelivered audit records",
+        &Data::UndeliveredAuditRecords(None),
+        |answer| match answer {
+            Data::UndeliveredAuditRecords(count) => *count,
+            _ => None,
+        },
+    )
+    .await
+}
+
+/// The root service asks its `--server` for a number, `what` for the errors.
+#[cfg(target_os = "linux")]
+async fn ask_server_process(
+    what: &str,
+    request: &Data,
+    count: impl Fn(&Data) -> Option<usize>,
+) -> ResultType<usize> {
     let timeout_ms = 1_000;
     let effective_uid = unsafe { hbb_common::libc::geteuid() as u32 };
     let candidate_uids = terminal_count_candidate_uids(effective_uid);
@@ -3197,7 +3236,7 @@ pub async fn get_terminal_session_count() -> ResultType<usize> {
             .await
             .map_err(|err| {
                 anyhow::anyhow!(
-                    "Timeout connecting to terminal ipc at {}: {}",
+                    "Timeout connecting to its ipc at {}: {}",
                     socket_path,
                     err
                 )
@@ -3206,7 +3245,7 @@ pub async fn get_terminal_session_count() -> ResultType<usize> {
             Ok(Ok(connection)) => connection,
             Ok(Err(err)) => {
                 last_err = Some(anyhow::anyhow!(
-                    "Failed to connect to terminal ipc at {}: {}",
+                    "Failed to connect to its ipc at {}: {}",
                     socket_path,
                     err
                 ));
@@ -3218,34 +3257,34 @@ pub async fn get_terminal_session_count() -> ResultType<usize> {
             }
         };
         let mut ipc_conn = ConnectionTmpl::new(connection);
-        if let Err(err) = ipc_conn.send(&Data::TerminalSessionCount(0)).await {
+        if let Err(err) = ipc_conn.send(request).await {
             last_err = Some(anyhow::anyhow!(
-                "Failed to request terminal session count via ipc at {}: {}",
+                "Failed to request {what} via ipc at {}: {}",
                 socket_path,
                 err
             ));
             continue;
         }
         match ipc_conn.next_timeout(timeout_ms).await {
-            Ok(Some(Data::TerminalSessionCount(session_count))) => {
-                return Ok(session_count);
+            Ok(Some(answer)) if count(&answer).is_some() => {
+                return Ok(count(&answer).unwrap_or_default());
             }
             Ok(None) => {
                 last_err = Some(anyhow::anyhow!(
-                    "Invalid response when requesting terminal session count via ipc at {}",
+                    "Invalid response when requesting {what} via ipc at {}",
                     socket_path
                 ));
             }
             Ok(other) => {
                 last_err = Some(anyhow::anyhow!(
-                    "Unexpected response when requesting terminal session count via ipc at {}: {:?}",
+                    "Unexpected response when requesting {what} via ipc at {}: {:?}",
                     socket_path,
                     other.map(|v| std::mem::discriminant(&v))
                 ));
             }
             Err(err) => {
                 last_err = Some(anyhow::anyhow!(
-                    "Failed to read terminal session count via ipc at {}: {}",
+                    "Failed to read {what} via ipc at {}: {}",
                     socket_path,
                     err
                 ));
