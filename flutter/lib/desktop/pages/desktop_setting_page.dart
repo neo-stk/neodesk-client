@@ -2978,9 +2978,7 @@ void changeSocks5Proxy() async {
   RxBool obscure = true.obs;
 
   // proxy settings
-  // The following option is a not real key, it is just used for custom client advanced settings.
-  const String optionProxyUrl = "proxy-url";
-  final isOptFixed = isOptionFixed(optionProxyUrl);
+  final isOptFixed = isOptionFixed(kOptionProxyUrl);
 
   var isInProgress = false;
   gFFI.dialogManager.show((setState, close, context) {

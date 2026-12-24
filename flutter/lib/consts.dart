@@ -228,6 +228,8 @@ const String kOptionEnableFlutterHttpOnRust = "enable-flutter-http-on-rust";
 // builtin options
 const String kOptionHideServerSetting = "hide-server-settings";
 const String kOptionHideProxySetting = "hide-proxy-settings";
+// Not a real option, only in custom clients' advanced settings
+const String kOptionProxyUrl = "proxy-url";
 const String kOptionHideWebSocketSetting = "hide-websocket-settings";
 const String kOptionHideStopService = "hide-stop-service";
 const String kOptionHideRemotePrinterSetting = "hide-remote-printer-settings";

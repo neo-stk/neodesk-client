@@ -910,6 +910,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-ready", "準備完了。{} に接続済み"),
         ("nd-home-status-connecting", "{} に接続中"),
         ("nd-home-status-offline", "{} に接続できません。"),
+        ("nd-home-status-offline-proxy", "{} にプロキシ {} 経由で接続できません。"),
+        ("nd-home-proxy-settings", "プロキシ設定"),
         ("nd-home-try-now", "今すぐ再試行"),
         ("nd-home-status-approval", "管理者がこのコンピューターを承認するのを待っています。"),
         ("nd-home-status-no-server", "サーバーが設定されていません。"),

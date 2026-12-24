@@ -846,6 +846,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-ready", "Paruošta. Prijungta prie {}"),
         ("nd-home-status-connecting", "Jungiamasi prie {}"),
         ("nd-home-status-offline", "Nepavyksta prisijungti prie {}."),
+        ("nd-home-status-offline-proxy", "Nepavyksta prisijungti prie {} per įgaliotąjį serverį {}."),
+        ("nd-home-proxy-settings", "Įgaliotojo serverio nustatymai"),
         ("nd-home-try-now", "Bandyti dabar"),
         ("nd-home-status-approval", "Laukiama, kol administratorius patvirtins šį kompiuterį."),
         ("nd-home-status-no-server", "Serveris nenustatytas."),

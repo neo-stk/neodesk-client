@@ -17,6 +17,7 @@ class HomeStatusFacts {
     this.standing = '',
     this.serviceStopped = false,
     this.noServer = false,
+    this.proxy = '',
   });
 
   /// The server's host, as people know it.
@@ -39,6 +40,19 @@ class HomeStatusFacts {
 
   /// No server is set up.
   final bool noServer;
+
+  /// The proxy this computer connects through ([homeProxyName]), empty
+  /// without one.
+  final String proxy;
+}
+
+/// Host and port of the proxy [address] from the settings, without the
+/// scheme and without a user name and password somebody typed into it.
+String homeProxyName(String address) {
+  var host = address.trim().replaceFirst(RegExp(r'^[a-zA-Z0-9+.-]+://'), '');
+  host = host.substring(host.lastIndexOf('@') + 1);
+  final end = host.indexOf(RegExp(r'[/?#]'));
+  return end < 0 ? host : host.substring(0, end);
 }
 
 /// The server on the status line, as people know it: the support team's
@@ -76,6 +90,7 @@ HomeStatus homeStatusOf(
   VoidCallback? onSetUp,
   VoidCallback? onTryNow,
   VoidCallback? onStartService,
+  VoidCallback? onProxySettings,
 }) {
   final server = facts.server;
   if (facts.serviceStopped) {
@@ -121,6 +136,13 @@ HomeStatus homeStatusOf(
   if (facts.status == SvcStatus.connecting) {
     return HomeStatus(
         NdStatusKind.wait, tr('nd-home-status-connecting', [server]));
+  }
+  if (facts.proxy.isNotEmpty) {
+    return HomeStatus(NdStatusKind.bad,
+        tr('nd-home-status-offline-proxy', [server, facts.proxy]),
+        linkLabel:
+            onProxySettings == null ? null : tr('nd-home-proxy-settings'),
+        onLink: onProxySettings);
   }
   return HomeStatus(NdStatusKind.bad, tr('nd-home-status-offline', [server]),
       linkLabel: tr('nd-home-try-now'), onLink: onTryNow);

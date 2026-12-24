@@ -930,6 +930,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-ready", "تیار۔ {} سے جڑا ہوا ہے"),
         ("nd-home-status-connecting", "{} سے کنیکٹ ہو رہا ہے"),
         ("nd-home-status-offline", "{} تک رسائی نہیں ہو رہی۔"),
+        ("nd-home-status-offline-proxy", "{} تک پراکسی {} کے ذریعے رسائی نہیں ہو رہی۔"),
+        ("nd-home-proxy-settings", "پراکسی ترتیبات"),
         ("nd-home-try-now", "ابھی کوشش کریں"),
         ("nd-home-status-approval", "اس کمپیوٹر کی منظوری کے لیے ایڈمن کا انتظار ہے۔"),
         ("nd-home-status-no-server", "کوئی سرور سیٹ اپ نہیں ہے۔"),
