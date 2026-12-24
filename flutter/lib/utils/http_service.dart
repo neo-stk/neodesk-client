@@ -16,6 +16,20 @@ String httpErrorText(int statusCode) => statusCode == 0
     ? tr('nd-server-error-unreachable')
     : tr('nd-server-error-http', [statusCode]);
 
+/// Whether [url] is a call to the API of the server at [apiServer], which
+/// the Rust side seals. Compared parsed: [Uri] writes the host in lower case
+/// and leaves the default port out, whatever the settings say.
+bool isApiCallTo(Uri url, String apiServer) {
+  final api = Uri.tryParse(apiServer.trim());
+  if (api == null || api.host.isEmpty) return false;
+  final prefix = api.path.replaceFirst(RegExp(r'/+$'), '');
+  return url.scheme == api.scheme &&
+      url.host == api.host &&
+      url.port == api.port &&
+      url.path.startsWith('$prefix/') &&
+      url.path.substring(prefix.length).contains('/api/');
+}
+
 class HttpService {
   Future<http.Response> sendRequest(
     Uri url,
@@ -29,9 +43,7 @@ class HttpService {
     var useFlutterHttp = (isWeb || kIsWeb);
     if (!useFlutterHttp) {
       final apiServer = await bind.mainGetApiServer();
-      final isNeoDeskApi = apiServer.isNotEmpty &&
-          url.toString().startsWith(apiServer) &&
-          url.path.contains('/api/');
+      final isNeoDeskApi = isApiCallTo(url, apiServer);
       final enableFlutterHttpOnRust =
           mainGetLocalBoolOptionSync(kOptionEnableFlutterHttpOnRust);
       // Use flutter http if:

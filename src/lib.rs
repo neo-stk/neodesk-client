@@ -107,6 +107,7 @@ mod hbbs_http;
 mod device_audit;
 #[cfg(not(target_os = "ios"))]
 mod telemetry;
+mod telemetry_hybrid;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod fleet;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

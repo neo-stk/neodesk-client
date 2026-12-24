@@ -20,6 +20,11 @@ use hbb_common::{
 };
 use serde_json::{json, Value};
 
+use crate::{
+    hbbs_http::neodesk::SealingKey,
+    telemetry_hybrid::{self, Call},
+};
+
 lazy_static::lazy_static! {
     static ref SEEN_COMMANDS: Mutex<HashSet<i64>> = Mutex::new(HashSet::new());
     static ref LAST_ACTIVITY_COLLECTION: Mutex<Option<Instant>> = Mutex::new(None);
@@ -356,15 +361,59 @@ pub fn heartbeat() -> Value {
     payload
 }
 
-pub fn seal_payload(
-    payload: &Value,
-    server_key_id: &str,
-    server_public_key: &str,
-    device_id: &str,
-) -> Result<Value, String> {
-    seal_payload_with_response_key(payload, server_key_id, server_public_key, device_id, None)
+/// A sealed request and what opens its answer.
+pub struct Sealed {
+    pub envelope: Value,
+    pub reply: ReplyKey,
 }
 
+/// What opens the answer to a sealed request. It goes with the request, so an
+/// answer in the older format can't take the place of one in the newer.
+pub enum ReplyKey {
+    /// Format 1: the key in the local config, the same for every answer
+    Lasting,
+    /// Format 2: a key made for this request
+    OneTime(telemetry_hybrid::Reply),
+}
+
+/// Seals a request to the server's key, in format 2 (telemetry_hybrid.rs)
+/// when the server has a key for it. `call` is what the request is sent as;
+/// format 2 opens only as that.
+pub fn seal_payload(
+    payload: &Value,
+    key: &SealingKey,
+    device_id: &str,
+    call: &Call,
+) -> Result<Sealed, String> {
+    let Some(server_key) = &key.hybrid else {
+        return Ok(Sealed {
+            envelope: seal_payload_with_response_key(payload, &key.id, &key.public_key, device_id, None)?,
+            reply: ReplyKey::Lasting,
+        });
+    };
+    // Only the server process counts (hbbs_http/sealed_calls.rs, L500)
+    if !crate::common::seals_neodesk_requests() {
+        return Err("only the device's server process seals requests".to_owned());
+    }
+    let payload = serde_json::to_vec(payload).map_err(|err| err.to_string())?;
+    let device_key = sign::SecretKey::from_slice(&Config::get_key_pair().0)
+        .ok_or_else(|| "device signing key unavailable".to_owned())?;
+    let (envelope, reply) = telemetry_hybrid::seal(
+        &payload,
+        device_id,
+        &device_key,
+        next_sequence()?,
+        server_key,
+        call,
+    )?;
+    Ok(Sealed {
+        envelope,
+        reply: ReplyKey::OneTime(reply),
+    })
+}
+
+/// Seals a request in format 1. `response_key` is a key of the caller for
+/// the answer; without one it goes to the key in the local config.
 pub(crate) fn seal_payload_with_response_key(
     payload: &Value,
     server_key_id: &str,
@@ -478,8 +527,18 @@ fn response_keypair() -> Result<(box_::PublicKey, box_::SecretKey), String> {
     Ok((public, secret))
 }
 
-pub fn open_response(envelope: &Value) -> Result<Value, String> {
-    open_response_with_key(envelope, None)
+/// Opens the answer to the request `reply` belongs to.
+pub fn open_response(envelope: &Value, reply: &ReplyKey) -> Result<Value, String> {
+    let ReplyKey::OneTime(reply) = reply else {
+        return open_response_with_key(envelope, None);
+    };
+    let server_key = STANDARD
+        .decode(Config::get_option(keys::OPTION_KEY))
+        .ok()
+        .and_then(|bytes| sign::PublicKey::from_slice(&bytes))
+        .ok_or_else(|| "invalid NeoDesk server key".to_owned())?;
+    let plaintext = telemetry_hybrid::open(envelope, &Config::get_id(), &server_key, reply)?;
+    serde_json::from_slice(&plaintext).map_err(|_| "response JSON invalid".to_owned())
 }
 
 // A caller holding a one-time response key verifies the server signature
@@ -1572,9 +1631,15 @@ mod tests {
             LocalConfig::get_option(TELEMETRY_SEQUENCE),
             crate::hbbs_http::seal_sequence::read(&sequence_file()),
         );
-        let server_key = STANDARD.encode([7u8; 32]);
-        let refused = seal_payload(&json!({}), "key-id", &server_key, "523280558").unwrap_err();
-        assert!(refused.contains("server process"), "{refused}");
+        for hybrid in [None, Some(vec![7u8; hbb_common::hybrid::PUBLIC_KEY_SIZE])] {
+            let key = SealingKey {
+                id: "key-id".to_owned(),
+                public_key: STANDARD.encode([7u8; 32]),
+                hybrid,
+            };
+            let refused = seal_payload(&json!({}), &key, "523280558", &Call::heartbeat()).err().unwrap();
+            assert!(refused.contains("server process"), "{refused}");
+        }
         assert_eq!(
             (
                 LocalConfig::get_option(TELEMETRY_SEQUENCE),
