@@ -1606,6 +1606,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "Izolirao vaš IT odjel: ovo računalo može pristupiti samo poslužiteljima koje vaš IT odjel dopušta."),
         ("nd-response-isolated-name", "Izolirao vaš IT odjel ({}): ovo računalo može pristupiti samo poslužiteljima koje vaš IT odjel dopušta."),
         ("nd-response-isolated-until", "Izolacija završava {}."),
+        ("nd-paste-names-refused", "Windows ne dopušta ova imena, zato nisu zalijepljena:\n{}"),
         ("sessions_blocked", "Blokirao vaš IT odjel"),
         ("Remote terminal access requires an active desktop session", "Za udaljeni pristup terminalu potrebna je aktivna sesija radne površine"),
         ("Enable Unicode input", "Omogući Unicode unos"),

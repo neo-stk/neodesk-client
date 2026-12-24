@@ -1606,6 +1606,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "IT 부서가 이 컴퓨터를 격리했습니다. 이 컴퓨터는 IT 부서가 허용한 서버에만 연결할 수 있습니다."),
         ("nd-response-isolated-name", "IT 부서({})가 이 컴퓨터를 격리했습니다. 이 컴퓨터는 IT 부서가 허용한 서버에만 연결할 수 있습니다."),
         ("nd-response-isolated-until", "격리는 {}에 끝납니다."),
+        ("nd-paste-names-refused", "Windows에서 허용하지 않는 이름이라 붙여넣지 않았습니다:\n{}"),
         ("sessions_blocked", "IT 부서에서 차단함"),
         ("Remote terminal access requires an active desktop session", "터미널에 원격으로 접속하려면 활성 데스크톱 세션이 필요합니다"),
         ("Enable Unicode input", "Unicode 입력 활성화"),

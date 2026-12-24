@@ -161,13 +161,21 @@ static BOOL wf_cliprdr_file_name_component_valid(const WCHAR *component, SIZE_T 
 	return !wf_cliprdr_file_name_reserved_device(component, length);
 }
 
-BOOL wf_cliprdr_file_descriptor_name_valid(const WCHAR *name)
+/* Checks a remote name. When it is refused, *refused_end is where its first bad part ends, so
+ * that the files in a folder with a bad name can be told as that folder. */
+static BOOL wf_cliprdr_file_name_check(const WCHAR *name, SIZE_T *refused_end)
 {
 	SIZE_T component_start = 0;
 	SIZE_T i;
 
-	if (!name || name[0] == L'\\' || name[0] == L'/')
+	*refused_end = 0;
+	if (!name)
 		return FALSE;
+	if (name[0] == L'\\' || name[0] == L'/')
+	{
+		*refused_end = wcsnlen(name, MAX_PATH);
+		return FALSE;
+	}
 
 	/* FILEDESCRIPTORW::cFileName is WCHAR[MAX_PATH]; reject names without a
 	 * terminator within that fixed field. */
@@ -177,27 +185,102 @@ BOOL wf_cliprdr_file_descriptor_name_valid(const WCHAR *name)
 		if (value != L'\0' && value != L'\\' && value != L'/')
 			continue;
 		if (!wf_cliprdr_file_name_component_valid(&name[component_start], i - component_start))
+		{
+			*refused_end = i;
 			return FALSE;
+		}
 		if (value == L'\0')
 			return TRUE;
 		component_start = i + 1;
 	}
 
+	*refused_end = MAX_PATH;
 	return FALSE;
 }
 
-static BOOL wf_cliprdr_file_group_descriptor_names_valid(
-	const FILEGROUPDESCRIPTORW *group, UINT count)
+BOOL wf_cliprdr_file_descriptor_name_valid(const WCHAR *name)
 {
-	UINT i;
+	SIZE_T refused_end;
+	return wf_cliprdr_file_name_check(name, &refused_end);
+}
 
-	for (i = 0; i < count; i++)
+/* The most refused names a message lists. */
+#define WF_CLIPRDR_MAX_REFUSED_NAMES 10
+/* Each name after a line feed, and "\n..." when there are more. */
+#define WF_CLIPRDR_REFUSED_TEXT_LEN (WF_CLIPRDR_MAX_REFUSED_NAMES * (MAX_PATH + 1) + 5)
+
+/* The refused names of one file list, as the text of a message. */
+typedef struct
+{
+	UINT count;
+	SIZE_T len;
+	WCHAR text[WF_CLIPRDR_REFUSED_TEXT_LEN];
+} wfRefusedNames;
+
+static void wf_cliprdr_note_refused_name(wfRefusedNames *refused, const WCHAR *name, SIZE_T len)
+{
+	WCHAR line[MAX_PATH + 1];
+	SIZE_T i;
+	const WCHAR *known;
+
+	if (refused->count > WF_CLIPRDR_MAX_REFUSED_NAMES)
+		return;
+	if (len == 0)
 	{
-		if (!wf_cliprdr_file_descriptor_name_valid(group->fgd[i].cFileName))
-			return FALSE;
+		name = L"?";
+		len = 1;
+	}
+	line[0] = L'\n';
+	for (i = 0; i < len; i++)
+		line[i + 1] = (name[i] < L' ' || name[i] == 0x7F) ? L'?' : name[i];
+	len++;
+
+	/* The other files of a refused folder say nothing new */
+	for (known = refused->text; known < refused->text + refused->len;)
+	{
+		const WCHAR *next = wmemchr(known + 1, L'\n', refused->text + refused->len - known - 1);
+		SIZE_T known_len = (next ? next : refused->text + refused->len) - known;
+		if (known_len == len && wmemcmp(known, line, len) == 0)
+			return;
+		known += known_len;
 	}
 
-	return TRUE;
+	if (++refused->count > WF_CLIPRDR_MAX_REFUSED_NAMES)
+	{
+		wmemcpy(line, L"\n...", 4);
+		len = 4;
+	}
+	wmemcpy(refused->text + refused->len, line, len);
+	refused->len += len;
+	refused->text[refused->len] = L'\0';
+}
+
+/* Takes the entries out of a file list whose names Windows refuses or changes, and returns how
+ * many are left. indexes gets the place each of them has in the peer's list, which file
+ * requests name. */
+UINT wf_cliprdr_keep_valid_names(FILEGROUPDESCRIPTORW *group, UINT count, UINT *indexes,
+								 wfRefusedNames *refused)
+{
+	UINT i;
+	UINT kept = 0;
+
+	refused->count = 0;
+	refused->len = 0;
+	refused->text[0] = L'\0';
+	for (i = 0; i < count; i++)
+	{
+		SIZE_T refused_end;
+		if (!wf_cliprdr_file_name_check(group->fgd[i].cFileName, &refused_end))
+		{
+			wf_cliprdr_note_refused_name(refused, group->fgd[i].cFileName, refused_end);
+			continue;
+		}
+		if (kept != i)
+			group->fgd[kept] = group->fgd[i];
+		indexes[kept++] = i;
+	}
+	group->cItems = kept;
+	return kept;
 }
 
 static BOOL wf_cliprdr_bounded_strlen(const char *value, size_t max_len, size_t *len)
@@ -467,6 +550,8 @@ struct wf_clipboard
 	FILEDESCRIPTORW **fileDescriptor;
 	DWORD file_list_seq;   // clipboard sequence number the file list was read at
 	UINT32 file_list_id;   // wf_cliprdr_file_list_id() of the file list, 0 while none is valid
+	UINT32 refused_names_list_id;  // the list whose refused names were told last, and when
+	ULONGLONG refused_names_told;
 	wfServedFileList served_file_lists[WF_CLIPRDR_SERVED_FILE_LISTS];
 	UINT64 served_file_list_seq;
 
@@ -958,6 +1043,41 @@ static HRESULT wf_cliprdr_fail_locked_file_descriptor_data(wfClipboard *clipboar
 	return error;
 }
 
+/* Programs ask for a file list more than once while they paste. */
+#define WF_CLIPRDR_REFUSED_NAMES_AGAIN_MS 10000
+
+/* Tells the user which files of a list are not pasted. */
+static void wf_cliprdr_tell_refused_names(wfClipboard *clipboard, UINT32 connID, UINT32 listId,
+										  const wfRefusedNames *refused)
+{
+	NOTIFICATION_MESSAGE msg;
+	char *names;
+	int size;
+	ULONGLONG now = GetTickCount64();
+
+	if (refused->count == 0)
+		return;
+	if (clipboard->refused_names_told != 0 && clipboard->refused_names_list_id == listId &&
+		now - clipboard->refused_names_told < WF_CLIPRDR_REFUSED_NAMES_AGAIN_MS)
+		return;
+
+	size = WideCharToMultiByte(CP_UTF8, 0, refused->text, -1, NULL, 0, NULL, NULL);
+	names = size > 0 ? (char *)calloc(size, 1) : NULL;
+	if (!names)
+		return;
+	if (WideCharToMultiByte(CP_UTF8, 0, refused->text, -1, names, size, NULL, NULL) > 0)
+	{
+		msg.type = 1;
+		/* PASTE_NAMES_REFUSED in src/clipboard_notice.rs, which puts it in the user's language */
+		msg.msg = "Windows doesn't allow these names, so they were not pasted:";
+		msg.details = names;
+		clipboard->context->NotifyClipboardMsg(connID, &msg);
+		clipboard->refused_names_list_id = listId;
+		clipboard->refused_names_told = now;
+	}
+	free(names);
+}
+
 /**
  * IDataObject
  */
@@ -1078,6 +1198,8 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 		FILEGROUPDESCRIPTORW *dsc;
 		IStream **streams = NULL;
 		UINT stream_count = 0;
+		UINT *indexes;
+		wfRefusedNames *refused;
 		SIZE_T hmem_size;
 		UINT32 clipDataId;
 		// DWORD remote_format_id = get_remote_format_id(clipboard, instance->m_pFormatEtc[idx].cfFormat);
@@ -1117,27 +1239,50 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 		if (!wf_cliprdr_file_group_descriptor_size_valid(hmem_size, stream_count))
 			return wf_cliprdr_fail_locked_file_descriptor_data(
 			    clipboard, pMedium, instance, NULL, 0, E_UNEXPECTED);
-		if (!wf_cliprdr_file_group_descriptor_names_valid(dsc, stream_count))
+
+		/* The id of the list as the peer sent it: the peer finds its files by it */
+		clipDataId = wf_cliprdr_file_list_id((const BYTE *)dsc, hmem_size);
+
+		indexes = (UINT *)calloc(stream_count, sizeof(UINT));
+		refused = (wfRefusedNames *)calloc(1, sizeof(wfRefusedNames));
+		if (!indexes || !refused)
+		{
+			free(indexes);
+			free(refused);
+			return wf_cliprdr_fail_locked_file_descriptor_data(
+			    clipboard, pMedium, instance, NULL, 0, E_OUTOFMEMORY);
+		}
+		stream_count = wf_cliprdr_keep_valid_names(dsc, stream_count, indexes, refused);
+		wf_cliprdr_tell_refused_names(clipboard, instance->m_connID, clipDataId, refused);
+		free(refused);
+		if (stream_count == 0)
+		{
+			free(indexes);
 			return wf_cliprdr_fail_locked_file_descriptor_data(
 			    clipboard, pMedium, instance, NULL, 0, E_UNEXPECTED);
+		}
 
 		streams = (IStream **)calloc(stream_count, sizeof(IStream *));
 		if (!streams)
+		{
+			free(indexes);
 			return wf_cliprdr_fail_locked_file_descriptor_data(
 			    clipboard, pMedium, instance, NULL, 0, E_OUTOFMEMORY);
+		}
 
-		clipDataId = wf_cliprdr_file_list_id((const BYTE *)dsc, hmem_size);
 		for (i = 0; i < stream_count; i++)
 		{
-			streams[i] = (IStream *)CliprdrStream_New(instance->m_connID, i, clipboard,
+			streams[i] = (IStream *)CliprdrStream_New(instance->m_connID, indexes[i], clipboard,
 													  &dsc->fgd[i], clipDataId);
 			if (!streams[i])
 			{
+				free(indexes);
 				return wf_cliprdr_fail_locked_file_descriptor_data(
 				    clipboard, pMedium, instance, streams, i, E_OUTOFMEMORY);
 			}
 		}
 
+		free(indexes);
 		GlobalUnlock(clipboard->hmem);
 		wf_cliprdr_reset_streams(instance);
 		instance->m_pStream = streams;

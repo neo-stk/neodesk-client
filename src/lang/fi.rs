@@ -1606,6 +1606,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "IT-tukesi on eristänyt tämän tietokoneen: se voi muodostaa yhteyden vain IT-tukesi sallimiin palvelimiin."),
         ("nd-response-isolated-name", "IT-tukesi ({}) on eristänyt tämän tietokoneen: se voi muodostaa yhteyden vain IT-tukesi sallimiin palvelimiin."),
         ("nd-response-isolated-until", "Eristys päättyy {}."),
+        ("nd-paste-names-refused", "Windows ei salli näitä nimiä, joten niitä ei liitetty:\n{}"),
         ("sessions_blocked", "IT-tukesi on estänyt yhteyden"),
         ("Remote terminal access requires an active desktop session", "Päätteen etäkäyttö edellyttää aktiivista työpöytäistuntoa"),
         ("Enable Unicode input", "Ota Unicode-syöte käyttöön"),

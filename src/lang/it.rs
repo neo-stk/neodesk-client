@@ -1606,6 +1606,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "Isolato dal tuo reparto IT: questo computer può raggiungere solo i server consentiti dal tuo reparto IT."),
         ("nd-response-isolated-name", "Isolato dal tuo reparto IT ({}): questo computer può raggiungere solo i server consentiti dal tuo reparto IT."),
         ("nd-response-isolated-until", "L'isolamento termina il {}."),
+        ("nd-paste-names-refused", "Windows non consente questi nomi, quindi non sono stati incollati:\n{}"),
         ("sessions_blocked", "Bloccato dal tuo reparto IT"),
         ("Remote terminal access requires an active desktop session", ""),
         ("Enable Unicode input", "Abilita input Unicode"),

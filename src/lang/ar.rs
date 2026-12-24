@@ -1606,6 +1606,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "عزل قسم تقنية المعلومات لديك هذا الكمبيوتر: لا يمكنه الوصول إلا إلى الخوادم التي يسمح بها."),
         ("nd-response-isolated-name", "عزل قسم تقنية المعلومات لديك ({}) هذا الكمبيوتر: لا يمكنه الوصول إلا إلى الخوادم التي يسمح بها."),
         ("nd-response-isolated-until", "ينتهي العزل في {}."),
+        ("nd-paste-names-refused", "لا يسمح Windows بهذه الأسماء، لذلك لم يتم لصقها:\n{}"),
         ("sessions_blocked", "حظره قسم تقنية المعلومات لديك"),
         ("Remote terminal access requires an active desktop session", "يتطلب الوصول إلى الطرفية عن بُعد جلسة سطح مكتب نشطة"),
         ("Enable Unicode input", "تفعيل إدخال Unicode"),

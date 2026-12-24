@@ -1606,6 +1606,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "Απομονώθηκε από το τμήμα IT σας: αυτός ο υπολογιστής έχει πρόσβαση μόνο στους διακομιστές που επιτρέπει το τμήμα IT σας."),
         ("nd-response-isolated-name", "Απομονώθηκε από το τμήμα IT σας ({}): αυτός ο υπολογιστής έχει πρόσβαση μόνο στους διακομιστές που επιτρέπει το τμήμα IT σας."),
         ("nd-response-isolated-until", "Η απομόνωση λήγει στις {}."),
+        ("nd-paste-names-refused", "Τα Windows δεν επιτρέπουν αυτά τα ονόματα, γι’ αυτό δεν επικολλήθηκαν:\n{}"),
         ("sessions_blocked", "Αποκλείστηκε από το τμήμα IT σας"),
         ("Remote terminal access requires an active desktop session", "Η απομακρυσμένη πρόσβαση στο τερματικό απαιτεί ενεργή συνεδρία επιφάνειας εργασίας"),
         ("Enable Unicode input", "Ενεργοποίηση εισαγωγής Unicode"),

@@ -128,6 +128,7 @@ pub fn resource_screens(args: &[String]) -> Option<i32> {
 
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub mod clipboard_file;
+mod clipboard_notice;
 
 pub mod privacy_mode;
 

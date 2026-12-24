@@ -1606,6 +1606,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "Bộ phận CNTT của bạn đã cô lập máy tính này: máy chỉ kết nối được tới các máy chủ mà bộ phận CNTT cho phép."),
         ("nd-response-isolated-name", "Bộ phận CNTT của bạn ({}) đã cô lập máy tính này: máy chỉ kết nối được tới các máy chủ mà bộ phận CNTT cho phép."),
         ("nd-response-isolated-until", "Việc cô lập kết thúc vào {}."),
+        ("nd-paste-names-refused", "Windows không cho phép các tên này nên chúng không được dán:\n{}"),
         ("sessions_blocked", "Bị chặn bởi bộ phận CNTT của bạn"),
         ("Remote terminal access requires an active desktop session", "Cần có một phiên màn hình nền đang hoạt động để truy cập terminal từ xa"),
         ("Enable Unicode input", "Bật đầu vào Unicode"),

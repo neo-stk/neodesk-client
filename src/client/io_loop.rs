@@ -399,6 +399,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     title,
                     text,
                 } => {
+                    let text = crate::clipboard_notice::localized(&text);
                     self.handler.msgbox(&r#type, &title, &text, "");
                 }
                 _ => {
@@ -2197,8 +2198,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         log::warn!("Message box ignore link {} for security", &link);
                         link = "".to_string();
                     }
+                    let text = crate::clipboard_notice::localized(&msgbox.text);
                     self.handler
-                        .msgbox(&msgbox.msgtype, &msgbox.title, &msgbox.text, &link);
+                        .msgbox(&msgbox.msgtype, &msgbox.title, &text, &link);
                 }
                 Some(message::Union::VoiceCallRequest(request)) => {
                     if request.is_connect {

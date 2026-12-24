@@ -1606,6 +1606,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "Izolējusi jūsu IT nodaļa: šis dators var piekļūt tikai serveriem, ko atļauj jūsu IT nodaļa."),
         ("nd-response-isolated-name", "Izolējusi jūsu IT nodaļa ({}): šis dators var piekļūt tikai serveriem, ko atļauj jūsu IT nodaļa."),
         ("nd-response-isolated-until", "Izolācija beigsies {}."),
+        ("nd-paste-names-refused", "Windows neatļauj šos nosaukumus, tāpēc tie netika ielīmēti:\n{}"),
         ("sessions_blocked", "Bloķējusi jūsu IT nodaļa"),
         ("Remote terminal access requires an active desktop session", "Lai attālināti piekļūtu terminālim, ir nepieciešama aktīva darbvirsmas sesija"),
         ("Enable Unicode input", "Iespējot Unicode ievadi"),

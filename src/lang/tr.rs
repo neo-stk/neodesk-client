@@ -1606,6 +1606,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-response-isolated", "BT biriminiz tarafından yalıtıldı: bu bilgisayar yalnızca BT biriminizin izin verdiği sunuculara ulaşabilir."),
         ("nd-response-isolated-name", "BT biriminiz ({}) tarafından yalıtıldı: bu bilgisayar yalnızca BT biriminizin izin verdiği sunuculara ulaşabilir."),
         ("nd-response-isolated-until", "Yalıtım {} tarihinde sona erer."),
+        ("nd-paste-names-refused", "Windows bu adlara izin vermiyor, bu yüzden yapıştırılmadılar:\n{}"),
         ("sessions_blocked", "BT biriminiz tarafından engellendi"),
         ("Remote terminal access requires an active desktop session", "Terminale uzaktan erişim için etkin bir masaüstü oturumu gerekir"),
         ("Enable Unicode input", "Unicode girişini etkinleştir"),
