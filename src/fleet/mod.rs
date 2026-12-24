@@ -18,7 +18,7 @@ mod compliance;
 mod host;
 mod identity;
 pub(crate) mod place;
-mod process;
+pub(crate) mod process;
 mod resources;
 mod run;
 pub mod wazuh;
