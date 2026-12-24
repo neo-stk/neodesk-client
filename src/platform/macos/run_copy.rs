@@ -377,6 +377,21 @@ fn update_runs() -> bool {
     job_names::update_leftovers(&app_in_applications().to_string_lossy(), &names)
 }
 
+/// Whether the app is in /Applications, None when that can't be said now. A
+/// link counts as the app it leads to, which can lie on a disk that isn't
+/// connected.
+pub fn app_is_there() -> Option<bool> {
+    let app = app_in_applications();
+    match (std::fs::metadata(&app), std::fs::symlink_metadata(&app)) {
+        _ if update_runs() => None,
+        (Ok(found), _) => Some(found.is_dir()),
+        (Err(_), Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::read_dir(renamed_bundle::APPLICATIONS).is_ok().then_some(false)
+        }
+        _ => None,
+    }
+}
+
 fn look_at_applications() {
     let (app, name) = (app_in_applications(), crate::get_app_name());
     let mut own = version_of(&copy_of_app());
@@ -413,16 +428,7 @@ fn look_at_applications() {
         if !service_copy::is_version(&own) {
             own = version_of(&copy_of_app());
         }
-        // A link counts as the app it leads to, which can lie on a disk that
-        // isn't connected
-        let there = match (std::fs::metadata(&app), std::fs::symlink_metadata(&app)) {
-            _ if update_runs() => None,
-            (Ok(found), _) => Some(found.is_dir()),
-            (Err(_), Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::read_dir(renamed_bundle::APPLICATIONS).is_ok().then_some(false)
-            }
-            _ => None,
-        };
+        let there = app_is_there();
         // On a managed Mac deleting the app is no way out of the management
         let stays = crate::onboard::device_managed() || crate::onboard::is_companion_package();
         if gone.tick(there, LOOK) && !stays {

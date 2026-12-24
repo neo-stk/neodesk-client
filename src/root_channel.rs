@@ -281,6 +281,44 @@ fn keep(waiting: &mut Vec<Value>, more: Vec<Value>) {
     }
 }
 
+/// Whether the person's app is gone from /Applications, for the server: the
+/// app can't say so itself any more.
+#[derive(Default)]
+struct AppWatch {
+    gone_since: Option<Instant>,
+    missing: Option<bool>,
+    /// What the server has taken
+    told: Option<bool>,
+}
+
+impl AppWatch {
+    /// `there`: None when that can't be said now, as while an update runs. An
+    /// app somebody replaces in Finder is gone for a moment too.
+    fn look(&mut self, there: Option<bool>, now: Instant) {
+        match there {
+            Some(true) => (self.gone_since, self.missing) = (None, Some(false)),
+            Some(false) => {
+                let since = *self.gone_since.get_or_insert(now);
+                if now.duration_since(since) >= GONE_FOR {
+                    self.missing = Some(true);
+                }
+            }
+            None => self.gone_since = None,
+        }
+    }
+
+    fn is_news(&self) -> bool {
+        self.missing.is_some() && self.missing != self.told
+    }
+}
+
+fn app_is_there() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    return crate::platform::macos::app_is_there();
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 /// The service's own signing key. The device's key is in the app's memory
 /// too, which belongs to the person.
 struct ServiceKey {
@@ -456,7 +494,13 @@ const TOO_LARGE: &str = "the request was too large for the server (HTTP 413)";
 
 /// One question to the server: hands over `results` and returns the work.
 /// Ok only for its sealed answer to this question, so then it has them.
-async fn ask_server(paired: &Paired, key: &ServiceKey, results: &[Value], snapshots: &[Value]) -> ResultType<Work> {
+async fn ask_server(
+    paired: &Paired,
+    key: &ServiceKey,
+    results: &[Value],
+    snapshots: &[Value],
+    app_missing: Option<bool>,
+) -> ResultType<Work> {
     let nonce = randombytes(32);
     let url = format!("{}/api/telemetry/key?nonce={}", paired.api, URL_SAFE_NO_PAD.encode(&nonce));
     let (status, text) = send(|client| client.get(&url), &url).await?;
@@ -498,6 +542,9 @@ async fn ask_server(paired: &Paired, key: &ServiceKey, results: &[Value], snapsh
     }
     if let Some(report) = crate::response::report() {
         payload["response_report"] = report;
+    }
+    if let Some(missing) = app_missing {
+        payload["app_missing"] = json!(missing);
     }
     let (mut envelope, reply) = seal(&payload, &server_key, &device_id, key, next_sequence()?)
         .map_err(|err| hbb_common::anyhow::anyhow!(err))?;
@@ -632,7 +679,7 @@ pub(crate) fn start_root_service() {
 /// How often the service looks whether a server may manage this computer.
 const LOOK: Duration = Duration::from_secs(10);
 /// How long the install-time file has to be gone before the lasting response
-/// state goes too.
+/// state goes too, and the app before the server hears of it.
 const GONE_FOR: Duration = Duration::from_secs(60);
 
 /// Waits until a server may manage this computer. A device management system
@@ -684,6 +731,7 @@ async fn service_loop(paired: Paired, key: ServiceKey) {
     CONTACT.lock().unwrap().known = LocalConfig::get_option(ANSWERED_OPTION) == paired.key_text;
     // What only root can read of the computer goes along every hour
     let mut inventory: Option<Instant> = None;
+    let mut app = AppWatch::default();
     loop {
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(3)) => {}
@@ -694,8 +742,9 @@ async fn service_loop(paired: Paired, key: ServiceKey) {
         }
         keep(&mut waiting, crate::fleet::take_results(&server));
         keep(&mut waiting, crate::response::take_results());
+        app.look(app_is_there(), Instant::now());
         let since = last.map_or(POLL, |at| at.elapsed());
-        let now = asked || (!waiting.is_empty() && failed.is_empty());
+        let now = asked || ((!waiting.is_empty() || app.is_news()) && failed.is_empty());
         if since < GAP {
             continue;
         }
@@ -712,8 +761,10 @@ async fn service_loop(paired: Paired, key: ServiceKey) {
             Vec::new()
         };
         let extras = !snapshots.is_empty();
-        match ask_server(&paired, &key, &results, &snapshots).await {
+        let missing = app.missing;
+        match ask_server(&paired, &key, &results, &snapshots, missing).await {
             Ok(work) => {
+                app.told = missing;
                 if extras {
                     inventory = Some(Instant::now());
                 }
@@ -905,6 +956,30 @@ mod tests {
                 {"id": 5, "command": "fleet.run", "args": {"run_id": 5, "type": "update"}},
             ],
         })
+    }
+
+    #[test]
+    fn the_server_hears_of_an_app_that_stays_gone_and_of_one_that_is_back() {
+        let begin = Instant::now();
+        let at = |seconds: u64| begin + Duration::from_secs(seconds);
+        let mut app = AppWatch::default();
+        app.look(None, at(0));
+        assert!(!app.is_news());
+        app.look(Some(true), at(3));
+        assert_eq!((app.missing, app.is_news()), (Some(false), true));
+        app.told = app.missing;
+        // Replaced in Finder, or by an update
+        app.look(Some(false), at(10));
+        app.look(Some(false), at(60));
+        app.look(None, at(65));
+        app.look(Some(false), at(75));
+        app.look(Some(false), at(130));
+        assert!(!app.is_news());
+        app.look(Some(false), at(135));
+        assert_eq!((app.missing, app.is_news()), (Some(true), true));
+        app.told = app.missing;
+        app.look(Some(true), at(136));
+        assert_eq!((app.missing, app.is_news()), (Some(false), true));
     }
 
     #[test]

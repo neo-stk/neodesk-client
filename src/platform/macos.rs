@@ -50,7 +50,7 @@ use std::{
     process::{Command, Stdio},
     sync::Mutex,
 };
-pub use run_copy::{holds_updates, needs_install as service_needs_install, run_agent, run_starter};
+pub use run_copy::{app_is_there, holds_updates, needs_install as service_needs_install, run_agent, run_starter};
 pub use update_temp::try_remove_temp_update_dir;
 use verified_dmg::{
     copy_and_verify_dmg_file, extract_dmg_inner, verified_dmg_path, verify_stored_dmg,
