@@ -303,7 +303,9 @@ const COMPANION_ENV_OLD: &str = "NEODESK_RECEIVER";
 
 /// True in the installed Companion: `companion=Y` of its install-time file
 /// ([`install_file`]), which only the Companion's MSI and its Install write,
-/// into the app's folder under Program Files, or of a signed config. The
+/// into the app's folder under Program Files, and on a Mac the background
+/// service's install, where only root writes (platform/macos/managed_file.rs),
+/// or of a signed config. The
 /// rules of a computer its organization manages follow this, not
 /// [`is_companion_package`]: the relay-only rule, unattended access (A279),
 /// the device policy and the uninstall block, the support sessions in the
@@ -322,8 +324,9 @@ pub fn is_installed_companion() -> bool {
 /// True when this program is the Companion's package: the installed
 /// Companion, and the generic Companion build or an embedded build of the
 /// console started without installing it (the program .exe, the portable
-/// zip, the app from the dmg, the Linux tar.gz), or installed on macOS and
-/// Linux, where nothing adds `companion=Y`. It opens the Companion's home window and its tray menu, and
+/// zip, the app from the dmg, the Linux tar.gz), or installed on Linux,
+/// where nothing adds `companion=Y`, and on a Mac nobody lets a server
+/// manage. It opens the Companion's home window and its tray menu, and
 /// gives no way in but the person's click. What only an installed,
 /// managed computer does follows [`is_installed_companion`]. A quick
 /// support process started from it is quick support, not the Companion.
@@ -755,6 +758,44 @@ pub fn install_time_file() -> Option<install_file::InstallFile> {
     )
 }
 
+/// The install-time file the background service's install on a Mac writes
+/// (platform/macos/managed_file.rs): the server that may manage the
+/// computer from then on, also as root.
+///
+/// The server compiled into an embedded build counts always. Any other
+/// comes from the person's settings, so it takes an administrator who reads
+/// its name in the password prompt, and https, which proves that the server
+/// of that name holds the key. Run as root (`as_root`), as a device
+/// management system's script does, nobody reads a prompt: the script names
+/// the server itself (`--install-service server=... key=...`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn mac_managed_file(as_root: bool) -> Option<install_file::InstallFile> {
+    if !is_companion_package() {
+        return None;
+    }
+    let of = |get: &dyn Fn(&str) -> String| {
+        let server = get(config::keys::OPTION_CUSTOM_RENDEZVOUS_SERVER);
+        own_install_file_of(
+            &server,
+            &get(config::keys::OPTION_KEY),
+            &crate::common::get_api_server(get(config::keys::OPTION_API_SERVER), server.clone()),
+            &get(OPTION_CONSOLE),
+        )
+    };
+    let compiled_in = crate::common::has_embedded_support_config()
+        .then(|| {
+            let fixed = config::OVERWRITE_SETTINGS.read().unwrap().clone();
+            of(&|key| fixed.get(key).cloned().unwrap_or_default())
+        })
+        .flatten();
+    compiled_in.or_else(|| {
+        (!as_root)
+            .then(|| of(&|key| Config::get_option(key)))
+            .flatten()
+            .filter(|file| file.api.starts_with("https://"))
+    })
+}
+
 /// The install-time file `--update` adds to an install folder that has
 /// none ([`install_file::for_update`]).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -891,7 +932,9 @@ fn local_state_json() -> String {
 /// that holds the installed Companion's policy; null elsewhere, also in the
 /// Companion's package before it is installed, which has none.
 fn unattended_line() -> Value {
-    if !is_installed_companion() {
+    // On a Mac nobody gets in without the person's Allow, managed or not
+    // (companion::installed)
+    if !is_installed_companion() || cfg!(target_os = "macos") {
         return Value::Null;
     }
     let local_offset = chrono::Local::now().offset().local_minus_utc();

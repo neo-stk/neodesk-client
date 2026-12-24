@@ -46,9 +46,14 @@ const LEDGER_KEPT: usize = 64;
 const LEDGER_OPTION: &str = "nd-fleet-runs";
 
 pub(crate) fn device_identity() -> identity::FleetIdentity {
+    // On a Mac the background service runs these tasks, not this process
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let root_service = crate::root_channel::listed().ready;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let root_service = false;
     identity::fields(
         crate::onboard::is_installed_companion(),
-        host::can_run_admin_tasks(),
+        host::can_run_admin_tasks() || root_service,
         std::env::consts::OS,
     )
 }

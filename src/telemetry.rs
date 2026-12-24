@@ -46,6 +46,9 @@ const TELEMETRY_RESPONSE_SEQUENCE: &str = "neodesk-telemetry-response-sequence";
 const RESPONSE_PUBLIC_KEY: &str = "neodesk-telemetry-response-public-key";
 const RESPONSE_SECRET_KEY: &str = "neodesk-telemetry-response-secret-key";
 const TELEMETRY_SERVER_KEY_ID: &str = "neodesk-telemetry-server-key-id";
+/// The channel of the root service's sealed requests (root_channel.rs)
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) const ROOT_CHANNEL: &str = "root";
 const CONNECTION_MODE_NORMAL: &str = "normal";
 const CONNECTION_MODE_INCOMING_ONLY: &str = "incoming-only";
 const CONNECTION_MODE_COMMAND_ID_MAX: usize = 128;
@@ -425,6 +428,34 @@ pub(crate) fn seal_payload_with_response_key(
     if !crate::common::seals_neodesk_requests() {
         return Err("only the device's server process seals requests".to_owned());
     }
+    let response_public_key = match response_key {
+        Some(key) => *key,
+        None => response_keypair()?.0,
+    };
+    seal_envelope(
+        payload,
+        server_key_id,
+        server_public_key,
+        device_id,
+        &response_public_key,
+        next_sequence()?,
+        "",
+    )
+}
+
+/// Seals `payload` to the server's key and signs it with the device's. The
+/// server answers to `response_public_key`. `channel` is empty for the app,
+/// [`ROOT_CHANNEL`] for the root service (root_channel.rs); each channel
+/// has a counter of its own, which `sequence` comes from.
+pub(crate) fn seal_envelope(
+    payload: &Value,
+    server_key_id: &str,
+    server_public_key: &str,
+    device_id: &str,
+    response_public_key: &box_::PublicKey,
+    sequence: u64,
+    channel: &str,
+) -> Result<Value, String> {
     let server_public_bytes = STANDARD
         .decode(server_public_key)
         .map_err(|_| "invalid server telemetry key".to_owned())?;
@@ -437,26 +468,33 @@ pub(crate) fn seal_payload_with_response_key(
     let plaintext = serde_json::to_vec(payload).map_err(|err| err.to_string())?;
     let ciphertext = secretbox::seal(&plaintext, &nonce, &shared_key);
 
-    let sequence = next_sequence()?;
-
     let ephemeral_public = STANDARD.encode(ephemeral_public.0);
     let nonce_value = STANDARD.encode(nonce.0);
     let ciphertext_value = STANDARD.encode(ciphertext);
-    let response_public_key_value = STANDARD.encode(match response_key {
-        Some(key) => key.0,
-        None => response_keypair()?.0.0,
-    });
+    let response_public_key_value = STANDARD.encode(response_public_key.0);
     let signing_message = format!(
-        "1|{}|{}|{}|{}|{}|{}",
-        device_id, sequence, server_key_id, ephemeral_public, nonce_value, ciphertext_value
-    ) + "|"
-        + &response_public_key_value;
+        "1|{}|{}|{}|{}|{}|{}|{}",
+        device_id,
+        sequence,
+        server_key_id,
+        ephemeral_public,
+        nonce_value,
+        ciphertext_value,
+        response_public_key_value
+    );
+    // In front, where the text of the app has its version: no other field can
+    // take the channel's place, and a server from before the channel refuses it
+    let signing_message = if channel.is_empty() {
+        signing_message
+    } else {
+        format!("{channel}|{signing_message}")
+    };
     let key_pair = Config::get_key_pair();
     let secret_key = sign::SecretKey::from_slice(&key_pair.0)
         .ok_or_else(|| "device signing key unavailable".to_owned())?;
     let signature = sign::sign_detached(signing_message.as_bytes(), &secret_key);
 
-    Ok(json!({
+    let mut envelope = json!({
         "version": 1,
         "device_id": device_id,
         "sequence": sequence,
@@ -466,7 +504,11 @@ pub(crate) fn seal_payload_with_response_key(
         "nonce": nonce_value,
         "ciphertext": ciphertext_value,
         "signature": STANDARD.encode(signature.as_ref()),
-    }))
+    });
+    if !channel.is_empty() {
+        envelope["channel"] = json!(channel);
+    }
+    Ok(envelope)
 }
 
 /// The sequence number of the next sealed envelope, from the counter file
@@ -547,101 +589,124 @@ pub(crate) fn open_response_with_key(
     envelope: &Value,
     one_time_key: Option<&box_::SecretKey>,
 ) -> Result<Value, String> {
-    let version = envelope
-        .get("version")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "response envelope version missing".to_owned())?;
-    let device_id = envelope
-        .get("device_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "response envelope device missing".to_owned())?;
-    if version != 1 || (one_time_key.is_none() && device_id != Config::get_id()) {
+    let answer = SealedAnswer::read(envelope)?;
+    if one_time_key.is_none() && answer.device_id != Config::get_id() {
         return Err("response envelope device mismatch".to_owned());
     }
-    let sequence = envelope
-        .get("sequence")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "response envelope sequence missing".to_owned())?;
-    let server_key_id = envelope
-        .get("server_key_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "response envelope key id missing".to_owned())?;
     let expected_server_key_id = LocalConfig::get_option(TELEMETRY_SERVER_KEY_ID);
-    if one_time_key.is_none() && !expected_server_key_id.is_empty() && server_key_id != expected_server_key_id {
+    if one_time_key.is_none()
+        && !expected_server_key_id.is_empty()
+        && answer.server_key_id != expected_server_key_id
+    {
         return Err("response envelope server key mismatch".to_owned());
     }
-    let ephemeral = envelope
-        .get("ephemeral_public_key")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "response envelope key missing".to_owned())?;
-    let nonce = envelope
-        .get("nonce")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "response envelope nonce missing".to_owned())?;
-    let ciphertext = envelope
-        .get("ciphertext")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "response envelope ciphertext missing".to_owned())?;
-    let signature = envelope
-        .get("signature")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "response envelope signature missing".to_owned())?;
-
-    let signing_message = format!(
-        "{}|{}|{}|{}|{}|{}|{}",
-        version, device_id, sequence, server_key_id, ephemeral, nonce, ciphertext
-    );
     let server_key = STANDARD
         .decode(Config::get_option(keys::OPTION_KEY))
         .map_err(|_| "invalid NeoDesk server key".to_owned())?;
     let server_key = sign::PublicKey::from_slice(&server_key)
         .ok_or_else(|| "invalid NeoDesk server key size".to_owned())?;
-    let signed = STANDARD
-        .decode(signature)
-        .map_err(|_| "invalid response signature".to_owned())?;
-    let verified =
-        sign::verify(&signed, &server_key).map_err(|_| "response signature mismatch".to_owned())?;
-    if verified != signing_message.as_bytes() {
-        return Err("response envelope identity mismatch".to_owned());
-    }
+    answer.verify(&server_key)?;
     if one_time_key.is_none() {
         let last_sequence = LocalConfig::get_option(TELEMETRY_RESPONSE_SEQUENCE)
             .parse::<u64>()
             .unwrap_or(0);
-        if sequence <= last_sequence {
+        if answer.sequence <= last_sequence {
             return Err("response envelope replay detected".to_owned());
         }
     }
-
-    let ephemeral = STANDARD
-        .decode(ephemeral)
-        .map_err(|_| "invalid response ephemeral key".to_owned())?;
-    let nonce = STANDARD
-        .decode(nonce)
-        .map_err(|_| "invalid response nonce".to_owned())?;
-    let ciphertext = STANDARD
-        .decode(ciphertext)
-        .map_err(|_| "invalid response ciphertext".to_owned())?;
-    let ephemeral = box_::PublicKey::from_slice(&ephemeral)
-        .ok_or_else(|| "invalid response ephemeral key size".to_owned())?;
-    let nonce = secretbox::Nonce::from_slice(&nonce)
-        .ok_or_else(|| "invalid response nonce size".to_owned())?;
-    let shared = match one_time_key {
-        Some(key) => box_::precompute(&ephemeral, key),
-        None => box_::precompute(&ephemeral, &response_keypair()?.1),
-    };
-    let shared_key = secretbox::Key(shared.0);
-    let plaintext = secretbox::open(&ciphertext, &nonce, &shared_key)
-        .map_err(|_| "response decryption failed".to_owned())?;
-    let response =
-        serde_json::from_slice(&plaintext).map_err(|_| "response JSON invalid".to_owned())?;
+    let response = match one_time_key {
+        Some(key) => answer.open(key),
+        None => answer.open(&response_keypair()?.1),
+    }?;
     if one_time_key.is_none() {
         LocalConfig::set_option(
             TELEMETRY_RESPONSE_SEQUENCE.to_owned(),
-            sequence.to_string(),
+            answer.sequence.to_string(),
         );
     }
     Ok(response)
+}
+
+/// The members of a sealed answer. Nothing in it counts before
+/// [`SealedAnswer::verify`] checked the server's signature over all of them.
+pub(crate) struct SealedAnswer<'a> {
+    pub device_id: &'a str,
+    pub sequence: u64,
+    pub server_key_id: &'a str,
+    ephemeral: &'a str,
+    nonce: &'a str,
+    ciphertext: &'a str,
+    signature: &'a str,
+}
+
+impl<'a> SealedAnswer<'a> {
+    pub fn read(envelope: &'a Value) -> Result<Self, String> {
+        let text = |member: &str, name: &str| {
+            envelope
+                .get(member)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("response envelope {name} missing"))
+        };
+        if envelope.get("version").and_then(Value::as_u64) != Some(1) {
+            return Err("response envelope version unknown".to_owned());
+        }
+        Ok(Self {
+            device_id: text("device_id", "device")?,
+            sequence: envelope
+                .get("sequence")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "response envelope sequence missing".to_owned())?,
+            server_key_id: text("server_key_id", "key id")?,
+            ephemeral: text("ephemeral_public_key", "key")?,
+            nonce: text("nonce", "nonce")?,
+            ciphertext: text("ciphertext", "ciphertext")?,
+            signature: text("signature", "signature")?,
+        })
+    }
+
+    /// Whether the server with the signing key `server_key` made this
+    /// answer as it is.
+    pub fn verify(&self, server_key: &sign::PublicKey) -> Result<(), String> {
+        let signing_message = format!(
+            "1|{}|{}|{}|{}|{}|{}",
+            self.device_id,
+            self.sequence,
+            self.server_key_id,
+            self.ephemeral,
+            self.nonce,
+            self.ciphertext
+        );
+        let signed = STANDARD
+            .decode(self.signature)
+            .map_err(|_| "invalid response signature".to_owned())?;
+        let verified = sign::verify(&signed, server_key)
+            .map_err(|_| "response signature mismatch".to_owned())?;
+        if verified != signing_message.as_bytes() {
+            return Err("response envelope identity mismatch".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The answer's content, for the holder of the response key.
+    pub fn open(&self, key: &box_::SecretKey) -> Result<Value, String> {
+        let ephemeral = STANDARD
+            .decode(self.ephemeral)
+            .map_err(|_| "invalid response ephemeral key".to_owned())?;
+        let nonce = STANDARD
+            .decode(self.nonce)
+            .map_err(|_| "invalid response nonce".to_owned())?;
+        let ciphertext = STANDARD
+            .decode(self.ciphertext)
+            .map_err(|_| "invalid response ciphertext".to_owned())?;
+        let ephemeral = box_::PublicKey::from_slice(&ephemeral)
+            .ok_or_else(|| "invalid response ephemeral key size".to_owned())?;
+        let nonce = secretbox::Nonce::from_slice(&nonce)
+            .ok_or_else(|| "invalid response nonce size".to_owned())?;
+        let shared_key = secretbox::Key(box_::precompute(&ephemeral, key).0);
+        let plaintext = secretbox::open(&ciphertext, &nonce, &shared_key)
+            .map_err(|_| "response decryption failed".to_owned())?;
+        serde_json::from_slice(&plaintext).map_err(|_| "response JSON invalid".to_owned())
+    }
 }
 
 fn connection_mode_command_result(

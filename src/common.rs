@@ -3235,6 +3235,12 @@ pub fn load_custom_client() {
     if !crate::onboard::is_quick_support() {
         crate::onboard::companion::load_install_file();
     }
+    // The installed Companion on a Mac: the file only root writes
+    // (platform/macos/managed_file.rs)
+    #[cfg(target_os = "macos")]
+    if !crate::onboard::is_quick_support() {
+        crate::onboard::companion::load_install_file();
+    }
     // NeoDesk Headless: the root-only file `neodesk --enroll` writes
     #[cfg(target_os = "linux")]
     if crate::headless::ENABLED {

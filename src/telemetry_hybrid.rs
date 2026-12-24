@@ -11,9 +11,14 @@ use hbb_common::{
 };
 use serde_json::{json, Value};
 
+use crate::telemetry::ROOT_CHANNEL;
+
 const SERVER_KEY: &str = "neodesk telemetry2 key";
 const REQUEST: &str = "neodesk telemetry2 request";
 const REQUEST_SIGNED: &str = "neodesk telemetry2 request signed";
+/// The same for a request of the root service (root_channel.rs)
+const ROOT_REQUEST: &str = "neodesk telemetry2 root request";
+const ROOT_REQUEST_SIGNED: &str = "neodesk telemetry2 root request signed";
 const ANSWER: &str = "neodesk telemetry2 answer";
 const ANSWER_SIGNED: &str = "neodesk telemetry2 answer signed";
 
@@ -29,6 +34,9 @@ pub struct Call {
     pub path: String,
     /// The value of the Authorization header, empty without one
     pub authorization: String,
+    /// Whether the background service of a Mac asks as root, in a channel of
+    /// its own, and not the app
+    pub root: bool,
 }
 
 impl Call {
@@ -37,6 +45,24 @@ impl Call {
             method: "POST".to_owned(),
             path: "/api/heartbeat".to_owned(),
             authorization: String::new(),
+            root: false,
+        }
+    }
+
+    /// A request of the root service (docs/root-channel.md)
+    pub fn root() -> Self {
+        Self {
+            root: true,
+            ..Self::heartbeat()
+        }
+    }
+
+    /// The labels of the request's key and of its signature
+    fn labels(&self) -> (&'static str, &'static str) {
+        if self.root {
+            (ROOT_REQUEST, ROOT_REQUEST_SIGNED)
+        } else {
+            (REQUEST, REQUEST_SIGNED)
         }
     }
 }
@@ -93,10 +119,11 @@ pub fn seal(
         &kem,
         reply.key.public_key(),
     ];
-    let sealed = secretbox::seal(payload, &NONCE, &secret.key(REQUEST, &parts).map_err(failed)?);
+    let (label, signed_label) = call.labels();
+    let sealed = secretbox::seal(payload, &NONCE, &secret.key(label, &parts).map_err(failed)?);
     parts.push(&sealed);
-    let signature = sign::sign_detached(&hybrid::frame(REQUEST_SIGNED, &parts), device_key);
-    let envelope = json!({
+    let signature = sign::sign_detached(&hybrid::frame(signed_label, &parts), device_key);
+    let mut envelope = json!({
         "version": 2,
         "device_id": device_id,
         "sequence": sequence,
@@ -106,6 +133,9 @@ pub fn seal(
         "ciphertext": STANDARD.encode(&sealed),
         "signature": STANDARD.encode(signature.as_ref()),
     });
+    if call.root {
+        envelope["channel"] = json!(ROOT_CHANNEL);
+    }
     Ok((envelope, reply))
 }
 

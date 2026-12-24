@@ -114,6 +114,10 @@ mod telemetry;
 mod telemetry_hybrid;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod fleet;
+// Only a Mac's background service takes work over it
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod root_channel;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod response;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

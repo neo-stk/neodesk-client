@@ -74,6 +74,7 @@ NOT_TEXT = {
     # (src/flutter_ffi.rs).
     "nd-chat-front": "Flutter tells Rust the chat window is in front",
     "nd-chat-notify": "chat notification switch",
+    "nd-mac-unmanaged": "whether the Mac Companion waits for an administrator",
     "nd-installed-standing": "install page asks for the installed client",
     "nd-companion-install": "onboarding installs the Companion",
     "nd-device-managed": "whether an organization manages the computer",
@@ -98,6 +99,8 @@ NOT_TEXT = {
     "nd-org-approval": "kOptionNdOrgApproval / onboard/companion.rs ORG_APPROVAL_OPTION",
     "nd-min-kx-version": "kx_minimum.rs OPTION, the server's minimum key exchange version",
     "nd-sealed-server": "kx_minimum.rs SERVER_OPTION, the server whose sealed answer the device keeps",
+    "nd-root-answered": "root_channel.rs ANSWERED_OPTION, the server that has answered the root channel",
+    "nd-root-server": "root_channel.rs SERVER_OPTION, the server the root service last worked for",
     "nd-unattended-access": "kOptionNdUnattendedAccess / onboard/unattended_off.rs OPTION, the server's decision about unattended access",
     "nd-console-password": "kOptionNdConsolePassword / nd_device_password.rs OPTION, how it stands with the password the server's console set",
     "nd-wazuh-notice": "kOptionNdWazuhNotice / src/fleet/wazuh/mod.rs NOTICE_OPTION, what became of a former server's Wazuh agent",

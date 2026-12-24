@@ -50,6 +50,17 @@ void main() {
     expect(find.text('Install'), findsNothing);
   });
 
+  testWidgets('a Companion that joins later offers it then', (tester) async {
+    var installed = true;
+    await pumpScreen(tester, notice(() => installed, () {}),
+        size: const Size(480, 200));
+    expect(find.text('Install'), findsNothing);
+    installed = false;
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pump();
+    expect(find.text('Install'), findsOneWidget);
+  });
+
   testWidgets('the German notice says du', (tester) async {
     await pumpScreen(tester, notice(() => false, () {}),
         size: const Size(480, 200), lang: 'de');

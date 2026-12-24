@@ -2906,6 +2906,13 @@ pub fn main_get_common(key: String) -> String {
         };
         #[cfg(not(target_os = "linux"))]
         return String::new();
+    } else if key == "nd-mac-unmanaged" {
+        // The Companion's service runs, and no administrator has let its
+        // server manage this Mac
+        #[cfg(target_os = "macos")]
+        return crate::platform::macos::waits_for_manager().to_string();
+        #[cfg(not(target_os = "macos"))]
+        return false.to_string();
     } else if key == "nd-installed-standing" {
         #[cfg(target_os = "windows")]
         return crate::platform::windows::installed_standing_json();

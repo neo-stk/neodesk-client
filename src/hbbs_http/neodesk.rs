@@ -112,7 +112,20 @@ pub fn connection_policy_fields() -> Value {
     out
 }
 
-pub fn device_capabilities() -> Vec<&'static str> {
+pub fn device_capabilities() -> Vec<String> {
+    let mut capabilities: Vec<String> =
+        app_capabilities().into_iter().map(str::to_owned).collect();
+    // What the background service of a Mac does over its own channel
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    for capability in crate::root_channel::listed().capabilities {
+        if !capabilities.contains(&capability) {
+            capabilities.push(capability);
+        }
+    }
+    capabilities
+}
+
+fn app_capabilities() -> Vec<&'static str> {
     let mut capabilities = vec![
         "remote_desktop",
         crate::kcp_stream::CAP_TUNNEL_OVER_UDP,
@@ -373,7 +386,7 @@ pub(crate) fn note_server_signs_answers() {
 
 /// Whether the server's minimum says that every request to it is sealed in
 /// format 2.
-fn only_hybrid_keys() -> bool {
+pub(crate) fn only_hybrid_keys() -> bool {
     crate::kx_minimum::minimum() >= kx2::VERSION
 }
 
@@ -404,7 +417,7 @@ const TELEMETRY_KEY_SIGNED_FOR: i64 = 24 * 3600;
 /// Whether `noted` ([`TELEMETRY_KEY_SIGNED`]) says that `server_key` signed a
 /// telemetry key within the last day. A time ahead of the clock counts as
 /// none: the clock was set back.
-fn had_signed_key(noted: &str, server_key: &str, now: i64) -> bool {
+pub(crate) fn had_signed_key(noted: &str, server_key: &str, now: i64) -> bool {
     noted
         .split_once(' ')
         .filter(|(key, _)| !server_key.is_empty() && *key == server_key)
@@ -594,7 +607,7 @@ pub async fn check_server_key(api: &str, server_key: &str) -> ResultType<()> {
 /// ignores the bit, and the first signature covers it, so an answer with the
 /// hybrid key taken out is refused and not taken for one of an older server.
 /// An answer without the bit is one, and refused too unless `lesser` is set.
-fn read_key_answer(
+pub(crate) fn read_key_answer(
     answer: &Value,
     nonce: &[u8],
     signing_key: &sign::PublicKey,
