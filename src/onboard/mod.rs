@@ -71,7 +71,7 @@ pub(crate) async fn http_for(console: Console) -> Option<http::Http> {
 
 /// Inherited by the processes a quick support process starts (connection
 /// manager and the like), so they run in the same mode.
-const QUICK_SUPPORT_ENV: &str = "NEODESK_QUICK_SUPPORT";
+pub(crate) const QUICK_SUPPORT_ENV: &str = "NEODESK_QUICK_SUPPORT";
 /// Names the config folder and the windows of quick support mode.
 const QUICK_SUPPORT_APP_NAME: &str = "NeoDesk Quick Support";
 /// Set once a quick support config folder has an ID of its own.
