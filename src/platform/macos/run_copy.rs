@@ -503,12 +503,13 @@ pub fn run_agent() -> i32 {
 /// Takes the copy out of the list of apps macOS opens links and files with: a
 /// program that runs from a bundle puts the bundle there, and this one just
 /// did. The person's app is the one in /Applications. Again in every session,
-/// a little later, so it comes after macOS.
+/// a little later, so it comes after macOS, and three times, because a busy
+/// Mac adds it late.
 fn hide_from_launch_services(copy: &Path) {
     const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
     // The shell ends at once, and what it leaves is no child of the app
     let started = Command::new("/bin/sh")
-        .args(["-c", "(/bin/sleep 10; \"$0\" -u \"$1\") >/dev/null 2>&1 &", LSREGISTER])
+        .args(["-c", "(for wait in 10 20 90; do /bin/sleep $wait; \"$0\" -u \"$1\"; done) >/dev/null 2>&1 &", LSREGISTER])
         .arg(copy)
         .stdin(Stdio::null())
         .status();
