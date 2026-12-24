@@ -125,6 +125,19 @@ jobs:
           python3 scripts/test_release_target.py
           python3 scripts/test_tidy_build_caches.py
 
+      # The release builds run them too; here a mistake shows before the merge
+      - name: Packaging contract and release scripts
+        run: |
+          python3 scripts/validate_desktop_packaging.py
+          python3 scripts/test_check_drm_package.py
+          python3 scripts/test_check_linux_runpath.py
+          python3 scripts/test_collect_desktop_dist.py
+          python3 scripts/test_next_companion_tag.py
+          python3 scripts/test_next_rc_tag.py
+          python3 scripts/test_set_custom_client_signing_key.py
+          python3 scripts/test_write_companion_manifest.py
+          python3 scripts/test_write_desktop_release_list.py
+
       - name: Notarisation retries
         run: python3 scripts/test_macos_codesign_notarize.py
 
