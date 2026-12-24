@@ -31,7 +31,8 @@ pub enum Change {
     UnlockPin(String),
     /// The server's unattended access decision (onboard/unattended_off.rs).
     ClearUnattended,
-    /// The server with this key may use full rights (server_rights.rs).
+    /// The server an administrator was shown may use full rights
+    /// (server_rights::Shown).
     AllowServer(String),
 }
 
@@ -212,8 +213,8 @@ where
             // The PIN has no answer; one to the next question means it was read
             ask_id(conn).await.map(|_| ())
         }
-        Change::AllowServer(key) => {
-            conn.send_config(crate::server_rights::OPTION, key.clone()).await?;
+        Change::AllowServer(shown) => {
+            conn.send_config(crate::server_rights::OPTION, shown.clone()).await?;
             match conn.next_timeout(3000).await? {
                 Some(Data::Config((_, Some(taken)))) if taken == "Y" => Ok(()),
                 Some(Data::Config(_)) => Err(Kept("The service has another server by now. Run the command again.".to_owned()).into()),
@@ -300,7 +301,7 @@ fn write(change: &Change) -> ResultType<()> {
             crate::onboard::clear_unattended_access();
             true
         }
-        Change::AllowServer(key) => crate::server_rights::allow(key),
+        Change::AllowServer(shown) => crate::server_rights::allow(shown),
     };
     if !taken {
         bail!("The settings file didn't take the change.");

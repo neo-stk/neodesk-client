@@ -636,7 +636,8 @@ pub fn core_main() -> Option<CoreMainAction> {
                 if !(crate::platform::is_installed() && is_root()) {
                     cli_refuse(CLI_NEEDS_ADMIN);
                 }
-                let Some((host, key)) = crate::server_rights::shown(&crate::ipc::get_options()) else {
+                let shown = crate::server_rights::Shown::of(&crate::ipc::get_options());
+                let Some((shown, hosts)) = shown.and_then(|shown| shown.hosts().map(|hosts| (shown, hosts))) else {
                     cli_refuse("This computer has no server to allow, or its address isn't a plain one. Check the server's address and key first.");
                 };
                 // The Server page starts this elevated: the administrator
@@ -644,12 +645,12 @@ pub fn core_main() -> Option<CoreMainAction> {
                 // without rights can answer
                 #[cfg(windows)]
                 if args.get(1).map(String::as_str) == Some("--ask")
-                    && !crate::platform::windows::ask_to_allow_server(&host, &key)
+                    && !crate::platform::windows::ask_to_allow_server(&hosts, &shown.key)
                 {
                     std::process::exit(1);
                 }
-                match crate::ipc::command::hand_over(crate::ipc::command::Change::AllowServer(key.clone())) {
-                    Ok(_) => println!("Allowed: {host} with the key {key} may run tasks with full rights on this computer."),
+                match crate::ipc::command::hand_over(crate::ipc::command::Change::AllowServer(shown.to_text())) {
+                    Ok(_) => println!("Allowed: {hosts} with the key {} may run tasks with full rights on this computer.", shown.key),
                     Err(err) => cli_refuse(&err.to_string()),
                 }
             }

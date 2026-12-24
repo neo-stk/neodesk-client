@@ -1479,9 +1479,9 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                 }
                 allow_err!(stream.send(&Data::Config((name, value))).await);
             }
-            // The key of the server an administrator was shown and allowed
-            Some(key) if name == crate::server_rights::OPTION => {
-                let taken = peer.may_change_locked() && crate::server_rights::allow(&key);
+            // The server an administrator was shown and allowed
+            Some(shown) if name == crate::server_rights::OPTION => {
+                let taken = peer.may_change_locked() && crate::server_rights::allow(&shown);
                 if !taken {
                     peer.refused("to allow the server to use full rights");
                 }

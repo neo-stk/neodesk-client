@@ -216,7 +216,7 @@ pub fn apply_server_preset_of(file: &InstallFile) -> bool {
     }
     Config::set_option(PRESET_TAKEN.to_owned(), stamp);
     // Only an administrator writes that file
-    crate::server_rights::allow(&Config::get_option(keys::OPTION_KEY));
+    crate::server_rights::allow_installed();
     log::info!(
         "The install-time file set the server to {}",
         file.server.trim()

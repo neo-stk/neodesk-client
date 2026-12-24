@@ -18,9 +18,14 @@
 //! ([`settle`]): nobody can tell any more who set it.
 
 use hbb_common::{
-    config::{self, keys::OPTION_KEY, Config},
+    config::{
+        self,
+        keys::{OPTION_API_SERVER, OPTION_CUSTOM_RENDEZVOUS_SERVER, OPTION_KEY},
+        Config,
+    },
     log,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// The service option that holds the key of the server an administrator
@@ -39,6 +44,16 @@ pub fn granted() -> bool {
     }
     fixed_by_install() || is_granted(&Config::get_option(OPTION), &Config::get_option(OPTION_KEY))
 }
+
+/// Whether NeoDesk Headless takes no shell and no files session now. The word
+/// of its server opens them, or the device password from it, and they have the
+/// rights of whichever account it names.
+pub fn closes_headless() -> bool {
+    crate::headless::ENABLED && withheld()
+}
+
+/// The answer to such a session.
+pub const HEADLESS_CLOSED: &str = "This computer's server is not allowed to manage it yet. An administrator has to run neodesk --allow-server there.";
 
 /// Whether this process has full rights that the server may not use. What it
 /// does on the server's word is then the list for the sign-in screen
@@ -106,26 +121,69 @@ pub fn note_import(by_administrator: bool) {
     Config::set_option(OPTION.to_owned(), settled(&key));
 }
 
-/// An administrator allows the server with `key`, the one they were shown.
-/// False when another one is set by now, or none.
-pub fn allow(key: &str) -> bool {
-    if key.trim().is_empty() || key.trim() != Config::get_option(OPTION_KEY).trim() {
+/// The server an administrator is shown, as the settings name it. It is handed
+/// to the service as a whole, so what they saw is what they allow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shown {
+    pub key: String,
+    id_server: String,
+    api: String,
+}
+
+impl Shown {
+    /// The server in `options`, None without one.
+    pub fn of(options: &HashMap<String, String>) -> Option<Self> {
+        let get = |name: &str| options.get(name).map_or("", |v| v.trim()).to_owned();
+        let id_server = crate::common::get_custom_rendezvous_server(get(OPTION_CUSTOM_RENDEZVOUS_SERVER));
+        let api = crate::common::get_api_server(get(OPTION_API_SERVER), get(OPTION_CUSTOM_RENDEZVOUS_SERVER));
+        let shown = Self { key: get(OPTION_KEY), id_server, api };
+        (!shown.key.is_empty() && !shown.id_server.is_empty()).then_some(shown)
+    }
+
+    /// The hosts the app really connects to, in ASCII: the API server's, and
+    /// the ID server's when it is another one, as requests to the API go
+    /// through it too. None when one of the addresses reads as another one.
+    pub fn hosts(&self) -> Option<String> {
+        let api = real_host(&self.api)?;
+        let id_server = match self.id_server.contains("://") {
+            true => real_host(&self.id_server)?,
+            false => real_host(&format!("http://{}", self.id_server))?,
+        };
+        let name = |url: &url::Url| url.host_str().unwrap_or_default().to_owned();
+        Some(if name(&api) == name(&id_server) {
+            with_port(&api)
+        } else {
+            format!("{}, {}", with_port(&id_server), with_port(&api))
+        })
+    }
+
+    pub fn to_text(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+/// An administrator allows the server they were shown ([`Shown::to_text`]).
+/// False when it isn't the one that is set by now, or can't be shown.
+pub fn allow(shown: &str) -> bool {
+    let Ok(shown) = serde_json::from_str::<Shown>(shown) else {
+        return false;
+    };
+    if !may_allow(&shown, &Config::get_options()) {
         return false;
     }
     log::info!("An administrator allowed this computer's server to use full rights");
-    Config::set_option(OPTION.to_owned(), settled(key));
+    Config::set_option(OPTION.to_owned(), settled(&shown.key));
     true
 }
 
-/// The server in `options` as an administrator is shown it before they allow
-/// it: the host the app really connects to, in ASCII, and its key. None
-/// without a server, or for an address that reads as another one.
-pub fn shown(options: &HashMap<String, String>) -> Option<(String, String)> {
-    let get = |name: &str| options.get(name).map_or("", |v| v.trim()).to_owned();
-    let key = get(OPTION_KEY);
-    let api = crate::common::get_api_server(get("api-server"), get("custom-rendezvous-server"));
-    let host = real_host(&api)?;
-    (!key.is_empty()).then_some((host, key))
+fn may_allow(shown: &Shown, current: &HashMap<String, String>) -> bool {
+    shown.hosts().is_some() && Shown::of(current).as_ref() == Some(shown)
+}
+
+/// The server that is set comes from what only an administrator writes.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+pub fn allow_installed() {
+    Config::set_option(OPTION.to_owned(), settled(&Config::get_option(OPTION_KEY)));
 }
 
 /// Whether the Server page offers to allow the server: the service of this
@@ -141,19 +199,24 @@ pub fn offer(options: &HashMap<String, String>) -> bool {
         && !is_granted(get(OPTION), get(OPTION_KEY))
 }
 
-/// The host and port of an http(s) address, as the address parser of the HTTP
-/// client reads them. A name before an @ and a backslash make an address look
-/// like another one, so there is none for these.
-fn real_host(address: &str) -> Option<String> {
-    let url = url::Url::parse(address.trim()).ok()?;
-    if address.contains(['\\', '@']) || !matches!(url.scheme(), "https" | "http") {
+/// An address as the address parser of the HTTP client reads it. A name before
+/// an @ and a backslash make an address look like another one, so there is none
+/// for these.
+fn real_host(address: &str) -> Option<url::Url> {
+    let url = url::Url::parse(address).ok()?;
+    if address.contains(['\\', '@']) || !matches!(url.scheme(), "https" | "http" | "wss" | "ws") {
         return None;
     }
-    let host = url.host_str().filter(|host| host.is_ascii() && !host.is_empty())?;
-    Some(match url.port() {
+    let plain = url.host_str().map_or(false, |host| host.is_ascii() && !host.is_empty());
+    plain.then_some(url)
+}
+
+fn with_port(url: &url::Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    match url.port() {
         Some(port) => format!("{host}:{port}"),
         None => host.to_owned(),
-    })
+    }
 }
 
 /// Keeps the service's answer in options another process hands it.
@@ -243,21 +306,54 @@ mod tests {
         assert!(!granted_in(&sent));
     }
 
+    fn hosts_of(id_server: &str, api: &str) -> Option<String> {
+        Shown::of(&options(&[("custom-rendezvous-server", id_server), ("api-server", api), ("key", "MINE")]))?.hosts()
+    }
+
     #[test]
-    fn an_administrator_is_shown_the_host_the_app_connects_to() {
-        assert_eq!(real_host("https://desk.example/").as_deref(), Some("desk.example"));
-        assert_eq!(real_host("http://desk.example:21114").as_deref(), Some("desk.example:21114"));
+    fn an_administrator_is_shown_every_host_the_app_connects_to() {
+        let shown = |id_server: &str, api: &str| hosts_of(id_server, api).unwrap_or_default();
+        assert_eq!(shown("desk.example", "https://desk.example/"), "desk.example");
+        assert_eq!(shown("desk.example:21116", "https://desk.example:8443"), "desk.example:8443");
+        assert_eq!(shown("desk.example", ""), "desk.example:21121");
+        // The API's address alone doesn't name the server
+        assert_eq!(shown("other.example", "https://desk.example"), "other.example, desk.example");
         // Letters that look like others show as what they are
-        assert_eq!(real_host("https://d\u{435}sk.example").as_deref(), Some("xn--dsk-rdd.example"));
-        for address in [
-            r"https://evil.example\@good.example",
-            "https://good.example@evil.example",
-            "ftp://good.example",
-            "good.example",
-            "",
+        assert_eq!(shown("d\u{435}sk.example", "https://desk.example"), "xn--dsk-rdd.example, desk.example");
+        for (id_server, api) in [
+            ("desk.example", r"https://other.example\@desk.example"),
+            ("desk.example", "https://desk.example@other.example"),
+            ("desk.example", "ftp://desk.example"),
+            ("desk.example", "desk.example"),
+            ("desk.example@other.example", "https://desk.example"),
+            (r"other.example\desk.example", "https://desk.example"),
+            ("ftp://desk.example", "https://desk.example"),
+            ("", "https://desk.example"),
         ] {
-            assert_eq!(real_host(address), None, "{address}");
+            assert_eq!(hosts_of(id_server, api), None, "{id_server} {api}");
         }
+    }
+
+    /// The settings can change while the administrator reads the question.
+    #[test]
+    fn only_the_server_that_was_shown_is_allowed() {
+        let mut current = options(MINE);
+        current.insert("api-server".to_owned(), "https://mine.example".to_owned());
+        let shown = Shown::of(&current).unwrap();
+        assert!(may_allow(&serde_json::from_str(&shown.to_text()).unwrap(), &current));
+        for (name, value) in [
+            ("custom-rendezvous-server", "other.example"),
+            ("api-server", "https://other.example"),
+            ("key", "OTHER"),
+        ] {
+            let mut changed = current.clone();
+            changed.insert(name.to_owned(), value.to_owned());
+            assert!(!may_allow(&shown, &changed), "{name}");
+        }
+        // Nor one that can't be shown plainly
+        current.insert("api-server".to_owned(), "https://mine.example@other.example".to_owned());
+        assert!(!may_allow(&Shown::of(&current).unwrap(), &current));
+        assert!(!allow("MINE"));
     }
 
     #[test]

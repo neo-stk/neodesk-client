@@ -5206,13 +5206,13 @@ pub fn message_box(text: &str, copy_to_clipboard: bool) {
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_OK) };
 }
 
-/// Asks the administrator whether the server at `host` may use the service's
+/// Asks the administrator whether the server at `hosts` may use the service's
 /// full rights. No is the default answer.
-pub fn ask_to_allow_server(host: &str, key: &str) -> bool {
+pub fn ask_to_allow_server(hosts: &str, key: &str) -> bool {
     let translate = |name: &str| crate::lang::translate(name.to_owned());
     let text = format!(
         "{}\n\n{}: {key}",
-        translate("nd-server-rights-ask").replacen("{}", host, 1),
+        translate("nd-server-rights-ask").replacen("{}", hosts, 1),
         translate("nd-set-key")
     );
     let text = wide_string(&text);
