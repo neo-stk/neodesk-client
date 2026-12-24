@@ -1,6 +1,7 @@
 //! How long the service's restart of `--server` that isn't urgent waits for
-//! audit records the server doesn't have yet. They wait in the memory of
-//! `--server` only (server/audit_outbox.rs), so the restart loses them.
+//! audit records that are in the memory of `--server` only
+//! (server/audit_outbox.rs): on their way, or not taken by the disk. The
+//! restart loses them.
 
 use std::time::{Duration, Instant};
 
@@ -28,7 +29,7 @@ pub enum Restart {
 
 impl RestartHold {
     /// Whether the restart that is due at `now` goes ahead. `records` asks
-    /// `--server` how many records the server doesn't have yet.
+    /// `--server` how many records it would lose.
     pub fn decide(&mut self, now: Instant, records: impl FnOnce() -> usize) -> Restart {
         if self.asked.is_some_and(|asked| now.duration_since(asked) < ASK_AGAIN) {
             return Restart::Wait { first: false };

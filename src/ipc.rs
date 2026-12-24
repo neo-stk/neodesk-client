@@ -627,6 +627,12 @@ pub enum Data {
     /// writer took the record.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     DeviceAuditTaken(bool),
+    /// The session host's sealed audit records, which the root service keeps
+    /// on the disk (server/kept_records.rs), and its answer.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    KeepAuditRecords(crate::server::kept_records::Ask),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    KeptAuditRecords(crate::server::kept_records::Answer),
     /// The connection manager's result of a write job (files the peer sent
     /// here), for the device audit file: what this side wrote.
     DeviceAuditWriteJob {
@@ -772,9 +778,9 @@ pub enum Data {
     ControllingSessionCount(usize),
     #[cfg(target_os = "linux")]
     TerminalSessionCount(usize),
-    /// How many audit records the server doesn't have yet; None asks
+    /// How many audit records are lost when the process ends now; None asks
     #[cfg(target_os = "linux")]
-    UndeliveredAuditRecords(Option<usize>),
+    AuditRecordsAtRisk(Option<usize>),
     #[cfg(target_os = "windows")]
     PortForwardSessionCount(Option<usize>),
     SocksWs(Option<Box<(Option<config::Socks5Server>, String)>>),
@@ -952,6 +958,7 @@ pub async fn start(postfix: &str) -> ResultType<()> {
                                                     HandOver::Secrets(_) | HandOver::Settings(_)
                                                 )
                                                 | Data::ResourcePolicyToken(_)
+                                                | Data::KeepAuditRecords(_)
                                         ) {
                                             handle_service_sync(data, &mut stream, &peer).await;
                                         } else if command::is_command(&data, stream.peer_uid()) {
@@ -1773,9 +1780,9 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
             allow_err!(stream.send(&Data::TerminalSessionCount(count)).await);
         }
         #[cfg(target_os = "linux")]
-        Data::UndeliveredAuditRecords(None) => {
-            let count = crate::server::audit_outbox::undelivered();
-            allow_err!(stream.send(&Data::UndeliveredAuditRecords(Some(count))).await);
+        Data::AuditRecordsAtRisk(None) => {
+            let count = crate::server::audit_outbox::at_risk();
+            allow_err!(stream.send(&Data::AuditRecordsAtRisk(Some(count))).await);
         }
         #[cfg(feature = "hwcodec")]
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2502,6 +2509,9 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
                 token,
             ))
         }
+        Data::KeepAuditRecords(ask) if peer.is_service_peer() => {
+            Data::KeptAuditRecords(crate::server::kept_records::answer(ask))
+        }
         _ => return,
     };
     allow_err!(stream.send(&response).await);
@@ -3214,6 +3224,20 @@ pub async fn update_controlling_session_count(count: usize) -> ResultType<()> {
     Ok(())
 }
 
+/// The session host asks the root service about its kept audit records.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::main(flavor = "current_thread")]
+pub async fn ask_for_kept_audit_records(
+    ask: crate::server::kept_records::Ask,
+) -> ResultType<crate::server::kept_records::Answer> {
+    let mut service = connect_service(1_000).await?;
+    service.send(&Data::KeepAuditRecords(ask)).await?;
+    match service.next_timeout(5_000).await? {
+        Some(Data::KeptAuditRecords(answer)) => Ok(answer),
+        _ => bail!("the service did not answer"),
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::main(flavor = "current_thread")]
 pub async fn get_terminal_session_count() -> ResultType<usize> {
@@ -3228,12 +3252,12 @@ pub async fn get_terminal_session_count() -> ResultType<usize> {
 
 #[cfg(target_os = "linux")]
 #[tokio::main(flavor = "current_thread")]
-pub async fn get_undelivered_audit_records() -> ResultType<usize> {
+pub async fn get_audit_records_at_risk() -> ResultType<usize> {
     ask_server_process(
-        "undelivered audit records",
-        &Data::UndeliveredAuditRecords(None),
+        "audit records at risk",
+        &Data::AuditRecordsAtRisk(None),
         |answer| match answer {
-            Data::UndeliveredAuditRecords(count) => *count,
+            Data::AuditRecordsAtRisk(count) => *count,
             _ => None,
         },
     )

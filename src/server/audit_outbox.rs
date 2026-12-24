@@ -5,39 +5,44 @@
 //! neodesk, Audit records). While the server can't open one they wait here in
 //! the order they happened, and later ones line up behind them: its key is
 //! refused or can't be had, or it doesn't know the device's key yet. So do the
-//! ones above what it takes in a minute. Then they go in that order, each with
-//! how long it waited. A server that has no key takes them as they are.
+//! ones above what it takes in a minute, and all while it can't be reached.
+//! Then they go in that order, each with how long it waited. A server that has
+//! no key takes them as they are.
 //!
 //! Only the server's own word refuses a record for good, which is a sealed
 //! answer or one of a server without a key.
 //!
 //! Each record has an id (`nonce`), and the server stores it once however often
-//! it comes. What waits is in memory only: a restart of the app loses it. On
-//! Linux the service puts off its own restart of this process for a while
-//! ([`undelivered`], platform/linux/restart_hold.rs).
+//! it comes. An installed app also keeps what waits on the disk
+//! (kept_records.rs), and the next server process goes on with it. While some
+//! of it is in memory only, the Linux service puts off its own restart of this
+//! process ([`at_risk`], platform/linux/restart_hold.rs).
 
+use super::kept_records::{Kept, Store};
 use hbb_common::{
     bail,
     futures::future::BoxFuture,
     log,
-    tokio::{self, time},
+    sodiumoxide::crypto::secretbox,
+    tokio::{self, runtime::Handle, time},
     ResultType,
 };
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime},
+    sync::{mpsc, Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// How many records wait at most. The oldest go first.
-const MAX_WAITING: usize = 1000;
+const MAX_WAITING: usize = super::kept_records::MAX_RECORDS;
 
 /// How often the waiting records are tried.
 const TRY_AGAIN: Duration = Duration::from_secs(30);
 
-/// How long a record waits at most: the server takes no older one for older.
-const MAX_AGE: Duration = Duration::from_secs(48 * 3600);
+/// How long a record waits at most: no server takes the time of an older one,
+/// and some don't take that of a younger one (hbbs_http/record_age.rs).
+const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// How often a waiting record that fails, though the server is there, is tried
 /// before the ones behind it get their turn.
@@ -51,6 +56,8 @@ pub enum Attempt {
     Refused(String),
     /// It may take it later.
     Failed(String),
+    /// Nobody was there. The record waits.
+    Unreachable(String),
     /// It takes no more just now (HTTP 429): a device may send 20 records a
     /// minute. The others wait, and go out at that pace.
     Busy(String),
@@ -64,12 +71,24 @@ pub enum Attempt {
 type Send = Box<dyn Fn(String, Value) -> BoxFuture<'static, Attempt> + std::marker::Send + Sync>;
 
 struct Record {
-    /// The order the records happened in.
+    /// The order the records happened in: microseconds since 1970, each number
+    /// once, so it goes on after a restart.
     number: u64,
     url: String,
     body: Value,
     happened: (Instant, SystemTime),
     tries: usize,
+    disk: Disk,
+}
+
+/// Whether a record is on the disk, too.
+#[derive(Clone, Copy, PartialEq)]
+enum Disk {
+    No,
+    /// It is on its way there.
+    Asked,
+    Failed,
+    Kept,
 }
 
 impl Record {
@@ -78,6 +97,16 @@ impl Record {
     fn age(&self) -> Duration {
         let (running, wall) = self.happened;
         running.elapsed().max(wall.elapsed().unwrap_or_default())
+    }
+
+    fn kept(&self) -> Kept {
+        let at = self.happened.1.duration_since(UNIX_EPOCH).unwrap_or_default();
+        Kept {
+            number: self.number,
+            at: at.as_millis() as u64,
+            url: self.url.clone(),
+            body: self.body.clone(),
+        }
     }
 
     /// The body as it goes out, for one that waited with how long that was.
@@ -118,8 +147,24 @@ struct Waiting {
     running: Option<u64>,
 }
 
+impl Waiting {
+    fn next(&mut self) -> u64 {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        self.next = (now.as_micros() as u64).max(self.next + 1);
+        self.next
+    }
+}
+
+/// What the thread that writes the disk does, in this order.
+enum Job {
+    Keep(Kept),
+    Forget(Kept),
+}
+
 pub struct Outbox {
     waiting: Mutex<Waiting>,
+    /// To the disk, None when this app keeps nothing there.
+    disk: Mutex<Option<mpsc::Sender<Job>>>,
     send: Send,
     /// The delays before the second and the third attempt of a record that
     /// doesn't wait.
@@ -146,14 +191,24 @@ pub async fn post(url: String, body: Value) -> ResultType<()> {
     OUTBOX.post(url, body).await
 }
 
-/// How many audit records the server doesn't have yet.
-pub fn undelivered() -> usize {
-    OUTBOX.undelivered()
+/// Goes on with the records on the disk, where this app keeps some. For the
+/// server process, once it has the device's key and settings.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn start() {
+    if let Some((store, key)) = super::kept_records::store() {
+        OUTBOX.keep_in(store, key, Handle::current());
+    }
+}
+
+/// How many audit records are lost when this process ends now: the server
+/// doesn't have them yet, and the disk doesn't either.
+pub fn at_risk() -> usize {
+    OUTBOX.at_risk()
 }
 
 /// Says in the log what is lost when this process ends now.
 pub fn log_lost() {
-    match undelivered() {
+    match at_risk() {
         0 => {}
         lost => log::error!("The app ends, {lost} audit records it could not deliver are lost"),
     }
@@ -165,24 +220,136 @@ fn is_audit(url: &str) -> bool {
 
 impl Outbox {
     fn new(send: Send, backoff: [Duration; 2], again: Duration, max: usize, max_age: Duration) -> Self {
-        Self { waiting: Default::default(), send, backoff, again, max, max_age }
+        Self { waiting: Default::default(), disk: Default::default(), send, backoff, again, max, max_age }
     }
 
-    fn undelivered(&self) -> usize {
+    fn at_risk(&self) -> usize {
         let waiting = self.waiting.lock().unwrap();
-        waiting.records.len() + waiting.sending
+        waiting.records.iter().filter(|record| record.disk != Disk::Kept).count() + waiting.sending
+    }
+
+    /// Starts the thread that writes to the disk, which first takes back what
+    /// is there. Nothing there ever stops a session or this process.
+    fn keep_in(self: &Arc<Self>, mut store: Box<dyn Store>, key: secretbox::Key, runtime: Handle) {
+        let (jobs, todo) = mpsc::channel();
+        *self.disk.lock().unwrap() = Some(jobs);
+        let outbox = self.clone();
+        let work = move || {
+            outbox.take_back(&mut *store, &key, &runtime);
+            let mut failing = false;
+            for job in todo {
+                let done = match job {
+                    Job::Keep(record) => {
+                        let name = record.name();
+                        let done = record.seal(&key).and_then(|sealed| store.keep(&name, &sealed));
+                        outbox.was_kept(record.number, done.is_ok());
+                        done
+                    }
+                    Job::Forget(record) => store.forget(&record.name()),
+                };
+                match done {
+                    Ok(()) => {
+                        if std::mem::take(&mut failing) {
+                            log::info!("Audit records are kept on the disk again");
+                        }
+                    }
+                    Err(err) if !failing => {
+                        failing = true;
+                        log::error!("Audit records can't be kept on the disk and wait in memory only: {err}");
+                    }
+                    Err(_) => {}
+                }
+            }
+        };
+        if let Err(err) = std::thread::Builder::new().name("audit-records".to_owned()).spawn(work) {
+            log::error!("Audit records wait in memory only: {err}");
+            *self.disk.lock().unwrap() = None;
+        }
+    }
+
+    /// Lets the records on the disk wait here, from before a restart.
+    fn take_back(self: &Arc<Self>, store: &mut dyn Store, key: &secretbox::Key, runtime: &Handle) {
+        let (mut back, mut lost, mut last) = (Vec::new(), 0, None::<String>);
+        loop {
+            let (name, sealed) = match store.after(last.as_deref()) {
+                Ok(Some(found)) => found,
+                Ok(None) => break,
+                Err(err) => {
+                    log::error!("The audit records on the disk can't be read: {err}");
+                    break;
+                }
+            };
+            match Kept::open(&name, &sealed, key) {
+                Some(record) => back.push(record),
+                None => {
+                    lost += 1;
+                    store.forget(&name).ok();
+                }
+            }
+            last = Some(name);
+        }
+        if lost > 0 {
+            log::error!("{lost} audit records on the disk are damaged or of another key of this device, they are lost");
+        }
+        if back.is_empty() {
+            return;
+        }
+        log::info!("{} audit records from before the restart wait", back.len());
+        let mut waiting = self.waiting.lock().unwrap();
+        for record in back {
+            self.insert(
+                &mut waiting,
+                Record {
+                    number: record.number,
+                    happened: (Instant::now(), UNIX_EPOCH + Duration::from_millis(record.at)),
+                    url: record.url,
+                    body: record.body,
+                    tries: 0,
+                    disk: Disk::Kept,
+                },
+            );
+        }
+        self.try_them(&mut waiting, runtime);
+    }
+
+    fn was_kept(&self, number: u64, kept: bool) {
+        let mut waiting = self.waiting.lock().unwrap();
+        if let Some(record) = waiting.records.iter_mut().find(|record| record.number == number) {
+            record.disk = if kept { Disk::Kept } else { Disk::Failed };
+        }
+    }
+
+    /// Has the record written to the disk, unless it is there or on its way.
+    fn keep(&self, record: &mut Record) {
+        if matches!(record.disk, Disk::Asked | Disk::Kept) || !is_audit(&record.url) {
+            return;
+        }
+        if let Some(disk) = &*self.disk.lock().unwrap() {
+            disk.send(Job::Keep(record.kept())).ok();
+            record.disk = Disk::Asked;
+        }
+    }
+
+    /// The record is delivered or dropped.
+    fn forget(&self, record: &Record) {
+        if record.disk == Disk::No {
+            return;
+        }
+        if let Some(disk) = &*self.disk.lock().unwrap() {
+            disk.send(Job::Forget(record.kept())).ok();
+        }
     }
 
     async fn post(self: &Arc<Self>, url: String, body: Value) -> ResultType<()> {
         let (mut record, wait) = {
             let mut waiting = self.waiting.lock().unwrap();
-            waiting.next += 1;
             let record = Record {
-                number: waiting.next,
+                number: waiting.next(),
                 url,
                 body,
                 happened: (Instant::now(), SystemTime::now()),
                 tries: 0,
+                disk: Disk::No,
             };
             let wait = is_audit(&record.url) && !waiting.records.is_empty();
             (record, wait)
@@ -192,8 +359,17 @@ impl Outbox {
             return Ok(());
         }
         let _sending = is_audit(&record.url).then(|| Sending::new(self));
-        match self.deliver_now(&mut record).await {
-            Attempt::Stored => Ok(()),
+        let attempt = self.deliver_now(&mut record).await;
+        match attempt {
+            Attempt::Stored => {
+                self.forget(&record);
+                Ok(())
+            }
+            Attempt::Unreachable(err) if is_audit(&record.url) => {
+                log::warn!("Audit records wait, the server can't be reached: {err}");
+                self.wait(record);
+                Ok(())
+            }
             Attempt::NotOpened(err) => {
                 log::warn!("Audit records wait, the server can't open them: {err}");
                 self.wait(record);
@@ -206,18 +382,20 @@ impl Outbox {
             }
             Attempt::Refused(err)
             | Attempt::Failed(err)
+            | Attempt::Unreachable(err)
             | Attempt::Busy(err)
-            | Attempt::TooLarge(err) => bail!("{err}"),
+            | Attempt::TooLarge(err) => {
+                self.forget(&record);
+                bail!("{err}")
+            }
         }
     }
 
     /// Delivers a record that doesn't wait.
     ///
-    /// Audit records are compliance evidence: transport errors and 5xx (e.g. a
-    /// reverse proxy answering while the api server restarts) are tried again,
-    /// so transient failures don't silently drop them. The delays, not the
-    /// attempt count, are what cover a proxy that answers 502 during a restart:
-    /// it fails fast, so without them every attempt lands within a few seconds.
+    /// Audit records are compliance evidence: 5xx and answers that make no sense
+    /// are tried again, so transient failures don't silently drop them. When
+    /// nobody is there, the record waits.
     ///
     /// The window is bounded on the other side: an older server remembers a
     /// record's id for five minutes only and would store a later repeat again.
@@ -238,10 +416,10 @@ impl Outbox {
                     continue;
                 }
                 Attempt::Failed(err) | Attempt::TooLarge(err) => err,
-                Attempt::Busy(err) if !is_audit(&record.url) => err,
+                Attempt::Busy(err) | Attempt::Unreachable(err) if !is_audit(&record.url) => err,
                 done => {
                     if let Attempt::Refused(err) = &done {
-                        log::error!("Audit post dropped, the server refused it: {err}");
+                        log::error!("Audit post dropped: {err}");
                     }
                     return done;
                 }
@@ -249,6 +427,7 @@ impl Outbox {
             let delay = self.backoff.get(number - 1).filter(|_| started.elapsed() < RETRY_DEADLINE);
             if let Some(delay) = delay {
                 log::warn!("Audit post failed (attempt {number}/{attempts}): {err}");
+                self.keep(record);
                 time::sleep(*delay).await;
             }
             // Again after the delay, so no attempt starts past the deadline
@@ -264,22 +443,36 @@ impl Outbox {
 
     /// Puts the record where it belongs among the waiting ones and starts the
     /// task that tries them.
-    fn wait(self: &Arc<Self>, record: Record) {
+    fn wait(self: &Arc<Self>, mut record: Record) {
         let mut waiting = self.waiting.lock().unwrap();
+        // Asked for while it was tried, it may be there by now without anyone
+        // having noted it. Under the lock, so the note finds the record here.
+        record.disk = Disk::No;
+        self.keep(&mut record);
+        self.insert(&mut waiting, record);
+        self.try_them(&mut waiting, &Handle::current());
+    }
+
+    fn insert(&self, waiting: &mut Waiting, record: Record) {
         let at = waiting.records.partition_point(|other| other.number < record.number);
         waiting.records.insert(at, record);
         if waiting.records.len() > self.max {
-            waiting.records.pop_front();
+            if let Some(oldest) = waiting.records.pop_front() {
+                self.forget(&oldest);
+            }
             waiting.dropped += 1;
             if waiting.dropped == 1 {
                 log::error!("More than {} audit records wait, the oldest are dropped", self.max);
             }
         }
+    }
+
+    fn try_them(self: &Arc<Self>, waiting: &mut Waiting, runtime: &Handle) {
         if waiting.running.is_none() {
-            waiting.next += 1;
-            waiting.running = Some(waiting.next);
-            let task = Task(self.clone(), waiting.next);
-            tokio::spawn(async move {
+            let id = waiting.next();
+            waiting.running = Some(id);
+            let task = Task(self.clone(), id);
+            runtime.spawn(async move {
                 while !task.0.empty() {
                     time::sleep(task.0.again).await;
                     task.0.deliver_waiting().await;
@@ -305,6 +498,10 @@ impl Outbox {
     /// Sends the waiting records, oldest first, until one can't go out. A
     /// record stays in its place until the server has it.
     async fn deliver_waiting(&self) {
+        // Again to the disk with what it didn't take
+        for record in &mut self.waiting.lock().unwrap().records {
+            self.keep(record);
+        }
         loop {
             let next = {
                 let waiting = self.waiting.lock().unwrap();
@@ -322,14 +519,16 @@ impl Outbox {
             let too_old = waiting.records[at].age() >= self.max_age;
             match attempt {
                 Attempt::Stored => {}
-                Attempt::NotOpened(_) | Attempt::Busy(_) if !too_old => return,
+                Attempt::NotOpened(_) | Attempt::Busy(_) | Attempt::Unreachable(_) if !too_old => {
+                    return
+                }
                 Attempt::TooLarge(_) if waiting.records[at].shorten() => continue,
-                Attempt::NotOpened(err) | Attempt::Busy(err) => {
+                Attempt::NotOpened(err) | Attempt::Busy(err) | Attempt::Unreachable(err) => {
                     log::error!("An audit record was dropped, it waited {:?}: {err}", self.max_age);
                     waiting.dropped += 1;
                 }
                 Attempt::Refused(err) => {
-                    log::error!("A waiting audit record was dropped, the server refused it: {err}");
+                    log::error!("A waiting audit record was dropped: {err}");
                     waiting.dropped += 1;
                 }
                 Attempt::Failed(err) | Attempt::TooLarge(err) => {
@@ -341,7 +540,9 @@ impl Outbox {
                     waiting.dropped += 1;
                 }
             }
-            waiting.records.remove(at);
+            if let Some(record) = waiting.records.remove(at) {
+                self.forget(&record);
+            }
         }
     }
 }
@@ -381,7 +582,7 @@ async fn attempt(url: String, body: Value) -> Attempt {
     if !is_audit(&url) {
         return match crate::post_request_with_status(url, body.to_string(), "").await {
             Ok((status, text)) => verdict(status, &text),
-            Err(err) => Attempt::Failed(err.to_string()),
+            Err(err) => Attempt::Unreachable(err.to_string()),
         };
     }
     match crate::common::post_sealed_record(&url, &body).await {
@@ -390,6 +591,10 @@ async fn attempt(url: String, body: Value) -> Attempt {
         SealedPost::Busy(err) => Attempt::Busy(err),
         SealedPost::TooLarge(err) => Attempt::TooLarge(err),
         SealedPost::Failed(err) => Attempt::Failed(err),
+        SealedPost::Unreachable(err) => Attempt::Unreachable(err),
+        SealedPost::TooOld => {
+            Attempt::Refused("it is older than this server keeps the time of".to_owned())
+        }
         SealedPost::OtherServer => {
             Attempt::Refused("it is for a server the device has left".to_owned())
         }
@@ -406,6 +611,9 @@ fn verdict(status: u16, text: &str) -> Attempt {
         let err = format!("status {status}: {}", brief(text));
         return if status == 429 {
             Attempt::Busy(err)
+        } else if (502..=504).contains(&status) {
+            // A proxy with no server behind it
+            Attempt::Unreachable(err)
         } else if status >= 500 || status == 408 {
             Attempt::Failed(err)
         } else {
@@ -506,7 +714,7 @@ mod tests {
         }
         time::sleep(Duration::from_millis(1100)).await;
         assert!(numbers(&got).is_empty());
-        assert_eq!(outbox.undelivered(), 3);
+        assert_eq!(outbox.at_risk(), 3);
         *key.lock().unwrap() = true;
         until(|| got.lock().unwrap().len() == 3).await;
         until(|| outbox.waiting.lock().unwrap().running.is_none()).await;
@@ -670,12 +878,148 @@ mod tests {
     #[test]
     fn an_answer_says_whether_to_ask_again() {
         assert_eq!(verdict(200, "{}"), Attempt::Stored);
-        for (status, text) in [(200, r#"{"error":"database is locked"}"#), (502, ""), (408, "")] {
+        for (status, text) in [(200, r#"{"error":"database is locked"}"#), (500, ""), (408, "")] {
             assert!(matches!(verdict(status, text), Attempt::Failed(_)), "{status} {text}");
         }
         assert!(matches!(verdict(429, "{}"), Attempt::Busy(_)));
+        assert!(matches!(verdict(502, ""), Attempt::Unreachable(_)));
         for status in [400, 401, 404, 413] {
             assert!(matches!(verdict(status, "{}"), Attempt::Refused(_)), "{status}");
+        }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    mod on_the_disk {
+        use super::*;
+        use crate::server::kept_records::{key, Folder};
+        use hbb_common::{anyhow::anyhow, ResultType};
+        use std::path::PathBuf;
+
+        struct Dir(PathBuf);
+
+        impl Dir {
+            fn new() -> Self {
+                Self(std::env::temp_dir().join(format!("nd-outbox-{}", uuid::Uuid::new_v4())))
+            }
+
+            fn folder(&self) -> Folder {
+                Folder::at(self.0.clone(), 100, 100_000)
+            }
+
+            fn files(&self) -> usize {
+                std::fs::read_dir(&self.0).map_or(0, |files| files.count())
+            }
+        }
+
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).ok();
+            }
+        }
+
+        fn start(outbox: &Arc<Outbox>, store: impl Store + 'static) {
+            outbox.keep_in(Box::new(store), key(&[7; 64]).unwrap(), Handle::current());
+        }
+
+        fn record(n: u64) -> Value {
+            json!({"n": n, "nonce": format!("id-{n}")})
+        }
+
+        /// What waited goes on after a restart, in order, with its time and ID,
+        /// and once: nothing of it is left for the restart after.
+        #[tokio::test]
+        async fn records_outlive_the_process() {
+            let dir = Dir::new();
+            let (first, _) = outbox(10, |_| Attempt::Unreachable("no network".to_owned()));
+            start(&first, dir.folder());
+            for n in 1..=3 {
+                first.post(URL.to_owned(), record(n)).await.unwrap();
+            }
+            until(|| first.at_risk() == 0).await;
+            assert_eq!(dir.files(), 3);
+            // One of them is damaged meanwhile
+            let mut names: Vec<_> = std::fs::read_dir(&dir.0).unwrap().map(|f| f.unwrap().path()).collect();
+            names.sort();
+            std::fs::write(&names[1], b"damaged").unwrap();
+            time::sleep(Duration::from_millis(1_000)).await;
+
+            let (second, got) = outbox(10, |_| Attempt::Stored);
+            start(&second, dir.folder());
+            until(|| got.lock().unwrap().len() == 2).await;
+            until(|| dir.files() == 0).await;
+            assert_eq!(numbers(&got), [1, 3]);
+            for sent in got.lock().unwrap().iter() {
+                assert!(sent["age_seconds"].as_u64() >= Some(1), "{sent}");
+                assert_eq!(sent["nonce"], format!("id-{}", sent["n"]));
+            }
+
+            let (third, again) = outbox(10, |_| Attempt::Stored);
+            start(&third, dir.folder());
+            time::sleep(Duration::from_millis(200)).await;
+            assert!(again.lock().unwrap().is_empty());
+        }
+
+        /// A record belongs to the server it was made for.
+        #[tokio::test]
+        async fn records_of_the_old_server_dont_go_to_the_new_one() {
+            let dir = Dir::new();
+            let (before, _) = outbox(10, |_| Attempt::Unreachable("no network".to_owned()));
+            start(&before, dir.folder());
+            before.post(URL.to_owned(), record(1)).await.unwrap();
+            until(|| before.at_risk() == 0).await;
+
+            let went = Arc::new(Mutex::new(Vec::new()));
+            let to = went.clone();
+            let send = move |url: String, _: Value| -> BoxFuture<'static, Attempt> {
+                let taken = crate::common::is_sealed_api_url(&url, "https://new.example");
+                if taken {
+                    to.lock().unwrap().push(url);
+                }
+                Box::pin(async move {
+                    if taken { Attempt::Stored } else { Attempt::Refused("another server".to_owned()) }
+                })
+            };
+            let ms = Duration::from_millis;
+            let after = Arc::new(Outbox::new(Box::new(send), [ms(1), ms(1)], ms(20), 10, ms(60_000)));
+            start(&after, dir.folder());
+            until(|| dir.files() == 0).await;
+            after.post("https://new.example/api/audit/conn".to_owned(), record(2)).await.unwrap();
+            assert_eq!(*went.lock().unwrap(), ["https://new.example/api/audit/conn"]);
+        }
+
+        /// A disk that takes nothing.
+        struct Full(Arc<Mutex<bool>>, Folder);
+
+        impl Store for Full {
+            fn keep(&mut self, name: &str, sealed: &[u8]) -> ResultType<()> {
+                if *self.0.lock().unwrap() {
+                    return Err(anyhow!("no space left on device"));
+                }
+                self.1.keep(name, sealed)
+            }
+            fn forget(&mut self, name: &str) -> ResultType<()> {
+                self.1.forget(name)
+            }
+            fn after(&mut self, name: Option<&str>) -> ResultType<Option<(String, Vec<u8>)>> {
+                self.1.after(name)
+            }
+        }
+
+        /// The records wait in memory then, and go to the disk once it has room.
+        #[tokio::test]
+        async fn a_full_disk_stops_nothing() {
+            let dir = Dir::new();
+            let full = Arc::new(Mutex::new(true));
+            let (outbox, _) = outbox(10, |_| Attempt::NotOpened("refused".to_owned()));
+            start(&outbox, Full(full.clone(), dir.folder()));
+            for n in 1..=2 {
+                outbox.post(URL.to_owned(), record(n)).await.unwrap();
+            }
+            time::sleep(Duration::from_millis(100)).await;
+            assert_eq!((outbox.at_risk(), dir.files()), (2, 0));
+            *full.lock().unwrap() = false;
+            until(|| outbox.at_risk() == 0).await;
+            assert_eq!(dir.files(), 2);
         }
     }
 }
