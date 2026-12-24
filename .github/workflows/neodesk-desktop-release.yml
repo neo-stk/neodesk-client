@@ -458,22 +458,19 @@ jobs:
       # A release candidate of a main build makes its tag here, on the commit
       # that was built rather than wherever main is by now. A tag that is
       # there already names its commit itself.
-      - name: The commit to tag
-        id: target
+      - name: Make the tag
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
         run: |
           set -euo pipefail
-          python3 scripts/test_release_target.py
-          commit="$(bash scripts/release_target.sh "${TAG_NAME}" "${GITHUB_SHA}")"
-          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+          python3 scripts/test_release_tag.py
+          bash scripts/release_tag.sh "${TAG_NAME}" "${GITHUB_SHA}"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag_name }}
-          target_commitish: ${{ steps.target.outputs.commit }}
           name: ${{ needs.prepare.outputs.release_name }}
           body_path: release-notes.md
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}

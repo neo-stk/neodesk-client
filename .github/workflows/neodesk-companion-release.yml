@@ -350,10 +350,8 @@ jobs:
           name: neodesk-companion-generic-${{ github.sha }}
           path: out
 
-      # GitHub can refuse this with HTTP 403 when main's workflow files
-      # changed during the build: scripts/release_target.sh then says how to
-      # go on. The bundle can also be published by a new run, without
-      # building again:
+      # Without the tag, scripts/release_tag.sh makes it first. A bundle whose
+      # job could not publish can go out by a new run, without building again:
       #   gh workflow run neodesk-companion-publish.yml -f run_id=<this run>
       - name: Publish GitHub Release
         env:
