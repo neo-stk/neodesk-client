@@ -114,6 +114,24 @@ pub(super) fn forget_install_file() {
     }
 }
 
+/// Why `--option` and `--config` can't change `key` when the install-time
+/// file fixed it, and what does.
+pub fn fixed_by_joining(key: &str) -> Option<String> {
+    if !INSERTED.lock().unwrap().iter().any(|fixed| fixed == key) {
+        return None;
+    }
+    let now = config::OVERWRITE_SETTINGS.read().unwrap().get(key).cloned()?;
+    Some(fixed_text(key, &now, crate::headless::ENABLED))
+}
+
+fn fixed_text(key: &str, now: &str, headless: bool) -> String {
+    if headless {
+        format!("{key} was set when this computer joined its server and stays \"{now}\". To change it, join again: --enroll with the new values.")
+    } else {
+        format!("{key} was set when NeoDesk Companion was installed and stays \"{now}\". To change it, run the installer again with the new values.")
+    }
+}
+
 /// [`apply_install_file`] on the maps of the hard settings and the fixed
 /// options. `headless`: this is NeoDesk Headless.
 fn apply_to(
@@ -913,6 +931,22 @@ group=4
         let (mut hard, mut fixed) = (Default::default(), Default::default());
         apply_to(&InstallFile::parse("server=x"), false, &mut hard, &mut fixed);
         assert!(hard.is_empty());
+    }
+
+    #[test]
+    fn a_setting_fixed_by_joining_says_how_to_change_it() {
+        let key = "test-fixed-by-joining";
+        assert_eq!(fixed_by_joining(key), None);
+        // Fixed by the signed config: joining again wouldn't change it
+        config::OVERWRITE_SETTINGS.write().unwrap().insert(key.to_owned(), "https://a.example".to_owned());
+        assert_eq!(fixed_by_joining(key), None);
+        INSERTED.lock().unwrap().push(key.to_owned());
+        let why = fixed_by_joining(key);
+        INSERTED.lock().unwrap().retain(|k| k != key);
+        config::OVERWRITE_SETTINGS.write().unwrap().remove(key);
+        assert!(why.is_some_and(|why| why.contains(key) && why.contains("https://a.example")));
+        assert!(fixed_text(key, "", true).contains("--enroll"));
+        assert!(fixed_text(key, "", false).contains("installer"));
     }
 
     #[test]
