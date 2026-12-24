@@ -840,6 +840,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Prova en annan kod"),
         ("nd-join-leave-title", "Gå med i en annan server?"),
         ("nd-join-leave", "Lämna {} och gå med i {}? Den här datorn går då inte längre att nå via den gamla servern."),
+        ("nd-wazuh-removed", "Din NeoDesk-server har tagit bort Wazuh-agenten som din förra server hanterade på den här datorn."),
+        ("nd-wazuh-taken-over", "Din NeoDesk-server hanterar nu Wazuh-agenten på den här datorn. Tidigare gjorde din förra server det."),
         ("nd-join-leave-password", "Lösenordet som den gamla servern har satt för den här datorn tas bort. Om den nya servern inte sätter något kan du sätta ett eget under Inställningar, Säkerhet."),
         ("nd-console-password-ended", "Lösenordet som din tidigare server hade satt för den här datorn har tagits bort. Du kan sätta ett eget under Inställningar, Säkerhet."),
         ("nd-join", "Gå med"),

@@ -129,8 +129,9 @@ pub struct Job {
     pub audit_file: bool,
     /// The install this job belongs to; only echoed
     pub reference: String,
-    /// Parsed and ignored: taking over an agent NeoDesk doesn't manage is
-    /// the action `manage`
+    /// The server says that the agent here is one a former NeoDesk server of
+    /// this computer managed: ensure, manage and remove take its record.
+    /// Never an agent NeoDesk doesn't manage: that is the action `manage`
     pub take_over: bool,
     pub enrolment: Option<Enrolment>,
     /// The agent remove, manage and upgrade are for
@@ -214,6 +215,10 @@ pub fn parse(object: &Value) -> Result<Job, Bad> {
     if job.connection.is_empty() {
         return Err(invalid("connection"));
     }
+    job.take_over = match object.get("take_over") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or(invalid("take_over"))?,
+    };
     let enrolment = object.get("enrolment").filter(|v| !v.is_null());
     if action != Action::Ensure {
         // These act on an agent that is there, named by its id; none of
@@ -250,10 +255,6 @@ pub fn parse(object: &Value) -> Result<Job, Bad> {
     if action == Action::Manage {
         return Ok(job);
     }
-    job.take_over = match object.get("take_over") {
-        None | Some(Value::Null) => false,
-        Some(v) => v.as_bool().ok_or(invalid("take_over"))?,
-    };
     if let Some(enrolment) = enrolment {
         let field = |key: &str| text_of(enrolment, key).unwrap_or("").to_owned();
         let parsed = Enrolment::new(field("agent_id"), field("agent_name"), field("key"));

@@ -4,7 +4,11 @@
 
 import 'package:flutter_hbb/desktop/pages/cm/cm_widgets.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart'
-    show consolePasswordEndedLine, orgApprovalLine, unattendedOffLine;
+    show
+        consolePasswordEndedLine,
+        orgApprovalLine,
+        unattendedOffLine,
+        wazuhNoticeLine;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'harness.dart';
@@ -52,5 +56,14 @@ void main() {
     expect(consolePasswordEndedLine('ended', permanentSet: true), isNull);
     expect(consolePasswordEndedLine('active', permanentSet: true), isNull);
     expect(consolePasswordEndedLine('', permanentSet: false), isNull);
+  });
+
+  test('the home page says what became of a former server\'s Wazuh agent', () {
+    useLanguage('en');
+    expect(wazuhNoticeLine('taken-over'),
+        'Your NeoDesk server now manages the Wazuh agent on this computer. Your former server managed it before.');
+    expect(wazuhNoticeLine('removed'),
+        'Your NeoDesk server removed the Wazuh agent that your former server managed on this computer.');
+    expect(wazuhNoticeLine(''), isNull);
   });
 }

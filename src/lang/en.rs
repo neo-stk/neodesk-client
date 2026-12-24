@@ -338,6 +338,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Try another code"),
         ("nd-join-leave-title", "Join another server?"),
         ("nd-join-leave", "Leave {} and join {}? This computer will no longer be reachable through the old server."),
+        ("nd-wazuh-removed", "Your NeoDesk server removed the Wazuh agent that your former server managed on this computer."),
+        ("nd-wazuh-taken-over", "Your NeoDesk server now manages the Wazuh agent on this computer. Your former server managed it before."),
         ("nd-join-leave-password", "The password the old server set for this computer will be removed. If the new server sets none, set your own under Settings, Security."),
         ("nd-console-password-ended", "The password your former server set for this computer was removed. You can set your own under Settings, Security."),
         ("nd-join", "Join"),

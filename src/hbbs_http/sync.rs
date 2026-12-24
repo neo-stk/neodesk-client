@@ -1087,6 +1087,11 @@ fn strategy_option_locked(key: &str) -> bool {
     if key == crate::nd_device_password::OPTION {
         return true;
     }
+    // What became of a former server's Wazuh agent is the device's own record
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    if key == crate::fleet::wazuh::NOTICE_OPTION {
+        return true;
+    }
     // No server allows itself, and until it is allowed it leaves alone what a
     // person needs an administrator for
     if matches!(

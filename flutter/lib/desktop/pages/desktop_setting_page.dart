@@ -3283,6 +3283,17 @@ String? consolePasswordEndedLine(String option, {required bool permanentSet}) =>
     option.trim() == 'ended' && !permanentSet
         ? tr('nd-console-password-ended')
         : null;
+/// What became of the Wazuh agent a former server managed on this computer:
+/// "taken-over" or "removed" until the notice is closed
+/// (src/fleet/wazuh/mod.rs NOTICE_OPTION).
+const kOptionNdWazuhNotice = 'nd-wazuh-notice';
+
+/// What the window says about it; null when there is nothing to say.
+String? wazuhNoticeLine(String option) => switch (option.trim()) {
+      'taken-over' => tr('nd-wazuh-taken-over'),
+      'removed' => tr('nd-wazuh-removed'),
+      _ => null,
+    };
 
 bool _hidingShownOn(String key) => hidingOptionShownOn(
     bind.mainGetOptionSync(key: key),

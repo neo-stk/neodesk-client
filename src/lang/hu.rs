@@ -840,6 +840,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Új kód megadása"),
         ("nd-join-leave-title", "Csatlakozik egy másik kiszolgálóhoz?"),
         ("nd-join-leave", "Kilép a(z) {} kiszolgálóról, és csatlakozik a(z) {} kiszolgálóhoz? A számítógép ezután nem lesz elérhető a régi kiszolgálón keresztül."),
+        ("nd-wazuh-removed", "Az Ön NeoDesk-kiszolgálója eltávolította a Wazuh-ügynököt, amelyet ezen a számítógépen az előző kiszolgálója kezelt."),
+        ("nd-wazuh-taken-over", "A számítógép Wazuh-ügynökét mostantól az Ön NeoDesk-kiszolgálója kezeli. Korábban az előző kiszolgálója kezelte."),
         ("nd-join-leave-password", "A régi kiszolgáló által ehhez a számítógéphez beállított jelszó el lesz távolítva. Ha az új kiszolgáló nem állít be jelszót, állítson be sajátot a Beállítások, Biztonság alatt."),
         ("nd-console-password-ended", "Az előző kiszolgálója által ehhez a számítógéphez beállított jelszó el lett távolítva. Sajátot a Beállítások, Biztonság alatt állíthat be."),
         ("nd-join", "Csatlakozás"),

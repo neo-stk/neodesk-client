@@ -366,6 +366,32 @@ pub fn with_block(
     Ok((if out == conf { None } else { Some(out) }, text))
 }
 
+/// The configuration without NeoDesk's block, for the block found in it as
+/// [`with_block`] checks it with `existing`.
+pub fn without_block(
+    conf: &str,
+    existing: impl FnOnce(Option<&str>) -> Result<(), Invalid>,
+) -> Result<String, Invalid> {
+    let found = find_block(conf)?;
+    existing(found.map(|(start, end)| &conf[start..end]))?;
+    let Some((start, end)) = found else {
+        return Ok(conf.to_owned());
+    };
+    let before = &conf[..start];
+    // The empty line with_block puts before a block it adds
+    let before = before
+        .strip_suffix(newline_of(conf))
+        .filter(|rest| rest.ends_with('\n'))
+        .unwrap_or(before);
+    Ok(format!("{before}{}", &conf[end..]))
+}
+
+/// Whether NeoDesk's block of a configuration names a manager: NeoDesk
+/// installed the agent then. In one it adopted, the rest of the file does.
+pub fn block_names_manager(conf: &str) -> bool {
+    matches!(find_block(conf), Ok(Some((start, end))) if first_server(&conf[start..end]).is_some())
+}
+
 /// The first `<server>`'s address and port of a configuration: of
 /// NeoDesk's block when it has one, else of the whole file.
 pub fn manager_of(conf: &str) -> Option<String> {

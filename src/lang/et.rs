@@ -840,6 +840,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Proovi teist koodi"),
         ("nd-join-leave-title", "Liitud teise serveriga?"),
         ("nd-join-leave", "Lahkud serverist {} ja liitud serveriga {}? Vana serveri kaudu pole see arvuti enam kättesaadav."),
+        ("nd-wazuh-removed", "Sinu NeoDeski server eemaldas Wazuhi agendi, mida sinu eelmine server selles arvutis haldas."),
+        ("nd-wazuh-taken-over", "Selle arvuti Wazuhi agenti haldab nüüd sinu NeoDeski server. Varem haldas seda sinu eelmine server."),
         ("nd-join-leave-password", "Vana serveri sellele arvutile määratud parool eemaldatakse. Kui uus server parooli ei määra, määra oma jaotises Seaded, Turvalisus."),
         ("nd-console-password-ended", "Sinu eelmise serveri sellele arvutile määratud parool eemaldati. Oma parooli saad määrata jaotises Seaded, Turvalisus."),
         ("nd-join", "Liitu"),
