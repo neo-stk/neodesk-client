@@ -1124,6 +1124,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:allow-only-conn-window-open-tip", "NeoDesk 창이 열려 있는 동안에만 연결할 수 있습니다."),
         ("nd-desc:auto_disconnect_option_tip", "입력 없이 이 시간(분)이 지나면 세션을 종료합니다."),
         ("nd-desc:Use IP Whitelisting", "이 주소만 연결할 수 있습니다. 비워 두면 모두 허용합니다."),
+        ("nd-blocked-ips", "차단된 IP 주소"),
+        ("nd-desc:nd-blocked-ips", "이 주소는 허용되어 있어도 연결할 수 없습니다."),
         ("nd-desc:Use ID whitelisting", "이 NeoDesk ID만 연결할 수 있습니다. 비워 두면 모두 허용합니다."),
         ("nd-desc:Deny LAN discovery", "이 네트워크의 다른 컴퓨터 목록에 이 컴퓨터가 나타나지 않습니다."),
         ("nd-desc:keep-awake-during-incoming-sessions-label", "누군가 연결되어 있는 동안 이 컴퓨터가 절전 모드로 들어가지 않습니다."),

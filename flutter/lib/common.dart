@@ -3893,9 +3893,11 @@ get defaultOptionWhitelist => isCustomClient ? ',' : '';
 get defaultOptionAccessMode => isCustomClient ? 'custom' : '';
 get defaultOptionApproveMode => isCustomClient ? 'password-click' : '';
 
-bool whitelistNotEmpty() {
+/// Whether a list of addresses, [kOptionWhitelist] or [kOptionIpBlocklist],
+/// has entries.
+bool ipListNotEmpty(String option) {
   // https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/#whitelist
-  final v = bind.mainGetOptionSync(key: kOptionWhitelist);
+  final v = bind.mainGetOptionSync(key: option);
   return v != '' && v != ',';
 }
 

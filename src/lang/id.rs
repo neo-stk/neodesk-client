@@ -1124,6 +1124,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:allow-only-conn-window-open-tip", "Koneksi hanya berfungsi selama jendela NeoDesk terbuka."),
         ("nd-desc:auto_disconnect_option_tip", "Mengakhiri sesi setelah sekian menit tanpa input."),
         ("nd-desc:Use IP Whitelisting", "Hanya alamat ini yang boleh terhubung. Jika kosong, semua boleh."),
+        ("nd-blocked-ips", "Alamat IP yang diblokir"),
+        ("nd-desc:nd-blocked-ips", "Alamat ini tidak dapat terhubung, meskipun diizinkan."),
         ("nd-desc:Use ID whitelisting", "Hanya ID NeoDesk ini yang boleh terhubung. Jika kosong, semua boleh."),
         ("nd-desc:Deny LAN discovery", "Komputer lain di jaringan ini tidak menampilkan komputer ini."),
         ("nd-desc:keep-awake-during-incoming-sessions-label", "Komputer ini tidak masuk mode tidur selama ada yang terhubung."),

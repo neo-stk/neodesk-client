@@ -559,6 +559,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:allow-only-conn-window-open-tip", "Connections work only while the NeoDesk window is open."),
         ("nd-desc:auto_disconnect_option_tip", "Ends a session after this many minutes without input."),
         ("nd-desc:Use IP Whitelisting", "Only these addresses may connect. Empty allows all."),
+        ("nd-blocked-ips", "Blocked IP addresses"),
+        ("nd-desc:nd-blocked-ips", "These addresses can't connect, even if they are allowed."),
         ("nd-desc:Use ID whitelisting", "Only these NeoDesk IDs may connect. Empty allows all."),
         ("nd-desc:Deny LAN discovery", "Other computers on this network don't list this one."),
         ("nd-desc:keep-awake-during-incoming-sessions-label", "This computer doesn't go to sleep while someone is connected."),

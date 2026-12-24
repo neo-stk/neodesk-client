@@ -1060,6 +1060,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:allow-only-conn-window-open-tip", "Sas connessiones funtzionant petzi cando sa ventana de NeoDesk est aberta."),
         ("nd-desc:auto_disconnect_option_tip", "Acabat una sessione a pustis de custos minutos chene atziones."),
         ("nd-desc:Use IP Whitelisting", "Si podent connètere petzi custos indiritzos. Si est bòidu, sunt permìtidos totus."),
+        ("nd-blocked-ips", "Indiritzos IP blocados"),
+        ("nd-desc:nd-blocked-ips", "Custos indiritzos non si podent connètere, mancari siant autorizados."),
         ("nd-desc:Use ID whitelisting", "Si podent connètere petzi custos ID de NeoDesk. Si est bòidu, sunt permìtidos totus."),
         ("nd-desc:Deny LAN discovery", "Sos àteros elaboradores in custa rete non mustrant custu elaboradore."),
         ("nd-desc:keep-awake-during-incoming-sessions-label", "Custu elaboradore non s'addormit cando calicunu est connessu."),

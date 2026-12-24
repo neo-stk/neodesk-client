@@ -25,7 +25,7 @@ use crate::{
 };
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use crate::{common::DEVICE_NAME, flutter::connection_manager::start_channel};
-use cidr_utils::cidr::IpCidr;
+use super::ip_lists::{self, Refused, OPTION_IP_BLOCKLIST};
 #[cfg(target_os = "android")]
 use hbb_common::protobuf::EnumOrUnknown;
 use hbb_common::{
@@ -756,22 +756,19 @@ fn send_timeout_of(lr: &LoginRequest) -> u64 {
     }
 }
 
-/// Whether the IP whitelist takes `ip`: it is empty, says 0.0.0.0 or names it.
-fn ip_whitelist_allows(ip: std::net::IpAddr) -> bool {
-    let whitelist = ip_whitelist_entries(&Config::get_option("whitelist"));
-    whitelist.is_empty()
-        || whitelist
-            .iter()
-            .any(|x| x == "0.0.0.0" || IpCidr::from_str(x).map_or(false, |y| y.contains(ip)))
+/// Why this computer's own lists of addresses keep `ip` out, None when they
+/// don't.
+fn ip_refusal(ip: std::net::IpAddr) -> Option<Refused> {
+    ip_lists::refusal(ip, &Config::get_option(OPTION_IP_BLOCKLIST), &Config::get_option("whitelist"))
 }
 
 /// Whether a caller at `ip` may connect now, as its login was checked.
 fn ip_allowed(ip: std::net::IpAddr) -> bool {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if !crate::onboard::org_policy_allows_ip(ip) {
+    if crate::onboard::org_policy_refuses_ip(ip).is_some() {
         return false;
     }
-    ip_whitelist_allows(ip)
+    ip_refusal(ip).is_none()
 }
 
 fn id_whitelist_entries() -> Vec<String> {
@@ -788,15 +785,6 @@ fn caller_id_allowed(id: &str) -> bool {
     whitelist.is_empty() || id_whitelist_allows(&whitelist, id)
 }
 
-/// The entries of the IP whitelist, without the spaces around them. An entry
-/// of only spaces stays as an empty one: such a list lets nobody in.
-fn ip_whitelist_entries(option: &str) -> Vec<String> {
-    option
-        .split(',')
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| entry.trim().to_owned())
-        .collect()
-}
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Whether the DRM backend can serve a Wayland login screen here.
@@ -1948,26 +1936,22 @@ impl Connection {
     }
 
     async fn check_whitelist(&mut self, addr: &SocketAddr) -> bool {
-        if !ip_whitelist_allows(addr.ip()) {
-            self.send_login_error("Your ip is blocked by the peer")
-                .await;
-            self.post_alarm_audit(
-                AlarmAuditType::IpWhitelist, //"ip whitelist",
-                json!({ "ip":addr.ip() }),
-            );
-            return false;
-        }
-        // The organization's allowed IP ranges (NeoDesk), with the same
-        // message, which the RustDesk apps show in their language
+        let refused = ip_refusal(addr.ip());
+        // The organization's IP ranges (NeoDesk), with the same message,
+        // which the RustDesk apps show in their language
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if !crate::onboard::org_policy_allows_ip(addr.ip()) {
-            log::info!("#{} Refused {}: not in the organization's allowed IP ranges", self.inner.id, addr.ip());
-            self.send_login_error("Your ip is blocked by the peer")
-                .await;
-            self.post_alarm_audit(AlarmAuditType::IpWhitelist, json!({ "ip": addr.ip() }));
-            return false;
-        }
-        true
+        let refused = refused.or_else(|| crate::onboard::org_policy_refuses_ip(addr.ip()));
+        let Some(refused) = refused else {
+            return true;
+        };
+        log::info!("#{} Refused {}: {refused:?} by the lists of addresses", self.inner.id, addr.ip());
+        self.send_login_error("Your ip is blocked by the peer").await;
+        let alarm = match refused {
+            Refused::Blocked => AlarmAuditType::IpBlocked,
+            Refused::NotAllowed => AlarmAuditType::IpWhitelist,
+        };
+        self.post_alarm_audit(alarm, json!({ "ip": addr.ip() }));
+        false
     }
 
     async fn check_id_whitelist(&mut self) -> bool {
@@ -2454,7 +2438,10 @@ impl Connection {
         v["info"] = serde_json::Value::String(info.to_string());
         v["conn_id"] = json!(self.inner.id());
         v["nonce"] = json!(uuid::Uuid::new_v4().to_string());
-        if typ == AlarmAuditType::IpWhitelist || typ == AlarmAuditType::IdWhitelist {
+        if matches!(
+            typ,
+            AlarmAuditType::IpWhitelist | AlarmAuditType::IdWhitelist | AlarmAuditType::IpBlocked
+        ) {
             if let Some(audit_ref) = self.conn_audit_ref() {
                 v["conn_audit_ref"] = json!(audit_ref);
             }
@@ -8253,6 +8240,7 @@ pub enum AlarmAuditType {
     TerminalOsLoginConcurrency = 8,
     SessionScopeViolation = 9,
     IdWhitelist = 10,
+    IpBlocked = 11,
 }
 
 pub enum FileAuditType {
@@ -10031,14 +10019,6 @@ mod test {
         assert_eq!(send_timeout_of(&lr), SEND_TIMEOUT_OTHER);
         lr.set_port_forward(Default::default());
         assert_eq!(send_timeout_of(&lr), SEND_TIMEOUT_OTHER);
-    }
-
-    #[test]
-    fn spaces_in_the_ip_whitelist_change_nothing() {
-        assert_eq!(ip_whitelist_entries("192.168.1.0/24, 10.0.0.1 ,,"), ["192.168.1.0/24", "10.0.0.1"]);
-        assert!(ip_whitelist_entries("").is_empty() && ip_whitelist_entries(",").is_empty());
-        // Still on, and lets nobody in
-        assert_eq!(ip_whitelist_entries(" "), [""]);
     }
 
     /// A session that may control this computer hears why privacy mode was

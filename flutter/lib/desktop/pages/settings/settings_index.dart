@@ -122,6 +122,7 @@ const kSettingsIndex = <SettingsIndexEntry>[
   SettingsIndexEntry('security', 'Security', 'Deny LAN discovery', 'nd-desc:Deny LAN discovery', 'switch', false, '', [], ''),
   SettingsIndexEntry('security', 'Security', 'Enable direct IP access', 'nd-desc:Enable direct IP access', 'switch', false, '', [], ''),
   SettingsIndexEntry('security', 'Security', 'Use IP Whitelisting', 'nd-desc:Use IP Whitelisting', 'button', false, 'Change', [], ''),
+  SettingsIndexEntry('security', 'Security', 'nd-blocked-ips', 'nd-desc:nd-blocked-ips', 'button', false, 'Change', [], ''),
   SettingsIndexEntry('security', 'Security', 'Use ID whitelisting', 'nd-desc:Use ID whitelisting', 'button', false, 'Change', [], ''),
   SettingsIndexEntry('security', 'Security', 'auto_disconnect_option_tip', 'nd-desc:auto_disconnect_option_tip', 'switch', false, '', [], ''),
   SettingsIndexEntry('security', 'Security', 'keep-awake-during-incoming-sessions-label', 'nd-desc:keep-awake-during-incoming-sessions-label', 'switch', true, '', [], ''),

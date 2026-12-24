@@ -1339,6 +1339,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           reverse: true, enabled: enabled),
       ...directIp(context),
       whitelist(),
+      ipBlocklist(),
       idWhitelist(),
       ...autoDisconnect(context),
       _OptionCheckBox(context, 'keep-awake-during-incoming-sessions-label',
@@ -1393,8 +1394,8 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
     ];
   }
 
-  /// The allowed IPs or IDs: Change opens the list, the warning mark says
-  /// that a list is set and only those may connect.
+  /// The allowed or blocked IPs, or the allowed IDs: Change opens the list,
+  /// the warning mark says that one is set.
   Widget _allowList(String label, String tip, String key, bool Function() set,
       void Function({Function()? callback}) change) {
     return Tooltip(
@@ -1414,8 +1415,19 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
     );
   }
 
-  Widget whitelist() => _allowList('Use IP Whitelisting', 'whitelist_tip',
-      kOptionWhitelist, whitelistNotEmpty, changeWhiteList);
+  Widget whitelist() => _allowList(
+      'Use IP Whitelisting',
+      'whitelist_tip',
+      kOptionWhitelist,
+      () => ipListNotEmpty(kOptionWhitelist),
+      ({callback}) => changeIpList(kOptionWhitelist, callback: callback));
+
+  Widget ipBlocklist() => _allowList(
+      'nd-blocked-ips',
+      'nd-desc:nd-blocked-ips',
+      kOptionIpBlocklist,
+      () => ipListNotEmpty(kOptionIpBlocklist),
+      ({callback}) => changeIpList(kOptionIpBlocklist, callback: callback));
 
   Widget idWhitelist() => _allowList('Use ID whitelisting', 'id_whitelist_tip',
       kOptionIdWhitelist, idWhitelistNotEmpty, changeIdWhiteList);

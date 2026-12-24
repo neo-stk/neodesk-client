@@ -846,10 +846,16 @@ pub fn org_policy_allows_switch(name: &str) -> bool {
     companion::session_rules().allows_switch(name)
 }
 
-/// Whether the organization's allowed IP ranges let a connection from
-/// `ip` sign in; true when it has none.
-pub fn org_policy_allows_ip(ip: std::net::IpAddr) -> bool {
-    companion::session_rules().allows_ip(ip)
+/// Why the organization's IP ranges keep a connection from `ip` out, None
+/// when they don't.
+pub fn org_policy_refuses_ip(ip: std::net::IpAddr) -> Option<crate::server::ip_lists::Refused> {
+    use crate::server::ip_lists::Refused;
+    let rules = companion::session_rules();
+    if rules.blocks_ip(ip) {
+        Some(Refused::Blocked)
+    } else {
+        (!rules.allows_ip(ip)).then_some(Refused::NotAllowed)
+    }
 }
 
 /// Keeps a file transfer the supporter started, for the session bar. Called

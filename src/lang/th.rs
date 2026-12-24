@@ -1060,6 +1060,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:allow-only-conn-window-open-tip", "เชื่อมต่อได้เฉพาะตอนที่หน้าต่าง NeoDesk เปิดอยู่"),
         ("nd-desc:auto_disconnect_option_tip", "สิ้นสุดเซสชันเมื่อไม่มีการป้อนข้อมูลครบตามจำนวนนาทีนี้"),
         ("nd-desc:Use IP Whitelisting", "เชื่อมต่อได้เฉพาะที่อยู่เหล่านี้ ถ้าเว้นว่างจะอนุญาตทั้งหมด"),
+        ("nd-blocked-ips", "ที่อยู่ IP ที่ถูกบล็อก"),
+        ("nd-desc:nd-blocked-ips", "ที่อยู่เหล่านี้เชื่อมต่อไม่ได้ แม้จะได้รับอนุญาตแล้วก็ตาม"),
         ("nd-desc:Use ID whitelisting", "เชื่อมต่อได้เฉพาะ NeoDesk ID เหล่านี้ ถ้าเว้นว่างจะอนุญาตทั้งหมด"),
         ("nd-desc:Deny LAN discovery", "คอมพิวเตอร์เครื่องอื่นในเครือข่ายนี้จะไม่เห็นเครื่องนี้ในรายการ"),
         ("nd-desc:keep-awake-during-incoming-sessions-label", "คอมพิวเตอร์เครื่องนี้จะไม่เข้าสู่โหมดสลีประหว่างที่มีคนเชื่อมต่ออยู่"),
