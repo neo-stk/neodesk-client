@@ -5,7 +5,7 @@ use crate::tunnel_frames::{Received, TunnelStream};
 use hbb_common::{
     allow_err, bail,
     config::READ_TIMEOUT,
-    futures::{SinkExt, StreamExt},
+    futures::{stream::FuturesUnordered, SinkExt, StreamExt},
     log,
     message_proto::*,
     protobuf::Message as _,
@@ -69,17 +69,38 @@ fn rdp_display_name(lc: &Arc<RwLock<LoginConfigHandler>>, id: &str) -> String {
     }
 }
 
-pub async fn listen(
+/// How setting up a connection through the tunnel ended.
+enum Setup {
+    /// Logged in: the connection, and whether both sides do frames for the
+    /// tunnel (tunnel_frames.rs).
+    Ready(Stream, bool),
+    /// The program here closed its side before.
+    Left,
+    /// The device turned the login down for good; the person was told.
+    Refused,
+    /// The person doesn't want an unencrypted tunnel.
+    CloseTunnel,
+}
+
+/// How many connections of one tunnel are set up at the same time. The device
+/// takes 16 from one address that haven't logged in yet.
+const MAX_CONNECTING: usize = 8;
+
+/// Listens on `port` and forwards every connection through a session of its
+/// own, whose state `connection` makes; `lc` is the tunnel's own state.
+///
+/// The first connection is set up alone, since it may ask for the password or
+/// for a permission. Once one has logged in, up to [`MAX_CONNECTING`] are set
+/// up side by side, until one fails.
+pub async fn listen<I: Interface>(
     id: String,
     password: String,
     port: i32,
-    interface: impl Interface,
+    connection: impl Fn() -> I,
     ui_receiver: mpsc::UnboundedReceiver<Data>,
     key: &str,
     token: &str,
     lc: Arc<RwLock<LoginConfigHandler>>,
-    remote_host: String,
-    remote_port: i32,
 ) -> ResultType<()> {
     let listener = tcp::new_listener(format!("127.0.0.1:{}", port), true).await?;
     let addr = listener.local_addr()?;
@@ -89,18 +110,31 @@ pub async fn listen(
         run_rdp(addr.port(), &rdp_display_name(&lc, &id));
     }
     let mut ui_receiver = ui_receiver;
+    let mut connecting = FuturesUnordered::new();
+    // What the person answers goes to every connection that is being set up
+    let mut answers: Vec<mpsc::UnboundedSender<Data>> = Vec::new();
+    let mut logged_in = false;
     loop {
+        let room = if logged_in { MAX_CONNECTING } else { 1 };
         tokio::select! {
-            Ok((forward, addr)) = listener.accept() => {
+            Ok((forward, addr)) = listener.accept(), if connecting.len() < room => {
                 log::info!("new connection from {:?}", addr);
-                lc.write().unwrap().port_forward = (remote_host.clone(), remote_port);
-                let id = id.clone();
-                let password = password.clone();
-                let mut forward = Framed::new(forward, BytesCodec::new());
-                let mut close_port_forward = false;
-                match connect_and_login(&id, &password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward).await {
-                    Ok(Some((stream, frames))) => {
-                        let interface = interface.clone();
+                let interface = connection();
+                let (answer, mut ui_receiver) = mpsc::unbounded_channel();
+                answers.retain(|answer| !answer.is_closed());
+                answers.push(answer);
+                let (id, password) = (&id, &password);
+                connecting.push(async move {
+                    let mut forward = Framed::new(forward, BytesCodec::new());
+                    let result = connect_and_login(id, password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp).await;
+                    (result, forward, interface, addr)
+                });
+            }
+            Some((result, forward, interface, addr)) = connecting.next(), if !connecting.is_empty() => {
+                match result {
+                    Ok(Setup::Ready(stream, frames)) => {
+                        logged_in = true;
+                        lc.write().unwrap().take_login(&interface.get_lch().read().unwrap());
                         tokio::spawn(async move {
                             match run_forward(forward, stream, frames).await {
                                 // The device ended the tunnel on purpose
@@ -112,15 +146,17 @@ pub async fn listen(
                                 Err(err) => interface.msgbox("error", "Error", &err.to_string(), ""),
                             }
                             log::info!("connection from {:?} closed", addr);
-                       });
+                        });
                     }
-                    _ if close_port_forward => {
+                    Ok(Setup::CloseTunnel) => {
                         break;
                     }
+                    Ok(Setup::Left) => {}
+                    Ok(Setup::Refused) => logged_in = false,
                     Err(err) => {
+                        logged_in = false;
                         interface.on_establish_connection_error(err.to_string());
                     }
-                    _ => {}
                 }
             }
             d = ui_receiver.recv() => {
@@ -132,7 +168,9 @@ pub async fn listen(
                         println!("receive run_rdp from ui_receiver");
                         run_rdp(addr.port(), &rdp_display_name(&lc, &id));
                     }
-                    _ => {}
+                    Some(d) => answers.retain(|answer| answer.send(d.clone()).is_ok()),
+                    // The window is gone
+                    None => break,
                 }
             }
         }
@@ -140,8 +178,7 @@ pub async fn listen(
     Ok(())
 }
 
-/// Connects and logs in: the connection, and whether both sides do frames
-/// for the tunnel (tunnel_frames.rs). None when it ended before.
+/// Connects and logs in.
 async fn connect_and_login(
     id: &str,
     password: &str,
@@ -151,8 +188,7 @@ async fn connect_and_login(
     key: &str,
     token: &str,
     is_rdp: bool,
-    close_port_forward: &mut bool,
-) -> ResultType<Option<(Stream, bool)>> {
+) -> ResultType<Setup> {
     let conn_type = if is_rdp {
         ConnType::RDP
     } else {
@@ -164,8 +200,7 @@ async fn connect_and_login(
     // Also for direct IP access, which is never encrypted (neodeskapp/neodesk#786)
     if !stream.is_secured() {
         if !confirm_insecure_connection(&interface, ui_receiver).await {
-            *close_port_forward = true;
-            return Ok(None);
+            return Ok(Setup::CloseTunnel);
         }
     }
     let mut buffer = Vec::new();
@@ -189,13 +224,13 @@ async fn connect_and_login(
                     match msg_in.union {
                         Some(message::Union::Hash(hash)) => {
                             if !interface.handle_hash(password, hash, &mut stream).await {
-                                return Ok(None);
+                                return Ok(Setup::Refused);
                             }
                         }
                         Some(message::Union::LoginResponse(lr)) => match lr.union {
                             Some(login_response::Union::Error(err)) => {
                                 if !interface.handle_login_error(&err) {
-                                    return Ok(None);
+                                    return Ok(Setup::Refused);
                                 }
                             }
                             Some(login_response::Union::PeerInfo(pi)) => {
@@ -236,7 +271,7 @@ async fn connect_and_login(
                 if let Some(Ok(bytes)) = res {
                     buffer.extend(bytes);
                 } else {
-                    return Ok(None);
+                    return Ok(Setup::Left);
                 }
             },
         }
@@ -248,7 +283,7 @@ async fn connect_and_login(
                 .await
         );
     }
-    Ok(Some((stream, frames)))
+    Ok(Setup::Ready(stream, frames))
 }
 
 /// Forwards until either side closes; the reason when the device ended the
