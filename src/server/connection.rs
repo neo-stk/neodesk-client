@@ -2773,6 +2773,7 @@ impl Connection {
                 platform_additions.insert(nd_signin::LOGON_STATE_KEY.into(), json!(state.as_str()));
             }
             nd_signin::add_capability(&mut platform_additions, nd_signin_host::can_sign_in());
+            platform_additions.insert(crate::auto_login::CAPABILITY_KEY.into(), json!(true));
         }
 
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -3563,6 +3564,41 @@ impl Connection {
         // Switch to the primary display.
         self.note_peer_input();
         self.tx_input.send(MessageInput::Key((msg, press))).ok();
+    }
+
+    /// Auto login: the password and Return, typed only when a check right
+    /// before finds the sign-in or lock screen.
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    async fn type_auto_login(&self, password: String) {
+        // A peer can send this at any rate, hence the throttled logs
+        let at_logon_screen = tokio::task::spawn_blocking(crate::platform::is_logon_screen)
+            .await
+            .unwrap_or_else(|e| {
+                hbb_common::throttled_log!(
+                    Duration::from_secs(60),
+                    error,
+                    "Failed to check for the lock screen: {}",
+                    e
+                );
+                false
+            });
+        if !at_logon_screen {
+            hbb_common::throttled_log!(
+                Duration::from_secs(60),
+                info,
+                "Auto login dropped, not at the sign-in or lock screen"
+            );
+            return;
+        }
+        let mut key_event = KeyEvent::new();
+        key_event.mode = KeyboardMode::Legacy.into();
+        key_event.press = true;
+        key_event.set_seq(password);
+        CLICK_TIME.store(get_time(), Ordering::SeqCst);
+        MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
+        self.input_key(key_event.clone(), false);
+        key_event.set_control_key(ControlKey::Return);
+        self.input_key(key_event, true);
     }
 
     /// Input of this connection's peer arrived.
@@ -4762,6 +4798,16 @@ impl Connection {
                         #[cfg(target_os = "android")]
                         crate::clipboard::handle_msg_multi_clipboards(_mcb);
                     }
+                }
+                #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+                Some(message::Union::OsLogin(login)) => {
+                    if self.is_authed_view_camera_conn() {
+                        return true;
+                    }
+                    if self.peer_keyboard_enabled() {
+                        self.type_auto_login(login.password).await;
+                    }
+                    self.update_auto_disconnect_timer();
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 Some(message::Union::Cliprdr(clip)) => {
@@ -7580,7 +7626,8 @@ impl Connection {
             // The handlers intentionally ignore these messages for view-camera sessions.
             Some(message::Union::MouseEvent(_))
             | Some(message::Union::PointerDeviceEvent(_))
-            | Some(message::Union::KeyEvent(_)) => true,
+            | Some(message::Union::KeyEvent(_))
+            | Some(message::Union::OsLogin(_)) => true,
             Some(message::Union::AudioFrame(_))
             | Some(message::Union::VoiceCallRequest(_))
             | Some(message::Union::VoiceCallResponse(_)) => true,
@@ -7701,6 +7748,7 @@ impl Connection {
             Some(message::Union::ScreenshotRequest(_)) => "screenshot_request",
             Some(message::Union::ScreenshotResponse(_)) => "screenshot_response",
             Some(message::Union::TerminalAction(_)) => "terminal_action",
+            Some(message::Union::OsLogin(_)) => "os_login",
             Some(message::Union::TerminalResponse(_)) => "terminal_response",
             Some(message::Union::Misc(misc)) => Self::misc_message_family(misc),
             Some(_) => "message.other",
