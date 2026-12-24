@@ -568,6 +568,7 @@ pub mod client {
             None,
             None,
             None,
+            "",
         );
         let (sender, mut events) = mpsc::unbounded_channel();
         *session.sender.write().unwrap() = Some(sender);
@@ -662,6 +663,7 @@ pub mod client {
             None,
             None,
             None,
+            "",
         );
         let (sender, mut events) = mpsc::unbounded_channel();
         *session.sender.write().unwrap() = Some(sender);
