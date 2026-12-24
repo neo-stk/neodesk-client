@@ -14,6 +14,7 @@ pub mod enrollment;
 mod http_client;
 pub mod pairing;
 pub mod pairing_proof;
+pub mod record_age;
 pub mod record_upload;
 pub mod recording_rule;
 mod refusal_report;

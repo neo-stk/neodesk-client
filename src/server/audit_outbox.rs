@@ -41,7 +41,7 @@ const MAX_WAITING: usize = super::kept_records::MAX_RECORDS;
 const TRY_AGAIN: Duration = Duration::from_secs(30);
 
 /// How long a record waits at most: no server takes the time of an older one,
-/// and some don't take that of a younger one (`takes_age` in common.rs).
+/// and some don't take that of a younger one (hbbs_http/record_age.rs).
 const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// How often a waiting record that fails, though the server is there, is tried

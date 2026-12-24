@@ -604,6 +604,15 @@ async fn start_hbbs_sync_async() {
                                 &server_key,
                             );
                         }
+                        // How old an audit record it takes; only a sealed
+                        // answer says it
+                        if secure_response {
+                            crate::hbbs_http::record_age::note(
+                                telemetry_base,
+                                sealed_only.get(crate::hbbs_http::record_age::FIELD),
+                                matches!(reply, telemetry::ReplyKey::OneTime(_)),
+                            );
+                        }
                         // The device's own access policy, which the Companion
                         // follows (onboard/companion.rs); only a sealed answer
                         // says whether it has one
@@ -758,6 +767,7 @@ const SEALED_ONLY: &[&str] = &[
     "response_state",
     "unattended_access",
     crate::nd_packet::WANTED_FIELD,
+    crate::hbbs_http::record_age::FIELD,
 ];
 
 /// Status key with the heartbeat URL whose server said, in its last sealed
