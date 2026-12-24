@@ -6,8 +6,10 @@
 //!
 //! Everything runs in the device's server process, the one that seals the
 //! heartbeat: the Windows service's (LocalSystem), root's on Linux
-//! Headless, the person's on Linux and macOS desktops. A capability is
-//! listed only where that process can carry the action out
+//! Headless, the person's on Linux and macOS desktops. On a Mac an
+//! organization manages, the isolation and the lock run in the background
+//! service, which gets them over its own channel (root_channel.rs). A
+//! capability is listed only where that process can carry the action out
 //! ([`capabilities`]).
 
 pub mod actions;
@@ -67,6 +69,9 @@ lazy_static::lazy_static! {
 static BLOCKED: AtomicBool = AtomicBool::new(false);
 static ISOLATED: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// This process is the background service of a Mac that takes work of its
+/// server ([`start_in_service`]).
+static IN_SERVICE: AtomicBool = AtomicBool::new(false);
 /// The lasting state changed: the report goes out with a sealed heartbeat
 /// at once, not at the telemetry pace.
 static REPORT_DUE: AtomicBool = AtomicBool::new(false);
@@ -88,11 +93,25 @@ fn now() -> Now {
 }
 
 fn state_path() -> PathBuf {
-    Config::path(format!("{}_response.json", *hbb_common::config::APP_NAME.read().unwrap()))
+    own_path(format!("{}_response.json", *hbb_common::config::APP_NAME.read().unwrap()))
+}
+
+/// A file of this module, next to the config. On a Mac root's is in root's
+/// folder whatever HOME says: `sudo` keeps the person's.
+fn own_path(name: String) -> PathBuf {
+    let path = Config::path(name);
+    #[cfg(target_os = "macos")]
+    if crate::fleet::host_is_elevated() {
+        let folder = path.parent().and_then(|dir| dir.file_name()).map(|dir| dir.to_owned());
+        if let (Some(folder), Some(name)) = (folder, path.file_name()) {
+            return PathBuf::from("/var/root/Library/Preferences").join(folder).join(name);
+        }
+    }
+    path
 }
 
 fn ledger_path() -> PathBuf {
-    Config::path(format!("{}_response_actions.json", *hbb_common::config::APP_NAME.read().unwrap()))
+    own_path(format!("{}_response_actions.json", *hbb_common::config::APP_NAME.read().unwrap()))
 }
 
 /// Writes `bytes` to `path` through a file next to it, readable by its
@@ -152,6 +171,8 @@ struct Host {
     firewall: bool,
     /// The message window can be shown (actions::can_message)
     message: bool,
+    /// The background service of a Mac ([`in_service`])
+    service: bool,
 }
 
 /// The capabilities a device lists (wire format section 2). A lasting
@@ -161,6 +182,14 @@ struct Host {
 /// the servers and the ledger: they list no block (the server then blocks
 /// on its side alone and says so) and no isolation.
 fn capabilities_of(h: Host) -> Vec<&'static str> {
+    // It has no sessions, no window and no signal connection of its own
+    if h.service {
+        let mut out = vec![CAP_LOCK_SCREEN];
+        if h.firewall {
+            out.push(CAP_ISOLATE);
+        }
+        return if h.elevated && h.takes_actions { out } else { Vec::new() };
+    }
     let mut out = vec![CAP_NUDGE];
     if !h.takes_actions {
         return out;
@@ -191,7 +220,37 @@ pub fn capabilities() -> Vec<&'static str> {
         takes_actions: takes_actions(),
         firewall: firewall::available(),
         message: actions::can_message(),
+        service: in_service(),
     })
+}
+
+/// Whether this process is the background service of a Mac that owns the
+/// isolation and the lock.
+pub fn in_service() -> bool {
+    IN_SERVICE.load(Ordering::SeqCst)
+}
+
+/// [`start`] in that service, before it asks its server for the first time.
+pub(crate) fn start_in_service() {
+    IN_SERVICE.store(true, Ordering::SeqCst);
+    start();
+}
+
+/// The note of the isolation as the windows read it, for the app of the
+/// signed-in person, whose process doesn't own the state.
+pub(crate) fn note() -> String {
+    if isolated() {
+        Config::get_option(NOTE_OPTION)
+    } else {
+        String::new()
+    }
+}
+
+/// In that app: takes the note over from the service.
+pub(crate) fn note_from_service(note: &str) {
+    if !lists_lasting() && Config::get_option(NOTE_OPTION) != note {
+        Config::set_option(NOTE_OPTION.to_owned(), note.to_owned());
+    }
 }
 
 fn lists_lasting() -> bool {
@@ -397,6 +456,31 @@ pub fn release_offline() -> bool {
     save(&lasting);
     record_release(was, "the service doesn't run");
     was.any()
+}
+
+/// The computer is with another server now, or with none, which on a Mac
+/// takes an administrator (root_channel.rs): what the former one had in
+/// force ends, and its revisions and actions are forgotten.
+pub(crate) fn forget_former_server() {
+    // The timers may hold the state already: they go on with a new one
+    let mut held = LASTING.lock().unwrap_or_else(|err| err.into_inner());
+    let mut lasting = held.take().unwrap_or_else(|| lasting_from_disk(now()));
+    let was = {
+        let mut fw = FIREWALL.lock().unwrap_or_else(|err| err.into_inner());
+        lasting.release_local(&mut *fw)
+    };
+    for path in [state_path(), ledger_path()] {
+        if let Err(err) = std::fs::remove_file(&path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                log::error!("response: {} stays: {err}", path.display());
+            }
+        }
+    }
+    BLOCKED.store(false, Ordering::SeqCst);
+    ISOLATED.store(false, Ordering::SeqCst);
+    Config::set_option(NOTE_OPTION.to_owned(), String::new());
+    drop(held);
+    record_release(was, "the computer is with another server");
 }
 
 /// A local release goes to the device audit file (wire format 5.4).
@@ -840,6 +924,7 @@ mod tests {
             takes_actions: true,
             firewall: true,
             message: os == "windows" && elevated,
+            service: false,
         };
         let all = vec![CAP_NUDGE, CAP_END_SESSIONS, CAP_BLOCK_SESSIONS, CAP_LOCK_SCREEN, CAP_MESSAGE, CAP_ISOLATE];
         // The Windows service (Desktop, Companion, Headless)
@@ -870,6 +955,18 @@ mod tests {
         let mut h = host("linux", true, true);
         h.firewall = false;
         assert!(!capabilities_of(h).contains(&CAP_ISOLATE));
+        // The background service of a managed Mac isolates and locks; the
+        // app in the person's session keeps the rest
+        let mut h = host("macos", true, false);
+        h.service = true;
+        assert_eq!(capabilities_of(h), vec![CAP_LOCK_SCREEN, CAP_ISOLATE]);
+        h.firewall = false;
+        assert_eq!(capabilities_of(h), vec![CAP_LOCK_SCREEN]);
+        h.elevated = false;
+        assert!(capabilities_of(h).is_empty());
+        let mut h = host("macos", false, false);
+        h.message = true;
+        assert_eq!(capabilities_of(h), vec![CAP_NUDGE, CAP_END_SESSIONS, CAP_MESSAGE]);
         // An incoming-only app that isn't the installed Companion: nudge only
         let mut h = host("windows", true, false);
         h.takes_actions = false;

@@ -16,22 +16,26 @@ heartbeat and opens the sealed answer:
 | Windows Desktop, the installed Companion, Windows Headless | the service's, as LocalSystem | all six |
 | Linux Headless | root | nudge, end sessions, block, lock, isolate (with working nftables) |
 | Linux Desktop | the signed-in person's (root at the sign-in screen) | nudge, end sessions; message with zenity or kdialog installed; lock while it runs as root |
-| macOS Desktop | the signed-in person's | nudge, end sessions |
-| macOS and Linux Companion, and any other incoming-only app that isn't the installed Windows Companion | the person's | nudge only |
+| macOS Desktop | the signed-in person's | nudge, end sessions, message |
+| the Companion on a Mac its server manages | the signed-in person's, and the background service as root | nudge, end sessions and message (the app); lock and isolate (the service) |
+| Linux Companion, and any other incoming-only app that isn't an installed Companion | the person's | nudge only |
 
-The installed Windows Companion is the one whose installer wrote
-`companion=Y` (the MSI with `SERVER`). Nothing writes it on macOS and Linux,
-so the Companion takes no response action there.
+An installed Companion is the one whose installer wrote `companion=Y`: the
+MSI with `SERVER` on Windows, the background service's install on a Mac
+(`docs/root-channel.md`). Nothing writes it on Linux.
 
 A lasting state (block, isolation) is taken only where the privileged
 process owns it. On Linux and macOS desktops the server process runs as the
 signed-in person, who could edit the state file, the servers and the
 ledger, and it changes between root and the person when someone signs in:
 they list neither the block nor the isolation, and the server blocks on its
-side alone and says so. macOS isolation (a pf anchor of the root service)
-isn't built yet: the rules for pf are written and tested as text
-(`rules.rs`), but the root service doesn't take the sealed answer. macOS has
-no message window either.
+side alone and says so.
+
+On a Mac its server manages, the background service owns the isolation: it
+asks the server itself (`docs/root-channel.md`), keeps the state file and
+the rules, and reports. The app never holds the state; it asks the service
+for the note its window shows. The block stays with the server: every
+session to such a Companion comes through the server's relay.
 
 The capabilities are `heartbeat_nudge_v1`, `response_end_sessions_v1`,
 `response_block_sessions_v1`, `response_lock_screen_v1`,
@@ -67,7 +71,10 @@ hours, and a command sent again gets that result.
   someone is signed in to (`LockWorkStation` in its own session, the
   system's `rundll32 user32.dll,LockWorkStation` started in the others)
   and checks each is locked; Linux runs `loginctl lock-session` for each
-  graphical session and reads logind's `LockedHint` afterwards. The result
+  graphical session and reads logind's `LockedHint` afterwards; on a Mac
+  the service starts its own program in the session at the screen, as the
+  person, which calls macOS's `SACLockScreenImmediate`, and reads
+  `CGSSessionScreenIsLocked` afterwards. The result
   is `done` only when every session is locked, else `failed` with how many
   were.
 - The message window (Windows): `WTSSendMessageW` from the service into
@@ -82,6 +89,11 @@ hours, and a command sent again gets that result.
   session of the person at the screen (`desktop_message.rs` and
   `linux_message.rs`), with the same results. Nobody signed in, or a
   display that can't be told for certain, is `no_user_session`.
+
+- The message window (macOS): `CFUserNotificationDisplayAlert`, the
+  system's own alert, from the app in the signed-in person's session, with
+  the same texts as on Windows, one OK button and no close box. The app at
+  the login window answers `no_user_session`.
 
 ## Lasting state
 
@@ -209,8 +221,21 @@ exactly those:
   When the Windows Firewall service doesn't run or a network profile is
   off (as when another product took over the firewall), the device
   refuses to isolate with `firewall_unavailable`.
-- macOS (rules only): the pf anchor `com.apple/neodesk.isolation`, every
-  rule `quick`, pf enabled with a reference of NeoDesk's own.
+- macOS: the pf anchor `com.apple/000.neodesk.isolation`, every rule
+  `quick`. pf's main rules call the anchors below `com.apple/` in the order
+  of their names, so it comes before macOS's own. The device refuses to
+  isolate (`firewall_unavailable`) when the main rules don't call them, or
+  when a rule or another product's anchor comes first; empty main rules are
+  loaded from `/etc/pf.conf`. pf is enabled with a reference of NeoDesk's
+  own (`pfctl -E`, its token in `/var/run/neodesk-isolation.token`), which a
+  release gives back, so pf is off again when it was off before. The first
+  isolation clears pf's states, which would carry connections past the new
+  rules; `flags any` takes in the open connections to the allowed servers.
+  At every tick the device checks that pf is on, that the main rules still
+  reach the anchor and that every rule is in it. A restart of the Mac
+  empties pf: the rules go back when the service starts, which launchd does
+  without waiting for a sign-in. Until then, for the first seconds, nothing
+  is isolated.
 
 What stays open: loopback; DHCP (UDP 67/68, DHCPv6 546/547) and ICMPv6
 neighbour discovery and router advertisements; DNS (UDP and TCP 53) to
@@ -252,7 +277,8 @@ An administrator of the device releases the block and the isolation:
 neodesk --release-response            # Linux and macOS as root, Windows elevated
 ```
 
-The server process does it, writes `client.response.released` to the
+The server process does it (on a Mac its server manages, the background
+service, which takes the command from root alone), writes `client.response.released` to the
 device audit file, and reports `released_by: local_admin` with its next
 heartbeat; on Linux and macOS the command releases the rules
 itself when the service doesn't run. The uninstallers' `--lift-resource-rules`

@@ -76,8 +76,10 @@ compiled in follows that one, not the file. When either names another server,
 or none, the service ends without running anything and launchd starts it
 anew. What it kept of the former server is forgotten once another one is
 named: its key, the ledger of the commands it ran, whose ids another server
-uses for its own, and the lasting response state with its revisions. An isolation in force ends with it, as an
-administrator's release does: only an administrator can move the Mac.
+uses for its own, and the lasting response state with its revisions. An
+isolation in force ends with it, and also once no file has named a server for a
+minute, as an administrator's release does: only an administrator can move the
+Mac.
 
 ## The service's key
 

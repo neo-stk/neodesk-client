@@ -151,6 +151,17 @@ pub fn keep_locked_options(
     kept
 }
 
+/// The servers stay as they are in `current`, whatever `sent` says.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub fn keep_servers(sent: &mut HashMap<String, String>, current: &HashMap<String, String>) {
+    for key in SERVER_OPTIONS {
+        match current.get(*key) {
+            Some(value) => sent.insert((*key).to_owned(), value.clone()),
+            None => sent.remove(*key),
+        };
+    }
+}
+
 /// Whether the server options in `sent` keep the computer on the server it
 /// has in `current`: it has none yet (the first setup), or the ID server
 /// stays on the same host and the relay and API servers, where set, are on
@@ -273,6 +284,17 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn the_servers_of_an_isolated_computer_stay() {
+        let options = |list: &[(&str, &str)]| -> HashMap<String, String> {
+            list.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect()
+        };
+        let current = options(&[("custom-rendezvous-server", "desk.example"), ("theme", "dark")]);
+        let mut sent = options(&[("relay-server", "elsewhere.example"), ("custom-rendezvous-server", "x"), ("theme", "light")]);
+        keep_servers(&mut sent, &current);
+        assert_eq!(sent, options(&[("custom-rendezvous-server", "desk.example"), ("theme", "light")]));
     }
 
     #[test]

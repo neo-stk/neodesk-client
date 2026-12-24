@@ -4,6 +4,7 @@
 
 pub mod app_link;
 mod bundle_layout;
+mod console_lock;
 pub mod job_names;
 mod managed_file;
 pub mod peer_code;
@@ -1293,11 +1294,7 @@ pub fn is_locked() -> bool {
         .output()
     {
         Ok(output) => {
-            let output_str = String::from_utf8_lossy(&output.stdout);
-            // Although `"CGSSessionScreenIsLocked"=Yes` was printed on my macOS,
-            // I also check `"CGSSessionScreenIsLocked"=true` for better compability.
-            output_str.contains("\"CGSSessionScreenIsLocked\"=Yes")
-                || output_str.contains("\"CGSSessionScreenIsLocked\"=true")
+            console_lock::is_locked(&String::from_utf8_lossy(&output.stdout))
         }
         Err(e) => {
             log::error!("Failed to query ioreg for the lock state: {}", e);
@@ -1322,6 +1319,57 @@ pub fn run_as_user(arg: Vec<&str>) -> ResultType<Option<std::process::Child>> {
     args.append(&mut arg.clone());
     let task = std::process::Command::new("launchctl").args(args).spawn()?;
     Ok(Some(task))
+}
+
+/// The argument that makes the service's program lock the screen of the
+/// session it runs in and end ([`lock_console_session`]).
+pub const LOCK_SESSION_ARG: &str = "--lock-session";
+
+/// From root: locks the session at the screen. The lock belongs to the
+/// session, so this program runs once more in it, as the person.
+pub fn lock_console_session() -> Result<(), String> {
+    let uid = get_active_userid();
+    let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+    let mut command = std::process::Command::new("/bin/launchctl");
+    command
+        .args(["asuser", &uid, "/usr/bin/sudo", "-n", "-u", &format!("#{uid}"), "--"])
+        .arg(exe)
+        .arg(LOCK_SESSION_ARG);
+    // A session that hangs must not keep the service from its work
+    let out = crate::fleet::process::run(command, std::time::Duration::from_secs(10))
+        .map_err(|err| format!("launchctl: {err}"))?;
+    match out.exit_code {
+        Some(0) => Ok(()),
+        None if out.timed_out => Err("the session doesn't answer".to_owned()),
+        _ => Err(out.output.trim().to_owned()),
+    }
+}
+
+/// [`LOCK_SESSION_ARG`]: the exit code says whether macOS took the lock.
+pub fn lock_session_helper() -> i32 {
+    use hbb_common::libc;
+    let library = b"/System/Library/PrivateFrameworks/login.framework/Versions/Current/login\0";
+    let name = b"SACLockScreenImmediate\0";
+    unsafe {
+        let handle = libc::dlopen(library.as_ptr() as _, libc::RTLD_LAZY);
+        let lock = if handle.is_null() {
+            std::ptr::null_mut()
+        } else {
+            libc::dlsym(handle, name.as_ptr() as _)
+        };
+        if lock.is_null() {
+            eprintln!("macOS has no SACLockScreenImmediate here");
+            return 1;
+        }
+        let lock: extern "C" fn() -> i32 = std::mem::transmute(lock);
+        match lock() {
+            0 => 0,
+            err => {
+                eprintln!("SACLockScreenImmediate: {err}");
+                1
+            }
+        }
+    }
 }
 
 pub fn lock_screen() {
