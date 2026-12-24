@@ -88,8 +88,9 @@ pub fn own_names_in(text: &str, exe: &str) -> String {
 pub fn on_shared_jobs(shared_daemon: Option<&str>, own_daemon_exists: bool, own_bundle: &str) -> bool {
     !own_daemon_exists
         && shared_daemon.map_or(false, |body| {
-            let wanted = format!("{own_bundle}/Contents/MacOS/");
-            body.contains(&format!("<string>{wanted}"))
+            // The path of the copy that runs as root ends the same
+            // (service_copy.rs)
+            body.contains(&format!("{own_bundle}/Contents/MacOS/"))
         })
 }
 

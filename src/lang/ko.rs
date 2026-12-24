@@ -1561,6 +1561,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-mac-prompt-install", "{}의 백그라운드 서비스를 설치하려면 비밀번호가 필요합니다."),
         ("nd-mac-prompt-update", "{} 업데이트에 비밀번호가 필요합니다."),
         ("nd-mac-prompt-uninstall", "{}의 백그라운드 서비스를 제거하려면 비밀번호가 필요합니다."),
+        ("nd-mac-prompt-unsigned", "이 버전은 NeoDesk가 서명하지 않았습니다."),
         ("nd-install-error-msi", "이 컴퓨터의 NeoDesk는 MSI 패키지로 설치되었습니다. MSI 패키지로 업데이트하세요"),
         ("nd-install-error-disabled", "이 앱에서는 설치가 꺼져 있습니다"),
         ("nd-install-error-not-older", "설치된 NeoDesk가 이 파일보다 오래되지 않았습니다"),

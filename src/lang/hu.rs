@@ -1553,6 +1553,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-mac-prompt-install", "{}: a háttérszolgáltatás telepítéséhez meg kell adnia a jelszavát."),
         ("nd-mac-prompt-update", "{}: a frissítéshez meg kell adnia a jelszavát."),
         ("nd-mac-prompt-uninstall", "{}: a háttérszolgáltatás eltávolításához meg kell adnia a jelszavát."),
+        ("nd-mac-prompt-unsigned", "Ezt a verziót nem a NeoDesk írta alá."),
         ("nd-install-error-msi", "A NeoDesk ezen a számítógépen MSI-csomagból lett telepítve. Frissítse az MSI-csomaggal"),
         ("nd-install-error-disabled", "A telepítés ki van kapcsolva ennél az alkalmazásnál"),
         ("nd-install-error-not-older", "A telepített NeoDesk nem régebbi ennél a fájlnál"),

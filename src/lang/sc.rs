@@ -1497,6 +1497,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-mac-prompt-install", "{} tenet bisòngiu de sa crae tua pro installare su servìtziu suo in s'isfundu."),
         ("nd-mac-prompt-update", "{} tenet bisòngiu de sa crae tua pro s'atualizare."),
         ("nd-mac-prompt-uninstall", "{} tenet bisòngiu de sa crae tua pro bogare su servìtziu suo in s'isfundu."),
+        ("nd-mac-prompt-unsigned", "Custa versione no est firmada dae NeoDesk."),
         ("nd-install-error-msi", "NeoDesk est istadu installadu in custu elaboradore dae su pachete MSI. Atualiza·lu cun su pachete MSI"),
         ("nd-install-error-disabled", "S'installatzione est istudada pro custa aplicatzione"),
         ("nd-install-error-not-older", "Su NeoDesk installadu no est prus betzu de custu documentu"),

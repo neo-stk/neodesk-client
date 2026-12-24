@@ -95,10 +95,12 @@ jobs:
         run: cargo test --locked --manifest-path libs/portable/Cargo.toml
 
       # macOS only in the app, but std only: its tests run anywhere
-      - name: macOS launchd jobs
+      - name: macOS launchd jobs and the copy that runs as root
         run: |
-          rustc --edition 2021 --test src/platform/macos/job_names.rs -o "$RUNNER_TEMP/job_names"
-          "$RUNNER_TEMP/job_names"
+          for file in job_names service_copy renamed_bundle bundle_layout; do
+            rustc --edition 2021 --test "src/platform/macos/$file.rs" -o "$RUNNER_TEMP/$file"
+            "$RUNNER_TEMP/$file"
+          done
 
       - name: hbb_common
         run: cargo test --locked -p hbb_common --lib

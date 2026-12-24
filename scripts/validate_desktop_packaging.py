@@ -3,6 +3,7 @@
 
 from pathlib import Path
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -377,13 +378,13 @@ macos_runtime = read("src/platform/macos.rs")
 # The jobs' names, the Companion's own since neodesk#812
 job_names = read("src/platform/macos/job_names.rs")
 require("src/platform/macos/job_names.rs", job_names, 'format!("/Library/LaunchDaemons/{}.plist", daemon_label(stem))')
-# The app's name has a space ("NeoDesk Desktop.app"), so launchd starts the
-# service binary itself: through `/bin/sh -c <path>` the shell splits the
-# path at the space and the service never runs.
+# launchd starts a program of the app, not a shell: macOS names what it starts
+# under Login Items. That one starts the service in the copy only root can change
+# (src/platform/macos/service_copy.rs), never the one in the app itself.
 mac_daemon = read("src/platform/privileges_scripts/daemon.plist")
-mac_program = re.search(r"<key>ProgramArguments</key>\s*<array>\s*<string>([^<]*)</string>", mac_daemon)
-if not mac_program or mac_program.group(1) != "/Applications/RustDesk.app/Contents/MacOS/service":
-    failures.append("src/platform/privileges_scripts/daemon.plist: launchd does not start the service binary itself")
+mac_arguments = plistlib.loads(mac_daemon.encode())["ProgramArguments"]
+if mac_arguments != ["/Library/Application Support/RustDesk/service", "--start", "/Library/Application Support/RustDesk/Applications/RustDesk.app/Contents/MacOS/service"]:
+    failures.append("src/platform/privileges_scripts/daemon.plist: launchd does not start the service binary of the copy")
 require("src/platform/macos/job_names.rs", job_names, 'format!("/Library/LaunchAgents/{}.plist", agent_label(stem))')
 
 release = read(".github/workflows/neodesk-desktop-release.yml")
