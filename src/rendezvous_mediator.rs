@@ -130,7 +130,7 @@ fn connection_meta(
 lazy_static::lazy_static! {
     static ref SOLVING_PK_MISMATCH: Mutex<String> = Default::default();
     static ref LAST_MSG: Mutex<(SocketAddr, Instant)> = Mutex::new((SocketAddr::new([0; 4].into(), 0), Instant::now()));
-    static ref LAST_RELAY_MSG: Mutex<(SocketAddr, Instant)> = Mutex::new((SocketAddr::new([0; 4].into(), 0), Instant::now()));
+    static ref LAST_RELAY_MSG: Mutex<Option<(SocketAddr, String, Instant)>> = Default::default();
 }
 static SHOULD_EXIT: AtomicBool = AtomicBool::new(false);
 static MANUAL_RESTARTED: AtomicBool = AtomicBool::new(false);
@@ -763,10 +763,7 @@ impl RendezvousMediator {
             return Ok(());
         }
         let addr = AddrMangle::decode(&rr.socket_addr);
-        let last = *LAST_RELAY_MSG.lock().await;
-        *LAST_RELAY_MSG.lock().await = (addr, Instant::now());
-        // skip duplicate relay request messages
-        if last.0 == addr && last.1.elapsed().as_millis() < 100 {
+        if repeats_last_relay(&mut *LAST_RELAY_MSG.lock().await, addr, &rr.uuid, Instant::now()) {
             return Ok(());
         }
         let meta = connection_meta(
@@ -1414,6 +1411,22 @@ fn id_change(discovery: &PeerDiscovery, my_id: &str) -> Option<String> {
         .then(|| id.to_owned())
 }
 
+/// Whether a relay request is the last one once more, and remembers it. The
+/// address alone doesn't tell: a caller over WebSocket is announced without
+/// its port, so all its requests that arrive at once share one.
+fn repeats_last_relay(
+    last: &mut Option<(SocketAddr, String, Instant)>,
+    addr: SocketAddr,
+    uuid: &str,
+    now: Instant,
+) -> bool {
+    let repeats = last.as_ref().map_or(false, |(a, u, at)| {
+        *a == addr && u == uuid && now.duration_since(*at) < Duration::from_millis(100)
+    });
+    *last = Some((addr, uuid.to_owned(), now));
+    repeats
+}
+
 #[cfg(test)]
 mod retry_delay_tests {
     use super::{reconnect_wait, Duration, FAST_RETRY_TIMEOUT};
@@ -1433,6 +1446,21 @@ mod retry_delay_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_same_relay_request_is_a_repeat() {
+        use super::{repeats_last_relay, Duration, Instant};
+        let (mut last, now) = (None, Instant::now());
+        // A caller over WebSocket: every request comes from port 0
+        let caller = "10.0.0.7:0".parse().unwrap();
+        assert!(!repeats_last_relay(&mut last, caller, "one", now));
+        assert!(!repeats_last_relay(&mut last, caller, "two", now));
+        assert!(repeats_last_relay(&mut last, caller, "two", now));
+        let other = "10.0.0.8:0".parse().unwrap();
+        assert!(!repeats_last_relay(&mut last, other, "two", now));
+        let later = now + Duration::from_millis(100);
+        assert!(!repeats_last_relay(&mut last, other, "two", later));
+    }
+
     /// A computer without a server yet logged an error every 5 seconds
     /// until it got one; the log says it once, and again only after a
     /// server came and went.
