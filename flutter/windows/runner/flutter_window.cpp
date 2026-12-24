@@ -231,6 +231,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         force_redraw_tries_ = 0;
         SetTimer(hwnd, kForceRedrawTimerId, kForceRedrawIntervalMs, nullptr);
       }
+      // Its size can change right after it is shown, also with a frame drawn
+      // while it was hidden
+      if (wparam == TRUE && flutter_controller_) {
+        first_frame::Watch(flutter_controller_->view()->GetNativeWindow());
+      }
       break;
   }
 

@@ -5,13 +5,16 @@
 
 #include <map>
 
-// Sees to it that a new session window shows its content.
+// Sees to it that a window shows its content once it is visible.
 //
 // A frame drawn for a size the window no longer has is dropped, and nothing
 // asks for another one: the window then stays empty until its size changes
 // (see kForceRedrawTimerId in flutter_window.cpp). The plugin for the session
 // windows changes the size of the drawing area once after it showed the
-// window. On a slow start that is too early (neo-stk/neodesk#1367).
+// window. On a slow start that is too early (neo-stk/neodesk#1367). The timer
+// in flutter_window.cpp ends with the first frame, which the connection
+// window draws while it is still hidden, before it gets its size
+// (neo-stk/neodesk#1169).
 //
 // Flutter's window waits up to 100 ms in a change of its size, until a frame
 // of the new size is on the screen. So a change that returns sooner says that
@@ -84,8 +87,14 @@ inline void CALLBACK OnTimer(HWND, UINT, UINT_PTR timer, DWORD) {
   }
 }
 
-// `view` is Flutter's own window inside the session window.
+// `view` is Flutter's own window inside the one to watch. A view that is
+// watched already stays with its timer.
 inline void Watch(HWND view) {
+  for (const auto& entry : Windows()) {
+    if (entry.second.view == view) {
+      return;
+    }
+  }
   if (const UINT_PTR timer = SetTimer(nullptr, 0, kIntervalMs, OnTimer)) {
     Windows()[timer] = Window{view, 0};
   }
