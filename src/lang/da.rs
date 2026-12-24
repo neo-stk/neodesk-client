@@ -905,6 +905,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-title", "Tilslut til en anden server?"),
         ("nd-join-leave", "Forlad {} og tilslut computeren til {}? Denne computer kan derefter ikke længere nås via den gamle server."),
         ("nd-wazuh-removed", "Din NeoDesk-server har fjernet den Wazuh-agent, som din tidligere server administrerede på denne computer."),
+        ("nd-approval-password-only", "Den anden computer tager kun imod en adgangskode. Ingen kan godkende sessionen der."),
+        ("Request approval", "Anmod om godkendelse"),
         ("nd-wazuh-taken-over", "Din NeoDesk-server administrerer nu Wazuh-agenten på denne computer. Før gjorde din tidligere server det."),
         ("nd-join-leave-password", "Den adgangskode, den gamle server har sat for denne computer, bliver fjernet. Hvis den nye server ikke sætter en, kan du sætte din egen under Indstillinger, Sikkerhed."),
         ("nd-console-password-ended", "Den adgangskode, din tidligere server havde sat for denne computer, er fjernet. Du kan sætte din egen under Indstillinger, Sikkerhed."),

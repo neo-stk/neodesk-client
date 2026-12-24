@@ -841,6 +841,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-title", "Prijungti prie kito serverio?"),
         ("nd-join-leave", "Atjungti nuo {} ir prijungti prie {}? Šio kompiuterio nebebus galima pasiekti per senąjį serverį."),
         ("nd-wazuh-removed", "Jūsų „NeoDesk“ serveris pašalino „Wazuh“ agentą, kurį šiame kompiuteryje valdė ankstesnis jūsų serveris."),
+        ("nd-approval-password-only", "Kitas kompiuteris priima tik slaptažodį. Ten niekas negali patvirtinti seanso."),
+        ("Request approval", "Prašyti patvirtinimo"),
         ("nd-wazuh-taken-over", "Šio kompiuterio „Wazuh“ agentą dabar valdo jūsų „NeoDesk“ serveris. Anksčiau jį valdė ankstesnis jūsų serveris."),
         ("nd-join-leave-password", "Slaptažodis, kurį šiam kompiuteriui nustatė senasis serveris, bus pašalintas. Jei naujasis serveris jokio nenustatys, nustatykite savo skiltyje Nustatymai, Sauga."),
         ("nd-console-password-ended", "Slaptažodis, kurį šiam kompiuteriui nustatė ankstesnis jūsų serveris, pašalintas. Savo galite nustatyti skiltyje Nustatymai, Sauga."),

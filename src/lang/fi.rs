@@ -841,6 +841,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-title", "Liitytäänkö toiseen palvelimeen?"),
         ("nd-join-leave", "Haluatko erota palvelimesta {} ja liittyä palvelimeen {}? Tähän tietokoneeseen ei sen jälkeen saa yhteyttä vanhan palvelimen kautta."),
         ("nd-wazuh-removed", "NeoDesk-palvelimesi poisti Wazuh-agentin, jota edellinen palvelimesi hallitsi tällä tietokoneella."),
+        ("nd-approval-password-only", "Toinen tietokone hyväksyy vain salasanan. Kukaan ei voi hyväksyä istuntoa siellä."),
+        ("Request approval", "Pyydä hyväksyntää"),
         ("nd-wazuh-taken-over", "NeoDesk-palvelimesi hallitsee nyt tämän tietokoneen Wazuh-agenttia. Aiemmin sitä hallitsi edellinen palvelimesi."),
         ("nd-join-leave-password", "Vanhan palvelimen tälle tietokoneelle asettama salasana poistetaan. Jos uusi palvelin ei aseta salasanaa, aseta oma kohdassa Asetukset, Turvallisuus."),
         ("nd-console-password-ended", "Aiemman palvelimesi tälle tietokoneelle asettama salasana poistettiin. Voit asettaa oman kohdassa Asetukset, Turvallisuus."),

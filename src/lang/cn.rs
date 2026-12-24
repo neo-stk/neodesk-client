@@ -841,6 +841,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-title", "加入其他服务器？"),
         ("nd-join-leave", "离开 {} 并加入 {}？之后将无法再通过旧服务器访问此电脑。"),
         ("nd-wazuh-removed", "您的 NeoDesk 服务器移除了您以前的服务器在此电脑上管理的 Wazuh 代理。"),
+        ("nd-approval-password-only", "对方电脑只接受密码，那边无法批准会话。"),
+        ("Request approval", "请求批准"),
         ("nd-wazuh-taken-over", "此电脑上的 Wazuh 代理现在由您的 NeoDesk 服务器管理。之前由您以前的服务器管理。"),
         ("nd-join-leave-password", "旧服务器为此电脑设置的密码将被删除。如果新服务器没有设置密码，请在“设置”的“安全”中设置自己的密码。"),
         ("nd-console-password-ended", "您以前的服务器为此电脑设置的密码已删除。您可以在“设置”的“安全”中设置自己的密码。"),

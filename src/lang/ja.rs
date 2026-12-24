@@ -905,6 +905,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-title", "別のサーバーに参加しますか？"),
         ("nd-join-leave", "{} から離れて {} に参加しますか？このコンピューターには、以前のサーバー経由では接続できなくなります。"),
         ("nd-wazuh-removed", "前のサーバーがこのコンピューターで管理していた Wazuh エージェントを、NeoDesk サーバーが削除しました。"),
+        ("nd-approval-password-only", "相手のコンピューターはパスワードのみ受け付けます。相手側でセッションを承認することはできません。"),
+        ("Request approval", "承認を要求"),
         ("nd-wazuh-taken-over", "このコンピューターの Wazuh エージェントは、現在の NeoDesk サーバーが管理するようになりました。以前は前のサーバーが管理していました。"),
         ("nd-join-leave-password", "以前のサーバーがこのコンピューターに設定したパスワードは削除されます。新しいサーバーがパスワードを設定しない場合は、「設定」の「セキュリティ」で自分のパスワードを設定してください。"),
         ("nd-console-password-ended", "以前のサーバーがこのコンピューターに設定したパスワードは削除されました。「設定」の「セキュリティ」で自分のパスワードを設定できます。"),

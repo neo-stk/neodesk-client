@@ -97,6 +97,7 @@ pub mod file_trait;
 pub mod headless_peer;
 pub mod helper;
 pub mod io_loop;
+mod login_method;
 pub mod screenshot;
 pub mod skipped_files;
 
@@ -1862,6 +1863,7 @@ pub struct LoginConfigHandler {
     hash: Hash,
     password: Vec<u8>, // remember password for reconnect
     pub remember: bool,
+    login_method: login_method::LoginMethod,
     config: PeerConfig,
     pub port_forward: (String, i32),
     /// Whether this login asks for one session for all of the tunnel's
@@ -2042,6 +2044,7 @@ impl LoginConfigHandler {
         adapter_luid: Option<i64>,
         shared_password: Option<String>,
         conn_token: Option<String>,
+        login_method: &str,
     ) {
         if id.split('@').nth(1).and_then(|server| server.split('?').next()) == Some(PUBLIC_SERVER) {
             log::error!(
@@ -2056,6 +2059,10 @@ impl LoginConfigHandler {
 
         self.id = typed.id;
         self.conn_type = conn_type;
+        self.login_method = Default::default();
+        if !login_method.is_empty() && !self.set_login_method(login_method) {
+            log::warn!("Failed to initialize login method: {}", login_method);
+        }
         let config = self.load_config();
         self.remember = !config.password.is_empty();
         self.config = config;
@@ -2809,7 +2816,7 @@ impl LoginConfigHandler {
         let password0 = config.password.clone();
         let remember = self.remember;
         let hash = self.hash.clone();
-        if remember {
+        if remember && !self.skips_saved_password() {
             // remember is true: use PeerConfig password or ui login
             // not sync shared password to recent
             if !password.is_empty()
@@ -2819,7 +2826,7 @@ impl LoginConfigHandler {
                 config.password = password.clone();
                 log::debug!("remember password of {}", self.id);
             }
-        } else {
+        } else if !self.skips_saved_password() {
             if self.password_source.is_personal_ab(&password) {
                 // sync personal ab password to recent automatically
                 config.password = password.clone();
@@ -2844,7 +2851,8 @@ impl LoginConfigHandler {
         #[cfg(feature = "flutter")]
         {
             // sync connected password to personal ab automatically if it is not shared password
-            if !config.password.is_empty()
+            if !self.skips_saved_password()
+                && !config.password.is_empty()
                 && !self.password_source.is_shared_ab(&password, &hash)
                 && !self.password_source.is_personal_ab(&password)
             {
@@ -2997,6 +3005,9 @@ impl LoginConfigHandler {
             nd_caller_secret: self.nd_caller_secret.clone(),
             ..Default::default()
         };
+        if self.skips_saved_password() {
+            lr.password.clear();
+        }
         match self.conn_type {
             ConnType::FILE_TRANSFER => lr.set_file_transfer(FileTransfer {
                 dir: self.get_remote_dir(),
@@ -3643,6 +3654,14 @@ pub fn handle_login_error(
     interface: &impl Interface,
 ) -> bool {
     if err == LOGIN_MSG_PASSWORD_EMPTY {
+        if lc.read().unwrap().skips_saved_password() {
+            interface.msgbox("error", "Login Error", login_method::PASSWORD_ONLY, "");
+            return false;
+        }
+        // The prompt is open already, and nobody has answered it yet
+        if lc.read().unwrap().asked_for_password {
+            return true;
+        }
         lc.write().unwrap().password = Default::default();
         interface.msgbox("input-password", "Password Required", "", "");
         true
@@ -3833,6 +3852,11 @@ pub async fn handle_hash(
             return false;
         }
     }
+    // Request approval: no password goes out or is asked for (login_method.rs)
+    if lc.read().unwrap().skips_saved_password() {
+        login_method::ask_for_approval(lc, interface, peer).await;
+        return true;
+    }
     // last password
     let mut password = lc.read().unwrap().password.clone();
     let last_password = password.clone();
@@ -4000,6 +4024,11 @@ pub async fn handle_login_from_ui(
     remember: bool,
     peer: &mut Stream,
 ) {
+    lc.write().unwrap().asked_for_password = false;
+    if lc.read().unwrap().skips_saved_password() {
+        send_login(lc.clone(), os_username, os_password, Vec::new(), peer).await;
+        return;
+    }
     let last_password = lc.read().unwrap().password.clone();
     let mut hash_password = if password.is_empty() {
         let mut password2 = last_password.clone();
@@ -4906,7 +4935,7 @@ mod password_changed_tests {
     #[derive(Clone, Default)]
     pub(super) struct Boxes {
         pub(super) lc: Arc<RwLock<LoginConfigHandler>>,
-        shown: Arc<Mutex<Vec<(String, String, String)>>>,
+        pub(super) shown: Arc<Mutex<Vec<(String, String, String)>>>,
     }
 
     #[async_trait]

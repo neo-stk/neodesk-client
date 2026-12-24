@@ -841,6 +841,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-title", "Tham gia máy chủ khác?"),
         ("nd-join-leave", "Rời {} và tham gia {}? Máy tính này sẽ không còn truy cập được qua máy chủ cũ."),
         ("nd-wazuh-removed", "Máy chủ NeoDesk của bạn đã gỡ agent Wazuh mà máy chủ cũ của bạn quản lý trên máy tính này."),
+        ("nd-approval-password-only", "Máy tính kia chỉ nhận mật khẩu. Không ai có thể phê duyệt phiên ở đó."),
+        ("Request approval", "Yêu cầu phê duyệt"),
         ("nd-wazuh-taken-over", "Máy chủ NeoDesk của bạn hiện quản lý agent Wazuh trên máy tính này. Trước đó máy chủ cũ của bạn quản lý nó."),
         ("nd-join-leave-password", "Mật khẩu mà máy chủ cũ đặt cho máy tính này sẽ bị xóa. Nếu máy chủ mới không đặt mật khẩu nào, hãy đặt mật khẩu của riêng bạn trong Cài đặt, Bảo mật."),
         ("nd-console-password-ended", "Mật khẩu mà máy chủ trước đây của bạn đặt cho máy tính này đã bị xóa. Bạn có thể đặt mật khẩu của riêng mình trong Cài đặt, Bảo mật."),
