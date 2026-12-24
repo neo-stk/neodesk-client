@@ -1301,6 +1301,8 @@ impl Connection {
                         ipc::Data::FileBlockFromCM { id, file_num, data, compressed, conn_id } => {
                             if conn_id == conn.inner.id() {
                                 conn.handle_file_block_from_cm(id, file_num, data, compressed).await;
+                                // Cancelled jobs also release their outstanding slots.
+                                conn.send_to_cm(ipc::Data::FileBlockConsumed);
                             }
                         }
                         ipc::Data::FileReadDone { id, file_num, conn_id } => {
@@ -4979,6 +4981,7 @@ impl Connection {
                                                 include_hidden: s.include_hidden,
                                                 conn_id: self.inner.id(),
                                                 overwrite_detection: od,
+                                                pipelined: true,
                                             });
                                         } else {
                                             // Handle file reading in Connection on non-Windows
@@ -6928,7 +6931,7 @@ impl Connection {
         let mut block = FileTransferBlock::new();
         block.id = id;
         block.file_num = file_num;
-        block.data = data.to_vec().into();
+        block.data = data;
         block.compressed = compressed;
 
         let mut msg = Message::new();
