@@ -9813,7 +9813,7 @@ mod test {
         }
         assert_eq!(
             reasons,
-            vec![crate::onboard::companion_policy::UNENCRYPTED_REFUSED_REASON.to_owned()]
+            vec![crate::kx_minimum::UNENCRYPTED_REFUSED_REASON.to_owned()]
         );
         assert!(!crate::client::check_if_retry(
             "error",
