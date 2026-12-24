@@ -176,6 +176,7 @@ async fn start_hbbs_sync_async() {
     let mut last_sent: Option<Instant> = None;
     let mut last_paused_sent: Option<Instant> = None;
     let mut last_telemetry_sent: Option<Instant> = None;
+    let mut key_refused = false;
     let mut info_uploaded = InfoUploaded::default();
     let mut sysinfo_ver = "".to_owned();
     let mut telemetry_results: Vec<Value> = Vec::new();
@@ -435,56 +436,42 @@ async fn start_hbbs_sync_async() {
                     v["telemetry"] = telemetry_payload;
                     last_telemetry_sent = Some(Instant::now());
                 }
-                let mut request = v.clone();
                 let mut reply = telemetry::ReplyKey::Lasting;
                 let telemetry_base = url.trim_end_matches("/api/heartbeat");
                 let use_secure_request = telemetry_due
                     || secure_command_poll
                     || v.get("companion_rollout_protocol").is_some();
-                if use_secure_request {
+                let sealing = if use_secure_request {
                     match crate::hbbs_http::neodesk::telemetry_server_key().await {
                         Ok(Some(key)) => {
                             match telemetry::seal_payload(&v, &key, &id, &Call::heartbeat()) {
                                 Ok(sealed) => {
                                     reply = sealed.reply;
-                                    request = json!({
-                                        "id": id,
-                                        "uuid": v["uuid"],
-                                        "neodesk_envelope": sealed.envelope,
-                                    });
+                                    Sealing::Sealed(sealed.envelope)
                                 }
                                 Err(err) => {
                                     log::warn!("NeoDesk telemetry payload was not sealed: {err}");
-                                    if telemetry_base.starts_with("https://") {
-                                        request = v.clone();
-                                    }
+                                    Sealing::Failed
                                 }
                             }
                         }
-                        // A server that has no key at all, such as RustDesk
-                        // Server Pro, takes the heartbeat as it is
-                        Ok(None) => {}
-                        // One whose key can't be had now gets no more than
-                        // what keeps the computer online
+                        Ok(None) => Sealing::NoKey,
                         Err(err) => {
                             log::debug!("NeoDesk telemetry key unavailable: {err}");
-                            request = json!({
-                                "id": id,
-                                "uuid": v["uuid"],
-                            });
+                            Sealing::Failed
                         }
                     }
-                }
-                if !telemetry_base.starts_with("https://") && request.get("neodesk_envelope").is_none() {
-                    if telemetry_due {
-                        log::debug!(
-                            "NeoDesk telemetry omitted because the configured API is plain HTTP"
-                        );
-                    }
-                    request = json!({
-                        "id": id,
-                        "uuid": v["uuid"],
-                    });
+                } else {
+                    Sealing::NotDue
+                };
+                let request = heartbeat_request(
+                    &v,
+                    sealing,
+                    telemetry_base.starts_with("https://"),
+                    &mut key_refused,
+                );
+                if telemetry_due && request.get("telemetry").is_none() && request.get("neodesk_envelope").is_none() {
+                    log::debug!("NeoDesk telemetry omitted from a heartbeat that is not sealed");
                 }
                 let response = crate::common::post_request_with_status(url.clone(), request.to_string(), "").await;
                 let (status, text) = match response {
@@ -791,6 +778,43 @@ fn paused_heartbeat(id: &str, uuid: &str, ver: i64) -> Value {
     })
 }
 
+/// How far sealing a heartbeat got.
+#[cfg(not(target_os = "ios"))]
+enum Sealing {
+    /// This one needs no envelope.
+    NotDue,
+    Sealed(Value),
+    /// The server has no key at all, such as RustDesk Server Pro.
+    NoKey,
+    /// Its key can't be had or was refused, or sealing itself failed.
+    Failed,
+}
+
+/// What goes out for the heartbeat `v`. When sealing failed it is no more
+/// than what keeps the computer online, also over HTTPS, and `failed` keeps
+/// it so for the heartbeats that aren't sealed, until sealing works again.
+/// Over plain HTTP nothing else goes out unsealed.
+#[cfg(not(target_os = "ios"))]
+fn heartbeat_request(v: &Value, sealing: Sealing, https: bool, failed: &mut bool) -> Value {
+    let who = json!({"id": v["id"], "uuid": v["uuid"]});
+    match sealing {
+        Sealing::Sealed(envelope) => {
+            *failed = false;
+            let mut request = who;
+            request["neodesk_envelope"] = envelope;
+            return request;
+        }
+        Sealing::NoKey => *failed = false,
+        Sealing::Failed => *failed = true,
+        Sealing::NotDue => {}
+    }
+    if https && !*failed {
+        v.clone()
+    } else {
+        who
+    }
+}
+
 /// Sends the paused heartbeat, sealed with the device's key: the server
 /// takes a pause only from the device itself. Without the server's key it
 /// sends nothing, and the computer shows as offline as before.
@@ -824,14 +848,21 @@ async fn send_paused_heartbeat(url: &str, id: &str) {
         // Its answer carries the lasting response state like any other
         // heartbeat's (response/mod.rs)
         Ok(text) => {
-            crate::hbbs_http::neodesk::refetch_telemetry_key_if_gone(&text);
-            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-            if let Some(answer) = read_heartbeat_answer(&text, |envelope| {
+            let key_was_gone = crate::hbbs_http::neodesk::refetch_telemetry_key_if_gone(&text);
+            let answer = read_heartbeat_answer(&text, |envelope| {
                 telemetry::open_response(envelope, &sealed.reply)
-            }) {
-                if answer.sealed {
-                    crate::response::on_sealed_answer(answer.sealed_only.get("response_state"));
-                }
+            })
+            .filter(|answer| answer.sealed);
+            // Nothing but an answer in format 2 is one to a request in it
+            if answer.is_none()
+                && !key_was_gone
+                && matches!(sealed.reply, telemetry::ReplyKey::OneTime(_))
+            {
+                crate::hbbs_http::neodesk::refetch_telemetry_key("a paused heartbeat got an unsealed answer");
+            }
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            if let Some(answer) = answer {
+                crate::response::on_sealed_answer(answer.sealed_only.get("response_state"));
             }
         }
         Err(err) => log::debug!("paused heartbeat failed: {err}"),
@@ -1565,9 +1596,35 @@ mod pause_tests {
     use serde_json::{json, Value};
 
     use super::{
-        pause_report_note, paused_heartbeat, read_heartbeat_answer, takes_paused_heartbeats,
-        HeartbeatAnswer,
+        heartbeat_request, pause_report_note, paused_heartbeat, read_heartbeat_answer,
+        takes_paused_heartbeats, HeartbeatAnswer, Sealing,
     };
+
+    /// Only every few heartbeats are sealed. With a refused key the ones
+    /// between them say no more than the one that failed, also over HTTPS,
+    /// until sealing works again.
+    #[test]
+    fn heartbeats_stay_short_while_sealing_fails() {
+        let v = json!({"id": "123456789", "uuid": "dXVpZA", "conns": [7], "telemetry": {"results": [1]}});
+        let who = json!({"id": "123456789", "uuid": "dXVpZA"});
+        let sealed = json!({"id": "123456789", "uuid": "dXVpZA", "neodesk_envelope": {"version": 2}});
+        let mut failed = false;
+        for (step, sealing, https, want) in [
+            ("before the first sealed one", Sealing::NotDue, true, &v),
+            ("the key is refused", Sealing::Failed, true, &who),
+            ("the next one", Sealing::NotDue, true, &who),
+            ("and the one after it", Sealing::NotDue, true, &who),
+            ("a key is taken", Sealing::Sealed(json!({"version": 2})), true, &sealed),
+            ("the next one", Sealing::NotDue, true, &v),
+            ("over HTTP", Sealing::NotDue, false, &who),
+            ("sealed over HTTP", Sealing::Sealed(json!({"version": 2})), false, &sealed),
+            ("sealing fails", Sealing::Failed, true, &who),
+            ("a server without a key", Sealing::NoKey, true, &v),
+            ("the same over HTTP", Sealing::NoKey, false, &who),
+        ] {
+            assert_eq!(&heartbeat_request(&v, sealing, https, &mut failed), want, "{step}");
+        }
+    }
 
     /// Reads `answer`; its envelope opens to `opened`, or fails to open.
     fn read(answer: Value, opened: Result<Value, String>) -> HeartbeatAnswer {

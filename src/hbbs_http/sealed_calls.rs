@@ -53,16 +53,6 @@ pub fn allows(method: &str, path_and_query: &str) -> bool {
     })
 }
 
-/// The path with its query of `url` on the API server `api`, None for a URL
-/// elsewhere.
-pub fn path_and_query<'a>(url: &'a str, api: &str) -> Option<&'a str> {
-    let api = api.trim_end_matches('/');
-    if api.is_empty() {
-        return None;
-    }
-    url.strip_prefix(api).filter(|rest| rest.starts_with('/'))
-}
-
 /// Whether `value` is an account token header the server process passes on:
 /// `Bearer` and a token, on one line.
 pub fn authorization_ok(value: &str) -> bool {
@@ -144,28 +134,6 @@ mod tests {
         }
         let long = format!("/api/peers?current={}", "1".repeat(300));
         assert!(!allows("GET", &long));
-    }
-
-    #[test]
-    fn the_path_is_taken_after_the_api_server() {
-        let api = "http://10.10.10.74:21121";
-        assert_eq!(
-            path_and_query("http://10.10.10.74:21121/api/users?current=1", api),
-            Some("/api/users?current=1")
-        );
-        assert_eq!(
-            path_and_query(
-                "http://10.10.10.74:21121/api/peers",
-                "http://10.10.10.74:21121/"
-            ),
-            Some("/api/peers")
-        );
-        assert_eq!(path_and_query("http://other:21121/api/peers", api), None);
-        assert_eq!(
-            path_and_query("http://10.10.10.74:211219/api/peers", api),
-            None
-        );
-        assert_eq!(path_and_query("http://x/api/peers", ""), None);
     }
 
     #[test]

@@ -1662,13 +1662,36 @@ fn forget_unreachable_over_http() {
     *UNREACHABLE_OVER_HTTP.lock().unwrap() = None;
 }
 
+/// The path and query of `url` after the API address `api`, None for a URL
+/// elsewhere. Compared parsed: the window's URLs have the host in lower case
+/// and no default port, whatever the settings say.
+#[cfg(not(target_os = "ios"))]
+fn path_after_api_server<'a>(url: &'a url::Url, api: &str) -> Option<&'a str> {
+    let api = url::Url::parse(api).ok()?;
+    if url.scheme() != api.scheme()
+        || url.host_str() != api.host_str()
+        || url.port_or_known_default() != api.port_or_known_default()
+    {
+        return None;
+    }
+    url[url::Position::BeforePath..url::Position::AfterQuery]
+        .strip_prefix(api.path().trim_end_matches('/'))
+        .filter(|rest| rest.starts_with('/'))
+}
+
+/// Whether a call to `url` goes to the API server of the settings and is one
+/// that is sealed.
 #[cfg(not(target_os = "ios"))]
 fn neodesk_api_url(url: &str) -> bool {
-    let api = get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    );
-    if api.is_empty() || !url.starts_with(&api) || !url.contains("/api/") {
+    is_sealed_api_url(url, &configured_api_server())
+}
+
+#[cfg(not(target_os = "ios"))]
+fn is_sealed_api_url(url: &str, api: &str) -> bool {
+    let on_server = url::Url::parse(url).map_or(false, |parsed| {
+        path_after_api_server(&parsed, api).map_or(false, |path| path.contains("/api/"))
+    });
+    if !on_server {
         return false;
     }
     ![
@@ -2331,12 +2354,9 @@ where
     Fut: Future<Output = Option<Result<String, String>>>,
 {
     use crate::hbbs_http::sealed_calls;
-    let api = get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    );
-    let Some(path) =
-        sealed_calls::path_and_query(url, &api).filter(|path| sealed_calls::allows(method, path))
+    let parsed = url::Url::parse(url)?;
+    let Some(path) = path_after_api_server(&parsed, &configured_api_server())
+        .filter(|path| sealed_calls::allows(method, path))
     else {
         bail!(
             "only the device's server process sends sealed requests like {method} {}",
@@ -4993,6 +5013,34 @@ mod kx_tests {
         let mut lowered = ex.clone();
         lowered.version = 0;
         assert!(check_server_kx_version(&lowered, &their_pk, &rs_pk).is_err());
+    }
+
+    /// The settings keep the API address as it was typed; the window's URLs
+    /// come in the form Dart gives them. Both mean the same server, and a call
+    /// that isn't recognised as one to it goes out unsealed.
+    #[test]
+    fn a_call_is_sealed_however_the_api_address_is_written() {
+        for (api, url, sealed) in [
+            ("https://desk.example.com", "https://desk.example.com/api/peers?current=1", true),
+            ("https://Desk.Example.com", "https://desk.example.com/api/peers", true),
+            ("HTTPS://desk.example.com", "https://desk.example.com/api/peers", true),
+            ("https://desk.example.com:443", "https://desk.example.com/api/peers", true),
+            ("http://desk.example.com:80", "http://desk.example.com/api/peers", true),
+            ("https://Desk.example.com:443/client-api", "https://desk.example.com/client-api/api/peers", true),
+            ("http://10.10.10.74:21121", "http://10.10.10.74:21121/api/users", true),
+            // Another server, or another place on the same one
+            ("https://desk.example.com", "http://desk.example.com/api/peers", false),
+            ("https://desk.example.com", "https://desk.example.com:8443/api/peers", false),
+            ("https://desk.example.com", "https://desk.example.com.evil.example/api/peers", false),
+            ("http://10.10.10.74:2112", "http://10.10.10.74:21121/api/peers", false),
+            ("https://desk.example.com/client-api", "https://desk.example.com/client-apis/api/peers", false),
+            ("", "https://desk.example.com/api/peers", false),
+            // Calls that are never sealed, and none of the API
+            ("https://Desk.example.com", "https://desk.example.com/api/login", false),
+            ("https://desk.example.com", "https://desk.example.com/logo.png", false),
+        ] {
+            assert_eq!(is_sealed_api_url(url, api), sealed, "{api:?} {url}");
+        }
     }
 
     /// A sealed request is bound to this path, and the ID server takes no
