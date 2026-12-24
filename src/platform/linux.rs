@@ -1563,6 +1563,16 @@ pub fn start_os_service() {
     if crate::headless::ENABLED {
         return run_headless_service();
     }
+    // Root's own trusted list counts nowhere here while a person's process
+    // runs, so empty once whatever an older version left in it; the floor is
+    // left as it is, so a person's own trusts are not touched (#1298).
+    let root_trusts: Vec<_> = hbb_common::config::Config::get_trusted_devices()
+        .into_iter()
+        .map(|d| d.key)
+        .collect();
+    if !root_trusts.is_empty() {
+        hbb_common::config::Config::remove_trusted_devices(&root_trusts);
+    }
     stop_rustdesk_servers();
     let forced_display_server = std::env::var("RUSTDESK_FORCED_DISPLAY_SERVER")
         .ok()

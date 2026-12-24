@@ -124,6 +124,8 @@ fn connection_meta(
             relay: String::new(),
         }),
         is_kcp: false,
+        nd_signed_id: Vec::new(),
+        nd_caller_handshake: Vec::new(),
     }
 }
 

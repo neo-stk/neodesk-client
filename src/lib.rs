@@ -112,6 +112,7 @@ mod device_audit;
 #[cfg(not(target_os = "ios"))]
 mod telemetry;
 mod telemetry_hybrid;
+mod trusted_device;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod fleet;
 // Only a Mac's background service takes work over it

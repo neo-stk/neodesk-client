@@ -186,6 +186,17 @@ pub fn get_key_state(key: enigo::Key) -> bool {
     ENIGO.lock().unwrap().get_key_state(key)
 }
 
+/// What the secure handshake left for the login: the device's identity key
+/// (for the fingerprint and the trusted-device check) and the two handshake
+/// messages of this session, which a trusted-device v2 proof binds
+/// (trusted_device.rs). Empty for an unencrypted connection.
+#[derive(Debug, Clone, Default)]
+pub struct PeerKeys {
+    pub identity: Option<Vec<u8>>,
+    pub device_handshake: Vec<u8>,
+    pub caller_handshake: Vec<u8>,
+}
+
 impl Client {
     const CLIENT_CLIPBOARD_NAME: &'static str = "client-clipboard";
 
@@ -200,7 +211,7 @@ impl Client {
         (
             Stream,
             bool,
-            Option<Vec<u8>>,
+            PeerKeys,
             Option<KcpStream>,
             &'static str,
         ),
@@ -254,7 +265,7 @@ impl Client {
         (
             Stream,
             bool,
-            Option<Vec<u8>>,
+            PeerKeys,
             Option<KcpStream>,
             &'static str,
         ),
@@ -271,7 +282,7 @@ impl Client {
                     connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT)
                         .await?,
                     true,
-                    None,
+                    PeerKeys::default(),
                     None,
                     "TCP",
                 ),
@@ -285,7 +296,7 @@ impl Client {
                 (
                     connect_tcp_local(peer, None, CONNECT_TIMEOUT).await?,
                     true,
-                    None,
+                    PeerKeys::default(),
                     None,
                     "TCP",
                 ),
@@ -393,7 +404,7 @@ impl Client {
         (
             Stream,
             bool,
-            Option<Vec<u8>>,
+            PeerKeys,
             Option<KcpStream>,
             &'static str,
         ),
@@ -666,7 +677,7 @@ impl Client {
     ) -> ResultType<(
         Stream,
         bool,
-        Option<Vec<u8>>,
+        PeerKeys,
         Option<KcpStream>,
         &'static str,
     )> {
@@ -766,7 +777,7 @@ impl Client {
             punch_type
         );
         let res = Self::secure_connection(peer_id, signed_id_pk, key, &mut conn).await;
-        let pk: Option<Vec<u8>> = match res {
+        let pk: PeerKeys = match res {
             Ok(pk) => pk,
             Err(e) => {
                 // this direct is mainly used by on_establish_connection_error, so we update it here before bail
@@ -797,12 +808,12 @@ impl Client {
         signed_id_pk: Vec<u8>,
         key: &str,
         conn: &mut Stream,
-    ) -> ResultType<Option<Vec<u8>>> {
+    ) -> ResultType<PeerKeys> {
         if key.is_empty() {
             log::warn!("No server key in the settings: the device can't be checked, and the connection won't be encrypted");
             // send an empty message out in case server is setting up secure and waiting for first message
             conn.send(&Message::new()).await?;
-            return Ok(None);
+            return Ok(PeerKeys::default());
         }
         let sign_pk = match peer_identity_key(peer_id, &signed_id_pk, key) {
             Ok(pk) => pk,
@@ -861,10 +872,15 @@ impl Client {
                 nd_kem_ct: ciphertext.into(),
                 ..Default::default()
             });
+            let caller_handshake = msg_out.write_to_bytes().unwrap_or_default();
             timeout(CONNECT_TIMEOUT, conn.send(&msg_out)).await??;
             conn.set_session_keys(keys)?;
             log::info!("Peer connection secured with key exchange version {picked}");
-            return Ok(option_pk);
+            return Ok(PeerKeys {
+                identity: option_pk,
+                device_handshake: si.id.to_vec(),
+                caller_handshake,
+            });
         }
         let (asymmetric_value, symmetric_value, key) = create_symmetric_key_msg(their_pk_b);
         let mut msg_out = Message::new();
@@ -874,6 +890,7 @@ impl Client {
             kx_version: picked,
             ..Default::default()
         });
+        let caller_handshake = msg_out.write_to_bytes().unwrap_or_default();
         timeout(CONNECT_TIMEOUT, conn.send(&msg_out)).await??;
         conn.set_negotiated_key(
             key,
@@ -890,7 +907,11 @@ impl Client {
             picked,
             kx_version
         );
-        Ok(option_pk)
+        Ok(PeerKeys {
+            identity: option_pk,
+            device_handshake: si.id.to_vec(),
+            caller_handshake,
+        })
     }
 
     /// Request a relay connection to the server.
@@ -1919,6 +1940,23 @@ pub struct LoginConfigHandler {
     /// this connection (NeoDesk, A279); the login request carries it to the
     /// controlled side, which proves with it who connected.
     pub nd_caller_secret: String,
+    /// This session's handshake and the device's identity key, for the
+    /// trusted-device v2 proof the login request carries (trusted_device.rs).
+    pub nd_peer_keys: PeerKeys,
+    /// The trust secret made when the person ticked "Trust this device",
+    /// kept until the login succeeds and then stored in the device's config
+    /// (handle_peer_info); dropped if the device refused the code.
+    pub nd_pending_trust: Option<Vec<u8>>,
+    /// The person ticked "Trust this device" in this window's 2FA dialog. For a
+    /// tunnel the window has no session of its own, so the connection that
+    /// sends the code reads this and makes the key (port_forward.rs). Runtime
+    /// only, never saved.
+    pub nd_trust_requested: bool,
+    /// The trust public key this session sent with its login proof, if any.
+    /// A REQUIRE_2FA forgets the stored secret only when it was this key the
+    /// device refused and the disk still holds it, so a window with a stale
+    /// copy can't delete a newer secret another window stored (#1298).
+    pub nd_sent_trust_key: Option<Vec<u8>>,
 }
 
 impl Deref for LoginConfigHandler {
@@ -1938,6 +1976,10 @@ impl LoginConfigHandler {
             port_forward: target,
             hash: Default::default(),
             nd_caller_secret: String::new(),
+            // A tunnel connection has its own handshake, set after it connects
+            nd_peer_keys: PeerKeys::default(),
+            nd_pending_trust: None,
+            nd_sent_trust_key: None,
             sent_password: Vec::new(),
             asked_for_password: false,
             direct: None,
@@ -2423,17 +2465,20 @@ impl LoginConfigHandler {
             }
             .into();
         } else {
-            let is_set = self
+            // Change and save the config just loaded from disk, not this
+            // session's copy, so a stale one doesn't write over a newer secret
+            // another window stored, e.g. the trusted-device key (#1298).
+            let is_set = config
                 .options
                 .get(&name)
                 .map(|o| !o.is_empty())
                 .unwrap_or(false);
             if is_set {
-                self.config.options.remove(&name);
+                config.options.remove(&name);
             } else {
-                self.config.options.insert(name, "Y".to_owned());
+                config.options.insert(name, "Y".to_owned());
             }
-            self.config.store(&self.id);
+            self.save_config(config);
             return None;
         }
 
@@ -2794,13 +2839,26 @@ impl LoginConfigHandler {
         };
     }
 
+    /// Keeps the trusted-device key the person made (the pending secret) in the
+    /// device's own config, now that the login succeeded. Its own function so a
+    /// file transfer to a device nobody is signed in on can keep the key
+    /// without running the whole handle_peer_info, which would save an empty
+    /// user name over the known one (#1298).
+    pub fn nd_commit_pending_trust(&mut self) {
+        if let Some(secret) = self.nd_pending_trust.take() {
+            self.nd_store_trust_secret(&secret);
+        }
+    }
+
     /// Handle peer info.
     ///
     /// # Arguments
     ///
-    /// * `username` - The name of the peer.
     /// * `pi` - The peer info.
     pub fn handle_peer_info(&mut self, pi: &PeerInfo) {
+        // The login succeeded: keep the trusted-device key the person made, in
+        // the device's own config (#1298), only now, not before the code.
+        self.nd_commit_pending_trust();
         // Logged in: the device may have its old password back
         self.refused_password.clear();
         if !pi.version.is_empty() {
@@ -2911,6 +2969,112 @@ impl LoginConfigHandler {
         serde_json::to_string::<HashMap<String, String>>(&x).unwrap_or_default()
     }
 
+    /// The device's bare ID (without any @server #428 may add), which the
+    /// device signs its own trusted-device binding with.
+    fn nd_bare_id(&self) -> String {
+        self.other_server
+            .as_ref()
+            .map(|(id, _, _)| id.clone())
+            .unwrap_or_else(|| self.id.clone())
+    }
+
+    /// The trust secret this app keeps for this device, in the device's own
+    /// config (encrypted like the saved password there; it goes when the
+    /// person removes the device). None when there is none (#1298).
+    fn nd_trust_secret(&self) -> Option<Vec<u8>> {
+        use hbb_common::base64::Engine;
+        // Read the secret from disk for each login, not this window's copy,
+        // which may be stale or have none while another window stored one.
+        let config = self.load_config();
+        let text = config.options.get("nd-trusted-secret")?;
+        hbb_common::base64::engine::general_purpose::STANDARD.decode(text).ok()
+    }
+
+    /// For "trust this device": makes a fresh key on this session (only when it
+    /// is encrypted), stashes the secret as pending (kept in the device's own
+    /// config in handle_peer_info, once the login succeeds) and returns the
+    /// public key to send. Empty over an unencrypted session (#1298).
+    pub fn nd_make_trust_key(&mut self) -> bytes::Bytes {
+        if self.nd_peer_keys.identity.is_none() || self.nd_peer_keys.device_handshake.is_empty() {
+            return bytes::Bytes::new();
+        }
+        let (public, secret) = crate::trusted_device::gen_keypair();
+        self.nd_pending_trust = Some(secret);
+        public.into()
+    }
+
+    /// Keeps the trust secret in the device's own config, only after the login
+    /// succeeded, so a key the device refused is never kept. Reads the config
+    /// from disk first, not this connection's copy, so a tunnel connection that
+    /// started before the box was ticked can't write a stale config over it.
+    fn nd_store_trust_secret(&mut self, secret: &[u8]) {
+        use hbb_common::base64::Engine;
+        let text = hbb_common::base64::engine::general_purpose::STANDARD.encode(secret);
+        let mut config = self.load_config();
+        config.options.insert("nd-trusted-secret".to_owned(), text);
+        self.save_config(config);
+    }
+
+    /// Forgets the trust secret only when the device refused the very key this
+    /// session proved with and the disk still holds it. So a window that
+    /// reconnected from a stale copy, or one the device asked for the code for
+    /// another reason (trusted devices off, an unencrypted session), does not
+    /// delete a newer secret another window stored (#1298).
+    pub(crate) fn nd_forget_trust_secret(&mut self) {
+        use hbb_common::base64::Engine;
+        let Some(sent) = self.nd_sent_trust_key.clone() else {
+            return; // no proof was sent, so there is nothing of ours to drop
+        };
+        let mut config = self.load_config();
+        let still_ours = config
+            .options
+            .get("nd-trusted-secret")
+            .and_then(|t| {
+                hbb_common::base64::engine::general_purpose::STANDARD
+                    .decode(t)
+                    .ok()
+            })
+            .and_then(|s| crate::trusted_device::public_of(&s))
+            .map_or(false, |public| public == sent);
+        if still_ours {
+            config.options.remove("nd-trusted-secret");
+            self.save_config(config);
+        }
+    }
+
+    /// The trust key and the proof for a device this app trusts itself for: a
+    /// signature over this session's binding (trusted_device.rs). Empty when
+    /// the device is not trusted or the session is not encrypted. The secret
+    /// is found in the device's own config and the ID is the bare one, so
+    /// another server or a reinstall (another identity key) gets no proof.
+    fn nd_trusted_login(&self) -> (bytes::Bytes, bytes::Bytes) {
+        let none = (bytes::Bytes::new(), bytes::Bytes::new());
+        let Some(identity) = self.nd_peer_keys.identity.as_ref() else {
+            return none;
+        };
+        if self.nd_peer_keys.device_handshake.is_empty() {
+            return none; // an unencrypted session proves nothing
+        }
+        let Some(secret) = self.nd_trust_secret() else {
+            return none;
+        };
+        let Some(public) = crate::trusted_device::public_of(&secret) else {
+            return none;
+        };
+        let bare = self.nd_bare_id();
+        let binding = crate::trusted_device::Binding {
+            device_id: bare.as_str(),
+            device_identity_key: identity,
+            caller_trusted_key: &public,
+            device_handshake: &self.nd_peer_keys.device_handshake,
+            caller_handshake: &self.nd_peer_keys.caller_handshake,
+        };
+        match crate::trusted_device::prove(&secret, &binding) {
+            Some(proof) => (public.into(), proof.into()),
+            None => none,
+        }
+    }
+
     /// Create a [`Message`] for login.
     fn create_login_msg(
         &self,
@@ -2977,11 +3141,9 @@ impl LoginConfigHandler {
         let my_platform = hbb_common::whoami::platform().to_string();
         #[cfg(target_os = "android")]
         let my_platform = "Android".into();
-        let hwid = if self.get_option("trust-this-device") == "Y" {
-            crate::get_hwid()
-        } else {
-            Bytes::new()
-        };
+        // A trusted device proves itself by signing this session with its own
+        // key (neodeskapp/neodesk#1298).
+        let (nd_trusted_key, nd_trusted_proof) = self.nd_trusted_login();
         let os_login: MessageField<OSLogin> = if self.conn_type == ConnType::TERMINAL {
             Some(OSLogin {
                 username: os_username,
@@ -3002,7 +3164,8 @@ impl LoginConfigHandler {
             session_id: self.session_id,
             version: crate::common::PROTOCOL_VERSION.to_owned(),
             os_login,
-            hwid,
+            nd_trusted_key,
+            nd_trusted_proof,
             avatar,
             nd_caller_secret: self.nd_caller_secret.clone(),
             ..Default::default()
@@ -3687,6 +3850,10 @@ pub fn handle_login_error(
         }
         true
     } else if err == LOGIN_MSG_2FA_WRONG || err == REQUIRE_2FA {
+        // The caller forgets a stale trusted-device key only when the device's
+        // answer says trusted devices is on (so it did check and refuse it).
+        // That gating sits with the login handler, which reads the answer, not
+        // here (neodeskapp/neodesk#1298).
         let enabled = lc.read().unwrap().get_option("trust-this-device") == "Y";
         if enabled {
             lc.write()
@@ -4005,6 +4172,13 @@ async fn send_login(
         .read()
         .unwrap()
         .create_login_msg(os_username, os_password, password);
+    // Remember the trust key this login sent, so a REQUIRE_2FA forgets the
+    // secret only when it was this key the device refused (#1298).
+    {
+        let lr = msg_out.login_request();
+        let sent = (!lr.nd_trusted_proof.is_empty()).then(|| lr.nd_trusted_key.to_vec());
+        lc.write().unwrap().nd_sent_trust_key = sent;
+    }
     allow_err!(peer.send(&msg_out).await);
 }
 
@@ -5113,6 +5287,171 @@ mod nd_caller_secret_tests {
         assert_eq!(msg.login_request().nd_caller_secret, "");
     }
 
+    /// A device the app trusts proves itself by signing this session's binding
+    /// with its bare ID, so an account reached as "id@server" (#428) still
+    /// matches the device's bare ID, and the proof is sent as the login's
+    /// trust key and proof (#1298).
+    #[test]
+    fn the_trust_proof_signs_the_bare_id() {
+        let _config = crate::ipc::device_key_tests::lock();
+        let (public, secret) = crate::trusted_device::gen_keypair();
+        let (device_identity, _) = sign::gen_keypair();
+        let identity = device_identity.0.to_vec();
+
+        let mut lc = LoginConfigHandler::default();
+        lc.id = "123@desk.example:21116".to_owned();
+        lc.other_server = Some((
+            "123".to_owned(),
+            "desk.example:21116".to_owned(),
+            String::new(),
+        ));
+        lc.nd_peer_keys = PeerKeys {
+            identity: Some(identity.clone()),
+            device_handshake: vec![1, 2, 3],
+            caller_handshake: vec![4, 5, 6],
+        };
+        // The login reads the secret from the device's config on disk.
+        lc.nd_store_trust_secret(&secret);
+
+        let msg = lc.create_login_msg(String::new(), String::new(), Vec::new());
+        let lr = msg.login_request();
+        assert_eq!(lr.nd_trusted_key, bytes::Bytes::from(public.clone()));
+        assert!(!lr.nd_trusted_proof.is_empty());
+
+        let (device_handshake, caller_handshake) = (vec![1u8, 2, 3], vec![4u8, 5, 6]);
+        let bare = crate::trusted_device::Binding {
+            device_id: "123",
+            device_identity_key: &identity,
+            caller_trusted_key: &public,
+            device_handshake: &device_handshake,
+            caller_handshake: &caller_handshake,
+        };
+        let with_server = crate::trusted_device::Binding {
+            device_id: "123@desk.example:21116",
+            ..bare
+        };
+        assert!(
+            crate::trusted_device::verify(&public, &bare, &lr.nd_trusted_proof),
+            "the device verifies the proof with its bare ID"
+        );
+        assert!(
+            !crate::trusted_device::verify(&public, &with_server, &lr.nd_trusted_proof),
+            "the id@server form must not match the signed bare ID"
+        );
+    }
+
+    /// No proof travels over an unencrypted session, even with a secret stored
+    /// (the handshake messages the binding needs are not there).
+    #[test]
+    fn no_trust_proof_without_encryption() {
+        let _config = crate::ipc::device_key_tests::lock();
+        let (_public, secret) = crate::trusted_device::gen_keypair();
+        let (device_identity, _) = sign::gen_keypair();
+        let mut lc = LoginConfigHandler::default();
+        lc.id = "123".to_owned();
+        // The login reads the secret from the device's config on disk.
+        lc.nd_store_trust_secret(&secret);
+        lc.nd_peer_keys = PeerKeys {
+            identity: Some(device_identity.0.to_vec()),
+            device_handshake: Vec::new(),
+            caller_handshake: Vec::new(),
+        };
+        // No handshake messages: an unencrypted session proves nothing.
+        let lr = lc
+            .create_login_msg(String::new(), String::new(), Vec::new())
+            .login_request()
+            .clone();
+        assert!(lr.nd_trusted_key.is_empty(), "no key over an unencrypted session");
+        assert!(lr.nd_trusted_proof.is_empty(), "no proof over an unencrypted session");
+
+        // The same stored secret proves once the session is encrypted, so the
+        // gate above is the encryption, not a missing secret.
+        lc.nd_peer_keys.device_handshake = vec![1, 2, 3];
+        lc.nd_peer_keys.caller_handshake = vec![4, 5, 6];
+        let lr = lc
+            .create_login_msg(String::new(), String::new(), Vec::new())
+            .login_request()
+            .clone();
+        assert!(!lr.nd_trusted_proof.is_empty(), "a proof over an encrypted session");
+    }
+
+    /// nd_make_trust_key (used for a tunnel, where the connection makes the
+    /// key) gives a key only over an encrypted session and leaves a matching
+    /// pending secret (#1298).
+    #[test]
+    fn nd_make_trust_key_only_over_an_encrypted_session() {
+        let _config = crate::ipc::device_key_tests::lock();
+        let mut lc = LoginConfigHandler::default();
+        assert!(lc.nd_make_trust_key().is_empty(), "no key without a handshake");
+        assert!(lc.nd_pending_trust.is_none(), "nothing pending without a handshake");
+
+        let (device_identity, _) = sign::gen_keypair();
+        lc.nd_peer_keys = PeerKeys {
+            identity: Some(device_identity.0.to_vec()),
+            device_handshake: vec![1, 2, 3],
+            caller_handshake: vec![4, 5, 6],
+        };
+        let key = lc.nd_make_trust_key();
+        assert!(!key.is_empty(), "a key over an encrypted session");
+        let secret = lc.nd_pending_trust.clone().expect("the secret is pending");
+        let public = crate::trusted_device::public_of(&secret).unwrap();
+        assert_eq!(key, bytes::Bytes::from(public), "the pending secret matches the key sent");
+    }
+
+    /// Two windows to one device share the secret on disk. A window that
+    /// reconnected from a stale copy, or that sent an old key, must not delete
+    /// the newer secret another window stored; only the key the device actually
+    /// refused and the disk still holds is dropped (neodeskapp/neodesk#1298).
+    #[test]
+    fn a_stale_window_does_not_delete_a_newer_trust_secret() {
+        let _config = crate::ipc::device_key_tests::lock();
+        use hbb_common::base64::Engine;
+        let b64 = |s: &[u8]| {
+            hbb_common::base64::engine::general_purpose::STANDARD.encode(s)
+        };
+        let mut a = LoginConfigHandler::default();
+        a.id = "shared-trust-test".to_owned();
+        let mut b = LoginConfigHandler::default();
+        b.id = a.id.clone();
+        // Start clean.
+        let mut cfg = a.load_config();
+        cfg.options.remove("nd-trusted-secret");
+        a.save_config(cfg);
+
+        // Window B stores its secret on the shared config.
+        let (_pub_b, secret_b) = crate::trusted_device::gen_keypair();
+        b.nd_store_trust_secret(&secret_b);
+
+        // A sent no proof (a stale reconnect, trusted devices off, or an
+        // unencrypted session): a REQUIRE_2FA keeps B's secret.
+        a.nd_sent_trust_key = None;
+        a.nd_forget_trust_secret();
+        assert_eq!(
+            a.load_config().options.get("nd-trusted-secret").cloned(),
+            Some(b64(&secret_b)),
+            "no proof was sent, so nothing is dropped"
+        );
+
+        // A sent its own old key, which B replaced: forgetting keeps B's newer
+        // secret, since the disk no longer holds A's key.
+        let (pub_a, _secret_a) = crate::trusted_device::gen_keypair();
+        a.nd_sent_trust_key = Some(pub_a);
+        a.nd_forget_trust_secret();
+        assert_eq!(
+            a.load_config().options.get("nd-trusted-secret").cloned(),
+            Some(b64(&secret_b)),
+            "a stale key does not delete the newer secret"
+        );
+
+        // Only the very key the device refused, still on disk, is dropped.
+        a.nd_sent_trust_key = Some(crate::trusted_device::public_of(&secret_b).unwrap());
+        a.nd_forget_trust_secret();
+        assert!(
+            !a.load_config().options.contains_key("nd-trusted-secret"),
+            "the refused key the disk holds is dropped"
+        );
+    }
+
     /// On a peer connection without encryption the secret is not sent: its
     /// login would travel in clear (A279, second security review).
     #[test]
@@ -5180,7 +5519,7 @@ mod signed_id_tests {
     }
 
     struct Outcome {
-        result: ResultType<Option<Vec<u8>>>,
+        result: ResultType<Option<Vec<u8>>>,  // the device's identity key, for the test
         secured: bool,
         device_got: Option<Message>,
     }
@@ -5190,7 +5529,7 @@ mod signed_id_tests {
         let mut conn = hbb_common::socket_client::connect_tcp(host, 3000)
             .await
             .unwrap();
-        let result = Client::secure_connection(PEER_ID, signed_id_pk, key, &mut conn).await;
+        let result = Client::secure_connection(PEER_ID, signed_id_pk, key, &mut conn).await.map(|k| k.identity);
         let secured = conn.is_secured();
         drop(conn);
         Outcome {
@@ -5459,7 +5798,7 @@ mod kx_tests {
             Client::secure_connection(PEER_ID, signed_id_pk, &crate::encode64(rs_pk.0), &mut conn)
                 .await
                 .unwrap();
-        assert!(pk.is_some() && conn.is_secured());
+        assert!(pk.identity.is_some() && conn.is_secured());
         conn.send(&test_delay(1)).await.unwrap();
         let decrypted = matches!(
             timeout(3000, conn.next()).await,

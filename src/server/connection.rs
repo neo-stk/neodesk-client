@@ -506,6 +506,11 @@ pub struct Connection {
     manual_disconnect: bool,
     require_2fa: Option<totp_rs::TOTP>,
     awaiting_2fa: bool,
+    /// The device's and the caller's handshake messages of this session,
+    /// which a trusted-device v2 proof is checked against
+    /// (ConnectionMeta). Empty for an unencrypted connection.
+    nd_session_signed_id: Vec<u8>,
+    nd_session_caller_handshake: Vec<u8>,
     keyboard: bool,
     clipboard: bool,
     audio: bool,
@@ -822,6 +827,14 @@ fn plays_callers_sound(sound_off: bool, voice_calling: bool) -> bool {
     voice_calling && !sound_off
 }
 
+/// Whether a 2FA login's trust key may be kept: only over an encrypted session
+/// and only a real trust public key. Otherwise someone who changes the traffic
+/// of an unencrypted login could add their own key and be trusted for 90 days
+/// (neodeskapp/neodesk#1298).
+fn keeps_trusted_key(secured: bool, key: &[u8]) -> bool {
+    secured && key.len() == crate::trusted_device::PUBLIC_KEY_LEN
+}
+
 /// Whether a message from the caller names one of the `count` displays.
 fn is_known_display(display: i32, count: usize) -> bool {
     usize::try_from(display).map_or(false, |display| display < count)
@@ -842,6 +855,8 @@ impl Connection {
             relay_uuid,
             audit_via,
             is_kcp,
+            nd_signed_id,
+            nd_caller_handshake,
         } = meta;
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         let _ = relay_uuid;
@@ -884,6 +899,8 @@ impl Connection {
             },
             require_2fa: crate::auth_2fa::get_2fa(None),
             awaiting_2fa: false,
+            nd_session_signed_id: nd_signed_id,
+            nd_session_caller_handshake: nd_caller_handshake,
             // Defer display enumeration until login succeeds. Monitor login replaces this
             // with the primary index returned with the refreshed display snapshot.
             display_idx: 0,
@@ -3506,7 +3523,10 @@ impl Connection {
         let mut res = LoginResponse::new();
         res.set_error(err.to_string());
         if err.to_string() == crate::client::REQUIRE_2FA {
-            res.enable_trusted_devices = Self::enable_trusted_devices();
+            // This build proves trust with the v2 signed-session key, so it
+            // tells the caller to offer "Trust this device" only through the
+            // v2 field; enable_trusted_devices stays false here (#1298).
+            res.nd_trusted_device_v2 = Self::offers_trusted_device();
         }
         msg_out.set_login_response(res);
         self.send(msg_out).await;
@@ -3946,6 +3966,29 @@ impl Connection {
         )
     }
 
+    /// Whether this computer offers a caller to trust it and honours a trust
+    /// (skips the code). It needs the option on, and on Linux and macOS a
+    /// signed-in person: at the login window the config is the root service's,
+    /// which the person can't see or remove, so there is no offer there and no
+    /// skipping either. Windows has one config, so it stays there. NeoDesk
+    /// Headless has only the root process and no person, so it offers and
+    /// counts like Windows, and the login-window rule does not apply to it
+    /// (neo-stk/neodesk#1298).
+    fn offers_trusted_device() -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let prelogin = crate::platform::is_prelogin() && !crate::headless::ENABLED;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let prelogin = false;
+        Self::offers_trusted_device_when(Self::enable_trusted_devices(), prelogin)
+    }
+
+    /// Whether this computer offers a caller to trust it: only when trusted
+    /// devices are turned on, and never at the login window, where no person
+    /// is there to decide (neo-stk/neodesk#1298).
+    fn offers_trusted_device_when(enabled: bool, prelogin: bool) -> bool {
+        enabled && !prelogin
+    }
+
     fn reset_session_scope_for_login(&mut self) {
         self.file_transfer = None;
         self.view_camera = false;
@@ -4047,18 +4090,41 @@ impl Connection {
         if let Some(o) = lr.option.as_ref() {
             self.options_in_login = Some(o.clone());
         }
-        if self.require_2fa.is_some() && !lr.hwid.is_empty() && Self::enable_trusted_devices() {
-            let devices = Config::get_trusted_devices();
-            if let Some(device) = devices.iter().find(|d| d.hwid == lr.hwid) {
-                if !device.outdate()
-                    && device.id == lr.my_id
-                    && device.name == lr.my_name
-                    && device.platform == lr.my_platform
-                {
-                    log::info!("2FA bypassed by trusted devices");
-                    self.set_conn_audit_two_factor(ConnAuditTwoFactor::TrustedDevice);
-                    self.require_2fa = None;
-                }
+        // Trusted devices v2 (neodeskapp/neodesk#1298): a trusted caller skips
+        // the second factor by signing this session with the key the device
+        // stored for it. The caller's ID, name and platform are not proof; the
+        // signature over this session's signed_id is, so a recorded login is
+        // worth nothing on another session.
+        if self.require_2fa.is_some()
+            && self.stream.is_secured()
+            && !lr.nd_trusted_key.is_empty()
+            && !lr.nd_trusted_proof.is_empty()
+            && Self::offers_trusted_device()
+        {
+            // Only over an encrypted session: an unencrypted one carries no real
+            // handshake, so a caller that filled the parts itself must not pass
+            // (neodeskapp/neodesk#1298).
+            let identity = Config::get_key_pair().1;
+            let binding = crate::trusted_device::Binding {
+                device_id: &Config::get_id(),
+                device_identity_key: &identity,
+                caller_trusted_key: &lr.nd_trusted_key,
+                device_handshake: &self.nd_session_signed_id,
+                caller_handshake: &self.nd_session_caller_handshake,
+            };
+            // The key the caller sent must be one this device trusts for the
+            // caller's ID; several accounts on one computer each have their own.
+            let stored = Config::trusted_device_key_match(&lr.my_id, &lr.nd_trusted_key)
+                .unwrap_or_default();
+            if crate::trusted_device::accepts(
+                &stored,
+                &lr.nd_trusted_key,
+                &binding,
+                &lr.nd_trusted_proof,
+            ) {
+                log::info!("2FA bypassed by a trusted device");
+                self.set_conn_audit_two_factor(ConnAuditTwoFactor::TrustedDevice);
+                self.require_2fa = None;
             }
         }
         self.video_ack_required = lr.video_ack_required;
@@ -4563,9 +4629,16 @@ impl Connection {
                             self.lr.my_name.to_owned(),
                             self.authorized,
                         );
-                        if !tfa.hwid.is_empty() && Self::enable_trusted_devices() {
+                        // Keep the key only over an encrypted session and only
+                        // when it is a real trust public key: otherwise someone
+                        // who changes the traffic of an unencrypted login could
+                        // add their own key and be trusted for 90 days
+                        // (neodeskapp/neodesk#1298).
+                        if keeps_trusted_key(self.stream.is_secured(), &tfa.nd_trusted_key)
+                            && Self::offers_trusted_device()
+                        {
                             Config::add_trusted_device(TrustedDevice {
-                                hwid: tfa.hwid,
+                                key: tfa.nd_trusted_key,
                                 time: hbb_common::get_time(),
                                 id: self.lr.my_id.clone(),
                                 name: self.lr.my_name.clone(),
@@ -9461,6 +9534,20 @@ mod test {
     use super::*;
 
     #[test]
+    fn offers_a_trust_only_when_on_and_not_at_the_login_window() {
+        // Turned on: offered on a desktop, never at the login window, where
+        // no person is there to decide (neo-stk/neodesk#1298).
+        assert!(Connection::offers_trusted_device_when(true, false));
+        assert!(
+            !Connection::offers_trusted_device_when(true, true),
+            "no trust is offered at the login window"
+        );
+        // Turned off: never offered.
+        assert!(!Connection::offers_trusted_device_when(false, false));
+        assert!(!Connection::offers_trusted_device_when(false, true));
+    }
+
+    #[test]
     fn a_callers_id_can_only_be_an_id() {
         for id in ["123456789", "anna-pc_2", "123456789@desk.example.com:21116", "123456789@[2001:db8::1]:21116"] {
             assert!(is_id_to_connect_to(id), "{id}");
@@ -9496,6 +9583,19 @@ mod test {
         assert!(!needs(message::Union::KeyEvent(Default::default())));
         assert!(!needs(message::Union::Clipboard(Default::default())));
         assert!(!needs(misc(misc::Union::RestartRemoteDevice(true))));
+    }
+
+    /// A trusted-device key is kept only over an encrypted session and only
+    /// when it is a real 32-byte key, so a changed unencrypted login can't
+    /// register one (neodeskapp/neodesk#1298).
+    #[test]
+    fn a_trust_key_is_kept_only_over_an_encrypted_session() {
+        let key = vec![7u8; crate::trusted_device::PUBLIC_KEY_LEN];
+        assert!(keeps_trusted_key(true, &key));
+        assert!(!keeps_trusted_key(false, &key), "an unencrypted connection");
+        assert!(!keeps_trusted_key(true, &key[..key.len() - 1]), "a short key");
+        assert!(!keeps_trusted_key(true, &[7u8; 33]), "a long key");
+        assert!(!keeps_trusted_key(true, &[]), "an empty key");
     }
 
     #[test]

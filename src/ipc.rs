@@ -2492,8 +2492,10 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
             if peer.is_service_peer() {
                 // The person's process never says whom an administrator allowed
                 crate::server_rights::keep(&mut config2.options, &Config::get_options());
-                Config::set_from_user_server(config);
-                Config2::set(config2);
+                // The service keeps its own trusted devices, like every process;
+                // only the floor crosses, and the service raises it itself for an
+                // older app that changed the password without raising it (#1298).
+                Config::set_from_user_server_at_service(config, config2);
                 Data::SyncConfig(None)
             } else {
                 let mut kept = crate::settings_lock::keep_locked_options(
@@ -2884,13 +2886,30 @@ pub fn checked_unlock_pin(v: String, translate: bool) -> ResultType<String> {
     Ok(v)
 }
 
+/// The marker get_trusted_devices returns when the server process can't be
+/// asked, so the window shows "couldn't reach the service" instead of an empty
+/// list. On an installed system the service owns the trusts and runs as another
+/// user, so the window's own config is not the answer (#1298).
+#[cfg(feature = "flutter")]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub const TRUSTED_DEVICES_UNREACHABLE: &str = "{\"error\":\"unreachable\"}";
+
 #[cfg(feature = "flutter")]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn get_trusted_devices() -> String {
-    if let Ok(Some(v)) = get_config("trusted-devices") {
-        v
-    } else {
-        Config::get_trusted_devices_json()
+    match get_config("trusted-devices") {
+        Ok(Some(v)) => v,
+        // The server process didn't answer. When installed it runs as another
+        // user and owns the trusts, so the window's own config would be a
+        // misleading empty list: tell the window it couldn't ask instead. When
+        // not installed the window shares the config, so its own list stands.
+        _ => {
+            if crate::platform::is_installed() {
+                TRUSTED_DEVICES_UNREACHABLE.to_string()
+            } else {
+                Config::get_trusted_devices_json()
+            }
+        }
     }
 }
 
@@ -4064,6 +4083,92 @@ pub(crate) mod device_key_tests {
             Some(Data::ResourcePolicyTokenTaken(false))
         ));
         crate::hbbs_http::enrollment::clear_token();
+    }
+
+    // The four trusted-device cases through the real service handler
+    // (handle_service_sync as a session host), where the first version failed
+    // with green unit tests (neo-stk/neodesk#1298).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_service_handler_keeps_its_own_trusts_and_the_floor_follows_a_password() {
+        use hbb_common::config::TrustedDevice;
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        let postfix = ipc_lock::TEST_SESSION_HOST_POSTFIX;
+        start_test_listener(postfix);
+        let dev = |k: u8, id: &str, time: i64| TrustedDevice {
+            key: hbb_common::bytes::Bytes::from(vec![k; 32]),
+            time,
+            id: id.into(),
+            name: "x".into(),
+            platform: "linux".into(),
+        };
+        let key = |k: u8| hbb_common::bytes::Bytes::from(vec![k; 32]);
+        let present = |k: u8, id: &str| Config::trusted_device_key_match(id, &[k; 32]).is_some();
+        let sync = |config: Config, config2: Config2| -> Option<Data> {
+            let answers = ask(
+                postfix,
+                &[request(&Data::SyncConfig(Some(Box::new((config, config2)))))],
+            )
+            .expect("the test IPC server answers");
+            answer_of(answers.first())
+        };
+        let now = hbb_common::get_time();
+
+        // Cases 1 and 2: the service keeps its own trust A when a session's
+        // sync carries a different list B, and never takes B. Its answer carries
+        // no config, so the person's own list is not overwritten either.
+        Config2::set(Config2::default());
+        Config::add_trusted_device(dev(2, "b", now));
+        let session_with_b = Config2::get();
+        Config::remove_trusted_devices(&vec![key(2)]);
+        Config::add_trusted_device(dev(1, "a", now));
+        assert!(present(1, "a") && !present(2, "b"));
+        let answer = sync(Config::get(), session_with_b);
+        assert!(present(1, "a"), "the service keeps its own trust");
+        assert!(!present(2, "b"), "the service never takes the session's list");
+        assert!(
+            matches!(answer, Some(Data::SyncConfig(None))),
+            "the service sends no config back, so the person's own list stands"
+        );
+
+        // Case 3: a password from an app without a floor (floor 0) ends the
+        // older trust, because the service raises the floor itself.
+        Config2::set(Config2::default());
+        Config::set_permanent_password("service-password-0");
+        std::thread::sleep(Duration::from_millis(6));
+        Config::add_trusted_device(dev(1, "a", hbb_common::get_time()));
+        let saved = (Config::get(), Config2::get());
+        Config::set_permanent_password("older-app-password");
+        let older_config = Config::get();
+        Config::set(saved.0);
+        Config2::set(saved.1);
+        assert!(present(1, "a"));
+        sync(older_config, Config2::default());
+        assert!(
+            !present(1, "a"),
+            "an older app's password change ends the older trust"
+        );
+
+        // Case 4: a password from a newer app brings its own later floor, so a
+        // trust given after the change (A, dated after that floor) survives.
+        Config2::set(Config2::default());
+        Config::set_permanent_password("service-password-1");
+        let service = (Config::get(), Config2::get());
+        std::thread::sleep(Duration::from_millis(6));
+        Config::set_permanent_password("newer-app-password");
+        let newer_config = Config::get();
+        let newer_config2 = Config2::get();
+        std::thread::sleep(Duration::from_millis(6));
+        Config::set(service.0);
+        Config2::set(service.1);
+        Config::add_trusted_device(dev(1, "a", hbb_common::get_time()));
+        assert!(present(1, "a"));
+        sync(newer_config, newer_config2);
+        assert!(
+            present(1, "a"),
+            "a trust given after a newer app's password change survives"
+        );
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

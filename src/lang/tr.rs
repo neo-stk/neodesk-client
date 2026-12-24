@@ -1122,6 +1122,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:Enable remote configuration modification", "Bu ayarlar karşı taraftaki bilgisayardan değiştirilebilir."),
         ("nd-desc:Telegram bot", "İki faktörlü kimlik doğrulama gerektirir."),
         ("nd-desc:Enable trusted devices", "Güvenilir olarak işaretlediğiniz bilgisayarlarda kod sorulmaz."),
+        ("nd-trusted-devices-unreachable", "Güvenilir bilgisayarları yöneten arka plan hizmetine ulaşılamadı. NeoDesk'in çalıştığından emin olup yeniden deneyin."),
         ("nd-desc:allow-only-conn-window-open-tip", "Bağlantılar yalnızca NeoDesk penceresi açıkken çalışır."),
         ("nd-desc:auto_disconnect_option_tip", "Bu kadar dakika boyunca hiçbir işlem yapılmazsa oturumu sonlandırır."),
         ("nd-desc:Use IP Whitelisting", "Yalnızca bu adresler bağlanabilir. Liste boşsa herkes bağlanabilir."),

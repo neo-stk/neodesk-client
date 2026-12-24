@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'harness.dart';
 
 TrustedDevice _trusted(DateTime at) => TrustedDevice.fromJson({
-      'hwid': [1, 2, 3],
+      'key': [1, 2, 3],
       'time': at.millisecondsSinceEpoch,
       'id': '123456789',
       'name': 'anna',
