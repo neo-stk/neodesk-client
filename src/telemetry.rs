@@ -26,7 +26,7 @@ use crate::{
 };
 
 lazy_static::lazy_static! {
-    static ref SEEN_COMMANDS: Mutex<HashSet<i64>> = Mutex::new(HashSet::new());
+    static ref SEEN_COMMANDS: Mutex<HashSet<(String, i64)>> = Mutex::new(HashSet::new());
     static ref LAST_ACTIVITY_COLLECTION: Mutex<Option<Instant>> = Mutex::new(None);
     static ref LAST_HARDWARE_COLLECTION: Mutex<Option<Instant>> = Mutex::new(None);
     static ref ACTIVITY_WINDOW: Mutex<ActivityWindow> = Mutex::new(ActivityWindow::default());
@@ -1329,14 +1329,22 @@ fn at_sign_in_screen(command: &str) -> AtSignInScreen {
 }
 
 pub fn process_commands(commands: &[Value]) -> Vec<Value> {
-    process_commands_at(commands, std::time::Instant::now())
+    let server_key = Config::get_option(config::keys::OPTION_KEY);
+    process_commands_at(commands, std::time::Instant::now(), &server_key)
 }
 
 /// [`process_commands`] for commands of an answer that arrived at
 /// `arrived`: a response command's expiry counts from then, however long
-/// the rest of the answer took.
-pub fn process_commands_at(commands: &[Value], arrived: std::time::Instant) -> Vec<Value> {
+/// the rest of the answer took. `server_key` is the key of the server that
+/// sent them: every server counts its ids from 1.
+pub fn process_commands_at(
+    commands: &[Value],
+    arrived: std::time::Instant,
+    server_key: &str,
+) -> Vec<Value> {
     let _ = arrived;
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    let server = crate::fleet::Server::of(server_key);
     let mut results = Vec::new();
     for command in commands {
         let id = match command.get("id").and_then(Value::as_i64) {
@@ -1380,7 +1388,7 @@ pub fn process_commands_at(commands: &[Value], arrived: std::time::Instant) -> V
                 config::is_incoming_only(),
                 crate::onboard::is_installed_companion(),
             );
-            if let Some(result) = crate::fleet::accept(id, command_name, &args, refused) {
+            if let Some(result) = crate::fleet::accept(&server, id, command_name, &args, refused) {
                 results.push(result);
             }
             continue;
@@ -1401,14 +1409,14 @@ pub fn process_commands_at(commands: &[Value], arrived: std::time::Instant) -> V
                 Ok(seen) => seen,
                 Err(_) => continue,
             };
-            if seen.contains(&id) {
+            let command = (server_key.to_owned(), id);
+            if seen.contains(&command) {
                 continue;
             }
-            seen.insert(id);
-            if seen.len() > 256 {
+            if seen.len() >= 256 {
                 seen.clear();
-                seen.insert(id);
             }
+            seen.insert(command);
         }
 
         let args = command.get("args").cloned().unwrap_or_else(|| json!({}));
