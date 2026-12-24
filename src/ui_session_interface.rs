@@ -1772,7 +1772,11 @@ impl<T: InvokeUiSession> Interface for Session<T> {
         let direct = self.lc.read().unwrap().direct;
         let received = self.lc.read().unwrap().received;
         let retry_for_relay = direct == Some(true) && !received;
-        let retry = check_if_retry(msgtype, title, text, retry_for_relay);
+        // A tunnel's window listens all the time and connects when a program
+        // does: starting over by itself connects nothing, and the window
+        // would say "Connecting" until some program comes
+        let retry = self.lc.read().unwrap().conn_type != ConnType::PORT_FORWARD
+            && check_if_retry(msgtype, title, text, retry_for_relay);
         self.ui_handler.msgbox(msgtype, title, text, link, retry);
     }
 

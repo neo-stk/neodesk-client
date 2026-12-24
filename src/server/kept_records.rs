@@ -296,7 +296,7 @@ mod tests {
             number,
             at: number / 1000,
             url: "https://desk.example/api/audit/conn".to_owned(),
-            body: json!({"nonce": format!("n-{number}"), "peer": ["123456789", "Olga"]}),
+            body: json!({"nonce": format!("n-{number}"), "peer": ["123456789", "Olga"], "target": "10.0.0.5:3389"}),
         }
     }
 
@@ -331,7 +331,10 @@ mod tests {
         assert_ne!(key.0, device[..32]);
         let record = kept(1_800_000_000_000_000);
         let sealed = record.seal(&key).unwrap();
-        assert!(!String::from_utf8_lossy(&sealed).contains("Olga"));
+        // Neither the caller nor where a tunnel leads can be read
+        for secret in ["Olga", "10.0.0.5"] {
+            assert!(!String::from_utf8_lossy(&sealed).contains(secret));
+        }
         assert_eq!(Kept::open(&record.name(), &sealed, &key), Some(record.clone()));
         assert_eq!(Kept::open(&kept(5).name(), &sealed, &key), None);
         assert_eq!(Kept::open(&record.name(), &sealed, &super::key(&[8; 64]).unwrap()), None);
