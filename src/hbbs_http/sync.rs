@@ -185,6 +185,10 @@ async fn start_hbbs_sync_async() {
     crate::kx_minimum::mark_unmarked();
     LocalConfig::mark_connection_mode_server();
     crate::nd_device_password::mark_server();
+    // The server the waiting results are for
+    let mut results_for = Config::get_option(keys::OPTION_KEY);
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    crate::fleet::mark_server(&crate::fleet::Server::of(&results_for));
     loop {
         // A nudge from the ID server asks for a sealed heartbeat now
         // (rendezvous_mediator.rs), at most one per NUDGE_GAP
@@ -207,6 +211,16 @@ async fn start_hbbs_sync_async() {
         // Whose sealed answer this heartbeat gets, also when the settings
         // change before it arrives
         let server_key = Config::get_option(keys::OPTION_KEY);
+        // The new server would take the former one's results for its own
+        // commands with the same ids
+        if server_key != results_for {
+            if !results_for.is_empty() {
+                telemetry_results.clear();
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                crate::response::take_results();
+            }
+            results_for = server_key.clone();
+        }
         {
                 let url = heartbeat_url();
                 let id = Config::get_id();
@@ -358,7 +372,7 @@ async fn start_hbbs_sync_async() {
                 // seconds after they end rather than at the next telemetry
                 // interval
                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                telemetry_results.extend(crate::fleet::take_results());
+                telemetry_results.extend(crate::fleet::take_results(&crate::fleet::Server::of(&server_key)));
                 // Results of response actions go out at once too
                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 telemetry_results.extend(crate::response::take_results());
@@ -669,7 +683,11 @@ async fn start_hbbs_sync_async() {
                         }
                         if let Some(commands) = sealed_only.remove("telemetry_commands") {
                             if let Ok(commands) = serde_json::from_value::<Vec<Value>>(commands) {
-                                telemetry_results.extend(telemetry::process_commands_at(&commands, arrived));
+                                telemetry_results.extend(telemetry::process_commands_at(
+                                    &commands,
+                                    arrived,
+                                    &server_key,
+                                ));
                             }
                         }
                     }

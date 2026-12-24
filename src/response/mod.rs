@@ -722,10 +722,10 @@ mod tests {
         // The answer came two minutes ago; the rest of it (a lasting state)
         // took that long: the command's minute is over
         let Some(arrived) = Instant::now().checked_sub(Duration::from_secs(120)) else { return };
-        let results = crate::telemetry::process_commands_at(&[command(fresh_id())], arrived);
+        let results = crate::telemetry::process_commands_at(&[command(fresh_id())], arrived, "");
         assert_eq!(code_of(results), code::EXPIRED);
         // Arrived now: not expired (refused for its empty title instead)
-        let results = crate::telemetry::process_commands_at(&[command(fresh_id())], Instant::now());
+        let results = crate::telemetry::process_commands_at(&[command(fresh_id())], Instant::now(), "");
         assert_ne!(code_of(results), code::EXPIRED);
     }
 
