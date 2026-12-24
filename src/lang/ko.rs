@@ -1569,6 +1569,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-error-not-older", "설치된 NeoDesk가 이 파일보다 오래되지 않았습니다"),
         ("nd-update-error-not-installed", "{}이(가) 설치되어 있지 않습니다"),
         ("nd-install-error-setup", "설치를 완료하지 못했습니다"),
+        ("nd-install-error-antivirus", "바이러스 백신 프로그램이 중지했을 수 있습니다. 컴퓨터를 다시 시작한 후 다시 시도하세요."),
         ("nd-port-forward-usage", "인수가 잘못되었습니다. 사용법: {} --port-forward <ID> <로컬 포트> <대상 주소> <대상 포트>"),
         ("nd-port-forward-listen-failed", "{} 포트를 열 수 없습니다"),
         ("nd-pair-error-http", "서버 응답: HTTP {}."),

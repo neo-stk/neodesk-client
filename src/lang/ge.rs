@@ -1561,6 +1561,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-error-not-older", "დაინსტალირებული NeoDesk ამ ფაილზე ძველი არ არის"),
         ("nd-update-error-not-installed", "{} არ არის დაინსტალირებული"),
         ("nd-install-error-setup", "ინსტალაცია ვერ დასრულდა"),
+        ("nd-install-error-antivirus", "შესაძლოა, ის ანტივირუსმა შეაჩერა. გადატვირთეთ კომპიუტერი და სცადეთ ხელახლა."),
         ("nd-port-forward-usage", "არასწორი არგუმენტები. გამოყენება: {} --port-forward <ID> <ლოკალური პორტი> <სამიზნე მისამართი> <სამიზნე პორტი>"),
         ("nd-port-forward-listen-failed", "პორტი {} ვერ გაიხსნა"),
         ("nd-pair-error-http", "სერვერმა უპასუხა: HTTP {}."),

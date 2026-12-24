@@ -1505,6 +1505,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-error-not-older", "Instalatutako NeoDesk ez da fitxategi hau baino zaharragoa"),
         ("nd-update-error-not-installed", "{} ez dago instalatuta"),
         ("nd-install-error-setup", "Instalatzaileak ezin izan du amaitu"),
+        ("nd-install-error-antivirus", "Baliteke antibirus batek gelditu izana. Berrabiarazi ordenagailua eta saiatu berriro."),
         ("nd-port-forward-usage", "Argumentu okerrak. Erabilera: {} --port-forward <ID> <tokiko ataka> <helburuko helbidea> <helburuko ataka>"),
         ("nd-port-forward-listen-failed", "Ezin izan da {} ataka ireki"),
         ("nd-pair-error-http", "Zerbitzariak HTTP {} kodearekin erantzun du."),

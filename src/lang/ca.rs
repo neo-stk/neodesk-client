@@ -1569,6 +1569,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-error-not-older", "El NeoDesk instal·lat no és més antic que aquest fitxer"),
         ("nd-update-error-not-installed", "{} no està instal·lat"),
         ("nd-install-error-setup", "La instal·lació no s'ha pogut completar"),
+        ("nd-install-error-antivirus", "És possible que l'hagi aturat un antivirus. Reinicieu l'ordinador i torneu-ho a provar."),
         ("nd-port-forward-usage", "Arguments incorrectes. Ús: {} --port-forward <ID> <port local> <adreça de destinació> <port de destinació>"),
         ("nd-port-forward-listen-failed", "No s'ha pogut obrir el port {}"),
         ("nd-pair-error-http", "El servidor ha respost amb HTTP {}."),

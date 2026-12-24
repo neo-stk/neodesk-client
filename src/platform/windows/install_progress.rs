@@ -99,9 +99,11 @@ pub fn json() -> String {
 }
 
 /// Whether the error is the permission prompt answered with No.
-fn is_cancelled(error: &str) -> bool {
-    // ERROR_CANCELLED from ShellExecuteEx when the prompt is declined.
-    error.contains("1223") || error.to_lowercase().contains("cancel")
+pub(super) fn is_cancelled(error: &str) -> bool {
+    // ERROR_CANCELLED from ShellExecuteEx when the prompt is declined. The words
+    // are in the language of Windows, the number comes as an HRESULT.
+    let error = error.to_lowercase();
+    error.contains("0x800704c7") || error.contains("1223") || error.contains("cancel")
 }
 
 /// Waits until the installed client's main window is up (it has the app's

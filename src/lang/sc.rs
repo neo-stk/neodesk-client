@@ -1505,6 +1505,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-error-not-older", "Su NeoDesk installadu no est prus betzu de custu documentu"),
         ("nd-update-error-not-installed", "{} no est installadu"),
         ("nd-install-error-setup", "S'installatzione no at pòdidu acabare"),
+        ("nd-install-error-antivirus", "Forsis unu antivirus dd'at firmada. Torra a allùghere s'elaboradore e torra a proare."),
         ("nd-port-forward-usage", "Argumentos isballiados. Imprea: {} --port-forward <ID> <local port> <target address> <target port>"),
         ("nd-port-forward-listen-failed", "Non faghet a abèrrere sa ghenna {}"),
         ("nd-pair-error-http", "Su serbidore at rispostu cun HTTP {}."),

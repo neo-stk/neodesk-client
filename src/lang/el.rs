@@ -1569,6 +1569,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-error-not-older", "Το εγκατεστημένο NeoDesk δεν είναι παλαιότερο από αυτό το αρχείο"),
         ("nd-update-error-not-installed", "Το {} δεν είναι εγκατεστημένο"),
         ("nd-install-error-setup", "Η εγκατάσταση δεν μπόρεσε να ολοκληρωθεί"),
+        ("nd-install-error-antivirus", "Ίσως τη σταμάτησε ένα πρόγραμμα προστασίας από ιούς. Επανεκκινήστε τον υπολογιστή και δοκιμάστε ξανά."),
         ("nd-port-forward-usage", "Λάθος ορίσματα. Χρήση: {} --port-forward <ID> <τοπική θύρα> <διεύθυνση προορισμού> <θύρα προορισμού>"),
         ("nd-port-forward-listen-failed", "Δεν ήταν δυνατό το άνοιγμα της θύρας {}"),
         ("nd-pair-error-http", "Ο διακομιστής απάντησε με HTTP {}."),

@@ -96,10 +96,13 @@ use windows_service::{
 use winreg::{enums::*, RegKey};
 
 mod acl;
+mod app_entry;
 pub mod app_links;
+mod install_background;
 mod install_commands;
 pub(crate) use install_commands::firewall_rules_override;
 mod link_schemes;
+mod installer_files;
 mod installer_handoff;
 pub mod install_progress;
 mod installer_shell;
@@ -107,10 +110,11 @@ mod verified_update;
 mod msi_registry;
 pub(crate) use acl::current_process_user_sid_string;
 pub use acl::{grant_program_files, own_program_files};
-use installer_handoff::run_cmds;
+use installer_files::ProtectedInstallFile;
+use installer_handoff::{run_cmds, InstallCommands};
 use installer_shell::{
-    embedded_shortcut_commands, embedded_tray_shortcut_commands, escape_nested_cmd_ampersands,
-    shortcut_bytes, validate_install_value,
+    escape_nested_cmd_ampersands, shortcut_bytes, staged_file_commands,
+    staged_tray_shortcut_commands, validate_install_value,
 };
 pub use verified_update::{
     copy_and_verify_update_file_sha256, schedule_current_verified_update_file_cleanup,
@@ -768,6 +772,7 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     // Tell the system that the service is running now
     status_handle.set_service_status(next_status)?;
 
+    take_over_settings();
     crate::device_audit::start(true);
     crate::device_audit::service_started();
     note_installed_version();
@@ -794,6 +799,57 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     served
 }
 
+/// How long the person's settings may take to read.
+const SETTINGS_LIMIT: Duration = Duration::from_secs(20);
+
+/// Takes over the settings of the person who installed the app, when the
+/// installer asks for it (install_commands::IMPORT_FILE_NAME). Before anything
+/// else in the service reads its settings, and only once: the request goes
+/// first. It reads copies of the files, made within [`SETTINGS_LIMIT`].
+fn take_over_settings() {
+    let Some(file) = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name(install_commands::IMPORT_FILE_NAME))
+    else {
+        return;
+    };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(err) => {
+            if err.kind() != io::ErrorKind::NotFound {
+                log::error!("Can't read {}: {err}", file.display());
+            }
+            return;
+        }
+    };
+    if let Err(err) = std::fs::remove_file(&file) {
+        log::error!("Can't remove {}, the settings are not taken over: {err}", file.display());
+        return;
+    }
+    let Some((path, administrator)) = install_commands::read_import_file(&text) else {
+        log::error!("{} names no settings file", file.display());
+        return;
+    };
+    // Off this thread also because the release asks other processes with a
+    // runtime of its own, and this function runs inside one
+    let taken = install_background::in_time(
+        SETTINGS_LIMIT,
+        move || {
+            crate::core_main::release_for_import();
+            installer_handoff::directory::copy_settings(Path::new(&path))
+        },
+        move |copy| match copy {
+            Ok(copy) => {
+                crate::core_main::import_config(&copy.config().to_string_lossy(), administrator)
+            }
+            Err(err) => log::error!("The settings were not taken over: {err}"),
+        },
+    );
+    if taken.is_none() {
+        log::error!("The settings were not taken over: reading them took too long");
+    }
+}
+
 /// The service's work until a stop: it keeps the server process of the
 /// active session running and takes requests on its pipe. When the pipe
 /// can't be made (another process holds its name), it says so in its log
@@ -806,6 +862,7 @@ async fn serve() -> ResultType<()> {
     let mut tray_check_at = Some(started + Duration::from_secs(5));
     // neodesk:// and the marker font next to the other NeoDesk app (#812)
     let mut links_check_at = started;
+    let mut entry_check_at = Some(started + app_entry::RESTORE_AFTER);
     let mut incoming = None;
     let mut pipe_retry_at = Instant::now();
     let mut pipe_failed = false;
@@ -821,7 +878,12 @@ async fn serve() -> ResultType<()> {
         }
         if Instant::now() >= links_check_at {
             app_links::settle_installed();
+            installer_handoff::directory::clean_up_in_the_background();
             links_check_at = Instant::now() + Duration::from_secs(600);
+        }
+        if entry_check_at.is_some_and(|at| Instant::now() >= at) {
+            entry_check_at = None;
+            app_entry::restore();
         }
         if incoming.is_none() && Instant::now() >= pipe_retry_at {
             match ipc::new_listener(crate::POSTFIX_SERVICE).await {
@@ -1949,7 +2011,20 @@ pub fn remove_meta_toml_cmd(is_msi: bool, path: &str) -> String {
     }
 }
 
+/// The person's choice about the firewall rules, None when nobody knows it.
 fn saved_firewall_rules(app_name: &str) -> ResultType<Option<bool>> {
+    let (_, path, _, _) = get_install_info();
+    let file = Path::new(&path).join(install_commands::FIREWALL_CHOICE_FILE);
+    if let Some(choice) = fs::read_to_string(file)
+        .ok()
+        .and_then(|text| install_commands::read_firewall_choice(&text))
+    {
+        return Ok(Some(choice));
+    }
+    registry_firewall_rules(app_name)
+}
+
+fn registry_firewall_rules(app_name: &str) -> ResultType<Option<bool>> {
     let value = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(
             install_commands::version_subkey(app_name),
@@ -1957,11 +2032,7 @@ fn saved_firewall_rules(app_name: &str) -> ResultType<Option<bool>> {
         )
         .and_then(|key| key.get_value::<String, _>(install_commands::FIREWALL_RULES_VALUE));
     match value {
-        Ok(value) => Ok(match value.as_str() {
-            "0" => Some(false),
-            "1" => Some(true),
-            _ => None,
-        }),
+        Ok(value) => Ok(install_commands::read_firewall_choice(&value)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(anyhow!("Can't read the saved Windows firewall option: {error}")),
     }
@@ -1975,6 +2046,7 @@ fn get_after_install(
     firewall_rules: bool,
     previous_firewall_rules: Option<bool>,
     previous_exe: Option<&str>,
+    knows_command: bool,
 ) -> String {
     let app_name = crate::get_app_name();
     let ext = app_name.to_lowercase();
@@ -2013,7 +2085,7 @@ fn get_after_install(
         firewall = install_commands::install_firewall_rules(
             &app_name, exe, firewall_rules, previous_firewall_rules, previous_exe,
         ),
-        create_service = get_create_service(&exe),
+        create_service = get_create_service(exe, knows_command),
         // Desktop keeps neodesk:// next to the Companion (neodesk#812)
         uri_scheme = app_links::install_commands(&nested_exe, exe),
         legacy_uri_scheme = add_rustdesk_scheme_commands(&nested_exe),
@@ -2121,9 +2193,14 @@ pub fn release_rustdesk_scheme_of_machine() -> ResultType<()> {
 
 /// The lines that put the marker font into the Fonts folder, so the
 /// console's support page can tell that NeoDesk is installed.
-fn add_marker_font_commands() -> String {
-    use hbb_common::base64::{engine::general_purpose::STANDARD, Engine as _};
-    install_commands::add_marker_font(&STANDARD.encode(super::marker_font::FONT))
+fn add_marker_font_commands() -> ResultType<(String, ProtectedInstallFile)> {
+    let file = ProtectedInstallFile::new(
+        &installer_handoff::directory::path()?.with_extension("ttf"),
+        super::marker_font::FONT,
+    )?;
+    let commands =
+        install_commands::add_marker_font(installer_shell::path_for_cmd_environment(file.path())?);
+    Ok((commands, file))
 }
 
 /// Adds the installed marker font to this session and tells the open
@@ -2170,24 +2247,23 @@ pub fn install_me(
 /// The commands that write `files` (name and text) into the install folder
 /// `path`. Each file goes through the protected output folder, as the
 /// shortcuts do.
-fn install_folder_file_commands(files: &[(&str, String)], path: &str) -> ResultType<String> {
+fn install_folder_file_commands(files: &[(&str, String)], path: &str) -> ResultType<InstallCommands> {
     let tmp_path = "%RUSTDESK_OUTPUT_DIR%";
     let mut commands = String::new();
-    for (index, (name, text)) in files.iter().enumerate() {
+    let mut staged = Vec::new();
+    for (name, text) in files {
         validate_install_value(name)?;
         if name.contains(['\\', '/', ':', '*', '?']) {
             bail!("Installer file name {name} is not a plain file name");
         }
-        commands.push_str(&embedded_shortcut_commands(
-            text.as_bytes().to_vec(),
-            name,
-            &format!("install_file_{index}"),
-        ));
+        let (command, file) = staged_file_commands(text.as_bytes().to_vec(), name)?;
+        commands.push_str(&command);
+        staged.push(file);
         commands.push_str(&format!(
             "\ncopy /Y \"{tmp_path}\\{name}\" \"{path}\\{name}\"\nif exist \"{tmp_path}\\{name}\" del /f /q \"{tmp_path}\\{name}\"\n"
         ));
     }
-    Ok(commands)
+    Ok(InstallCommands { script: commands, files: staged })
 }
 
 /// [`install_me`] with `files` (name and text) written into the install
@@ -2260,18 +2336,16 @@ fn install_me_with(
     // The elevated runner expands this to `%~f0.dir`, beside its protected copy.
     // Do not stage privileged shortcut artifacts in the user-writable `%TEMP%`.
     let tmp_path = "%RUSTDESK_OUTPUT_DIR%".to_owned();
-    let mk_shortcut_commands = embedded_shortcut_commands(
+    let (mk_shortcut_commands, mk_shortcut_file) = staged_file_commands(
         shortcut_bytes(&exe, None, shortcut_icon_location.as_deref())?,
         &format!("{app_name}.lnk"),
-        "mk_shortcut",
-    );
-    let uninstall_shortcut_commands = embedded_shortcut_commands(
+    )?;
+    let (uninstall_shortcut_commands, uninstall_shortcut_file) = staged_file_commands(
         shortcut_bytes(&exe, Some("--uninstall"), Some("msiexec.exe"))?,
         &format!("Uninstall {app_name}.lnk"),
-        "uninstall_shortcut",
-    );
-    let tray_shortcut_commands =
-        embedded_tray_shortcut_commands(&app_name, &exe, shortcut_icon_location.as_deref())?;
+    )?;
+    let (tray_shortcut_commands, tray_shortcut_file) =
+        staged_tray_shortcut_commands(&app_name, &exe, shortcut_icon_location.as_deref())?;
     let mut reg_value_desktop_shortcuts = "0".to_owned();
     let mut reg_value_start_menu_shortcuts = "0".to_owned();
     let mut reg_value_printer = "0".to_owned();
@@ -2318,14 +2392,16 @@ if exist \"{tmp_path}\\{app_name} Tray.lnk\" del /f /q \"{tmp_path}\\{app_name} 
         "
     );
     let src_exe = cur_exe.clone();
-    let extra_files = install_folder_file_commands(files, &path)?;
+    let mut files = files.to_vec();
+    files.extend(import_file());
+    let extra_files = install_folder_file_commands(&files, &path)?;
 
     // Desktop's install-time file (a setup file's join invite) presets the
     // server in this config too, as the license below does, so the window
     // the install starts sees it at once; the install's --import-config
     // presets it in the service's (onboard/companion.rs). The Companion's
     // file is left to the service.
-    for (name, text) in files {
+    for (name, text) in &files {
         if *name == crate::onboard::install_file::FILE_NAME {
             crate::onboard::companion::apply_server_preset_of(
                 &crate::onboard::install_file::InstallFile::parse(text),
@@ -2369,6 +2445,8 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
         &src_exe,
         &exe,
         &compare_program_files_cmd(&src_exe, &path)?,
+        // Its service starts at the end of the script
+        !config::is_outgoing_only(),
     );
     let display_icon = shortcut_icon_location.as_deref().unwrap_or(exe.as_str()).to_owned();
     let nested_exe = escape_nested_cmd_ampersands(&exe);
@@ -2381,17 +2459,19 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
         firewall_rules,
         previous_firewall_rules,
         Some(&previous_exe),
+        true,
     );
     let copy_exe = copy_exe_cmd(&src_exe, &exe, &path)?;
-    let marker_font = add_marker_font_commands();
-    let import_config = get_import_config(&exe);
+    let (marker_font, marker_font_file) = add_marker_font_commands()?;
+    // This version's service takes the settings over itself (import_file)
+    let import_config = if SERVICE_IMPORTS { String::new() } else { get_import_config(&exe) };
     let remove_renamed = remove_renamed_install_commands(&path);
     let cmds = install_commands::install_script(&install_commands::InstallSteps {
         uninstall_str: &uninstall_str,
         path: &path,
         remove_renamed: &remove_renamed,
         copy_exe: &copy_exe,
-        extra_files: &extra_files,
+        extra_files: &extra_files.script,
         subkey: &subkey_quoted,
         display_icon: &display_icon,
         app_name: &app_name,
@@ -2419,11 +2499,24 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
     // A silent install's caller waits for its exit status: a script that
     // hangs fails it instead of holding the caller
     installer_handoff::run_cmds_within(
-        cmds,
+        InstallCommands {
+            script: cmds,
+            files: extra_files
+                .files
+                .into_iter()
+                .chain([
+                    mk_shortcut_file,
+                    uninstall_shortcut_file,
+                    tray_shortcut_file,
+                    marker_font_file,
+                ])
+                .collect(),
+        },
         debug,
         "install",
         silent.then_some(ELEVATED_SILENT_INSTALL_LIMIT),
     )?;
+    log_unwritten_version();
     install_progress::script_done();
     announce_marker_font();
     run_after_run_cmds(silent);
@@ -2508,7 +2601,7 @@ pub fn run_after_install() -> ResultType<()> {
     let (_, _, _, exe) = get_install_info();
     let firewall_rules = saved_firewall_rules(&crate::get_app_name())?.unwrap_or(true);
     run_cmds(
-        get_after_install(&exe, None, None, None, firewall_rules, None, None),
+        get_after_install(&exe, None, None, None, firewall_rules, None, None, runs_as_installed(&exe)),
         true,
         "after_install",
     )
@@ -2523,6 +2616,8 @@ fn get_before_uninstall(kill_self: bool, remove_firewall: bool) -> String {
     let ext = app_name.to_lowercase();
     let (_, path, _, installed_exe) = get_install_info();
     let filter = kill_filter(&[path.as_str()], kill_self);
+    // A first install has none
+    let has_service = service_exists(&app_name);
     // Stock RustDesk registers rustdesk:// too: the entry goes only while it
     // still starts NeoDesk.
     let legacy_uri_scheme = hbb_common::config::LEGACY_URI_SCHEME;
@@ -2543,8 +2638,8 @@ fn get_before_uninstall(kill_self: bool, remove_firewall: bool) -> String {
     {delete_legacy_uri_scheme}
     {remove_firewall}
     ",
-        stop_service = install_commands::stop_service(&app_name),
-        delete_service = install_commands::delete_service(&app_name),
+        stop_service = if has_service { install_commands::stop_service(&app_name) } else { String::new() },
+        delete_service = if has_service { install_commands::delete_service(&app_name) } else { String::new() },
         broker_exe = WIN_TOPMOST_INJECTED_PROCESS_EXE,
         kill_processes = install_commands::kill_processes(&crate::get_exe_name(), &filter),
         delete_app_classes = install_commands::delete_app_classes(&ext),
@@ -2706,22 +2801,48 @@ fn reported_version() -> String {
     crate::VERSION.to_owned()
 }
 
+/// This version, when the app's fixed key holds another one or none.
+fn unwritten_version() -> Option<String> {
+    let version = reported_version();
+    let found: Option<String> = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            install_commands::version_subkey(&crate::get_app_name()),
+            KEY_READ | KEY_WOW64_64KEY,
+        )
+        .and_then(|key| key.get_value(install_commands::VERSION_VALUE))
+        .ok();
+    install_commands::version_needs_writing(found.as_deref(), &version).then_some(version)
+}
+
+/// After an install or update that worked all the same.
+fn log_unwritten_version() {
+    if let Some(version) = unwritten_version() {
+        log::warn!("The registry didn't take the installed version {version}, the service writes it at its next start");
+    }
+}
+
+/// Starts this app's service through Windows, without a script.
+fn start_own_service() -> ResultType<()> {
+    use windows_service::{
+        service::ServiceAccess,
+        service_manager::{ServiceManager, ServiceManagerAccess},
+    };
+    ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?
+        .open_service(crate::get_app_name(), ServiceAccess::START)?
+        .start::<&str>(&[])?;
+    Ok(())
+}
+
 /// Writes the installed app's version to its fixed key
 /// (install_commands::version_subkey, #1018) when the key holds another one
 /// or none: the MSI and NeoDesk Headless have only the service to write
 /// it, and it follows an update the service starts after.
 fn note_installed_version() {
-    let version = reported_version();
-    let subkey = install_commands::version_subkey(&crate::get_app_name());
-    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let found: Option<String> = hklm
-        .open_subkey_with_flags(&subkey, KEY_READ | KEY_WOW64_64KEY)
-        .and_then(|key| key.get_value(install_commands::VERSION_VALUE))
-        .ok();
-    if !install_commands::version_needs_writing(found.as_deref(), &version) {
+    let Some(version) = unwritten_version() else {
         return;
-    }
-    let written = hklm
+    };
+    let subkey = install_commands::version_subkey(&crate::get_app_name());
+    let written = RegKey::predef(HKEY_LOCAL_MACHINE)
         .create_subkey_with_flags(&subkey, KEY_WRITE | KEY_WOW64_64KEY)
         .and_then(|(key, _)| key.set_value(install_commands::VERSION_VALUE, &version));
     match written {
@@ -2754,6 +2875,7 @@ fn get_uninstall(kill_self: bool, for_reinstall: bool) -> ResultType<String> {
     }
     Ok(format!(
         "
+    {unmark}
     {before_uninstall}
     {uninstall_printer_cmd}
     {uninstall_cert_cmd}
@@ -2766,10 +2888,11 @@ fn get_uninstall(kill_self: bool, for_reinstall: bool) -> ResultType<String> {
     if exist \"%PUBLIC%\\Desktop\\{app_name}.lnk\" del /f /q \"%PUBLIC%\\Desktop\\{app_name}.lnk\"
     if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\" del /f /q \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\"
     ",
+        unmark = install_commands::unmark_exe_install(&crate::get_app_name().to_lowercase()),
         before_uninstall=get_before_uninstall(kill_self, !for_reinstall),
         subkey = install_commands::quoted(&subkey),
         uninstall_amyuni_idd=get_uninstall_amyuni_idd(),
-        remove_version = install_commands::remove_version(&crate::get_app_name()),
+        remove_version = install_commands::remove_version(&crate::get_app_name(), for_reinstall),
         // The other NeoDesk app keeps showing the console it is installed
         remove_marker_font = if app_links::keeps_marker_font(&installed_exe) {
             String::new()
@@ -3319,7 +3442,7 @@ pub fn run_uac(exe: &str, arg: &str) -> ResultType<bool> {
 pub fn check_super_user_permission() -> ResultType<bool> {
     let exe = std::env::current_exe()?;
     let arguments = format!("--unlock-settings {}", std::process::id());
-    Ok(installer_shell::run_elevated_and_wait(&exe, &arguments, false, None)? == 0)
+    Ok(installer_shell::run_elevated_and_wait(&exe, &arguments, false)? == 0)
 }
 
 pub fn elevate(arg: &str) -> ResultType<bool> {
@@ -4270,11 +4393,12 @@ pub fn get_unicode_from_vk(vk: u32) -> Option<u16> {
 }
 
 pub fn is_process_consent_running() -> ResultType<bool> {
-    let output = std::process::Command::new("cmd")
-        .args(&["/C", "tasklist | findstr consent.exe"])
+    let output = std::process::Command::new("tasklist")
+        .args(["/NH", "/FO", "CSV", "/FI", "IMAGENAME eq consent.exe"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()?;
-    Ok(output.status.success() && !output.stdout.is_empty())
+    // Without one it says so in the system's language
+    Ok(output.status.success() && output.stdout.to_ascii_lowercase().starts_with(b"\"consent.exe\""))
 }
 
 pub struct WakeLock(u32);
@@ -4375,21 +4499,28 @@ pub fn try_lock_tray_single_instance() -> bool {
 
 pub fn uninstall_service(show_new_window: bool, _: bool) -> bool {
     log::info!("Uninstalling service...");
-    let (_, path, _, _) = get_install_info();
+    let (_, path, _, exe) = get_install_info();
     let filter = kill_filter(&[path.as_str()], false);
     Config::set_option("stop-service".into(), "Y".into());
     let app_name = crate::get_app_name();
     let cmds = format!(
         "
     chcp 65001
-    {stop_service}
-    {delete_service}
+    {remove_service}
     if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\" del /f /q \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\"
     taskkill /F /IM {broker_exe}{filter}
     {kill_processes}
     ",
-        stop_service = install_commands::stop_service(&app_name),
-        delete_service = install_commands::delete_service(&app_name),
+        remove_service = service_step(
+            install_commands::ServiceStep::Remove,
+            &exe,
+            runs_as_installed(&exe),
+            format!(
+                "{}\n{}",
+                install_commands::stop_service(&app_name),
+                install_commands::delete_service(&app_name)
+            ),
+        ),
         broker_exe = WIN_TOPMOST_INJECTED_PROCESS_EXE,
         kill_processes = install_commands::kill_processes(&crate::get_exe_name(), &filter),
     );
@@ -4402,7 +4533,7 @@ pub fn uninstall_service(show_new_window: bool, _: bool) -> bool {
     std::process::exit(0);
 }
 
-fn get_install_service_commands(path: &str, exe: &str) -> ResultType<String> {
+fn get_install_service_commands(path: &str, exe: &str) -> ResultType<InstallCommands> {
     let app_name = crate::get_app_name();
     for value in [path, exe] {
         validate_install_value(value)?;
@@ -4417,10 +4548,18 @@ fn get_install_service_commands(path: &str, exe: &str) -> ResultType<String> {
     if let Some(icon) = shortcut_icon_location.as_deref() {
         validate_install_value(icon)?;
     }
-    let tray_shortcut_commands =
-        embedded_tray_shortcut_commands(&app_name, exe, shortcut_icon_location.as_deref())?;
+    let (tray_shortcut_commands, tray_shortcut_file) =
+        staged_tray_shortcut_commands(&app_name, exe, shortcut_icon_location.as_deref())?;
     let filter = kill_filter(&[path], false);
-    Ok(format!(
+    let knows_command = runs_as_installed(exe);
+    // This version's service takes the settings over itself; another one's
+    // doesn't know the file
+    let import = if SERVICE_IMPORTS && knows_command {
+        install_folder_file_commands(&import_file().into_iter().collect::<Vec<_>>(), path)?
+    } else {
+        get_import_config(exe).into()
+    };
+    let script = format!(
         "
 chcp 65001
 {kill_processes}
@@ -4430,12 +4569,37 @@ copy /Y \"%RUSTDESK_OUTPUT_DIR%\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsof
 {create_service}
     ",
         kill_processes = install_commands::kill_processes(&crate::get_exe_name(), &filter),
-        import_config = get_import_config(exe),
-        create_service = get_create_service(exe),
-    ))
+        import_config = import.script,
+        create_service = get_create_service(exe, knows_command),
+    );
+    Ok(InstallCommands {
+        script,
+        files: import.files.into_iter().chain([tray_shortcut_file]).collect(),
+    })
 }
 
 pub fn install_service() -> bool {
+    // It ends this process when it worked
+    if let Err(err) = try_install_service() {
+        log::error!("{err}");
+    }
+    true
+}
+
+/// Accept connections on a computer without the service: sets it up, and says
+/// why when that failed. A declined prompt is no failure.
+pub fn install_service_or_tell() {
+    if let Err(err) = try_install_service() {
+        let text = err.to_string();
+        log::error!("{text}");
+        if !install_progress::is_cancelled(&text) {
+            std::thread::spawn(move || message_box(&text, true));
+        }
+    }
+}
+
+/// Sets up the service and ends this process, which the service's own replaces.
+fn try_install_service() -> ResultType<()> {
     // The service runs the installed binary. An exe next to an older install,
     // or one whose version it can't read, would set up the old version's
     // service; it offers the update instead.
@@ -4445,11 +4609,11 @@ pub fn install_service() -> bool {
                 "Not setting up the service of the installed {installed:?} from {}",
                 crate::VERSION
             );
-            return true;
+            return Ok(());
         }
     }
     let Some(_installing) = crate::platform::InstallingService::try_new() else {
-        return true;
+        return Ok(());
     };
     log::info!("Installing service...");
     let (_, path, _, exe) = get_install_info();
@@ -4459,16 +4623,15 @@ pub fn install_service() -> bool {
         Ok(cmds) => cmds,
         Err(err) => {
             Config::set_option("stop-service".into(), previous_stop_service);
-            log::error!("Failed to prepare service installation: {err}");
-            return true;
+            // An antivirus can already refuse the files
+            bail!(installer_handoff::failure_text(&err.to_string()));
         }
     };
     crate::ipc::EXIT_RECV_CLOSE.store(false, Ordering::Relaxed);
     if let Err(err) = run_cmds(cmds, false, "install") {
         Config::set_option("stop-service".into(), previous_stop_service);
         crate::ipc::EXIT_RECV_CLOSE.store(true, Ordering::Relaxed);
-        log::debug!("{err}");
-        return true;
+        return Err(err);
     }
     run_after_run_cmds(true);
     std::process::exit(0);
@@ -4663,7 +4826,14 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
     // The one key every install keeps its version in (#1018), written once
     // the program was replaced
     let write_version =
-        install_commands::write_version_if_replaced(&crate::get_app_name(), &reported_version(), &src_exe, &exe, "");
+        install_commands::write_version_if_replaced(
+            &crate::get_app_name(),
+            &reported_version(),
+            &src_exe,
+            &exe,
+            &compare_program_files_cmd(&src_exe, &path)?,
+            is_service_running,
+        );
 
     let firewall_choice = match saved_firewall_rules(&app_name) {
         Ok(saved) => install_commands::save_missing_firewall_choice(&app_name, saved),
@@ -4683,7 +4853,7 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
             .join(crate::onboard::install_file::FILE_NAME)
             .exists(),
     );
-    let install_file_cmd = match &install_file {
+    let InstallCommands { script: install_file_cmd, mut files } = match &install_file {
         Some(file) => {
             log::info!("The update adds the Companion's install-time file to {path}");
             install_folder_file_commands(
@@ -4691,12 +4861,18 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
                 &path,
             )?
         }
-        None => String::new(),
+        None => String::new().into(),
     };
 
     let filter = kill_filter(&[path.as_str()], false);
     let restore_service_cmd = if is_service_running {
-        install_commands::start_service_or_fail(&app_name)
+        service_step(
+            install_commands::ServiceStep::Start,
+            &exe,
+            // This update's program, unless the copy failed
+            true,
+            install_commands::start_service_or_fail(&app_name),
+        )
     } else {
         "".to_owned()
     };
@@ -4739,7 +4915,14 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
     let marker_font = if is_msi.unwrap_or(true) {
         String::new()
     } else {
-        add_marker_font_commands()
+        let (commands, file) = add_marker_font_commands()?;
+        files.push(file);
+        commands
+    };
+    let mark_exe_install = if app_entry::is_complete_exe_install(&app_name) {
+        install_commands::mark_exe_install(&app_name.to_lowercase())
+    } else {
+        String::new()
     };
     let cmds = install_commands::update_script(&install_commands::UpdateSteps {
         stop_service: &stop_service,
@@ -4753,6 +4936,7 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
         remove_meta_toml: &remove_meta_toml,
         marker_font: &marker_font,
         restore_service: &restore_service_cmd,
+        mark_exe_install: &mark_exe_install,
         uninstall_printer: &uninstall_printer_cmd,
         install_printer: &install_printer_cmd,
         sleep: if debug { "timeout 300" } else { "" },
@@ -4815,7 +4999,23 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
         }),
     };
 
-    run_cmds(cmds, debug, "update")?;
+    let updated = installer_handoff::run_cmds_within(
+        InstallCommands { script: cmds, files },
+        debug,
+        "update",
+        (!debug).then_some(ELEVATED_UPDATE_LIMIT),
+    );
+    if let Err(err) = updated {
+        // The script starts it again itself, unless it was stopped or hangs
+        if is_service_running && !is_self_service_running() {
+            match start_own_service() {
+                Ok(()) => log::warn!("The update failed, the service runs again"),
+                Err(err) => log::error!("The update failed and the service doesn't start: {err}"),
+            }
+        }
+        return Err(err);
+    }
+    log_unwritten_version();
 
     std::thread::sleep(std::time::Duration::from_millis(2000));
     log::info!("Update completed.");
@@ -5070,6 +5270,20 @@ pub fn update_me_msi(msi: &str, expected_sha256: &str, quiet: bool) -> ResultTyp
     verified_update::install_verified_msi(msi, expected_sha256, quiet)
 }
 
+/// Whether this version's service takes the person's settings over at its
+/// start. NeoDesk Headless has its own installer.
+const SERVICE_IMPORTS: bool = cfg!(feature = "flutter");
+
+/// The file that has it do so, for the program's folder: its name and text.
+fn import_file() -> Option<(&'static str, String)> {
+    if !SERVICE_IMPORTS || config::is_outgoing_only() {
+        return None;
+    }
+    let config = Config::file();
+    let text = install_commands::import_file_text(config.to_str()?, is_administrators_account());
+    Some((install_commands::IMPORT_FILE_NAME, text))
+}
+
 fn get_import_config(exe: &str) -> String {
     if config::is_outgoing_only() {
         return "".to_string();
@@ -5097,13 +5311,46 @@ fn is_administrators_account() -> bool {
     }
 }
 
-fn get_create_service(exe: &str) -> String {
+/// `knows_command`: see [`service_step`].
+fn get_create_service(exe: &str, knows_command: bool) -> String {
     if config::is_outgoing_only() {
         return "".to_string();
     }
     // stop-service is a pause the running service obeys, so an install or
     // an update while paused keeps the service and its tray.
-    install_commands::create_service(&crate::get_app_name(), exe)
+    service_step(
+        install_commands::ServiceStep::Create,
+        exe,
+        knows_command,
+        install_commands::create_service(&crate::get_app_name(), exe),
+    )
+}
+
+/// [`install_commands::service_step`] when the program at `exe`
+/// `knows_command`, as this version's does once the script put it there.
+/// NeoDesk Headless has its own installer and no such command.
+fn service_step(
+    step: install_commands::ServiceStep,
+    exe: &str,
+    knows_command: bool,
+    script: String,
+) -> String {
+    if knows_command && cfg!(feature = "flutter") && install_commands::safe_in_script(exe) {
+        install_commands::service_step(step, &crate::get_app_name(), exe, &script)
+    } else {
+        if cfg!(feature = "flutter") {
+            log::info!("{step:?} of the service runs in the script: {exe} is another version");
+        }
+        script
+    }
+}
+
+/// Whether this process runs the installed program at `exe`, so it is this
+/// version's.
+fn runs_as_installed(exe: &str) -> bool {
+    std::env::current_exe().is_ok_and(|own| {
+        own.to_str().is_some_and(|own| own.eq_ignore_ascii_case(exe))
+    })
 }
 
 fn run_after_run_cmds(silent: bool) {
@@ -5265,7 +5512,7 @@ pub fn ask_to_allow_server(hosts: &str, key: &str, confirmed: bool) -> bool {
 /// administrator.
 pub fn allow_server_as_admin() -> ResultType<bool> {
     let exe = std::env::current_exe()?;
-    Ok(installer_shell::run_elevated_and_wait(&exe, "--allow-server --ask", true, None)? == 0)
+    Ok(installer_shell::run_elevated_and_wait(&exe, "--allow-server --ask", true)? == 0)
 }
 
 pub fn alloc_console() {
@@ -5372,6 +5619,23 @@ fn get_uninstall_amyuni_idd() -> String {
 #[inline]
 pub fn is_self_service_running() -> bool {
     is_service_running(&crate::get_app_name())
+}
+
+/// Whether the service is set up, running or not. True when Windows doesn't
+/// say: then the caller acts as if there is one.
+fn service_exists(name: &str) -> bool {
+    use windows_service::{
+        service::ServiceAccess,
+        service_manager::{ServiceManager, ServiceManagerAccess},
+    };
+    let service = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|manager| manager.open_service(name, ServiceAccess::QUERY_STATUS));
+    match service {
+        Err(windows_service::Error::Winapi(err)) => {
+            err.raw_os_error() != Some(winapi::shared::winerror::ERROR_SERVICE_DOES_NOT_EXIST as i32)
+        }
+        _ => true,
+    }
 }
 
 pub fn is_service_running(service_name: &str) -> bool {
@@ -5862,6 +6126,10 @@ fn kill_filter(own: &[&str], kill_self: bool) -> String {
 /// How long a silent install's elevated script may run; the portable
 /// launcher waits a few minutes more (libs/portable).
 const ELEVATED_SILENT_INSTALL_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// How long an update's script may take. Nobody may be there to see what it
+/// waits for, and the service is stopped meanwhile.
+const ELEVATED_UPDATE_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// Whether core_main relaunches the portable app elevated or as SYSTEM
 /// ([`install_commands::takes_portable_elevation`]).

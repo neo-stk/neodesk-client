@@ -508,6 +508,9 @@ pub fn set_option(key: String, value: String) {
                     }
                     return;
                 }
+                #[cfg(windows)]
+                crate::platform::windows::install_service_or_tell();
+                #[cfg(not(windows))]
                 crate::platform::install_service();
                 return;
             }
