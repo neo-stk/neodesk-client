@@ -6,7 +6,7 @@ use winapi::{
     shared::{
         minwindef::{BOOL, DWORD, FALSE, LPBYTE, LPDWORD},
         ntdef::{LPCWSTR, LPWSTR},
-        winerror::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS},
+        winerror::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS},
     },
     um::{
         winbase::{lstrcmpiW, lstrlenW},
@@ -80,21 +80,20 @@ pub(crate) fn common_enum<T, R: Sized>(
         return Ok(on_no_data());
     }
 
-    let mut buffer = vec![0u8; needed as usize];
-    if FALSE
-        == enum_fn(
-            level,
-            buffer.as_mut_ptr(),
-            needed,
-            &mut needed,
-            &mut returned,
-        )
-    {
-        bail!(
-            "Failed to call {}, error: {}",
-            enum_name,
-            io::Error::last_os_error()
-        )
+    let mut buffer;
+    let mut attempts = 0;
+    loop {
+        buffer = vec![0u8; needed as usize];
+        let size = needed;
+        if FALSE != enum_fn(level, buffer.as_mut_ptr(), size, &mut needed, &mut returned) {
+            break;
+        }
+        // The list can grow between the two calls
+        let err = io::Error::last_os_error();
+        attempts += 1;
+        if err.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as _) || attempts == 5 {
+            bail!("Failed to call {}, error: {}", enum_name, err)
+        }
     }
 
     // to-do: how to free the buffers in *const T?

@@ -32,6 +32,7 @@ on:
       - "src/server/display_service.rs"
       - "libs/scrap/src/dxgi/**"
       - "libs/clipboard/**"
+      - "libs/remote_printer/**"
       - "src/fleet/place.rs"
       - "src/fleet/wazuh/win.rs"
       - "src/headless.rs"
@@ -156,8 +157,8 @@ jobs:
           if (-not $exe) { throw 'no test binary' }
           .github/scripts/windows-system-tests.ps1 $exe
 
-      # A library of its own, so the run above doesn't hold its tests
-      - name: Run the file clipboard's tests
+      # Libraries of their own, so the run above doesn't hold their tests
+      - name: Run the tests of the file clipboard and the printer
         shell: bash
         timeout-minutes: 10
-        run: cargo test --locked -p clipboard --lib -- --show-output
+        run: cargo test --locked -p clipboard -p remote_printer --lib -- --show-output

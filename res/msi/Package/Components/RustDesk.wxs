@@ -128,7 +128,7 @@
 			     msiexec runs over SSH. The service the install starts brings up the
 			     tray in the signed-in person's session as that person (L528). -->
 
-			<Custom Action="InstallPrinter" Before="InstallFinalize" Condition="PRINTER = 1 OR PRINTER = &quot;Y&quot; OR PRINTER = &quot;y&quot;" />
+			<Custom Action="InstallPrinter" Before="InstallFinalize" Condition="(PRINTER = 1 OR PRINTER = &quot;Y&quot; OR PRINTER = &quot;y&quot;) AND NOT REMOVE = &quot;ALL&quot;" />
 			<Custom Action="InstallPrinter.SetParam" Before="InstallPrinter" />
 
 			<!--Workaround of "fire:FirewallException". If Outbound="Yes" or Outbound="true", the following error occurs.-->

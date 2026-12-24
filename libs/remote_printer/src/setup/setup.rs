@@ -1,10 +1,11 @@
 use super::{
     driver::{install_windows_driver, uninstall_driver},
     port::{check_add_local_port, check_delete_local_port},
-    printer::{add_printer, delete_printer, is_driver_of_another},
+    printer::{add_printer, check_spooler, delete_printer, is_driver_of_another},
 };
-use hbb_common::{allow_err, lazy_static, log, ResultType};
-use std::{sync::Mutex, time::Duration};
+use hbb_common::{allow_err, anyhow, lazy_static, log, ResultType};
+use std::{io, sync::Mutex, time::Duration};
+use winapi::shared::winerror::{ERROR_BUSY, ERROR_PRINTER_DRIVER_IN_USE};
 use windows_strings::PCWSTR;
 
 lazy_static::lazy_static!(
@@ -45,6 +46,11 @@ pub fn uninstall_printer(app_name: &str) {
     let (name, old_driver) = (crate::wide(&crate::printer_name(app_name)), crate::wide(crate::OLD_DRIVER));
     let name = PCWSTR::from_raw(name.as_ptr());
     let _lock = SETUP_MTX.lock().unwrap();
+    if let Err(err) = check_spooler() {
+        // Stopped or switched off: every step would wait for it in vain
+        log::warn!("The printer can't be removed, Windows' print spooler doesn't answer: {err}");
+        return;
+    }
     allow_err!(delete_printer(&name));
     let old_driver = PCWSTR::from_raw(old_driver.as_ptr());
     // Desktop and the Companion had one driver together: it stays for the other
@@ -57,9 +63,17 @@ pub fn uninstall_printer(app_name: &str) {
         if driver.is_ok() && port.is_ok() {
             break;
         }
-        log::warn!("Old printer parts stay, attempt {attempt}: {:?}, {:?}", driver.err(), port.err());
-        if attempt < OLD_PARTS_ATTEMPTS {
-            std::thread::sleep(Duration::from_secs(1));
+        let errors: Vec<_> = [driver, port].into_iter().filter_map(Result::err).collect();
+        log::warn!("Old printer parts stay, attempt {attempt}: {errors:?}");
+        if attempt == OLD_PARTS_ATTEMPTS || !errors.iter().any(is_in_use) {
+            break;
         }
+        std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// Whether waiting can help.
+fn is_in_use(err: &anyhow::Error) -> bool {
+    let code = err.downcast_ref::<io::Error>().and_then(io::Error::raw_os_error).unwrap_or_default() as u32;
+    [ERROR_BUSY, ERROR_PRINTER_DRIVER_IN_USE].contains(&code)
 }

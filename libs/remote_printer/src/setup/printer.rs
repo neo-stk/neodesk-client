@@ -1,5 +1,5 @@
 use super::{common_enum, get_wstr_bytes, is_name_equal};
-use hbb_common::{bail, ResultType};
+use hbb_common::{bail, log, ResultType};
 use std::{io, ptr::null_mut};
 use winapi::{
     shared::{
@@ -58,6 +58,16 @@ pub fn get_printer_installed_on_port(port: &PCWSTR) -> ResultType<Option<Vec<u16
     )
 }
 
+/// An error when Windows' print spooler doesn't run.
+pub fn check_spooler() -> io::Result<()> {
+    let mut server: HANDLE = null_mut();
+    if unsafe { OpenPrinterW(null_mut(), &mut server, null_mut()) } == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    unsafe { ClosePrinter(server) };
+    Ok(())
+}
+
 /// Whether a printer other than `name` uses the driver.
 pub fn is_driver_of_another(driver: &PCWSTR, name: &PCWSTR) -> ResultType<bool> {
     let another = common_enum(
@@ -114,6 +124,9 @@ pub fn add_printer(name: &PCWSTR, driver: &PCWSTR, port: &PCWSTR) -> ResultType<
         // Not through pSecurityDescriptor above: a printer added with these
         // rights in it was open to everybody on Server 2022
         let closed = crate::access::set_rights(h_printer, &rights);
+        if closed.is_err() && DeletePrinter(h_printer) == FALSE {
+            log::error!("A printer that is open to everybody stays: {}", io::Error::last_os_error());
+        }
         ClosePrinter(h_printer);
         closed
     }

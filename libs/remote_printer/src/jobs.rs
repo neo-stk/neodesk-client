@@ -6,7 +6,11 @@
 //! the jobs, each with the name of the person who printed it, and lets only
 //! that person and administrators open one.
 
-use crate::{setup::common_enum, wide};
+use crate::{
+    callers::{Caller, MAX_WAITING},
+    setup::common_enum,
+    wide,
+};
 use hbb_common::{bail, ResultType};
 use std::{
     io,
@@ -16,7 +20,7 @@ use std::{
 use winapi::{
     shared::{
         minwindef::{FALSE, FILETIME},
-        winerror::ERROR_INVALID_PRINTER_NAME,
+        winerror::{ERROR_INVALID_PARAMETER, ERROR_INVALID_PRINTER_NAME},
     },
     um::{
         handleapi::INVALID_HANDLE_VALUE,
@@ -57,8 +61,8 @@ pub struct Job {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Wait,
-    /// Hand it to the caller of this session, or drop it when nobody is there.
-    Take,
+    /// Hand it to this caller.
+    Take(i32),
     /// Remove it unread, for the reason given.
     Drop(Why),
 }
@@ -69,6 +73,7 @@ pub enum Why {
     NeverFinished,
     FromBefore,
     NoSession,
+    CallerGone,
 }
 
 impl std::fmt::Display for Why {
@@ -78,6 +83,7 @@ impl std::fmt::Display for Why {
             Self::NeverFinished => "it was never finished",
             Self::FromBefore => "it was printed before the service started",
             Self::NoSession => "its person has no session here",
+            Self::CallerGone => "the caller it was printed for can't print it any more",
         })
     }
 }
@@ -89,25 +95,30 @@ const UNCLAIMED: Duration = Duration::from_secs(60);
 const UNFINISHED: Duration = Duration::from_secs(3600);
 
 /// `mine`: the person of this session printed it. `watched`: for how long
-/// this session's server has watched the queue. Nothing waits for a caller:
-/// a job goes to whoever is connected at the moment it was printed.
-pub fn next_step(job: &Job, mine: bool, watched: Duration) -> Step {
+/// this session's server has watched the queue. `caller`: who it was printed
+/// for, if still there. Nothing waits for another one.
+pub fn next_step(job: &Job, mine: bool, watched: Duration, caller: Option<&Caller>) -> Step {
+    if job.finished {
+        if job.size > MAX_JOB {
+            return Step::Drop(Why::TooLarge);
+        }
+        if mine && job.age > watched + Duration::from_secs(1) {
+            return Step::Drop(Why::FromBefore);
+        }
+    }
+    let Some(caller) = caller else {
+        return Step::Drop(Why::CallerGone);
+    };
     if !job.finished {
         return if job.age > UNFINISHED { Step::Drop(Why::NeverFinished) } else { Step::Wait };
     }
-    if job.size > MAX_JOB {
-        return Step::Drop(Why::TooLarge);
+    if !mine {
+        return if job.age > UNCLAIMED { Step::Drop(Why::NoSession) } else { Step::Wait };
     }
-    if mine {
-        if job.age > watched + Duration::from_secs(1) {
-            return Step::Drop(Why::FromBefore);
-        }
-        return Step::Take;
+    if caller.waiting + job.size > MAX_WAITING {
+        return Step::Wait;
     }
-    if job.age > UNCLAIMED {
-        return Step::Drop(Why::NoSession);
-    }
-    Step::Wait
+    Step::Take(caller.id)
 }
 
 /// The queue of our printer, open for reading and removing its jobs.
@@ -263,17 +274,22 @@ impl Queue {
         }
     }
 
-    /// Removes every job.
+    /// Removes every job, as far as it goes; the first error is returned.
     pub fn clear(&self) -> ResultType<()> {
+        let mut result = Ok(());
         for job in self.jobs()? {
-            self.remove(job.id)?;
+            result = result.and(self.remove(job.id));
         }
-        Ok(())
+        result
     }
 
+    /// Removes a job; one that is gone already is no error.
     pub fn remove(&self, id: u32) -> ResultType<()> {
         if unsafe { SetJobW(self.printer, id, 0, null_mut(), JOB_CONTROL_DELETE) } == FALSE {
-            bail!("print job {id} can't be removed: {}", io::Error::last_os_error());
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(ERROR_INVALID_PARAMETER as _) {
+                bail!("print job {id} can't be removed: {err}");
+            }
         }
         Ok(())
     }
@@ -313,15 +329,29 @@ mod tests {
     #[test]
     fn a_job_goes_only_to_the_session_of_its_person_and_waits_for_nobody() {
         let long = Duration::from_secs(9999);
-        assert_eq!(next_step(&job(true, 10, 0), true, long), Step::Take);
-        assert_eq!(next_step(&job(false, 10, 0), true, long), Step::Wait);
+        let caller = Caller { id: 3, last_input: 0, waiting: 0 };
+        let step = |job: &Job, mine, watched| next_step(job, mine, watched, Some(&caller));
+        assert_eq!(step(&job(true, 10, 0), true, long), Step::Take(3));
+        assert_eq!(step(&job(false, 10, 0), true, long), Step::Wait);
         // Somebody else's: their own server takes it, or it goes unread
-        assert_eq!(next_step(&job(true, 10, 5), false, long), Step::Wait);
-        assert_eq!(next_step(&job(true, 10, 61), false, long), Step::Drop(Why::NoSession));
-        // From before this server watched: no later caller gets it
-        assert_eq!(next_step(&job(true, 10, 30), true, Duration::from_secs(5)), Step::Drop(Why::FromBefore));
-        assert_eq!(next_step(&job(true, MAX_JOB + 1, 0), true, long), Step::Drop(Why::TooLarge));
-        assert_eq!(next_step(&job(false, 10, 3601), true, long), Step::Drop(Why::NeverFinished));
+        assert_eq!(step(&job(true, 10, 5), false, long), Step::Wait);
+        assert_eq!(step(&job(true, 10, 61), false, long), Step::Drop(Why::NoSession));
+        assert_eq!(step(&job(true, 10, 30), true, Duration::from_secs(5)), Step::Drop(Why::FromBefore));
+        assert_eq!(step(&job(true, MAX_JOB + 1, 0), true, long), Step::Drop(Why::TooLarge));
+        assert_eq!(step(&job(false, 10, 3601), true, long), Step::Drop(Why::NeverFinished));
+        // Its caller left: also one in a paused queue goes
+        for finished in [true, false] {
+            assert_eq!(next_step(&job(finished, 10, 0), true, long, None), Step::Drop(Why::CallerGone));
+        }
+    }
+
+    #[test]
+    fn a_job_stays_in_the_queue_while_too_much_waits_at_its_caller() {
+        let step = |waiting| {
+            next_step(&job(true, MAX_JOB, 0), true, Duration::MAX / 2, Some(&Caller { id: 3, last_input: 0, waiting }))
+        };
+        assert_eq!(step(MAX_WAITING - MAX_JOB), Step::Take(3));
+        assert_eq!(step(MAX_WAITING - MAX_JOB + 1), Step::Wait);
     }
 
     #[test]

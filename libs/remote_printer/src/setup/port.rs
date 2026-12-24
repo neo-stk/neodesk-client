@@ -2,7 +2,10 @@ use super::{common_enum, is_name_equal, printer::get_printer_installed_on_port};
 use hbb_common::{bail, ResultType};
 use std::{io, ptr::null_mut};
 use winapi::{
-    shared::minwindef::{BOOL, DWORD, FALSE, LPBYTE, LPDWORD},
+    shared::{
+        minwindef::{BOOL, DWORD, FALSE, LPBYTE, LPDWORD},
+        winerror::ERROR_BUSY,
+    },
     um::{
         winnt::HANDLE,
         winspool::{
@@ -90,11 +93,9 @@ unsafe fn execute_on_local_port(port: &PCWSTR, command: &PCWSTR) -> ResultType<(
             &mut status,
         )
     {
+        let err = io::Error::last_os_error();
         ClosePrinter(h_monitor);
-        bail!(format!(
-            "Failed to execute the command on the printer port, Error: {}",
-            io::Error::last_os_error()
-        ))
+        return Err(err.into());
     }
 
     ClosePrinter(h_monitor);
@@ -120,7 +121,8 @@ pub fn check_add_local_port(port: &PCWSTR) -> ResultType<()> {
 pub fn check_delete_local_port(port: &PCWSTR) -> ResultType<()> {
     if is_port_exists(port)? {
         if get_printer_installed_on_port(port)?.is_some() {
-            bail!("The printer is installed on the port. Please remove the printer first.");
+            // Windows' own error for a port in use
+            return Err(io::Error::from_raw_os_error(ERROR_BUSY as _).into());
         }
         return delete_local_port(port);
     }

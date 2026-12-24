@@ -7,6 +7,7 @@
 use hbb_common::{bail, log, ResultType};
 use remote_printer::{
     access::let_print,
+    callers::{who_prints, Owners},
     jobs::{next_step, Job, Queue, Step, Why},
 };
 use std::{
@@ -32,69 +33,60 @@ pub fn start() {
     ONCE.call_once(|| {
         thread::spawn(|| {
             let begin = Instant::now();
+            let mut owners = Owners::default();
             loop {
+                let mut pause = SET_UP_CHECK;
                 // Windows restarts its spooler, and an update sets the
                 // printer up anew: then the queue has to be opened again
                 match Queue::open(&crate::get_app_name()) {
                     Ok(Some(queue)) => {
-                        if let Err(err) = watch(&queue, begin) {
+                        if let Err(err) = watch(&queue, begin, &mut owners) {
                             log::warn!("The print queue: {err}");
+                            // The printer may still be open: soon again
+                            pause = LOOK;
                         }
                     }
                     Ok(None) => {}
                     Err(err) => log::debug!("{err}"),
                 }
-                thread::sleep(SET_UP_CHECK);
+                thread::sleep(pause);
             }
         });
     });
 }
 
-/// Who prints for whom while the printer is open.
-#[derive(PartialEq)]
-struct Open {
-    /// The connection of the caller.
-    caller: i32,
-    /// The signed-in person, as the SID and the name their jobs have.
-    sid: String,
-    user: String,
-}
-
-impl Open {
-    fn now() -> Option<Self> {
-        Some(Self { caller: crate::server::print_caller_id()?, sid: person_here()?, user: user_here() })
-    }
-}
-
-fn watch(queue: &Queue, begin: Instant) -> ResultType<()> {
+/// `owners` stays from one queue to the next: after an error a job must not
+/// go to a caller who came since.
+fn watch(queue: &Queue, begin: Instant, owners: &mut Owners) -> ResultType<()> {
     log::info!("Watching the print queue");
     let_print(&crate::get_app_name(), None)?;
-    let mut open: Option<Open> = None;
+    let mut may_print = None;
     loop {
-        let now = Open::now();
-        if now != open {
-            let_print(&crate::get_app_name(), now.as_ref().map(|o| o.sid.as_str()))?;
-            log::info!("The printer is {}", if now.is_some() { "open: a caller can print" } else { "closed" });
-            if let Some(before) = std::mem::replace(&mut open, now) {
-                // Also one that isn't finished, such as in a paused queue:
-                // it was for the caller who left
-                for job in queue.jobs()?.iter().filter(|job| is_of(job, &before.user)) {
-                    queue.remove(job.id)?;
-                    not_printed(job);
-                }
-            }
+        let callers = crate::server::print_callers();
+        let person = who_prints(&callers).and_then(|_| person_here());
+        if person != may_print {
+            let_print(&crate::get_app_name(), person.as_deref())?;
+            log::info!("The printer is {}", if person.is_some() { "open: a caller can print" } else { "closed" });
+            may_print = person;
         }
-        for job in queue.jobs()? {
+        let jobs = queue.jobs()?;
+        owners.look(&jobs, &callers);
+        for job in jobs {
             // Asked each time: somebody signs in while this runs
-            let mine = is_of(&job, &user_here());
-            match next_step(&job, mine, begin.elapsed()) {
+            let mine = is_mine(&job);
+            // As it is now: the job before may have gone to the same caller
+            let callers = crate::server::print_callers();
+            match next_step(&job, mine, begin.elapsed(), owners.of(&job, &callers)) {
                 Step::Wait => {}
-                Step::Take => take(queue, &job, open.as_ref().map(|o| o.caller))?,
+                Step::Take(caller) => take(queue, &job, caller)?,
                 Step::Drop(why) => {
                     queue.remove(job.id)?;
                     log::warn!("Print job {} was dropped: {why}", job.id);
-                    if mine && why == Why::TooLarge {
-                        tell_person("nd-print-too-large", &job.document);
+                    // Only their own: it names the document
+                    match why {
+                        Why::TooLarge if mine => tell_person("nd-print-too-large", &job.document),
+                        Why::CallerGone if mine => tell_person("nd-print-nobody", &job.document),
+                        _ => {}
                     }
                 }
             }
@@ -103,37 +95,29 @@ fn watch(queue: &Queue, begin: Instant) -> ResultType<()> {
     }
 }
 
-fn user_here() -> String {
-    crate::platform::windows::get_current_session_username().unwrap_or_default()
-}
-
-fn is_of(job: &Job, user: &str) -> bool {
-    !user.is_empty() && job.user.to_lowercase() == user.to_lowercase()
+fn is_mine(job: &Job) -> bool {
+    let here = crate::platform::windows::get_current_session_username().unwrap_or_default();
+    !here.is_empty() && job.user.to_lowercase() == here.to_lowercase()
 }
 
 /// Reads a job of this session's person and hands it over. It leaves the
 /// queue in any case, so it can't go to a later caller.
-fn take(queue: &Queue, job: &Job, caller: Option<i32>) -> ResultType<()> {
-    let data = caller.map(|caller| (caller, read_as_person(queue, job.id)));
+fn take(queue: &Queue, job: &Job, caller: i32) -> ResultType<()> {
+    let data = read_as_person(queue, job.id);
     queue.remove(job.id)?;
     match data {
-        Some((_, Err(err))) => log::error!("{err}"),
-        Some((caller, Ok(data))) => {
+        Err(err) => log::error!("{err}"),
+        Ok(data) => {
             let size = data.len();
             if crate::server::on_printer_data(caller, data) {
                 log::info!("Print job {}, {size} bytes, goes to the caller", job.id);
             } else {
-                not_printed(job);
+                log::warn!("Print job {} was dropped: {}", job.id, Why::CallerGone);
+                tell_person("nd-print-nobody", &job.document);
             }
         }
-        None => not_printed(job),
     }
     Ok(())
-}
-
-fn not_printed(job: &Job) {
-    log::warn!("Print job {} was dropped: no caller who can print is connected", job.id);
-    tell_person("nd-print-nobody", &job.document);
 }
 
 /// The service stops, and with it the server that takes the jobs: nobody can

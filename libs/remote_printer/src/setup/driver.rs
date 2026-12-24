@@ -81,7 +81,7 @@ fn delete_printer_driver(name: &PCWSTR) -> ResultType<()> {
             if err.raw_os_error() == Some(ERROR_UNKNOWN_PRINTER_DRIVER as _) {
                 return Ok(());
             } else {
-                bail!("Failed to delete the printer driver, {}", err)
+                return Err(err.into());
             }
         }
     }

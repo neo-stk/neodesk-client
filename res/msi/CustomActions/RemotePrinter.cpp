@@ -140,7 +140,9 @@ namespace RemotePrinter
         DWORD status = 0;
         if (XcvDataW(hMonitor, command, (LPBYTE)port, (lstrlenW(port) + 1) * 2, NULL, 0, &outputNeeded, &status) == FALSE)
         {
+            const DWORD error = GetLastError();
             ClosePrinter(hMonitor);
+            SetLastError(error);
             return FALSE;
         }
 
@@ -176,6 +178,7 @@ namespace RemotePrinter
             if (getPrinterInstalledOnPort(port) != L"")
             {
                 WcaLog(LOGMSG_STANDARD, "The printer is installed on the port. Please remove the printer first.\n");
+                SetLastError(ERROR_BUSY);
                 return FALSE;
             }
             return deleteLocalPort(port);
@@ -252,6 +255,7 @@ namespace RemotePrinter
             else
             {
                 WcaLog(LOGMSG_STANDARD, "Failed to delete printer driver. Error (%d)\n", error);
+                SetLastError(error);
             }
         }
         return res;
@@ -280,7 +284,7 @@ namespace RemotePrinter
             }
             Sleep(2000);
         }
-        return S_OK;
+        return TRUE;
     }
 
     BOOL uninstallDriver(LPCWSTR name)
@@ -402,18 +406,24 @@ namespace RemotePrinter
         }
         // Nobody may print until the service lets somebody (NOBODY in
         // libs/remote_printer/src/access.rs)
+        DWORD closed = ERROR_SUCCESS;
         PRINTER_INFO_3 rights = {0};
         if (ConvertStringSecurityDescriptorToSecurityDescriptorW(CLOSED_PRINTER, SDDL_REVISION_1, &rights.pSecurityDescriptor, NULL) == FALSE ||
             SetPrinterW(hPrinter, 3, (LPBYTE)&rights, 0) == FALSE)
         {
-            WcaLog(LOGMSG_STANDARD, "Failed to close the printer, error (%d)\n", GetLastError());
+            // Open to everybody: rather none
+            const DWORD error = GetLastError();
+            WcaLog(LOGMSG_STANDARD, "Failed to close the printer, error (%d)\n", error);
+            DeletePrinter(hPrinter);
+            closed = error == ERROR_SUCCESS ? ERROR_ACCESS_DENIED : error;
         }
         if (rights.pSecurityDescriptor != NULL)
         {
             LocalFree(rights.pSecurityDescriptor);
         }
         ClosePrinter(hPrinter);
-        return TRUE;
+        SetLastError(closed);
+        return closed == ERROR_SUCCESS ? TRUE : FALSE;
     }
 
     VOID deletePrinter(LPCWSTR name)
@@ -479,6 +489,15 @@ namespace RemotePrinter
     {
         const std::wstring printerName = printerNameOf(appName);
 
+        HANDLE hServer = NULL;
+        if (OpenPrinterW(NULL, &hServer, NULL) == FALSE)
+        {
+            // Stopped or switched off: every step would wait for it in vain
+            WcaLog(LOGMSG_STANDARD, "Windows' print spooler doesn't answer, error (%d)\n", GetLastError());
+            return;
+        }
+        ClosePrinter(hServer);
+
         deletePrinter(printerName.c_str());
         WcaLog(LOGMSG_STANDARD, "Deleted the printer\n");
         // Desktop and the Companion had one driver together: it stays for the other
@@ -487,12 +506,20 @@ namespace RemotePrinter
         // lists printers, Windows keeps it, and with it the driver and the port
         for (int attempt = 1; attempt <= OLD_PARTS_ATTEMPTS; attempt++)
         {
+            SetLastError(ERROR_SUCCESS);
             const BOOL driverGone = keepDriver ? TRUE : uninstallDriver(OLD_PRINTER_DRIVER_NAME);
+            const DWORD driverError = driverGone ? ERROR_SUCCESS : GetLastError();
             const BOOL portGone = checkDeleteLocalPort(printerName.c_str());
+            const DWORD portError = portGone ? ERROR_SUCCESS : GetLastError();
             if (driverGone && portGone)
             {
                 WcaLog(LOGMSG_STANDARD, "No old printer driver or port is left\n");
                 return;
+            }
+            // Waiting helps only while something is in use
+            if (driverError != ERROR_PRINTER_DRIVER_IN_USE && portError != ERROR_BUSY)
+            {
+                break;
             }
             if (attempt < OLD_PARTS_ATTEMPTS)
             {
