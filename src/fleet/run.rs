@@ -961,7 +961,7 @@ fn download(
 fn file_deploy(spec: &FileDeploy, timeout: Duration) -> Result<Done, Refusal> {
     let write_failed =
         |err: std::io::Error| refuse("error", "write_failed", format!("{}: {err}", spec.path.display()));
-    let place = super::place::Place::open(&spec.path, host::is_elevated()).map_err(write_failed)?;
+    let mut place = super::place::Place::open(&spec.path, host::is_elevated()).map_err(write_failed)?;
     let (size, hash) = download(&spec.url, || place.create(), &spec.path, timeout)?;
     if let Some(expected) = &spec.sha256 {
         if *expected != hash {

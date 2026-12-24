@@ -42,9 +42,11 @@ use windows::{
             SECURITY_ATTRIBUTES,
         },
         Storage::FileSystem::{
-            CreateFileW, FileAttributeTagInfo, GetFileInformationByHandle,
-            GetFileInformationByHandleEx, MoveFileExW, BY_HANDLE_FILE_INFORMATION, CREATE_NEW,
-            FILE_ATTRIBUTE_TAG_INFO, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE,
+            CreateFileW, FileAttributeTagInfo, FileDispositionInfo, FileRenameInfo,
+            GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+            MoveFileExW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, CREATE_NEW,
+            FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_INFO, FILE_RENAME_INFO,
+            GETFINALPATHNAMEBYHANDLE_FLAGS, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE,
             MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         },
     },
@@ -230,6 +232,72 @@ pub(in crate::fleet) fn file_id(file: &File) -> io::Result<(u32, u64)> {
         i.dwVolumeSerialNumber,
         (u64::from(i.nFileIndexHigh) << 32) | u64::from(i.nFileIndexLow),
     ))
+}
+
+/// Where the file or folder an open handle is lies now, without links on the
+/// way.
+pub(in crate::fleet) fn final_path(file: &File) -> io::Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut buffer = vec![0u16; 512];
+    loop {
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                HANDLE(file.as_raw_handle()),
+                &mut buffer,
+                GETFINALPATHNAMEBYHANDLE_FLAGS(0),
+            )
+        } as usize;
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if length < buffer.len() {
+            return Ok(std::ffi::OsString::from_wide(&buffer[..length]).into());
+        }
+        buffer.resize(length + 1, 0);
+    }
+}
+
+/// Renames the file of an open handle to the path `to`, over a file that has
+/// the name. The handle needs the right to delete.
+pub(in crate::fleet) fn rename_held(file: &File, to: &Path) -> io::Result<()> {
+    let name: Vec<u16> = to.as_os_str().encode_wide().collect();
+    let layout = FILE_RENAME_INFO::default();
+    let start = std::ptr::addr_of!(layout.FileName) as usize - std::ptr::addr_of!(layout) as usize;
+    // With room for a zero at the end. Of u64, so it is aligned
+    let size = (start + (name.len() + 1) * 2).max(std::mem::size_of::<FILE_RENAME_INFO>());
+    let mut buffer = vec![0u64; size.div_ceil(8)];
+    let info = buffer.as_mut_ptr() as *mut FILE_RENAME_INFO;
+    unsafe {
+        (*info).Anonymous.ReplaceIfExists = true;
+        (*info).FileNameLength = (name.len() * 2) as u32;
+        std::ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            (info as *mut u8).add(start) as *mut u16,
+            name.len(),
+        );
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileRenameInfo,
+            info as *const _,
+            size as u32,
+        )
+    }
+    .map_err(|e| io::Error::other(e.to_string()))
+}
+
+/// Deletes the file of an open handle, once every handle of it is closed.
+/// The handle needs the right to delete.
+pub(in crate::fleet) fn remove_held(file: &File) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileDispositionInfo,
+            &info as *const _ as *const _,
+            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    }
+    .map_err(|e| io::Error::other(e.to_string()))
 }
 
 /// The kind of reparse point a handle is, opened without following it; None

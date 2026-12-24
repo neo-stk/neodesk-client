@@ -19,6 +19,8 @@ pub struct Place {
     folder: imp::Folder,
     name: std::ffi::OsString,
     partial: String,
+    /// The new file, open until it has its name or is gone again
+    held: Option<File>,
 }
 
 impl Place {
@@ -32,24 +34,35 @@ impl Place {
             folder: imp::Folder::open(parent, careful)?,
             name: name.to_owned(),
             partial: format!(".neodesk-{}", uuid::Uuid::new_v4().simple()),
+            held: None,
         })
     }
 
     /// The new file, empty, under its own name.
-    pub fn create(&self) -> io::Result<File> {
-        self.folder.create(&self.partial)
+    pub fn create(&mut self) -> io::Result<File> {
+        let file = self.folder.create(&self.partial)?;
+        let written = file.try_clone();
+        self.held = Some(file);
+        written
     }
 
-    /// Puts the new file, closed by now, in place of what has the name.
-    pub fn put(self) -> io::Result<()> {
-        self.folder.rename(&self.partial, &self.name)
+    /// Puts the new file in place of what has the name.
+    pub fn put(mut self) -> io::Result<()> {
+        let file = self.held.take().ok_or_else(|| refused("there is no new file"))?;
+        let done = self.folder.rename(&file, &self.partial, &self.name);
+        if done.is_err() {
+            self.held = Some(file);
+        }
+        done
     }
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
-        // Gone already when it was put in place
-        self.folder.remove(&self.partial).ok();
+        // Nothing is held when the file was put in place
+        if let Some(file) = self.held.take() {
+            self.folder.remove(file, &self.partial).ok();
+        }
     }
 }
 
@@ -211,13 +224,13 @@ mod imp {
             Ok(unsafe { File::from_raw_fd(fd) })
         }
 
-        pub fn rename(&self, from: &str, to: &OsStr) -> io::Result<()> {
+        pub fn rename(&self, _file: &File, from: &str, to: &OsStr) -> io::Result<()> {
             let (from, to) = (cstr(OsStr::new(from))?, cstr(to)?);
             let dir = self.0.as_raw_fd();
             check(unsafe { libc::renameat(dir, from.as_ptr(), dir, to.as_ptr()) }).map(|_| ())
         }
 
-        pub fn remove(&self, name: &str) -> io::Result<()> {
+        pub fn remove(&self, _file: File, name: &str) -> io::Result<()> {
             let name = cstr(OsStr::new(name))?;
             check(unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) }).map(|_| ())
         }
@@ -227,7 +240,10 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use crate::fleet::wazuh::win::{file_id, link_of_administrators, only_administrators_fill, reparse_tag};
+    use crate::fleet::wazuh::win::{
+        file_id, final_path, link_of_administrators, only_administrators_fill, remove_held, rename_held,
+        reparse_tag,
+    };
     use std::{
         ffi::OsStr,
         os::windows::fs::OpenOptionsExt,
@@ -237,6 +253,9 @@ mod imp {
     const FILE_LIST_DIRECTORY: u32 = 0x1;
     const FILE_READ_ATTRIBUTES: u32 = 0x80;
     const READ_CONTROL: u32 = 0x2_0000;
+    const DELETE: u32 = 0x1_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_READ: u32 = 0x1;
     const FILE_SHARE_READ_WRITE: u32 = 0x3;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x20_0000;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x200_0000;
@@ -246,6 +265,12 @@ mod imp {
 
     /// The folder and those above it, each held open without the right for
     /// others to rename or delete it.
+    ///
+    /// That doesn't keep an empty folder from becoming a junction. So the new
+    /// file stays open as well, from the moment it is there until it has its
+    /// name, without the right for others to delete it: a folder that isn't
+    /// empty can't become one. What is opened or made on the way is looked up
+    /// by its handle, not by its path once more.
     pub struct Folder {
         path: PathBuf,
         held: Vec<File>,
@@ -259,10 +284,10 @@ mod imp {
             .open(path)
     }
 
-    /// An empty folder can become a junction although it is held. So what
-    /// was made or opened in it has to lie in the very folder.
-    fn lies_in(child: &Path, parent: &File) -> io::Result<()> {
-        let real = std::fs::canonicalize(child)?;
+    /// Whether what `child` is open on lies in the very folder `parent`
+    /// holds. Its folder can't get another name while it is open.
+    pub(super) fn lies_in(child: &File, parent: &File) -> io::Result<()> {
+        let real = final_path(child)?;
         let above = real.parent().ok_or_else(|| refused("the path has no folder"))?;
         if file_id(&hold(above)?)? != file_id(parent)? {
             return Err(refused("a folder on the way changed meanwhile"));
@@ -307,13 +332,13 @@ mod imp {
                     Component::Normal(_) => {}
                     _ => return Err(refused("the path goes up")),
                 }
-                let made = match std::fs::create_dir(&so_far) {
-                    Ok(()) => true,
-                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => false,
+                match std::fs::create_dir(&so_far) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
                     // No right to make one where there is one already
-                    Err(_) if std::fs::symlink_metadata(&so_far).is_ok() => false,
+                    Err(_) if std::fs::symlink_metadata(&so_far).is_ok() => {}
                     Err(err) => return Err(err),
-                };
+                }
                 let folder = hold(&so_far)?;
                 let above = held.last().ok_or_else(|| refused("the path is not absolute"))?;
                 if reparse_tag(&folder)?.map_or(false, |tag| tag & NAME_SURROGATE != 0) {
@@ -326,50 +351,46 @@ mod imp {
                     let real = std::fs::canonicalize(&so_far)?;
                     return Ok(Err(real.join(parts.as_path())));
                 }
-                if let Err(err) = lies_in(&so_far, above) {
-                    if made {
-                        std::fs::remove_dir(&so_far).ok();
-                    }
-                    return Err(err);
-                }
+                lies_in(&folder, above)?;
                 held.push(folder);
             }
             Ok(Ok(Folder { path: so_far, held }))
         }
 
         pub fn create(&self, name: &str) -> io::Result<File> {
-            let path = self.path.join(name);
             let file = std::fs::OpenOptions::new()
-                .write(true)
+                .access_mode(GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES)
                 .create_new(true)
-                .share_mode(FILE_SHARE_READ_WRITE)
-                .open(&path)?;
+                .write(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(self.path.join(name))?;
             if let Some(folder) = self.held.last() {
-                if let Err(err) = lies_in(&path, folder) {
-                    drop(file);
-                    std::fs::remove_file(&path).ok();
+                if let Err(err) = lies_in(&file, folder) {
+                    remove_held(&file).ok();
                     return Err(err);
                 }
             }
             Ok(file)
         }
 
-        pub fn rename(&self, from: &str, to: &OsStr) -> io::Result<()> {
-            let (from, to) = (self.path.join(from), self.path.join(to));
-            match std::fs::rename(&from, &to) {
+        /// While `file` is open the folder isn't empty, so its path leads to
+        /// it here too.
+        pub fn rename(&self, file: &File, _from: &str, to: &OsStr) -> io::Result<()> {
+            let to = final_path(file)?.with_file_name(to);
+            match rename_held(file, &to) {
                 Ok(()) => Ok(()),
-                Err(_) if std::fs::symlink_metadata(&to).is_ok() => {
+                Err(_) if std::fs::symlink_metadata(&to).map_or(false, |found| !found.is_dir()) => {
                     // Windows renames over a file only when nothing holds
                     // it open
                     std::fs::remove_file(&to)?;
-                    std::fs::rename(&from, &to)
+                    rename_held(file, &to)
                 }
                 Err(err) => Err(err),
             }
         }
 
-        pub fn remove(&self, name: &str) -> io::Result<()> {
-            std::fs::remove_file(self.path.join(name))
+        pub fn remove(&self, file: File, _name: &str) -> io::Result<()> {
+            remove_held(&file)
         }
     }
 }
@@ -400,7 +421,7 @@ mod tests {
     }
 
     fn write(path: &Path, careful: bool, text: &str) -> io::Result<()> {
-        let place = Place::open(path, careful)?;
+        let mut place = Place::open(path, careful)?;
         let mut file = place.create()?;
         file.write_all(text.as_bytes())?;
         drop(file);
@@ -479,7 +500,7 @@ mod tests {
         let (share, protected) = (tree.0.join("share"), tree.0.join("protected"));
         fs::create_dir_all(&share).unwrap();
         fs::create_dir_all(&protected).unwrap();
-        let place = Place::open(&share.join("app.conf"), true).unwrap();
+        let mut place = Place::open(&share.join("app.conf"), true).unwrap();
         let mut file = place.create().unwrap();
         file.write_all(b"task").unwrap();
         let moved = fs::rename(&share, tree.0.join("aside"));
@@ -531,10 +552,88 @@ mod tests {
     #[test]
     fn a_download_that_failed_leaves_nothing() {
         let tree = Tree::new("dropped");
-        let place = Place::open(&tree.0.join("app.conf"), true).unwrap();
+        let mut place = Place::open(&tree.0.join("app.conf"), true).unwrap();
         drop(place.create().unwrap());
         assert_eq!(names(&tree.0).len(), 1);
         drop(place);
         assert!(names(&tree.0).is_empty());
+    }
+
+    /// What turns a folder into a junction, as a program of the person's can.
+    #[cfg(windows)]
+    fn become_junction(folder: &Path, to: &Path) -> io::Result<()> {
+        use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
+        use windows::Win32::{Foundation::HANDLE, System::IO::DeviceIoControl};
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        const BACKUP_AND_REPARSE: u32 = 0x220_0000;
+        const FSCTL_SET_REPARSE_POINT: u32 = 0x900A4;
+        let name = to.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+        let target: Vec<u16> = std::ffi::OsStr::new(&format!(r"\??\{name}")).encode_wide().collect();
+        let bytes = (target.len() * 2) as u16;
+        let mut data: Vec<u8> = Vec::new();
+        // The tag of a mount point, the length of what follows, then where
+        // both names lie: the target, and an empty one to show
+        data.extend(0xA000_0003u32.to_le_bytes());
+        data.extend((8 + bytes + 4).to_le_bytes());
+        for number in [0, 0, bytes, bytes + 2, 0] {
+            data.extend(number.to_le_bytes());
+        }
+        target.iter().chain([0, 0].iter()).for_each(|unit| data.extend(unit.to_le_bytes()));
+        let handle = fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .share_mode(7)
+            .custom_flags(BACKUP_AND_REPARSE)
+            .open(folder)?;
+        unsafe {
+            DeviceIoControl(
+                HANDLE(handle.as_raw_handle()),
+                FSCTL_SET_REPARSE_POINT,
+                Some(data.as_ptr() as *const _),
+                data.len() as u32,
+                None,
+                0,
+                None,
+                None,
+            )
+        }
+        .map_err(|err| io::Error::other(err.to_string()))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_folder_stays_one_while_the_new_file_is_open() {
+        let tree = Tree::new("held");
+        let (share, protected) = (tree.0.join("share"), tree.0.join("protected"));
+        fs::create_dir_all(&share).unwrap();
+        fs::create_dir_all(&protected).unwrap();
+        let mut place = Place::open(&share.join("app.conf"), true).unwrap();
+        let mut file = place.create().unwrap();
+        file.write_all(b"task").unwrap();
+        // The download is through, and the client goes on to rename
+        drop(file);
+        let partial = share.join(&names(&share)[0]);
+        assert!(fs::remove_file(&partial).is_err());
+        assert!(fs::rename(&partial, tree.0.join("aside")).is_err());
+        assert!(become_junction(&share, &protected).is_err());
+        place.put().unwrap();
+        assert_eq!(fs::read_to_string(share.join("app.conf")).unwrap(), "task");
+        assert!(names(&protected).is_empty());
+    }
+
+    /// Before the file is there the folder can become a junction although it
+    /// is held. The file's own handle tells.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_lies_elsewhere_is_noticed_by_its_handle() {
+        let tree = Tree::new("elsewhere");
+        let (share, protected) = (tree.0.join("share"), tree.0.join("protected"));
+        fs::create_dir_all(&share).unwrap();
+        fs::create_dir_all(&protected).unwrap();
+        let mut place = Place::open(&share.join("app.conf"), true).unwrap();
+        become_junction(&share, &protected).unwrap();
+        let err = place.create().unwrap_err().to_string();
+        assert!(err.contains("changed meanwhile"), "{err}");
+        drop(place);
+        assert!(names(&protected).is_empty());
     }
 }
