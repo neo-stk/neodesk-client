@@ -1216,7 +1216,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-row-privacy-mode-method", "Manera de sa modalidade de riservadesa"),
         ("nd-desc:nd-set-row-privacy-mode-method", "Comente custu elaboradore faghet nieddu s'ischermu suo cando lu pedit calicunu connètidu a issu. Càmbia·la petzi si non funtzionat."),
         ("nd-desc:nd-set-row-choose-the-shared-screen-again", "Torrat a preguntare cale ischermu cumpartzire."),
-        ("nd-desc:nd-set-row-neodesk-printer", "Ti permitit de imprentare dae s'àteru elaboradore cun s'imprentadora tua."),
+        ("nd-desc:nd-set-row-neodesk-printer", "Permitit a chie controllat custu elaboradore de imprentare cun s'imprentadora sua."),
         ("nd-desc:nd-set-row-print-jobs-from-other-computers", "Su chi sutzedit cando calicunu imprentat in custu elaboradore."),
         ("nd-desc:nd-set-row-print-without-asking", "Imprenta deretu cun s'imprentadora seletzionada."),
         ("nd-set-row-share-app-activity-with-the-server", "Cumpartzi s'atividade de sas aplicatziones cun su serbidore"),

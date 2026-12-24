@@ -1216,7 +1216,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-row-privacy-mode-method", "კონფიდენციალურობის რეჟიმის მეთოდი"),
         ("nd-desc:nd-set-row-privacy-mode-method", "როგორ აბნელებს ეს კომპიუტერი ეკრანს, როცა ამას მასთან დაკავშირებული ვინმე ითხოვს. შეცვალეთ მხოლოდ მაშინ, თუ არ მუშაობს."),
         ("nd-desc:nd-set-row-choose-the-shared-screen-again", "ხელახლა იკითხავს, რომელი ეკრანი გაზიარდეს."),
-        ("nd-desc:nd-set-row-neodesk-printer", "მეორე კომპიუტერიდან თქვენს პრინტერზე ბეჭდვის საშუალებას იძლევა."),
+        ("nd-desc:nd-set-row-neodesk-printer", "ამ კომპიუტერის მართვის დროს ადამიანებს საკუთარ პრინტერზე ბეჭდვის საშუალებას აძლევს."),
         ("nd-desc:nd-set-row-print-jobs-from-other-computers", "რა ხდება, როცა ვინმე ამ კომპიუტერზე ბეჭდავს."),
         ("nd-desc:nd-set-row-print-without-asking", "დაუყოვნებლივ ბეჭდავს არჩეულ პრინტერზე."),
         ("nd-set-row-share-app-activity-with-the-server", "აპლიკაციების აქტივობის გაზიარება სერვერთან"),

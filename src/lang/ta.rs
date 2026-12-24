@@ -1216,7 +1216,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-row-privacy-mode-method", "தனியுரிமை முறையின் வழிமுறை"),
         ("nd-desc:nd-set-row-privacy-mode-method", "இந்தக் கணினியுடன் இணைந்துள்ள ஒருவர் கேட்கும்போது அது தன் திரையை எப்படி இருட்டாக்குகிறது. அது வேலை செய்யாவிட்டால் மட்டுமே மாற்றவும்."),
         ("nd-desc:nd-set-row-choose-the-shared-screen-again", "எந்தத் திரையைப் பகிர வேண்டும் என்று மீண்டும் கேட்கும்."),
-        ("nd-desc:nd-set-row-neodesk-printer", "மற்ற கணினியிலிருந்து உங்கள் அச்சுப்பொறியில் அச்சிட உதவும்."),
+        ("nd-desc:nd-set-row-neodesk-printer", "இந்தக் கணினியைக் கட்டுப்படுத்துபவர்கள் தங்கள் சொந்த அச்சுப்பொறியில் அச்சிட அனுமதிக்கிறது."),
         ("nd-desc:nd-set-row-print-jobs-from-other-computers", "யாராவது இந்தக் கணினிக்கு அச்சிட அனுப்பும்போது என்ன நடக்கும்."),
         ("nd-desc:nd-set-row-print-without-asking", "தேர்ந்தெடுத்த அச்சுப்பொறியில் உடனே அச்சிடும்."),
         ("nd-set-row-share-app-activity-with-the-server", "செயலிச் செயல்பாட்டை சர்வருடன் பகிர்"),

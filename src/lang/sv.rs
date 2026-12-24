@@ -1216,7 +1216,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-row-privacy-mode-method", "Metod för privatläge"),
         ("nd-desc:nd-set-row-privacy-mode-method", "Hur den här datorn släcker sin skärm när någon som är ansluten till den ber om det. Ändra det bara om det inte fungerar."),
         ("nd-desc:nd-set-row-choose-the-shared-screen-again", "Frågar igen vilken skärm som ska delas."),
-        ("nd-desc:nd-set-row-neodesk-printer", "Gör att du kan skriva ut från den andra datorn på din skrivare."),
+        ("nd-desc:nd-set-row-neodesk-printer", "Låter personer som styr den här datorn skriva ut på sin egen skrivare."),
         ("nd-desc:nd-set-row-print-jobs-from-other-computers", "Vad som händer när någon skriver ut till den här datorn."),
         ("nd-desc:nd-set-row-print-without-asking", "Skriv ut direkt på den valda skrivaren."),
         ("nd-set-row-share-app-activity-with-the-server", "Dela appaktivitet med servern"),

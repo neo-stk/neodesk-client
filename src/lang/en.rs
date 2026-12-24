@@ -715,7 +715,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-row-privacy-mode-method", "Privacy mode method"),
         ("nd-desc:nd-set-row-privacy-mode-method", "How this computer blacks out its screen when someone connected to it asks it to. Change it only if it doesn't work."),
         ("nd-desc:nd-set-row-choose-the-shared-screen-again", "Asks again which screen to share."),
-        ("nd-desc:nd-set-row-neodesk-printer", "Lets you print from the other computer on your printer."),
+        ("nd-desc:nd-set-row-neodesk-printer", "Lets people who control this computer print on their own printer."),
         ("nd-desc:nd-set-row-print-jobs-from-other-computers", "What happens when someone prints to this computer."),
         ("nd-desc:nd-set-row-print-without-asking", "Print right away on the chosen printer."),
         ("nd-set-row-share-app-activity-with-the-server", "Share app activity with the server"),

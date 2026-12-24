@@ -1280,7 +1280,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-row-privacy-mode-method", "Privātuma režīma metode"),
         ("nd-desc:nd-set-row-privacy-mode-method", "Kā šis dators aptumšo savu ekrānu, kad to lūdz kāds, kas ir ar to savienots. Mainiet tikai tad, ja tas nedarbojas."),
         ("nd-desc:nd-set-row-choose-the-shared-screen-again", "Vēlreiz jautā, kuru ekrānu kopīgot."),
-        ("nd-desc:nd-set-row-neodesk-printer", "Ļauj drukāt no otra datora uz jūsu printera."),
+        ("nd-desc:nd-set-row-neodesk-printer", "Ļauj cilvēkiem, kas vada šo datoru, drukāt uz sava printera."),
         ("nd-desc:nd-set-row-print-jobs-from-other-computers", "Kas notiek, kad kāds drukā uz šo datoru."),
         ("nd-desc:nd-set-row-print-without-asking", "Drukāt uzreiz ar izvēlēto printeri."),
         ("nd-set-row-share-app-activity-with-the-server", "Kopīgot lietotņu darbību ar serveri"),

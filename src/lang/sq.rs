@@ -1216,7 +1216,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-row-privacy-mode-method", "Metoda e modalitetit të privatësisë"),
         ("nd-desc:nd-set-row-privacy-mode-method", "Si e errëson ky kompjuter ekranin e vet kur këtë e kërkon dikush i lidhur me të. Ndryshojeni vetëm nëse nuk funksionon."),
         ("nd-desc:nd-set-row-choose-the-shared-screen-again", "Pyet përsëri cilin ekran të ndajë."),
-        ("nd-desc:nd-set-row-neodesk-printer", "Ju lejon të printoni nga kompjuteri tjetër në printerin tuaj."),
+        ("nd-desc:nd-set-row-neodesk-printer", "U lejon atyre që kontrollojnë këtë kompjuter të printojnë në printerin e tyre."),
         ("nd-desc:nd-set-row-print-jobs-from-other-computers", "Çfarë ndodh kur dikush printon në këtë kompjuter."),
         ("nd-desc:nd-set-row-print-without-asking", "Printo menjëherë në printerin e zgjedhur."),
         ("nd-set-row-share-app-activity-with-the-server", "Ndaj aktivitetin e aplikacioneve me serverin"),

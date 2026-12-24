@@ -1216,7 +1216,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-row-privacy-mode-method", "隱私模式的方式"),
         ("nd-desc:nd-set-row-privacy-mode-method", "當連線到這台電腦的人要求時，這台電腦讓螢幕變黑的方式。只有在無法運作時才更改。"),
         ("nd-desc:nd-set-row-choose-the-shared-screen-again", "再次詢問要分享哪個螢幕。"),
-        ("nd-desc:nd-set-row-neodesk-printer", "讓您從對方的電腦列印到您的印表機。"),
+        ("nd-desc:nd-set-row-neodesk-printer", "讓控制這台電腦的人用自己的印表機列印。"),
         ("nd-desc:nd-set-row-print-jobs-from-other-computers", "有人列印到這台電腦時要怎麼處理。"),
         ("nd-desc:nd-set-row-print-without-asking", "立即以選取的印表機列印。"),
         ("nd-set-row-share-app-activity-with-the-server", "與伺服器分享應用程式使用情形"),

@@ -1280,7 +1280,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-row-privacy-mode-method", "개인정보 보호 모드 방식"),
         ("nd-desc:nd-set-row-privacy-mode-method", "이 컴퓨터에 연결된 사람이 요청할 때 이 컴퓨터가 화면을 가리는 방식입니다. 작동하지 않을 때만 바꾸세요."),
         ("nd-desc:nd-set-row-choose-the-shared-screen-again", "어느 화면을 공유할지 다시 묻습니다."),
-        ("nd-desc:nd-set-row-neodesk-printer", "원격 컴퓨터에서 내 프린터로 인쇄할 수 있습니다."),
+        ("nd-desc:nd-set-row-neodesk-printer", "이 컴퓨터를 제어하는 사람이 자신의 프린터로 인쇄할 수 있게 합니다."),
         ("nd-desc:nd-set-row-print-jobs-from-other-computers", "누군가 이 컴퓨터로 인쇄할 때의 동작입니다."),
         ("nd-desc:nd-set-row-print-without-asking", "선택한 프린터로 바로 인쇄합니다."),
         ("nd-set-row-share-app-activity-with-the-server", "서버와 앱 활동 공유"),
