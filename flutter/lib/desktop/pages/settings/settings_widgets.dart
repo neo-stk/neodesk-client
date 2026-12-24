@@ -496,7 +496,7 @@ class ServerSummary extends StatelessWidget {
   /// Set while an administrator still has to allow the server full rights.
   final VoidCallback? onAllow;
 
-  /// The command for it where the page has no button (Linux and macOS).
+  /// The command for it where the page has no button (Linux).
   final String allowCommand;
 
   /// Whether the organization lets its staff connect without asking, which

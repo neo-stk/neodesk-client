@@ -2604,6 +2604,38 @@ pub fn unlock_settings_as_admin(pid: u32) -> ResultType<bool> {
     Ok(status.success())
 }
 
+/// The Allow button of the Server page: `--allow-server` as root, from root's
+/// copy of the app, for the server the administrator's prompt names.
+pub fn allow_server_as_admin() -> ResultType<bool> {
+    let shown = crate::server_rights::Shown::of(&crate::ui_interface::options());
+    let Some((shown, hosts)) = shown.and_then(|shown| shown.hosts().map(|hosts| (shown, hosts))) else {
+        bail!("The server's address or key is missing, or its address isn't a plain one");
+    };
+    let app = crate::get_app_name();
+    let program = service_copy::bundle(std::path::Path::new(service_copy::LIBRARY), &app)
+        .join("Contents/MacOS")
+        .join(&app);
+    let word = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+    let command = format!("{} --allow-server {}", word(&program.to_string_lossy()), word(&shown.to_text()));
+    let translate = |name: &str| crate::lang::translate(name.to_owned());
+    let mut prompt = format!(
+        "{} {}: {}",
+        translate("nd-server-rights-ask").replacen("{}", &hosts, 1),
+        translate("nd-set-key"),
+        shown.key
+    );
+    // Only for the words: the command asks the server itself again
+    if !shown.confirmed() {
+        prompt = format!("{prompt}. {}", translate("nd-server-rights-unsure"));
+    }
+    let script = format!(
+        "do shell script {} with prompt {} with administrator privileges",
+        applescript_string(&command),
+        applescript_string(&prompt)
+    );
+    Ok(std::process::Command::new("osascript").arg("-e").arg(script).status()?.success())
+}
+
 pub fn elevate(args: Vec<&str>, prompt: &str) -> ResultType<bool> {
     let cmd = std::env::current_exe()?;
     match cmd.to_str() {

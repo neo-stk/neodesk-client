@@ -1532,7 +1532,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
         options: options,
         connected: connected,
         waits: waits,
-        allowCommand: waits && !isWindows
+        allowCommand: waits && isLinux
             ? await bind.mainGetCommon(key: 'nd-server-allow-command')
             : '');
   }
@@ -1553,7 +1553,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
               keyText: config.key,
               allowCommand: reading.allowCommand,
               staffAsk: options[kOptionNdOrgApproval] == 'waits',
-              onAllow: reading.waits && isWindows
+              onAllow: reading.waits && !isLinux
                   ? () => bind.mainGetCommon(key: 'nd-server-allow')
                   : null,
               actions: hideServer

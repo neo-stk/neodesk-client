@@ -2834,15 +2834,18 @@ pub fn main_get_common(key: String) -> String {
     // rights (server_rights.rs)
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if key == "nd-server-offer" {
-        return crate::server_rights::offer(&crate::ui_interface::options()).to_string();
+        // The Mac Companion has its own offer, which also lets the server
+        // manage the Mac (macos::waits_for_manager)
+        let own = cfg!(target_os = "macos") && crate::onboard::is_companion_package();
+        return (!own && crate::server_rights::offer(&crate::ui_interface::options())).to_string();
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     if key == "nd-server-allow-command" {
         return crate::server_rights::command();
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if key == "nd-server-allow" {
-        return match crate::platform::windows::allow_server_as_admin() {
+        return match crate::platform::allow_server_as_admin() {
             Ok(allowed) => allowed.to_string(),
             Err(err) => {
                 log::warn!("The server was not allowed: {err}");

@@ -649,6 +649,13 @@ pub fn core_main() -> Option<CoreMainAction> {
                 if !(crate::platform::is_installed() && is_root()) {
                     cli_refuse(CLI_NEEDS_ADMIN);
                 }
+                // The Server page of a Mac names the server its prompt showed
+                #[cfg(target_os = "macos")]
+                let shown = match args.get(1) {
+                    Some(text) => crate::server_rights::Shown::from_text(text),
+                    None => crate::server_rights::Shown::of(&crate::ipc::get_options()),
+                };
+                #[cfg(not(target_os = "macos"))]
                 let shown = crate::server_rights::Shown::of(&crate::ipc::get_options());
                 let Some((shown, hosts)) = shown.and_then(|shown| shown.hosts().map(|hosts| (shown, hosts))) else {
                     cli_refuse("This computer has no server to allow, or its address or key isn't a plain one. Check the server's address and key first.");

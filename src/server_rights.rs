@@ -236,12 +236,16 @@ impl Shown {
     pub fn to_text(&self) -> String {
         serde_json::to_string(self).unwrap_or_default()
     }
+
+    pub fn from_text(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
+    }
 }
 
 /// An administrator allows the server they were shown ([`Shown::to_text`]).
 /// False when it isn't the one that is set by now, or can't be shown.
 pub fn allow(shown: &str) -> bool {
-    let Ok(shown) = serde_json::from_str::<Shown>(shown) else {
+    let Some(shown) = Shown::from_text(shown) else {
         return false;
     };
     if !may_allow(&shown, &Config::get_options()) {
@@ -280,9 +284,9 @@ pub fn offer(options: &HashMap<String, String>) -> bool {
     installed() && !fixed_by_install() && waits(options)
 }
 
-/// The command that allows the server, for the Server page of the systems
-/// where the page has no button for it.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// The command that allows the server, for the Server page of Linux, which has
+/// no button for it.
+#[cfg(target_os = "linux")]
 pub fn command() -> String {
     let exe = std::env::current_exe().unwrap_or_default();
     // The packages link the program into /usr/bin
