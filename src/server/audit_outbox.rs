@@ -2,10 +2,14 @@
 //! /api/audit/conn, file and alarm).
 //!
 //! Records go to a NeoDesk server sealed (docs/hybrid-encryption.md in
-//! neodesk, Audit records). While the server's key is refused or can't be had
-//! none goes out: they wait here in the order they happened, and later ones
-//! line up behind them. Once a key is accepted they go in that order, each with
+//! neodesk, Audit records). While the server can't open one they wait here in
+//! the order they happened, and later ones line up behind them: its key is
+//! refused or can't be had, or it doesn't know the device's key yet. So do the
+//! ones above what it takes in a minute. Then they go in that order, each with
 //! how long it waited. A server that has no key takes them as they are.
+//!
+//! Only the server's own word refuses a record for good, which is a sealed
+//! answer or one of a server without a key.
 //!
 //! Each record has an id (`nonce`), and the server stores it once however often
 //! it comes. What waits is in memory only: a restart of the app loses it.
@@ -30,8 +34,11 @@ const MAX_WAITING: usize = 1000;
 /// How often the waiting records are tried.
 const TRY_AGAIN: Duration = Duration::from_secs(30);
 
-/// How often a waiting record the server doesn't take, though it is asked, is
-/// tried before the ones behind it get their turn.
+/// How long a record waits at most: the server takes no older one for older.
+const MAX_AGE: Duration = Duration::from_secs(48 * 3600);
+
+/// How often a waiting record that fails, though the server is there, is tried
+/// before the ones behind it get their turn.
 const TRIES: usize = 10;
 
 /// What became of one attempt to deliver a record.
@@ -43,13 +50,16 @@ pub enum Attempt {
     /// It may take it later.
     Failed(String),
     /// It takes no more just now (HTTP 429): a device may send 20 records a
-    /// minute, and a long queue goes out at that pace.
+    /// minute. The others wait, and go out at that pace.
     Busy(String),
-    /// Nothing was sent: there is no accepted key to seal it to.
-    NoKey(String),
+    /// The server had no way to read it. That says nothing about the record,
+    /// which waits.
+    NotOpened(String),
+    /// Something in front of the server takes nothing of this size.
+    TooLarge(String),
 }
 
-type Send = Box<dyn Fn(String, String) -> BoxFuture<'static, Attempt> + std::marker::Send + Sync>;
+type Send = Box<dyn Fn(String, Value) -> BoxFuture<'static, Attempt> + std::marker::Send + Sync>;
 
 struct Record {
     /// The order the records happened in.
@@ -61,17 +71,36 @@ struct Record {
 }
 
 impl Record {
-    /// The body as it goes out, for one that waited with how long that was.
-    /// `Instant` stands still while the computer sleeps on Linux and macOS.
-    fn body(&self, waited: bool) -> String {
-        if !waited {
-            return self.body.to_string();
-        }
-        let mut body = self.body.clone();
+    /// How long ago it happened. `Instant` stands still while the computer
+    /// sleeps on Linux and macOS.
+    fn age(&self) -> Duration {
         let (running, wall) = self.happened;
-        let age = running.elapsed().max(wall.elapsed().unwrap_or_default());
-        body["age_seconds"] = json!(age.as_secs());
-        body.to_string()
+        running.elapsed().max(wall.elapsed().unwrap_or_default())
+    }
+
+    /// The body as it goes out, for one that waited with how long that was.
+    fn body(&self, waited: bool) -> Value {
+        let mut body = self.body.clone();
+        if waited {
+            body["age_seconds"] = json!(self.age().as_secs());
+        }
+        body
+    }
+
+    /// Leaves the smaller half of a file transfer's files out, false when there
+    /// are none. The count of all of them stays. A sealed record is larger than
+    /// a plain one, and the servers up to 4.2.1 give it no more room.
+    fn shorten(&mut self) -> bool {
+        let info = self.body["info"].as_str().and_then(|info| serde_json::from_str::<Value>(info).ok());
+        let Some(mut info) = info else {
+            return false;
+        };
+        match info["files"].as_array_mut() {
+            Some(files) if !files.is_empty() => files.truncate(files.len() / 2),
+            _ => return false,
+        }
+        self.body["info"] = json!(info.to_string());
+        true
     }
 }
 
@@ -93,6 +122,7 @@ pub struct Outbox {
     backoff: [Duration; 2],
     again: Duration,
     max: usize,
+    max_age: Duration,
 }
 
 lazy_static::lazy_static! {
@@ -101,6 +131,7 @@ lazy_static::lazy_static! {
         [Duration::from_secs(10), Duration::from_secs(30)],
         TRY_AGAIN,
         MAX_WAITING,
+        MAX_AGE,
     ));
 }
 
@@ -116,12 +147,12 @@ fn is_audit(url: &str) -> bool {
 }
 
 impl Outbox {
-    fn new(send: Send, backoff: [Duration; 2], again: Duration, max: usize) -> Self {
-        Self { waiting: Default::default(), send, backoff, again, max }
+    fn new(send: Send, backoff: [Duration; 2], again: Duration, max: usize, max_age: Duration) -> Self {
+        Self { waiting: Default::default(), send, backoff, again, max, max_age }
     }
 
     async fn post(self: &Arc<Self>, url: String, body: Value) -> ResultType<()> {
-        let (record, wait) = {
+        let (mut record, wait) = {
             let mut waiting = self.waiting.lock().unwrap();
             waiting.next += 1;
             let record = Record {
@@ -138,14 +169,22 @@ impl Outbox {
             self.wait(record);
             return Ok(());
         }
-        match self.deliver_now(&record).await {
+        match self.deliver_now(&mut record).await {
             Attempt::Stored => Ok(()),
-            Attempt::NoKey(err) => {
-                log::warn!("Audit records wait, they can't be sealed: {err}");
+            Attempt::NotOpened(err) => {
+                log::warn!("Audit records wait, the server can't open them: {err}");
                 self.wait(record);
                 Ok(())
             }
-            Attempt::Refused(err) | Attempt::Failed(err) | Attempt::Busy(err) => bail!("{err}"),
+            Attempt::Busy(err) if is_audit(&record.url) => {
+                log::info!("Audit records wait, the server takes no more just now: {err}");
+                self.wait(record);
+                Ok(())
+            }
+            Attempt::Refused(err)
+            | Attempt::Failed(err)
+            | Attempt::Busy(err)
+            | Attempt::TooLarge(err) => bail!("{err}"),
         }
     }
 
@@ -163,13 +202,20 @@ impl Outbox {
     /// (post_request_ retries the TLS handshake up to four times at 12s each,
     /// then the TCP-proxy fallback adds 36s), and a suspend between attempts
     /// stretches the wall clock without limit. So it stops by elapsed time.
-    async fn deliver_now(&self, record: &Record) -> Attempt {
+    async fn deliver_now(&self, record: &mut Record) -> Attempt {
         const RETRY_DEADLINE: Duration = Duration::from_secs(120);
         let attempts = self.backoff.len() + 1;
         let started = Instant::now();
-        for number in 1.. {
+        let mut number = 0;
+        loop {
+            number += 1;
             let err = match (self.send)(record.url.clone(), record.body(false)).await {
-                Attempt::Failed(err) | Attempt::Busy(err) => err,
+                Attempt::TooLarge(_) if record.shorten() => {
+                    number -= 1;
+                    continue;
+                }
+                Attempt::Failed(err) | Attempt::TooLarge(err) => err,
+                Attempt::Busy(err) if !is_audit(&record.url) => err,
                 done => {
                     if let Attempt::Refused(err) = &done {
                         log::error!("Audit post dropped, the server refused it: {err}");
@@ -191,7 +237,6 @@ impl Outbox {
                 return Attempt::Failed(err);
             }
         }
-        unreachable!()
     }
 
     /// Puts the record where it belongs among the waiting ones and starts the
@@ -251,14 +296,20 @@ impl Outbox {
             let Some(at) = waiting.records.iter().position(|record| record.number == number) else {
                 continue;
             };
+            let too_old = waiting.records[at].age() >= self.max_age;
             match attempt {
                 Attempt::Stored => {}
-                Attempt::NoKey(_) | Attempt::Busy(_) => return,
+                Attempt::NotOpened(_) | Attempt::Busy(_) if !too_old => return,
+                Attempt::TooLarge(_) if waiting.records[at].shorten() => continue,
+                Attempt::NotOpened(err) | Attempt::Busy(err) => {
+                    log::error!("An audit record was dropped, it waited {:?}: {err}", self.max_age);
+                    waiting.dropped += 1;
+                }
                 Attempt::Refused(err) => {
                     log::error!("A waiting audit record was dropped, the server refused it: {err}");
                     waiting.dropped += 1;
                 }
-                Attempt::Failed(err) => {
+                Attempt::Failed(err) | Attempt::TooLarge(err) => {
                     waiting.records[at].tries += 1;
                     if waiting.records[at].tries < TRIES {
                         return;
@@ -286,17 +337,19 @@ impl Drop for Task {
 }
 
 /// One attempt over the network.
-async fn attempt(url: String, body: String) -> Attempt {
+async fn attempt(url: String, body: Value) -> Attempt {
     use crate::common::SealedPost;
     if !is_audit(&url) {
-        return match crate::post_request_with_status(url, body, "").await {
+        return match crate::post_request_with_status(url, body.to_string(), "").await {
             Ok((status, text)) => verdict(status, &text),
             Err(err) => Attempt::Failed(err.to_string()),
         };
     }
-    match crate::common::sealed_post_with_status(&url, &body).await {
+    match crate::common::post_sealed_record(&url, &body).await {
         SealedPost::Answer(status, text) => verdict(status, &text),
-        SealedPost::NoKey(err) => Attempt::NoKey(err),
+        SealedPost::NotOpened(err) => Attempt::NotOpened(err),
+        SealedPost::Busy(err) => Attempt::Busy(err),
+        SealedPost::TooLarge(err) => Attempt::TooLarge(err),
         SealedPost::Failed(err) => Attempt::Failed(err),
         SealedPost::OtherServer => {
             Attempt::Refused("it is for a server the device has left".to_owned())
@@ -370,8 +423,7 @@ mod tests {
     ) -> (Arc<Outbox>, Arc<Mutex<Vec<Value>>>) {
         let got = Arc::new(Mutex::new(Vec::new()));
         let kept = got.clone();
-        let send = move |_url: String, body: String| -> BoxFuture<'static, Attempt> {
-            let body: Value = serde_json::from_str(&body).unwrap();
+        let send = move |_url: String, body: Value| -> BoxFuture<'static, Attempt> {
             let answer = answer(&body);
             if answer == Attempt::Stored {
                 kept.lock().unwrap().push(body);
@@ -379,7 +431,7 @@ mod tests {
             Box::pin(async move { answer })
         };
         let ms = Duration::from_millis;
-        (Arc::new(Outbox::new(Box::new(send), [ms(1), ms(1)], ms(20), max)), got)
+        (Arc::new(Outbox::new(Box::new(send), [ms(1), ms(1)], ms(20), max, ms(1_500))), got)
     }
 
     async fn until(done: impl Fn() -> bool) {
@@ -407,7 +459,7 @@ mod tests {
             if *has_key.lock().unwrap() {
                 Attempt::Stored
             } else {
-                Attempt::NoKey("refused".to_owned())
+                Attempt::NotOpened("refused".to_owned())
             }
         });
         for n in 1..=5 {
@@ -440,7 +492,7 @@ mod tests {
             let mut calls = calls.lock().unwrap();
             *calls += 1;
             match (*calls, v["n"].as_u64()) {
-                (1, _) => Attempt::NoKey("refused".to_owned()),
+                (1, _) => Attempt::NotOpened("refused".to_owned()),
                 (_, Some(2)) => Attempt::Refused("status 400".to_owned()),
                 (2..=4, _) => Attempt::Failed("status 502".to_owned()),
                 (_, Some(4)) => Attempt::Failed("status 500".to_owned()),
@@ -462,7 +514,7 @@ mod tests {
             let mut calls = calls.lock().unwrap();
             *calls += 1;
             match *calls {
-                1 => Attempt::NoKey("refused".to_owned()),
+                1 => Attempt::NotOpened("refused".to_owned()),
                 call if call % (TRIES + 5) != 0 => Attempt::Busy("status 429".to_owned()),
                 _ => Attempt::Stored,
             }
@@ -472,6 +524,56 @@ mod tests {
         }
         until(|| outbox.waiting.lock().unwrap().running.is_none()).await;
         assert_eq!(numbers(&got), [1, 2]);
+    }
+
+    /// A server that can't open the records keeps them waiting, not only for so
+    /// many tries: until it can, or until they are too old.
+    #[tokio::test]
+    async fn records_the_server_cannot_open_wait_until_they_are_too_old() {
+        let opens = Arc::new(Mutex::new(false));
+        let can = opens.clone();
+        let (outbox, got) = outbox(10, move |_| {
+            if *can.lock().unwrap() {
+                Attempt::Stored
+            } else {
+                Attempt::NotOpened("secure_envelope_rejected".to_owned())
+            }
+        });
+        outbox.post(URL.to_owned(), json!({ "n": 1 })).await.unwrap();
+        time::sleep(Duration::from_millis(1_000)).await;
+        outbox.post(URL.to_owned(), json!({ "n": 2 })).await.unwrap();
+        until(|| outbox.waiting.lock().unwrap().records.len() == 1).await;
+        assert!(numbers(&got).is_empty());
+        *opens.lock().unwrap() = true;
+        until(|| outbox.waiting.lock().unwrap().running.is_none()).await;
+        assert_eq!(numbers(&got), [2]);
+    }
+
+    /// A file transfer that is too large sealed goes with fewer of its files
+    /// named, waiting or not; the count stays.
+    #[tokio::test]
+    async fn a_record_that_is_too_large_names_fewer_files() {
+        let first = Arc::new(Mutex::new(true));
+        let (outbox, got) = outbox(10, move |v| {
+            if v["n"] == 2 && std::mem::take(&mut *first.lock().unwrap()) {
+                Attempt::NotOpened("refused".to_owned())
+            } else if v["info"].as_str().unwrap().len() > 60 {
+                Attempt::TooLarge("status 413".to_owned())
+            } else {
+                Attempt::Stored
+            }
+        });
+        let files: Vec<_> = (0..10).map(|n| json!([format!("name-{n}"), 10 - n])).collect();
+        let info = json!({"num": 40, "files": files}).to_string();
+        for n in 1..=2 {
+            outbox.post(URL.to_owned(), json!({"n": n, "info": info})).await.unwrap();
+        }
+        until(|| got.lock().unwrap().len() == 2).await;
+        for sent in got.lock().unwrap().iter() {
+            let info: Value = serde_json::from_str(sent["info"].as_str().unwrap()).unwrap();
+            assert_eq!(info["num"], 40);
+            assert_eq!(info["files"], json!([["name-0", 10], ["name-1", 9]]));
+        }
     }
 
     /// With a key, or at a server without one, a failure ends as before: three
@@ -500,7 +602,7 @@ mod tests {
     async fn billing_does_not_wait_for_audit_records() {
         let (outbox, got) = outbox(10, |v| {
             if v["n"] == 1 {
-                Attempt::NoKey("refused".to_owned())
+                Attempt::NotOpened("refused".to_owned())
             } else {
                 Attempt::Stored
             }

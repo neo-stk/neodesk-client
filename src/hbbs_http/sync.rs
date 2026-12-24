@@ -436,14 +436,20 @@ async fn start_hbbs_sync_async() {
                     v["telemetry"] = telemetry_payload;
                     last_telemetry_sent = Some(Instant::now());
                 }
-                let mut reply = telemetry::ReplyKey::Lasting;
                 let telemetry_base = url.trim_end_matches("/api/heartbeat");
                 let use_secure_request = telemetry_due
                     || secure_command_poll
                     || v.get("companion_rollout_protocol").is_some();
-                let sealing = if use_secure_request {
-                    match crate::hbbs_http::neodesk::telemetry_server_key().await {
-                        Ok(Some(key)) => {
+                let server_telemetry_key = if use_secure_request {
+                    Some(crate::hbbs_http::neodesk::telemetry_server_key().await)
+                } else {
+                    None
+                };
+                // Sealed and sent in its turn (sealed_turn.rs)
+                let exchange = async {
+                    let mut reply = telemetry::ReplyKey::Lasting;
+                    let sealing = match server_telemetry_key {
+                        Some(Ok(Some(key))) => {
                             match telemetry::seal_payload(&v, &key, &id, &Call::heartbeat()) {
                                 Ok(sealed) => {
                                     reply = sealed.reply;
@@ -455,25 +461,30 @@ async fn start_hbbs_sync_async() {
                                 }
                             }
                         }
-                        Ok(None) => Sealing::NoKey,
-                        Err(err) => {
+                        Some(Ok(None)) => Sealing::NoKey,
+                        Some(Err(err)) => {
                             log::debug!("NeoDesk telemetry key unavailable: {err}");
                             Sealing::Failed
                         }
+                        None => Sealing::NotDue,
+                    };
+                    let request = heartbeat_request(
+                        &v,
+                        sealing,
+                        telemetry_base.starts_with("https://"),
+                        &mut key_refused,
+                    );
+                    if telemetry_due && request.get("telemetry").is_none() && request.get("neodesk_envelope").is_none() {
+                        log::debug!("NeoDesk telemetry omitted from a heartbeat that is not sealed");
                     }
-                } else {
-                    Sealing::NotDue
+                    let response = crate::common::post_request_with_status(url.clone(), request.to_string(), "").await;
+                    (response, reply)
                 };
-                let request = heartbeat_request(
-                    &v,
-                    sealing,
-                    telemetry_base.starts_with("https://"),
-                    &mut key_refused,
-                );
-                if telemetry_due && request.get("telemetry").is_none() && request.get("neodesk_envelope").is_none() {
-                    log::debug!("NeoDesk telemetry omitted from a heartbeat that is not sealed");
-                }
-                let response = crate::common::post_request_with_status(url.clone(), request.to_string(), "").await;
+                let (response, reply) = if use_secure_request {
+                    crate::hbbs_http::sealed_turn::in_turn(exchange).await
+                } else {
+                    exchange.await
+                };
                 let (status, text) = match response {
                     Ok((status, text)) => (status, Some(text)),
                     Err(_) => (0, None),
@@ -832,31 +843,37 @@ async fn send_paused_heartbeat(url: &str, id: &str) {
             return;
         }
     };
-    let sealed = match telemetry::seal_payload(&body, &key, id, &Call::heartbeat()) {
-        Ok(sealed) => sealed,
-        Err(err) => {
-            log::warn!("paused heartbeat not sealed: {err}");
-            return;
-        }
+    let exchange = async {
+        let sealed = match telemetry::seal_payload(&body, &key, id, &Call::heartbeat()) {
+            Ok(sealed) => sealed,
+            Err(err) => {
+                log::warn!("paused heartbeat not sealed: {err}");
+                return None;
+            }
+        };
+        let request = json!({
+            "id": id,
+            "uuid": body["uuid"],
+            "neodesk_envelope": sealed.envelope,
+        });
+        Some((crate::post_request(url.to_owned(), request.to_string(), "").await, sealed.reply))
     };
-    let request = json!({
-        "id": id,
-        "uuid": body["uuid"],
-        "neodesk_envelope": sealed.envelope,
-    });
-    match crate::post_request(url.to_owned(), request.to_string(), "").await {
+    let Some((answer, reply)) = crate::hbbs_http::sealed_turn::in_turn(exchange).await else {
+        return;
+    };
+    match answer {
         // Its answer carries the lasting response state like any other
         // heartbeat's (response/mod.rs)
         Ok(text) => {
             let key_was_gone = crate::hbbs_http::neodesk::refetch_telemetry_key_if_gone(&text);
             let answer = read_heartbeat_answer(&text, |envelope| {
-                telemetry::open_response(envelope, &sealed.reply)
+                telemetry::open_response(envelope, &reply)
             })
             .filter(|answer| answer.sealed);
             // Nothing but an answer in format 2 is one to a request in it
             if answer.is_none()
                 && !key_was_gone
-                && matches!(sealed.reply, telemetry::ReplyKey::OneTime(_))
+                && matches!(reply, telemetry::ReplyKey::OneTime(_))
             {
                 crate::hbbs_http::neodesk::refetch_telemetry_key("a paused heartbeat got an unsealed answer");
             }

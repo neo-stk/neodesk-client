@@ -1828,21 +1828,17 @@ async fn secure_neodesk_post(
 /// go out once more ([`unsealed_answer`]).
 #[cfg(not(target_os = "ios"))]
 fn unwrap_neodesk_response(body: String, reply: &ReplyKey) -> ResultType<Option<String>> {
-    Ok(unwrap_neodesk_answer(0, body, reply)?.map(|(_, body)| body))
-}
-
-/// [`unwrap_neodesk_response`] with the HTTP status, which counts from inside
-/// the envelope when there is one.
-#[cfg(not(target_os = "ios"))]
-fn unwrap_neodesk_answer(
-    status: u16,
-    body: String,
-    reply: &ReplyKey,
-) -> ResultType<Option<(u16, String)>> {
     let value = serde_json::from_str::<Value>(&body).unwrap_or_default();
     let Some(envelope) = value.get("neodesk_envelope") else {
-        return Ok((!unsealed_answer(&body, reply)?).then_some((status, body)));
+        return Ok((!unsealed_answer(&body, reply)?).then_some(body));
     };
+    Ok(Some(open_neodesk_answer(envelope, reply)?.1))
+}
+
+/// The HTTP status and the body inside a sealed answer. Status 0 stands for an
+/// answer that has none.
+#[cfg(not(target_os = "ios"))]
+fn open_neodesk_answer(envelope: &Value, reply: &ReplyKey) -> ResultType<(u16, String)> {
     let response = crate::telemetry::open_response(envelope, reply)
         .map_err(|err| anyhow!("NeoDesk response decryption failed: {err}"))?;
     if response
@@ -1855,67 +1851,120 @@ fn unwrap_neodesk_answer(
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("NeoDesk secure response body missing"))?;
         let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)?;
-        let status = response
-            .get("status_code")
-            .and_then(Value::as_u64)
-            .and_then(|status| u16::try_from(status).ok())
-            .ok_or_else(|| anyhow!("NeoDesk secure response status missing"))?;
-        return Ok(Some((status, String::from_utf8_lossy(&bytes).to_string())));
+        let status = response.get("status_code").and_then(Value::as_u64).unwrap_or_default();
+        return Ok((status as u16, String::from_utf8_lossy(&bytes).to_string()));
     }
-    Ok(Some((status, serde_json::to_string(&response)?)))
+    Ok((0, serde_json::to_string(&response)?))
 }
 
-/// What became of a [`sealed_post_with_status`].
+/// What became of a [`post_sealed_record`].
+#[derive(Debug)]
 pub enum SealedPost {
-    /// The server's HTTP status and answer.
+    /// The server's own HTTP status and answer: from inside an envelope, or
+    /// from a server that has no key.
     Answer(u16, String),
-    /// Nothing was sent: the server's key is refused or can't be had.
-    NoKey(String),
+    /// The server had no way to read it, which says nothing about the content:
+    /// its key is refused or can't be had, or it turned the envelope away. It
+    /// does that when it doesn't know the device's key (the enrollment waits,
+    /// or the key changed) and when a request with a higher number was faster.
+    NotOpened(String),
+    /// The limits in front of the server take no more just now.
+    Busy(String),
+    /// They take nothing of this size.
+    TooLarge(String),
     /// Nothing was sent: the URL isn't one of the API server of the settings.
     OtherServer,
     Failed(String),
 }
 
-/// POST `body` to the NeoDesk API at `url`, sealed, and as it is only for a
-/// server that has no key ([`crate::hbbs_http::neodesk::telemetry_server_key`]).
-/// Unlike [`post_request`] it gives the status, and says when nothing went out.
+/// POST an audit record to the NeoDesk API at `url`, sealed and in its turn
+/// (hbbs_http/sealed_turn.rs), and as it is only to a server that has no key
+/// ([`crate::hbbs_http::neodesk::telemetry_server_key`]).
 #[cfg(not(target_os = "ios"))]
-pub async fn sealed_post_with_status(url: &str, body: &str) -> SealedPost {
+pub async fn post_sealed_record(url: &str, record: &Value) -> SealedPost {
     if !neodesk_api_url(url) {
         return SealedPost::OtherServer;
     }
     for _ in 0..2 {
-        match crate::hbbs_http::neodesk::telemetry_server_key().await {
-            Ok(Some(_)) if !seals_neodesk_requests() => {
-                return SealedPost::NoKey("this process does not seal requests".to_owned());
-            }
-            Ok(Some(_)) => {}
+        let key = match crate::hbbs_http::neodesk::telemetry_server_key().await {
+            Ok(Some(key)) => key,
             Ok(None) => {
-                return match post_request_with_status(url.to_owned(), body.to_owned(), "").await {
+                return match post_request_with_status(url.to_owned(), record.to_string(), "").await {
                     Ok((status, text)) => SealedPost::Answer(status, text),
                     Err(err) => SealedPost::Failed(err.to_string()),
                 };
             }
-            Err(err) => return SealedPost::NoKey(err.to_string()),
-        }
-        let answer = async {
-            let (body, header, reply) = secure_neodesk_post(url, body, "").await?;
-            let (status, text) = post_request_with_status(url.to_owned(), body, &header).await?;
-            // The limits in front of the server's key answer so, unsealed. It
-            // says no more than "later" and nothing about the key
-            if status == 429 && !text.contains("\"neodesk_envelope\"") {
-                return Ok(Some((status, text)));
-            }
-            unwrap_neodesk_answer(status, text, &reply)
+            Err(err) => return SealedPost::NotOpened(err.to_string()),
         };
-        match answer.await {
-            Ok(Some((status, text))) => return SealedPost::Answer(status, text),
-            // The server has no key for it, which the next round fetches
-            Ok(None) => {}
+        let exchange = async {
+            let id = Config::get_id();
+            let call = sealed_call(url, "POST", &[])?;
+            let sealed = crate::telemetry::seal_payload(record, &key, &id, &call)
+                .map_err(|err| anyhow!("NeoDesk request encryption failed: {err}"))?;
+            // With the ID beside the envelope the limits in front of the server
+            // count per device and not per address
+            let body = json!({"id": id, "neodesk_envelope": sealed.envelope}).to_string();
+            let header = format!("X-NeoDesk-Envelope: 1\nX-NeoDesk-Device: {id}");
+            let (status, text) = post_request_with_status(url.to_owned(), body, &header).await?;
+            ResultType::<_>::Ok((status, text, sealed.reply))
+        };
+        let (status, text, reply) = match crate::hbbs_http::sealed_turn::one_record(exchange).await {
+            Ok(answer) => answer,
             Err(err) => return SealedPost::Failed(err.to_string()),
+        };
+        let answer = serde_json::from_str::<Value>(&text).unwrap_or_default();
+        if let Some(envelope) = answer.get("neodesk_envelope") {
+            return match open_neodesk_answer(envelope, &reply) {
+                Ok((0, _)) => SealedPost::Failed("a sealed answer without a status".to_owned()),
+                Ok((status, text)) => SealedPost::Answer(status, text),
+                Err(err) => SealedPost::Failed(err.to_string()),
+            };
+        }
+        // The server renewed its key: the next round fetches it
+        if crate::hbbs_http::neodesk::refetch_telemetry_key_if_gone(&text) {
+            continue;
+        }
+        let told = format!("status {status}: {}", text.chars().take(128).collect::<String>());
+        match unsealed_verdict(status, &answer) {
+            Unsealed::Busy => return SealedPost::Busy(told),
+            Unsealed::TooLarge => return SealedPost::TooLarge(told),
+            verdict => {
+                if matches!(reply, ReplyKey::OneTime(_)) {
+                    crate::hbbs_http::neodesk::refetch_telemetry_key("a sealed record got an unsealed answer");
+                }
+                return if verdict == Unsealed::NotOpened {
+                    SealedPost::NotOpened(told)
+                } else {
+                    SealedPost::Failed(told)
+                };
+            }
         }
     }
-    SealedPost::Failed("the server did not take the request, it has no key for it".to_owned())
+    SealedPost::NotOpened("the server has no key for it".to_owned())
+}
+
+#[derive(Debug, PartialEq)]
+enum Unsealed {
+    Busy,
+    TooLarge,
+    NotOpened,
+    /// Whoever answered, it wasn't about the content.
+    Other,
+}
+
+/// What an answer without an envelope says about a sealed request. Nobody
+/// signed it, so it never counts as the server's word about the content: it
+/// neither stores nor refuses anything.
+#[cfg(not(target_os = "ios"))]
+fn unsealed_verdict(status: u16, answer: &Value) -> Unsealed {
+    match status {
+        429 => Unsealed::Busy,
+        413 => Unsealed::TooLarge,
+        401 if answer.get("error").and_then(Value::as_str) == Some("secure_envelope_rejected") => {
+            Unsealed::NotOpened
+        }
+        _ => Unsealed::Other,
+    }
 }
 
 /// POST request with raw TCP proxy support.
@@ -1928,14 +1977,18 @@ pub async fn post_request(url: String, body: String, header: &str) -> ResultType
     #[cfg(not(target_os = "ios"))]
     if neodesk_api_url(&url) {
         for _ in 0..2 {
-            let (body, header, reply) = secure_neodesk_post(&url, &body, header).await?;
-            let response = with_tcp_proxy_fallback(
-                &url,
-                "POST",
-                post_request_http(&url, &body, &header),
-                post_request_via_tcp_proxy(&url, &body, &header),
-            )
-            .await?;
+            let exchange = async {
+                let (body, header, reply) = secure_neodesk_post(&url, &body, header).await?;
+                let response = with_tcp_proxy_fallback(
+                    &url,
+                    "POST",
+                    post_request_http(&url, &body, &header),
+                    post_request_via_tcp_proxy(&url, &body, &header),
+                )
+                .await?;
+                ResultType::<_>::Ok((response, reply))
+            };
+            let (response, reply) = crate::hbbs_http::sealed_turn::in_turn(exchange).await?;
             if let Some(answer) = unwrap_neodesk_response(response, &reply)? {
                 return Ok(answer);
             }
@@ -2385,9 +2438,6 @@ async fn sealed_http_request_once(
     };
     let entries = if header.trim().is_empty() { Vec::new() } else { parse_json_header_entries(header)? };
     let call = sealed_call(url, method, &entries)?;
-    let sealed = crate::telemetry::seal_payload(&payload, &key, &Config::get_id(), &call)
-        .map_err(|err| anyhow!("NeoDesk request encryption failed: {err}"))?;
-    let secure_body = json!({"neodesk_envelope": sealed.envelope}).to_string();
     let mut headers: Map<String, Value> = if header.trim().is_empty() {
         Map::new()
     } else {
@@ -2396,14 +2446,21 @@ async fn sealed_http_request_once(
     headers.insert("X-NeoDesk-Envelope".to_owned(), json!("1"));
     headers.insert("X-NeoDesk-Device".to_owned(), json!(Config::get_id()));
     let secure_header = serde_json::to_string(&headers)?;
-    let response = with_tcp_proxy_fallback(
-        url,
-        method,
-        http_request_http(url, method, Some(secure_body.clone()), &secure_header),
-        http_request_via_tcp_proxy(url, method, Some(&secure_body), &secure_header),
-    )
-    .await?;
-    unwrap_neodesk_http_response(response, &sealed.reply)
+    let exchange = async {
+        let sealed = crate::telemetry::seal_payload(&payload, &key, &Config::get_id(), &call)
+            .map_err(|err| anyhow!("NeoDesk request encryption failed: {err}"))?;
+        let secure_body = json!({"neodesk_envelope": sealed.envelope}).to_string();
+        let response = with_tcp_proxy_fallback(
+            url,
+            method,
+            http_request_http(url, method, Some(secure_body.clone()), &secure_header),
+            http_request_via_tcp_proxy(url, method, Some(&secure_body), &secure_header),
+        )
+        .await?;
+        ResultType::<_>::Ok((response, sealed.reply))
+    };
+    let (response, reply) = crate::hbbs_http::sealed_turn::in_turn(exchange).await?;
+    unwrap_neodesk_http_response(response, &reply)
 }
 
 /// A NeoDesk API call of a process that does not seal (the window of an
@@ -5109,6 +5166,23 @@ mod kx_tests {
             ("https://desk.example.com", "https://desk.example.com/logo.png", false),
         ] {
             assert_eq!(is_sealed_api_url(url, api), sealed, "{api:?} {url}");
+        }
+    }
+
+    /// An unsealed answer can hold a record up and can't refuse or store it.
+    #[test]
+    fn an_unsealed_answer_says_nothing_about_a_record() {
+        for (status, answer, want) in [
+            (401, json!({"error": "secure_envelope_rejected"}), Unsealed::NotOpened),
+            (429, json!({"error": "Audit rate limit exceeded"}), Unsealed::Busy),
+            (413, Value::Null, Unsealed::TooLarge),
+            (200, json!({}), Unsealed::Other),
+            (400, json!({"error": "Invalid conn_type"}), Unsealed::Other),
+            (401, json!({"error": "unauthorized"}), Unsealed::Other),
+            (404, Value::Null, Unsealed::Other),
+            (502, Value::Null, Unsealed::Other),
+        ] {
+            assert_eq!(unsealed_verdict(status, &answer), want, "{status} {answer}");
         }
     }
 
