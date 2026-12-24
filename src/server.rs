@@ -72,6 +72,7 @@ pub mod input_service {
     pub const NAME_WINDOW_FOCUS: &'static str = "";
 }
 
+mod audit_outbox;
 mod connection;
 mod idle_tracker;
 mod login_failure_check;
