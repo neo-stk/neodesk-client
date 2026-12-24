@@ -102,7 +102,7 @@ pub fn result_message(outcome: Outcome, nonce: &str) -> Message {
 
 fn device_keys() -> Option<nd_signin::DeviceKeys> {
     let (mut sk, pk) = Config::get_key_pair();
-    let keys = nd_signin::DeviceKeys::from_ed25519(&pk, &sk);
+    let keys = nd_signin::DeviceKeys::from_ed25519(&pk, &sk, Config::packet_key());
     memzero(&mut sk);
     keys
 }
@@ -113,11 +113,12 @@ fn now_secs() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Handles the nd.signin packet of a connection that may use the keyboard:
+/// Handles the nd.signin or nd.signin2 packet of a connection that may use the keyboard:
 /// checks it here, types it on a thread of its own, and answers through
 /// answer, once.
 pub fn on_request(
     packet: &[u8],
+    format: u64,
     relay_uuid: Option<&str>,
     gate: &mut ConnGate,
     answer: impl FnOnce(Message) + Send + 'static,
@@ -143,6 +144,7 @@ pub fn on_request(
             packet,
             &keys,
             &nd_signin::Expect {
+                format,
                 device_id: &device_id,
                 relay_uuid,
             },
