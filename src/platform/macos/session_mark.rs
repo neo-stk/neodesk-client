@@ -61,32 +61,29 @@ pub fn end(programs: &impl Programs, session: i32, pause: impl Fn()) -> Result<(
         // Root's own programs from the start of the Mac are in none
         return Err(format!("{session} is no session of ours"));
     }
-    let failed = |err: std::io::Error| format!("the programs can't be told apart: {err}");
-    if programs.session_of(own()).map_err(failed)? == Some(session) {
+    if programs.session_of(own()).map_err(cannot_tell)? == Some(session) {
         return Err("this program is in it itself".to_owned());
     }
     let (mut stopped, mut ended) = (BTreeSet::new(), BTreeSet::new());
     let began = Instant::now();
     while began.elapsed() < programs.patience() {
         let (mut there, mut gone, mut new) = (BTreeSet::new(), BTreeSet::new(), false);
-        for pid in programs.pids().map_err(failed)?.into_iter().filter(|pid| *pid > 1) {
-            match programs.session_of(pid).map_err(failed)? {
-                Some(of) if of == session => {
-                    there.insert(pid);
-                    if !stopped.contains(&pid) {
-                        programs.stop(pid);
-                        new = true;
-                    }
-                }
-                Some(_) => {}
-                None => {
-                    gone.insert(pid);
-                    // One that had ended at the last look too starts nothing:
-                    // it stays on the list until its parent asks for it
-                    new |= !ended.contains(&pid);
+        look(programs, |pid, of| match of {
+            Some(of) if of == session => {
+                there.insert(pid);
+                if !stopped.contains(&pid) {
+                    programs.stop(pid);
+                    new = true;
                 }
             }
-        }
+            Some(_) => {}
+            None => {
+                gone.insert(pid);
+                // One that had ended at the last look too starts nothing: it
+                // stays on the list until its parent asks for it
+                new |= !ended.contains(&pid);
+            }
+        })?;
         if there.is_empty() && !new {
             return Ok(());
         }
@@ -99,6 +96,30 @@ pub fn end(programs: &impl Programs, session: i32, pause: impl Fn()) -> Result<(
         }
     }
     Err(format!("some programs of the session {session} go on"))
+}
+
+fn cannot_tell(err: std::io::Error) -> String {
+    format!("the programs can't be told apart: {err}")
+}
+
+/// Asks every program for its session. One that can't be asked fails the look.
+fn look(programs: &impl Programs, mut each: impl FnMut(i32, Option<i32>)) -> Result<(), String> {
+    for pid in programs.pids().map_err(cannot_tell)?.into_iter().filter(|pid| *pid > 1) {
+        each(pid, programs.session_of(pid).map_err(cannot_tell)?);
+    }
+    Ok(())
+}
+
+/// Whether [`end`] could end the session `session` that this program is in:
+/// the same look over all programs works, and finds this one. To be asked
+/// before the session opens.
+pub fn can_be_ended(programs: &impl Programs, session: i32) -> Result<(), String> {
+    let mut found = false;
+    look(programs, |pid, of| found |= pid == own() && of == Some(session))?;
+    if session <= 0 || !found {
+        return Err("this session can't be found again".to_owned());
+    }
+    Ok(())
 }
 
 fn own() -> i32 {
@@ -210,6 +231,8 @@ mod tests {
         /// Ended, and its parent didn't ask for it yet: stays on the list
         dead: Option<i32>,
         hurried: bool,
+        /// Its session can't be read
+        odd: Option<i32>,
         blind: bool,
     }
 
@@ -233,6 +256,9 @@ mod tests {
         }
 
         fn session_of(&self, pid: i32) -> std::io::Result<Option<i32>> {
+            if self.odd == Some(pid) {
+                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            }
             let mut running = self.running.borrow_mut();
             let next = running.iter().map(|one| one.pid).max().unwrap() + 1;
             let Some(one) = running.iter_mut().find(|one| one.pid == pid) else { return Ok(None) };
@@ -347,6 +373,22 @@ mod tests {
         let mac = Mac::new(&[(1, 0), (50, 0), (own(), 7)]);
         assert!(end(&mac, 0, || ()).is_err() && end(&mac, -1, || ()).is_err() && end(&mac, 7, || ()).is_err());
         assert_eq!(mac.alive(), [1, 50, own()]);
+    }
+
+    /// One program of the system that can't be asked keeps every session from
+    /// being ended, so none may open.
+    #[test]
+    fn a_session_that_could_not_be_ended_does_not_open() {
+        let running = [(1, 0), (50, 0), (own(), 100_010)];
+        assert_eq!(can_be_ended(&Mac::new(&running), 100_010), Ok(()));
+        assert!(can_be_ended(&Mac { odd: Some(50), ..Mac::new(&running) }, 100_010).is_err());
+        assert!(can_be_ended(&Mac { blind: true, ..Mac::new(&running) }, 100_010).is_err());
+        // In another session, or not on the list
+        assert!(can_be_ended(&Mac::new(&running), 100_020).is_err());
+        assert!(can_be_ended(&Mac::new(&[(1, 0), (50, 100_010)]), 100_010).is_err());
+        // The end fails on it as well
+        let odd = Mac { odd: Some(50), ..Mac::new(&[(50, 0), (400, 100_010)]) };
+        assert!(end(&odd, 100_010, || ()).is_err());
     }
 
     #[test]

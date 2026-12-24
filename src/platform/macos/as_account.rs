@@ -483,11 +483,8 @@ fn start(name: &str, note: &str, what: &[String]) -> ResultType<()> {
 }
 
 fn may_go_on(note: &str, session: i32) -> ResultType<()> {
-    // What can't be found again can't be ended
-    let own = std::process::id() as i32;
-    let unknown = |err| anyhow!("this Mac doesn't say which programs are in a session: {err}");
-    if !ThisMac.pids().map_err(unknown)?.contains(&own) || ThisMac.session_of(own).map_err(unknown)? != Some(session) {
-        bail!("this session can't be found again");
+    if let Err(why) = session_mark::can_be_ended(&ThisMac, session) {
+        bail!("it couldn't be ended again: {why}");
     }
     if session_mark::is_given_up(note, &files()) {
         bail!("the caller is gone");
