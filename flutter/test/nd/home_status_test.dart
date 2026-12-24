@@ -46,6 +46,39 @@ void main() {
     expect(s.linkLabel, isNull);
   });
 
+  test('an unreachable server names the proxy that was tried', () {
+    HomeStatus of(SvcStatus status, {VoidCallback? onProxySettings}) =>
+        homeStatusOf(
+            HomeStatusFacts(
+                server: _server,
+                status: status,
+                proxy: homeProxyName('http://me:s/e@cret@proxy.lan:3128/')),
+            onTryNow: () {},
+            onProxySettings: onProxySettings);
+    void open() {}
+    final s = of(SvcStatus.notReady, onProxySettings: open);
+    expect(s.text,
+        "Can't reach 10.10.10.74 through the proxy proxy.lan:3128.");
+    expect(s.linkLabel, 'Proxy settings');
+    expect(s.onLink, open);
+    // Where the person can't change it, there is nothing to press
+    expect(of(SvcStatus.notReady).linkLabel, isNull);
+    expect(of(SvcStatus.ready).text, 'Ready. Connected to 10.10.10.74');
+  });
+
+  test('a proxy is named by host and port alone', () {
+    for (final (typed, shown) in [
+      ('10.0.0.1:1080', '10.0.0.1:1080'),
+      ('socks5://10.0.0.1:1080', '10.0.0.1:1080'),
+      (' https://user:pw@proxy.lan:443 ', 'proxy.lan:443'),
+      ('user:p@ss/w?rd@proxy.lan', 'proxy.lan'),
+      ('http://[fd00::1]:3128/path', '[fd00::1]:3128'),
+      ('', ''),
+    ]) {
+      expect(homeProxyName(typed), shown, reason: typed);
+    }
+  });
+
   test('waiting for approval, whichever server part says it', () {
     for (final (standing, reason) in [
       ('{"signal":"pending"}', 'offline'),

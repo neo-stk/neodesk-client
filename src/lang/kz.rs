@@ -846,6 +846,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-ready", "Дайын. Қосылған сервер: {}"),
         ("nd-home-status-connecting", "Қосылуда: {}"),
         ("nd-home-status-offline", "{} қолжетімсіз."),
+        ("nd-home-status-offline-proxy", "{} мына прокси арқылы қолжетімсіз: {}."),
+        ("nd-home-proxy-settings", "Прокси орнатпалары"),
         ("nd-home-try-now", "Қазір қайталау"),
         ("nd-home-status-approval", "Әкімшінің осы компьютерді мақұлдауы күтілуде."),
         ("nd-home-status-no-server", "Сервер бапталмаған."),

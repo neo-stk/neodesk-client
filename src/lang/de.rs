@@ -848,6 +848,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-ready", "Bereit. Verbunden mit {}"),
         ("nd-home-status-connecting", "Verbindung zu {} wird hergestellt"),
         ("nd-home-status-offline", "{} ist nicht erreichbar."),
+        ("nd-home-status-offline-proxy", "{} ist über den Proxy {} nicht erreichbar."),
+        ("nd-home-proxy-settings", "Proxy-Einstellungen"),
         ("nd-home-try-now", "Jetzt versuchen"),
         ("nd-home-status-approval", "Wartet darauf, dass ein Admin diesen Computer freigibt."),
         ("nd-home-status-no-server", "Es ist kein Server eingerichtet."),

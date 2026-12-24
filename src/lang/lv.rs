@@ -910,6 +910,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-ready", "Gatavs. Savienots ar serveri {}"),
         ("nd-home-status-connecting", "Notiek savienošanās ar serveri {}"),
         ("nd-home-status-offline", "Nevar sazināties ar serveri {}."),
+        ("nd-home-status-offline-proxy", "Nevar sazināties ar serveri {}, izmantojot starpniekserveri {}."),
+        ("nd-home-proxy-settings", "Starpniekservera iestatījumi"),
         ("nd-home-try-now", "Mēģināt tagad"),
         ("nd-home-status-approval", "Gaida, kad administrators apstiprinās šo datoru."),
         ("nd-home-status-no-server", "Serveris nav iestatīts."),

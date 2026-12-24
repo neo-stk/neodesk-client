@@ -846,6 +846,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-ready", "Έτοιμο. Συνδεδεμένο με {}"),
         ("nd-home-status-connecting", "Σύνδεση με {}"),
         ("nd-home-status-offline", "Δεν είναι δυνατή η επικοινωνία με {}."),
+        ("nd-home-status-offline-proxy", "Δεν είναι δυνατή η επικοινωνία με {} μέσω του διαμεσολαβητή {}."),
+        ("nd-home-proxy-settings", "Ρυθμίσεις διαμεσολαβητή"),
         ("nd-home-try-now", "Δοκιμή τώρα"),
         ("nd-home-status-approval", "Αναμονή για έγκριση αυτού του υπολογιστή από διαχειριστή."),
         ("nd-home-status-no-server", "Δεν έχει ρυθμιστεί διακομιστής."),
