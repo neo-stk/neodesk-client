@@ -936,6 +936,8 @@ pub async fn start(postfix: &str) -> ResultType<()> {
                     // Who may change the locked settings: the service's
                     // server process on Windows holds the lock
                     let peer = Peer::of(&stream, &postfix);
+                    #[cfg(target_os = "macos")]
+                    let run = ipc_auth::peer_run(&stream);
                     tokio::spawn(async move {
                         loop {
                             match stream.next().await {
@@ -958,6 +960,10 @@ pub async fn start(postfix: &str) -> ResultType<()> {
                                     // uinput IPC paths while still minimizing exposed message surface here.
                                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                                     if is_service_sync_postfix(&postfix) {
+                                        #[cfg(target_os = "macos")]
+                                        if !ipc_auth::is_still_the_peer(&stream, run, &postfix) {
+                                            break;
+                                        }
                                         if matches!(
                                             &data,
                                             Data::SyncConfig(_)

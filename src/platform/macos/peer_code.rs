@@ -4,9 +4,12 @@
 //! running process says more: the team that signed it, and that its code is
 //! still as it was signed.
 //!
-//! It asks by the audit token the socket had at its connection, which names
-//! one run of a process: a process that turns into another program after it
-//! connected, or a number that is used again, is no match.
+//! It asks by the audit token of the process that connected, which names one run
+//! of it. macOS makes the token when it is asked, not at the connection. So the
+//! token is kept, and has to be the same at every message ([`same_run`]): a
+//! process that turned into another program meanwhile has another one. A socket
+//! can also be handed on to another process, and nothing says so. What the
+//! service answers there gives nobody root's rights.
 //!
 //! What decides is std only, so its tests also run on their own:
 //! `rustc --edition 2021 --test src/platform/macos/peer_code.rs`.
@@ -48,23 +51,24 @@ pub fn refusal(own: &Code, peer: Option<&Code>) -> Option<&'static str> {
     None
 }
 
+/// An audit token: numbers of the process, among them its id and its run.
+pub type Token = [u32; 8];
+const PID: usize = 5;
+const RUN: usize = 7;
+
+/// Whether two tokens name the same run of the same process. A process that
+/// becomes another program keeps its id and gets a new run.
+pub fn same_run(one: Option<Token>, other: Option<Token>) -> bool {
+    matches!((one, other), (Some(one), Some(other)) if one[PID] == other[PID] && one[RUN] == other[RUN])
+}
+
 #[cfg(target_os = "macos")]
-pub use system::{own, peer_refusal};
+pub use system::{own, peer_refusal, peer_token};
 
 #[cfg(target_os = "macos")]
 mod system {
-    use super::{refusal, Code};
+    use super::{refusal, Code, Token, PID};
     use hbb_common::libc::{self, c_int, c_uint, c_void};
-
-    #[repr(C)]
-    #[derive(Clone, Copy, Default)]
-    struct AuditToken([c_uint; 8]);
-
-    impl AuditToken {
-        fn pid(&self) -> libc::pid_t {
-            self.0[5] as _
-        }
-    }
 
     extern "C" {
         fn csops(pid: libc::pid_t, ops: c_uint, addr: *mut c_void, size: usize) -> c_int;
@@ -73,7 +77,7 @@ mod system {
             ops: c_uint,
             addr: *mut c_void,
             size: usize,
-            token: *mut AuditToken,
+            token: *mut Token,
         ) -> c_int;
     }
 
@@ -84,16 +88,16 @@ mod system {
     // Eight bytes of kind and length, then the text and its zero
     const HEADER: usize = 8;
 
-    fn ask(token: Option<AuditToken>, ops: c_uint, buffer: &mut [u8]) -> bool {
+    fn ask(token: Option<Token>, ops: c_uint, buffer: &mut [u8]) -> bool {
         let (addr, size) = (buffer.as_mut_ptr() as *mut c_void, buffer.len());
         let done = match token {
-            Some(mut token) => unsafe { csops_audittoken(token.pid(), ops, addr, size, &mut token) },
+            Some(mut token) => unsafe { csops_audittoken(token[PID] as _, ops, addr, size, &mut token) },
             None => unsafe { csops(libc::getpid(), ops, addr, size) },
         };
         done == 0
     }
 
-    fn code_of(token: Option<AuditToken>) -> Option<Code> {
+    fn code_of(token: Option<Token>) -> Option<Code> {
         let mut status = [0u8; 4];
         if !ask(token, OPS_STATUS, &mut status) {
             return None;
@@ -119,8 +123,13 @@ mod system {
         lazy_static::lazy_static! {
             static ref OWN: Code = own();
         }
-        let mut token = AuditToken::default();
-        let mut len = std::mem::size_of::<AuditToken>() as libc::socklen_t;
+        refusal(&OWN, peer_token(fd).and_then(|token| code_of(Some(token))).as_ref())
+    }
+
+    /// The token of the process that connected to the socket `fd`, as it is now.
+    pub fn peer_token(fd: std::os::unix::io::RawFd) -> Option<Token> {
+        let mut token = Token::default();
+        let mut len = std::mem::size_of::<Token>() as libc::socklen_t;
         let done = unsafe {
             libc::getsockopt(
                 fd,
@@ -130,14 +139,26 @@ mod system {
                 &mut len,
             )
         };
-        let known = done == 0 && len as usize == std::mem::size_of::<AuditToken>();
-        refusal(&OWN, known.then(|| code_of(Some(token))).flatten().as_ref())
+        (done == 0 && len as usize == std::mem::size_of::<Token>()).then_some(token)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_that_becomes_another_program_is_another_run() {
+        let token: Token = [501, 501, 20, 501, 20, 4711, 100_005, 9];
+        assert!(same_run(Some(token), Some(token)));
+        for (place, value) in [(PID, 4712), (RUN, 10)] {
+            let mut other = token;
+            other[place] = value;
+            assert!(!same_run(Some(token), Some(other)));
+        }
+        assert!(!same_run(Some(token), None));
+        assert!(!same_run(None, None));
+    }
 
     #[test]
     fn only_untouched_code_of_the_same_team_passes() {

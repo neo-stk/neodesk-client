@@ -16,6 +16,16 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--agent") {
         std::process::exit(librustdesk::platform::macos::run_agent());
     }
+    // The install takes over a person's settings, before anything reads them
+    if let [_, take, file] = args.as_slice() {
+        if take == "--take-settings" {
+            if let Err(err) = librustdesk::platform::macos::settings_import::take(std::path::Path::new(file)) {
+                eprintln!("Failed to take over the settings: {err}");
+                std::process::exit(1);
+            }
+            std::process::exit(0);
+        }
+    }
     // The monitor rule's screen helper, which the root service starts in
     // the person's session
     if let Some(code) = librustdesk::resource_screens(&args[1..]) {

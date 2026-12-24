@@ -4,15 +4,19 @@ on run {place_copy, cleanup, prefs_dir}
   -- (sk.neode.NeoDesk-Desktop); root's has the same name
   set prefs_toml to quoted form of (prefs_dir & "/RustDesk.toml")
   set prefs2_toml to quoted form of (prefs_dir & "/RustDesk2.toml")
-  set root_prefs_dir to quoted form of ("/var/root/Library/Preferences/" & (do shell script "basename " & quoted form of prefs_dir) & "/")
+  set root_prefs to "/var/root/Library/Preferences/" & (do shell script "basename " & quoted form of prefs_dir) & "/"
+  set root_prefs_dir to quoted form of root_prefs
 
   set sh3 to "umask 077; mkdir -p " & root_prefs_dir & " && cp -n " & prefs_toml & " " & root_prefs_dir & ";"
 
-  -- Whom an administrator allowed to manage this Mac is the service's own
-  -- note (server_rights.rs), so the person's settings bring none. The server
-  -- of a person who is no administrator isn't allowed by the install.
-  set root_toml to root_prefs_dir & "RustDesk2.toml"
-  set sh4 to "if [ ! -e " & root_toml & " ]; then cp " & prefs2_toml & " " & root_toml & " && /usr/bin/sed -i '' '/^nd-allowed-server *=/d' " & root_toml & "; if ! /usr/sbin/dseditgroup -o checkmember -m \"$(/usr/bin/stat -f %Su " & prefs2_toml & ")\" admin >/dev/null 2>&1; then /usr/bin/sed -i '' 's/^\\[options\\]$/&\\" & linefeed & "nd-allowed-server = \"none\"/' " & root_toml & "; fi; fi;"
+  -- The copy keeps its owner. The service that place_copy puts there takes the
+  -- settings over (settings_import.rs): whom an administrator allowed to manage
+  -- this Mac isn't the person's to say.
+  -- The app's name has a space, so the whole paths are quoted.
+  set root_toml to quoted form of (root_prefs & "RustDesk2.toml")
+  set root_import to quoted form of (root_prefs & "RustDesk2.import")
+  set sh4 to "/bin/rm -f " & root_import & "; if [ ! -e " & root_toml & " ] && [ -e " & prefs2_toml & " ]; then cp -p " & prefs2_toml & " " & root_import & "; fi;"
+  set take_settings to quoted form of "/Library/Application Support/RustDesk/Applications/RustDesk.app/Contents/MacOS/service" & " --take-settings " & root_toml & " || echo 'The settings of this account were not taken over' >&2; "
 
   -- launchd removes the old service in its own time: starting the new one
   -- before it is gone fails without a word (neodesk#1222). Fails when no
@@ -22,7 +26,7 @@ on run {place_copy, cleanup, prefs_dir}
   -- place_copy: checks the app and writes the launchd files
   -- (service_copy.rs). cleanup, only after that: the bundles of the app's
   -- names before the rename, removed as root.
-  set sh to sh3 & sh4 & place_copy & cleanup & sh5
+  set sh to sh3 & sh4 & place_copy & take_settings & cleanup & sh5
 
   do shell script sh with prompt "ND_ADMIN_PROMPT" with administrator privileges
 end run

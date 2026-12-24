@@ -795,6 +795,31 @@ pub(crate) fn authorize_service_scoped_ipc_connection(stream: &Connection, postf
     true
 }
 
+/// The run of the program at the other end of a connection.
+#[cfg(target_os = "macos")]
+pub(super) fn peer_run(stream: &Connection) -> Option<crate::platform::macos::peer_code::Token> {
+    crate::platform::macos::peer_code::peer_token(stream.inner.get_ref().as_raw_fd())
+}
+
+/// Whether a message on the service's socket is still from the program that
+/// was let in: the same run of it, and still this app's.
+#[cfg(target_os = "macos")]
+pub(super) fn is_still_the_peer(
+    stream: &Connection,
+    run: Option<crate::platform::macos::peer_code::Token>,
+    postfix: &str,
+) -> bool {
+    use crate::platform::macos::peer_code;
+    let why = match peer_code::same_run(run, peer_run(stream)) {
+        true => peer_code::peer_refusal(stream.inner.get_ref().as_raw_fd()),
+        false => Some("it is another program by now"),
+    };
+    if let Some(why) = why {
+        log::warn!("Dropped a connection on the service's socket: postfix={postfix}, {why}");
+    }
+    why.is_none()
+}
+
 /// The main IPC listener's check of a peer at accept (ipc/unix_peer.rs).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn authorize_unix_main_ipc_connection(stream: &Connection) -> bool {

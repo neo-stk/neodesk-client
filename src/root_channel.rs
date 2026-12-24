@@ -237,23 +237,24 @@ fn left_now(paired: &Paired) -> Option<&'static str> {
 /// Before the service works for the server with `key`: what it kept of a
 /// former one goes. A new address of the same server changes nothing, and a
 /// file that is missing for a while neither. Which tasks ran stays known for
-/// each server (fleet/mod.rs), or they would run twice after a way back.
-fn settle_server(key: &str) {
+/// each server (fleet/mod.rs), or they would run twice after a way back. Fails
+/// while the former server's key can't be deleted: this one must not see it.
+fn settle_server(key: &str) -> std::io::Result<()> {
     let before = LocalConfig::get_option(SERVER_OPTION);
     if before == key {
-        return;
+        return Ok(());
     }
     if !before.is_empty() {
         log::info!("root channel: this computer is no longer with the server it was with");
     }
     #[cfg(target_os = "macos")]
-    if let Err(err) = std::fs::remove_file(crate::platform::macos::service_key_path()) {
-        if err.kind() != std::io::ErrorKind::NotFound {
-            log::warn!("root channel: the former key is still there: {err}");
-        }
+    match std::fs::remove_file(crate::platform::macos::service_key_path()) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+        _ => {}
     }
     LocalConfig::set_option(ANSWERED_OPTION.to_owned(), String::new());
     LocalConfig::set_option(SERVER_OPTION.to_owned(), key.to_owned());
+    Ok(())
 }
 
 /// Adds results to those that wait for the server, each once: a command the
@@ -279,12 +280,17 @@ struct ServiceKey {
 impl ServiceKey {
     /// The key in the file at `path`, or a new one. A file that isn't
     /// `trusted`, which means root's alone, or is broken makes way for a new
-    /// key, which has to be approved again.
+    /// key, which has to be approved again. One that can't be read for now
+    /// doesn't: that is an error.
     fn load(path: &std::path::Path, trusted: impl Fn(&std::path::Path) -> bool) -> ResultType<Self> {
-        let kept = trusted(path)
-            .then(|| std::fs::read_to_string(path).ok())
-            .flatten()
-            .and_then(|text| STANDARD.decode(text.trim()).ok())
+        let kept = match std::fs::read(path) {
+            Ok(text) if trusted(path) => Some(text),
+            Ok(_) => None,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => bail!("its key can't be read: {err}"),
+        };
+        let kept = kept
+            .and_then(|text| STANDARD.decode(text.trim_ascii()).ok())
             .and_then(|bytes| sign::SecretKey::from_slice(&bytes));
         if let Some(secret) = kept {
             return Ok(Self { public: secret.public_key(), secret });
@@ -538,6 +544,9 @@ fn seal(
     Ok((envelope, Reply::Box(secret, server.id.clone())))
 }
 
+/// How far ahead of its own clock the server takes a number.
+const SEQUENCE_AHEAD: Duration = Duration::from_secs(24 * 3600);
+
 /// The number of the next request: the time, or one above the last number
 /// when the clock stands behind it. So a lost counter file starts above
 /// what the server has seen.
@@ -546,9 +555,10 @@ fn next_sequence() -> ResultType<u64> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64);
-    Ok(crate::hbbs_http::seal_sequence::next(
+    Ok(crate::hbbs_http::seal_sequence::next_by_clock(
         &Config::path(format!("{app}_root_sequence")),
         now,
+        SEQUENCE_AHEAD.as_millis() as u64,
     )?)
 }
 
@@ -571,20 +581,32 @@ pub(crate) fn start_root_service() {
         return;
     }
     let started = std::thread::Builder::new().name("root-channel".to_owned()).spawn(|| {
-        let paired = wait_for_server();
-        settle_server(&paired.key_text);
+        let mut paired = wait_for_server();
         #[cfg(target_os = "macos")]
         let (path, trusted) =
             (crate::platform::macos::service_key_path(), crate::platform::macos::is_private_to_root);
         #[cfg(not(target_os = "macos"))]
         let (path, trusted) = (std::path::PathBuf::new(), |_: &std::path::Path| false);
-        match ServiceKey::load(&path, trusted) {
-            Ok(key) => {
-                log::info!("root channel: takes work of {}", paired.api);
-                service_loop(paired, key);
+        let mut said = String::new();
+        let key = loop {
+            let ready = settle_server(&paired.key_text)
+                .map_err(|err| format!("the former server's key is still there: {err}"))
+                .and_then(|_| ServiceKey::load(&path, trusted).map_err(|err| err.to_string()));
+            match ready {
+                Ok(key) => break key,
+                Err(why) if why != said => {
+                    log::error!("root channel: takes no work yet, {why}");
+                    said = why;
+                }
+                Err(_) => {}
             }
-            Err(err) => log::error!("root channel: takes no work, its key was not saved: {err}"),
-        }
+            // A full disk or one that comes late: the server can be another
+            // one by then
+            std::thread::sleep(LOOK);
+            paired = wait_for_server();
+        };
+        log::info!("root channel: takes work of {}", paired.api);
+        service_loop(paired, key);
     });
     if let Err(err) = started {
         log::error!("root channel: the thread did not start: {err}");

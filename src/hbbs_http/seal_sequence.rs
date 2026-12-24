@@ -23,11 +23,22 @@ use std::{
 /// Takes the next number from the counter in `file`: one above the higher
 /// of the number stored there and `floor`.
 pub fn next(file: &Path, floor: u64) -> io::Result<u64> {
+    next_below(file, floor, u64::MAX)
+}
+
+/// [`next`] for numbers that follow a clock, `now`: one the clock can't have
+/// got to by itself, more than `ahead` before it, comes from a time when it was
+/// wrong. The server takes none of those, so the count starts at `now` again.
+pub fn next_by_clock(file: &Path, now: u64, ahead: u64) -> io::Result<u64> {
+    next_below(file, now, now.saturating_add(ahead))
+}
+
+fn next_below(file: &Path, floor: u64, limit: u64) -> io::Result<u64> {
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
     let _lock = Lock::take(&with_suffix(file, ".lock"))?;
-    let stored = read(file);
+    let stored = Some(read(file)).filter(|stored| *stored <= limit).unwrap_or(0);
     let next = stored
         .max(floor)
         .checked_add(1)
@@ -232,6 +243,23 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir.join("NeoDesk Desktop_sequence")
+    }
+
+    #[test]
+    fn a_number_from_a_clock_that_was_ahead_is_forgotten() {
+        let dir = std::env::temp_dir().join(format!("nd-sequence-clock-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        let file = dir.join("counter");
+        const DAY: u64 = 86_400_000;
+        assert_eq!(next_by_clock(&file, 1_000, DAY).unwrap(), 1_001);
+        // Two requests in the same moment, and a clock that went back a little
+        assert_eq!(next_by_clock(&file, 1_000, DAY).unwrap(), 1_002);
+        assert_eq!(next_by_clock(&file, 500, DAY).unwrap(), 1_003);
+        // A week ahead, then right again
+        assert_eq!(next_by_clock(&file, 1_000 + 7 * DAY, DAY).unwrap(), 1_001 + 7 * DAY);
+        assert_eq!(next_by_clock(&file, 2_000, DAY).unwrap(), 2_001);
+        assert_eq!(next_by_clock(&file, 2_000, DAY).unwrap(), 2_002);
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
