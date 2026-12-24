@@ -17,6 +17,7 @@
 #include <optional>
 #include <memory>
 
+#include "first_frame.h"
 #include "win32_desktop.h"
 
 namespace {
@@ -150,6 +151,7 @@ bool FlutterWindow::OnCreate() {
         registry->GetRegistrarForPlugin("TextureRgbaRendererPlugin"));
     FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(
         registry->GetRegistrarForPlugin("FlutterGpuTextureRendererPluginCApi"));
+    first_frame::Watch(flutter_view_controller->view()->GetNativeWindow());
   });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
