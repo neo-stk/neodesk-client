@@ -1098,6 +1098,8 @@ pub async fn stop_main_window_process() {
 #[cfg(test)]
 mod kx_minimum_tests {
     use super::*;
+    // The handshakes read the device key
+    use crate::ipc::device_key_tests::lock;
     use hbb_common::{
         sodiumoxide::crypto::sign,
         tcp::{FramedStream, KxTranscript},
@@ -1107,6 +1109,7 @@ mod kx_minimum_tests {
     /// `picked`; returns the handshake's result and the close reason the
     /// controller read after it, if any.
     async fn controller_picks(picked: u32) -> (ResultType<()>, Option<String>) {
+        let _key = lock();
         let listener = new_listener("127.0.0.1:0", false).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let controller = tokio::spawn(async move {
@@ -1184,6 +1187,7 @@ mod kx_minimum_tests {
     /// minimum 2, and one that changes its answer.
     #[tokio::test]
     async fn two_apps_run_the_hybrid_exchange() {
+        let _key = lock();
         let _min = crate::kx_minimum::test_minimum(2);
         for (change, works) in [(None, true), (Some(3usize), false)] {
             let listener = new_listener("127.0.0.1:0", false).await.unwrap();
@@ -1239,6 +1243,7 @@ mod kx_minimum_tests {
     /// What `identity_handshake` makes of the controller's `answer`: its error,
     /// and whether the connection is encrypted.
     async fn controller_answers(answer: PublicKey) -> (Option<String>, bool) {
+        let _key = lock();
         let listener = new_listener("127.0.0.1:0", false).await.unwrap();
         let host = listener.local_addr().unwrap().to_string();
         let (controller, accepted) =

@@ -9367,7 +9367,8 @@ mod test {
     }
 
     // The registry is process-global and the harness runs tests in parallel threads, so every
-    // test that admits connections holds this first; a poisoned lock is still a lock.
+    // test that admits connections holds this first; a poisoned lock is still a lock. One that
+    // runs the handshake reads the device key and takes that lock second.
     static UNAUTHORIZED_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn unauthorized_count() -> usize {
@@ -9646,6 +9647,7 @@ mod test {
     #[tokio::test]
     async fn test_unauthorized_limit_bounds_live_handshakes() {
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _key = crate::ipc::device_key_tests::lock();
         let server = crate::server::new_for_test();
         let mut controllers = Vec::new();
         let mut handshakes = Vec::new();
@@ -9707,6 +9709,7 @@ mod test {
     #[tokio::test]
     async fn test_login_deadline_tells_the_controller_it_timed_out() {
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _key = crate::ipc::device_key_tests::lock();
         let server = crate::server::new_for_test();
         let (served, mut controller, _) = stalled_incoming().await;
         let addr: SocketAddr = "192.0.2.77:1".parse().unwrap();
@@ -9737,6 +9740,7 @@ mod test {
     #[tokio::test]
     async fn test_an_unencrypted_connection_refused_tells_the_controller_why() {
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _key = crate::ipc::device_key_tests::lock();
         crate::onboard::GENERIC_BUILD_FOR_TEST.with(|g| g.set(Some(true)));
         assert!(crate::onboard::refuses_unencrypted(false));
         let server = crate::server::new_for_test();
@@ -9779,6 +9783,7 @@ mod test {
     #[tokio::test]
     async fn test_an_unencrypted_connection_is_below_every_minimum_version() {
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _key = crate::ipc::device_key_tests::lock();
         assert!(!crate::platform::is_installed());
         assert_eq!(hbb_common::config::Config::get_option(crate::kx_minimum::OPTION), "");
         for (minimum, told) in [
@@ -9824,6 +9829,7 @@ mod test {
     async fn test_unauthorized_frame_is_refused_on_its_header() {
         use hbb_common::tokio::io::AsyncWriteExt;
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _key = crate::ipc::device_key_tests::lock();
         let server = crate::server::new_for_test();
         let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
             .await

@@ -3832,11 +3832,21 @@ pub(crate) mod device_key_tests {
         value["salt"] = serde_json::json!(secrets.password.1);
         let config: Config = serde_json::from_value(value).unwrap();
         hbb_common::config::store_path(Config::file(), config).unwrap();
-        let mut config2 = hbb_common::config::load_path::<Config2>(Config2::file());
-        config2
-            .options
-            .insert(keys::OPTION_2FA.to_owned(), secrets.two_fa.clone());
-        hbb_common::config::store_path(Config2::file(), config2).unwrap();
+        // Another test that is storing its options right now can have read the
+        // file before this and write it after. From then on a store keeps the
+        // secret, so write until it stays.
+        for _ in 0..20 {
+            let mut config2 = hbb_common::config::load_path::<Config2>(Config2::file());
+            config2
+                .options
+                .insert(keys::OPTION_2FA.to_owned(), secrets.two_fa.clone());
+            hbb_common::config::store_path(Config2::file(), config2).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            let stored = hbb_common::config::load_path::<Config2>(Config2::file());
+            if stored.options.get(keys::OPTION_2FA) == Some(&secrets.two_fa) {
+                break;
+            }
+        }
     }
 
     /// The key pair in this process's config file, as JSON.
@@ -3870,7 +3880,8 @@ pub(crate) mod device_key_tests {
         }
     }
 
-    fn lock() -> std::sync::MutexGuard<'static, ()> {
+    /// For every test that reads or changes the device key.
+    pub(crate) fn lock() -> std::sync::MutexGuard<'static, ()> {
         DEVICE_KEY_TEST_LOCK
             .lock()
             .unwrap_or_else(|err| err.into_inner())
@@ -4020,8 +4031,10 @@ pub(crate) mod device_key_tests {
         let _lock = lock();
         let _files = ConfigFilesGuard::new();
         let legacy = TestSecrets::new("legacy-password");
-        write_secrets_to_files(&legacy);
+        // First: a holder of the secrets that stores its config, as other tests
+        // do meanwhile, writes over the ones in the files
         let _not_holder = NotSecretsHolder::new();
+        write_secrets_to_files(&legacy);
 
         // No answer (an older service): the copies stay for a later start
         assert!(!after_hand_over(None));
@@ -4030,7 +4043,17 @@ pub(crate) mod device_key_tests {
             "the copies left the profile before the service held the secrets"
         );
         let found = Config::secrets_in_files().expect("the profile holds copies");
-        assert!(found == legacy.handed(), "the copies found are not the ones stored");
+        // Other tests may store more secrets meanwhile, such as an unlock PIN
+        let stored = legacy.handed();
+        assert!(found.key_pair == stored.key_pair, "not the stored key pair");
+        assert!(
+            found.permanent_password == stored.permanent_password,
+            "not the stored password"
+        );
+        assert!(
+            found.options.get(keys::OPTION_2FA) == Some(&legacy.two_fa),
+            "not the stored 2FA secret"
+        );
 
         let (_, service_public) = test_key_pair();
         assert!(after_hand_over(Some(crate::encode64(&service_public))));
@@ -4053,8 +4076,8 @@ pub(crate) mod device_key_tests {
         let _lock = lock();
         let _files = ConfigFilesGuard::new();
         let legacy = test_key_pair();
-        write_key_pair_to_file(&legacy);
         let _not_holder = NotSecretsHolder::new();
+        write_key_pair_to_file(&legacy);
 
         let url = "http://127.0.0.1:9/api/pairing/redeem";
         let request = crate::hbbs_http::enrollment::sign_request(
