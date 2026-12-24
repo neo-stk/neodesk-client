@@ -47,8 +47,8 @@ pub(crate) const COMPANION_RELEASE_PUBLIC_KEY: &str = "q/rt2VD4w5uQuSMp4C02Q+dHK
 /// (`read_custom_client`). An embedded build compiles its console's in.
 const CUSTOM_CLIENT_PUBLIC_KEY: &str = include_str!("../../res/neodesk/custom-client-signing.pub");
 
-/// The generic Companion's own version (0.0.15), which the release workflow
-/// sets; the binary otherwise carries Desktop's Cargo version.
+/// The generic Companion's version, which the release workflow sets. It is
+/// the one in Cargo.toml, except in the builds of an update test.
 const GENERIC_COMPANION_VERSION: Option<&str> = option_env!("NEODESK_COMPANION_VERSION");
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 const ROLLOUT_PROTOCOL: &str = include_str!("../../res/neodesk/companion-rollout-protocol");

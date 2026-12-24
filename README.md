@@ -80,7 +80,9 @@ support, pairing codes, hardware information and branding need NeoDesk's apps
 The [releases page](https://github.com/neodeskapp/neodesk-client/releases) has
 installers for x86-64 and ARM64: `desktop-v*` releases for NeoDesk Desktop and
 `companion-v*` releases for NeoDesk Companion (`support-v*` before the
-rename). An invite from **Add a computer** downloads and installs the right
+rename). From 2027 a version is year, release and fix: 27.1.0 is the first
+release of 2027 and 27.1.1 a fix for it. The apps and the server of a release
+share the first two numbers. An invite from **Add a computer** downloads and installs the right
 one for you.
 
 ### Windows
