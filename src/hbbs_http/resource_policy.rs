@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hbb_common::{config::Config, lazy_static, log, tokio};
+use hbb_common::{config::{keys, Config}, lazy_static, log, tokio};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::ipc::{self, Data, ResourcePolicyToken};
@@ -254,7 +254,9 @@ async fn resource_client(url: &str) -> Option<reqwest::Client> {
 }
 
 async fn fetch_and_report(base: &str, device_id: &str, token: &str) {
-    let url = format!("{base}/api/nd/resource-policy");
+    use super::signed_answer::{self, Kind};
+    let (nonce, nonce_text) = signed_answer::nonce();
+    let url = format!("{base}/api/nd/resource-policy?nonce={nonce_text}");
     let Some(client) = resource_client(&url).await else {
         return;
     };
@@ -276,7 +278,26 @@ async fn fetch_and_report(base: &str, device_id: &str, token: &str) {
         log::debug!("resource rules HTTP {}", resp.status());
         return;
     }
-    let Some(policy) = resp.json::<Value>().await.ok().and_then(|answer| {
+    let status = resp.status().as_u16();
+    let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+    let (signature, signed_at) = (header(signed_answer::SIGNATURE_HEADER), header(signed_answer::SIGNED_AT_HEADER));
+    let Ok(text) = resp.text().await else {
+        log::debug!("resource rules unreadable");
+        return;
+    };
+    // The server signs the rules: a server that has shown a hybrid key must,
+    // and an answer it leaves unsigned is ignored (docs/signed-answers.md).
+    // GET, so the request body is empty.
+    let must_sign = super::neodesk::server_signs_answers();
+    let trusted = match signed_answer::server_key(&Config::get_option(keys::OPTION_KEY)) {
+        Some(key) => signed_answer::check(&key, Kind::ResourcePolicy, device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()).trusts(must_sign),
+        None => !must_sign,
+    };
+    if !trusted {
+        log::warn!("resource rules not signed by the server; ignoring them");
+        return;
+    }
+    let Some(policy) = serde_json::from_str::<Value>(&text).ok().and_then(|answer| {
         if answer.get("device_id").and_then(Value::as_str) != Some(device_id) {
             return None;
         }

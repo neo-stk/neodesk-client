@@ -123,10 +123,12 @@ pub async fn ask(
     if prompt {
         body["prompt"] = Value::Bool(true);
     }
+    let (nonce, nonce_text) = crate::hbbs_http::signed_answer::nonce();
+    let request = serde_json::to_vec(&body).unwrap_or_default();
     let asked = async {
         let http = Http::new(api.clone()).await.ok()?;
         http.post_with_headers(
-            PATH,
+            &format!("{PATH}?nonce={nonce_text}"),
             &body,
             Some(token),
             &[("X-Device-Id".to_owned(), device_id.to_owned())],
@@ -135,6 +137,13 @@ pub async fn ask(
         .ok()
     };
     let answer = tokio::time::timeout(wait, asked).await.ok().flatten()?;
+    if !crate::hbbs_http::signed_answer::trusted(
+        crate::hbbs_http::signed_answer::Kind::SessionCaller, device_id, &nonce, &request,
+        answer.status, &answer.signature, &answer.signed_at, answer.raw.as_bytes(),
+    ) {
+        log::info!("Caller's name: the answer was not signed by the server");
+        return None;
+    }
     let named = named_of(&answer, device_id, &check.session);
     if named.is_none() {
         let reason = answer.body.get("reason").and_then(Value::as_str).unwrap_or("");

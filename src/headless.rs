@@ -382,17 +382,29 @@ pub fn refusal_words(reason: &str, kind: Kind) -> String {
 pub async fn ask(session: &str, secret: &str, kind: Kind) -> Option<(u16, Value)> {
     let access = crate::nd_chat::access()?;
     let console = crate::onboard::Console::from_base(&access.api)?;
+    let (nonce, nonce_text) = crate::hbbs_http::signed_answer::nonce();
+    let body = json!({ "session": session, "secret": secret, "kind": kind.wire() });
+    let request = serde_json::to_vec(&body).unwrap_or_default();
+    let device_id = access.device_id.clone();
     let asked = async {
         let http = crate::onboard::http_for(console).await?;
         let answer = http
             .post_with_headers(
-                PATH,
-                &json!({ "session": session, "secret": secret, "kind": kind.wire() }),
+                &format!("{PATH}?nonce={nonce_text}"),
+                &body,
                 Some(&access.token),
                 &[("X-Device-Id".to_owned(), access.device_id.clone())],
             )
             .await
             .ok()?;
+        // The server's vouch for a shell caller counts only signed
+        if !crate::hbbs_http::signed_answer::trusted(
+            crate::hbbs_http::signed_answer::Kind::ShellCaller, &device_id, &nonce, &request,
+            answer.status, &answer.signature, &answer.signed_at, answer.raw.as_bytes(),
+        ) {
+            log::warn!("Shell caller answer not signed by the server; not vouching");
+            return None;
+        }
         Some((answer.status, answer.body))
     };
     let answer = tokio::time::timeout(WAIT, asked).await.ok().flatten();

@@ -338,6 +338,20 @@ fn cached_key_usable(from: &str, base: &str, age: Duration, hybrid: bool) -> boo
     from == base && age < TELEMETRY_KEY_POLL_INTERVAL && (hybrid || !only_hybrid_keys())
 }
 
+/// Whether this server signs the answers a computer acts on
+/// (docs/signed-answers.md): it has shown a hybrid key, within the day or by
+/// its minimum. The signed answers ship in the same server release as the
+/// hybrid key, so a server that has shown one must sign; an answer it leaves
+/// unsigned is then ignored.
+pub(crate) fn server_signs_answers() -> bool {
+    only_hybrid_keys()
+        || had_signed_key(
+            &LocalConfig::get_option(TELEMETRY_KEY_HYBRID),
+            &Config::get_option(keys::OPTION_KEY),
+            hbb_common::get_time() / 1000,
+        )
+}
+
 /// Whether the server's minimum says that every request to it is sealed in
 /// format 2.
 fn only_hybrid_keys() -> bool {
@@ -994,12 +1008,14 @@ pub async fn sync_device_policy() {
         }
         *last = Some(Instant::now());
     }
-    let url = format!("{base}/api/nd/device-policy");
+    use super::signed_answer::{self, Kind};
+    let (nonce, nonce_text) = signed_answer::nonce();
+    let url = format!("{base}/api/nd/device-policy?nonce={nonce_text}");
     let client = create_http_client_async_with_url(&url).await;
     let request = client
         .get(&url)
         .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-        .header("X-Device-Id", device_id);
+        .header("X-Device-Id", &device_id);
     let resp = match request.send().await {
         Ok(resp) => resp,
         Err(err) => {
@@ -1011,7 +1027,24 @@ pub async fn sync_device_policy() {
         log::debug!("Companion policy HTTP {}", resp.status());
         return;
     }
-    match resp.json::<Value>().await {
+    let status = resp.status().as_u16();
+    let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+    let (signature, signed_at) = (header(signed_answer::SIGNATURE_HEADER), header(signed_answer::SIGNED_AT_HEADER));
+    let Ok(text) = resp.text().await else {
+        log::debug!("Companion policy unreadable");
+        return;
+    };
+    // A server that has shown a hybrid key must sign (docs/signed-answers.md)
+    let must_sign = server_signs_answers();
+    let trusted = match signed_answer::server_key(&Config::get_option(keys::OPTION_KEY)) {
+        Some(key) => signed_answer::check(&key, Kind::DevicePolicy, &device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()).trusts(must_sign),
+        None => !must_sign,
+    };
+    if !trusted {
+        log::warn!("device policy not signed by the server; ignoring it");
+        return;
+    }
+    match serde_json::from_str::<Value>(&text) {
         Ok(answer) if crate::headless::ENABLED => {
             crate::headless::apply_policy(&answer);
             crate::onboard::companion::apply_full_client_policy(&answer);

@@ -96,13 +96,16 @@ pub fn authorization() -> Option<String> {
 /// Reads the rule now; None when there is no token, no answer, or a server
 /// without recordings.
 pub async fn fetch() -> Option<Rule> {
+    use super::signed_answer::{self, Kind};
     let (base, token) = credentials()?;
-    let url = format!("{base}/api/nd/recording-rule");
+    let device_id = Config::get_id();
+    let (nonce, nonce_text) = signed_answer::nonce();
+    let url = format!("{base}/api/nd/recording-rule?nonce={nonce_text}");
     let client = create_http_client_async_with_url(&url).await;
     let resp = client
         .get(&url)
         .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-        .header("X-Device-Id", Config::get_id())
+        .header("X-Device-Id", &device_id)
         .timeout(FRESH_TIMEOUT)
         .send()
         .await
@@ -114,7 +117,21 @@ pub async fn fetch() -> Option<Rule> {
         }
         return None;
     }
-    let rule = resp.json::<Rule>().await.ok()?;
+    let status = resp.status().as_u16();
+    let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+    let (signature, signed_at) = (header(signed_answer::SIGNATURE_HEADER), header(signed_answer::SIGNED_AT_HEADER));
+    let text = resp.text().await.ok()?;
+    // A server that has shown a hybrid key must sign (docs/signed-answers.md)
+    let must_sign = super::neodesk::server_signs_answers();
+    let trusted = match signed_answer::server_key(&Config::get_option(keys::OPTION_KEY)) {
+        Some(key) => signed_answer::check(&key, Kind::RecordingRule, &device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()).trusts(must_sign),
+        None => !must_sign,
+    };
+    if !trusted {
+        log::warn!("recording rule not signed by the server; ignoring it");
+        return None;
+    }
+    let rule = serde_json::from_str::<Rule>(&text).ok()?;
     *RULE.lock().unwrap() = Some((Instant::now(), rule.clone()));
     Some(rule)
 }

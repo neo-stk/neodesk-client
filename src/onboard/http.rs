@@ -173,10 +173,15 @@ fn transport_error(err: reqwest::Error) -> OnboardError {
 }
 
 /// An answer: the HTTP status and the JSON body (Null when it is none).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Answer {
     pub status: u16,
     pub body: Value,
+    /// The raw answer bytes and the two signature headers, for the
+    /// trusted-answer check (hbbs_http/signed_answer.rs).
+    pub raw: String,
+    pub signature: String,
+    pub signed_at: String,
 }
 
 impl Answer {
@@ -283,10 +288,23 @@ impl Http {
             return Err(OnboardError::Insecure);
         }
         let status = response.status().as_u16();
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let signature = header(crate::hbbs_http::signed_answer::SIGNATURE_HEADER);
+        let signed_at = header(crate::hbbs_http::signed_answer::SIGNED_AT_HEADER);
         let text = response.text().await.map_err(transport_error)?;
         Ok(Answer {
             status,
             body: serde_json::from_str(&text).unwrap_or(Value::Null),
+            raw: text,
+            signature,
+            signed_at,
         })
     }
 }
@@ -335,7 +353,7 @@ mod tests {
 
     #[test]
     fn common_errors_map_from_the_status() {
-        let answer = |status, body| Answer { status, body };
+        let answer = |status, body| Answer { status, body, raw: String::new(), signature: String::new(), signed_at: String::new() };
         assert_eq!(answer(200, json!({})).common_error(), None);
         assert_eq!(
             answer(404, json!({"success": false, "error": "invalid_or_expired"})).common_error(),

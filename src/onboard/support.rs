@@ -528,7 +528,7 @@ mod tests {
     }
 
     fn answer(status: u16, body: Value) -> Answer {
-        Answer { status, body }
+        Answer { status, body, ..Default::default() }
     }
 
     #[test]
