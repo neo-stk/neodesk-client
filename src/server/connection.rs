@@ -294,6 +294,26 @@ fn message_needs_person(msg: &Message) -> bool {
     }
 }
 
+/// Whether `id`, as a caller names itself, is one this computer can connect
+/// to: an ID, or an ID at another server (`id@host:port`). It becomes an
+/// argument of the app, so it can't look like an option or hold a link's
+/// parameters.
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+fn is_id_to_connect_to(id: &str) -> bool {
+    let (id, server) = match id.split_once('@') {
+        Some((id, server)) => (id, Some(server)),
+        None => (id, None),
+    };
+    let name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+    let host = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '[' | ']');
+    !id.starts_with('-')
+        && (1..=64).contains(&id.len())
+        && id.chars().all(name)
+        && server.map_or(true, |server| {
+            (1..=260).contains(&server.len()) && server.chars().all(host)
+        })
+}
+
 fn should_use_terminal_os_login_scope(is_terminal: bool, os_login_username: &str) -> bool {
     cfg!(target_os = "windows") && is_terminal && !os_login_username.trim().is_empty()
 }
@@ -5327,17 +5347,9 @@ impl Connection {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::SwitchSidesRequest(s)) => {
                         if let Ok(uuid) = uuid::Uuid::from_slice(&s.uuid.to_vec()[..]) {
-                            if crate::server::insert_pending_switch_sides_uuid(
-                                self.lr.my_id.clone(),
-                                uuid.clone(),
-                            ) {
-                                crate::run_me(vec![
-                                    "--connect",
-                                    &self.lr.my_id,
-                                    "--switch_uuid",
-                                    uuid.to_string().as_ref(),
-                                ])
-                                .ok();
+                            if let Err(why) = self.start_switched_session(&uuid) {
+                                // The caller's app closes its window by itself
+                                log::warn!("#{} Not switching sides: {why}", self.inner.id);
                             }
                             self.on_close("switch sides", false).await;
                             return false;
@@ -6211,6 +6223,31 @@ impl Connection {
             }
             drop(lock);
         }
+    }
+
+    /// Opens the session back to the caller in a window of the person signed
+    /// in here, with their rights.
+    #[cfg(feature = "flutter")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn start_switched_session(&self, uuid: &uuid::Uuid) -> ResultType<()> {
+        let id = &self.lr.my_id;
+        if !is_id_to_connect_to(id) {
+            bail!("the caller's ID is none to connect to");
+        }
+        if !crate::server::insert_pending_switch_sides_uuid(id.clone(), uuid.clone()) {
+            return Ok(());
+        }
+        let uuid_text = uuid.to_string();
+        let args = vec!["--connect", id.as_str(), "--switch_uuid", uuid_text.as_str()];
+        #[cfg(windows)]
+        let started = crate::platform::windows::run_window_as_person(args);
+        #[cfg(not(windows))]
+        let started = crate::run_me(args).map(|_| ()).map_err(Into::into);
+        if started.is_err() {
+            // No window takes this request any more
+            crate::server::claim_pending_switch_sides_uuid(id, uuid);
+        }
+        started
     }
 
     #[cfg(windows)]
@@ -9042,6 +9079,16 @@ fn refusal_at_authorization() -> Option<&'static str> {
 mod test {
     #[allow(unused)]
     use super::*;
+
+    #[test]
+    fn a_callers_id_can_only_be_an_id() {
+        for id in ["123456789", "anna-pc_2", "123456789@desk.example.com:21116", "123456789@[2001:db8::1]:21116"] {
+            assert!(is_id_to_connect_to(id), "{id}");
+        }
+        for id in ["", "--install", "1 --x", "1\"2", "1?key=a", "1/r", "1@", "1@a/b", "1@a b", &"1".repeat(65)] {
+            assert!(!is_id_to_connect_to(id), "{id}");
+        }
+    }
 
     #[test]
     fn at_the_sign_in_screen_only_the_screen_and_a_tunnel_are_left() {

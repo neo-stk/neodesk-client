@@ -18,6 +18,8 @@ pub mod link_handover;
 pub mod win_device;
 
 #[cfg(any(windows, test))]
+mod command_line;
+#[cfg(any(windows, test))]
 pub mod person_session;
 
 #[cfg(target_os = "macos")]
