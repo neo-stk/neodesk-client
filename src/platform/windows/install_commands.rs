@@ -55,7 +55,103 @@ pub fn delete_service(name: &str) -> String {
 /// the script fails at its end ([`replaced_check`]).
 pub fn start_service_or_fail(name: &str) -> String {
     let name = quoted(name);
-    format!("sc start {name} || sc query {name} | findstr /C:\"RUNNING\" >nul || set \"{NOT_REPLACED}=1\"")
+    format!("sc start {name} || sc query {name} | find \"RUNNING\" >nul || set \"{NOT_REPLACED}=1\"")
+}
+
+/// What the app's own program does with its service when it is started with
+/// `--service-control` (flutter/windows/runner/service_control.h).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceStep {
+    /// [`create_service`]
+    Create,
+    /// [`start_service_or_fail`]
+    Start,
+    /// [`stop_service`] and [`delete_service`]
+    Remove,
+}
+
+/// Set while the service step still has to run through `sc`.
+const BY_SCRIPT: &str = "ND_SERVICE_BY_SCRIPT";
+
+/// Why the program couldn't do the service step, as a Windows error number:
+/// 0 when it did, or when nobody asked it.
+const SERVICE_ERROR: &str = "ND_SERVICE_ERROR";
+/// Stands for a program that ended without a Windows error, as in a crash.
+const SERVICE_ERROR_UNKNOWN: u32 = 0xFFFF;
+/// The script's exit code is one of these plus [`SERVICE_ERROR`] when the
+/// program couldn't do the service step: `sc` did it, or couldn't either.
+const BY_SCRIPT_DONE: u32 = 0x5253_0000 + 0x10_0000;
+const BY_SCRIPT_FAILED: u32 = 0x5253_0000 + 0x11_0000;
+
+/// What a script does before its first and after its last step, so its exit
+/// code says why the program couldn't do the service step.
+pub fn service_error_first() -> String {
+    format!("set \"{SERVICE_ERROR}=0\"")
+}
+
+pub fn service_error_last() -> String {
+    format!("if not \"%{SERVICE_ERROR}%\"==\"0\" set /a \"{SERVICE_ERROR}+={BY_SCRIPT_DONE}\" >nul\nexit /b %{SERVICE_ERROR}%")
+}
+
+/// What cmd.exe reports, instead of a Windows error, for a program that isn't
+/// there.
+pub const PROGRAM_NOT_THERE: u32 = 9009;
+
+/// How a script went whose service step the program couldn't do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByScript {
+    pub done: bool,
+    /// The Windows error, None when the program ended without one.
+    pub error: Option<u32>,
+}
+
+/// Reads the exit code of a script. None: the program did its service step,
+/// or the script had none, or it ended for another reason.
+pub fn by_script(exit_code: u32) -> Option<ByScript> {
+    let (base, error) = (exit_code & 0xFFFF_0000, exit_code & 0xFFFF);
+    let done = match base {
+        BY_SCRIPT_DONE => true,
+        BY_SCRIPT_FAILED => false,
+        _ => return None,
+    };
+    Some(ByScript { done, error: (error != SERVICE_ERROR_UNKNOWN).then_some(error) })
+}
+
+/// Runs `step` through the installed program `exe`, which asks Windows for it
+/// directly: some antivirus programs end a script that sets up a service.
+/// `script` does the same with `sc`. It runs when the program at `exe` isn't
+/// this version's, which would open its window instead and never end, and when
+/// the program couldn't do it.
+pub fn service_step(step: ServiceStep, name: &str, exe: &str, script: &str) -> String {
+    let (operation, program) = match step {
+        ServiceStep::Create => ("create", format!(" {}", quoted(exe))),
+        ServiceStep::Start => ("start", String::new()),
+        ServiceStep::Remove => ("remove", String::new()),
+    };
+    let script = script
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| format!("if defined {BY_SCRIPT} {}", line.trim()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // One line per step, no `( )` block: see create_service. The program is
+    // called directly: a batch file waits for a window program too, and
+    // `start` would open a message box nobody sees when the program is gone
+    // or blocked, and wait for it.
+    format!(
+        "
+set \"{BY_SCRIPT}=\"
+if defined {NOT_REPLACED} set \"{BY_SCRIPT}=1\"
+if not defined {BY_SCRIPT} {exe} --service-control {operation} {name}{program}
+if not defined {BY_SCRIPT} set \"{SERVICE_ERROR}=%ERRORLEVEL%\"
+if %{SERVICE_ERROR}% LSS 0 set \"{SERVICE_ERROR}={SERVICE_ERROR_UNKNOWN}\"
+if %{SERVICE_ERROR}% GTR {SERVICE_ERROR_UNKNOWN} set \"{SERVICE_ERROR}={SERVICE_ERROR_UNKNOWN}\"
+if not \"%{SERVICE_ERROR}%\"==\"0\" set \"{BY_SCRIPT}=1\"
+{script}
+",
+        exe = quoted(exe),
+        name = quoted(name),
+    )
 }
 
 /// Creates the service `name` that runs `exe --service`, or points an
@@ -104,6 +200,27 @@ sc stop {name}
 sc delete {name}
 "
     )
+}
+
+/// The file in the program's folder that has the service take over the
+/// person's settings at its next start, once. Only administrators can write
+/// there. An install used to run a service of its own for it
+/// ([`import_config_service`]), and antivirus programs stop an installer at
+/// that.
+pub const IMPORT_FILE_NAME: &str = "import-settings.txt";
+
+/// The text of [`IMPORT_FILE_NAME`]; `administrator` as in
+/// [`import_config_service`].
+pub fn import_file_text(config_path: &str, administrator: bool) -> String {
+    format!("{config_path}\n{}\n", if administrator { "administrator" } else { "" })
+}
+
+/// Reads [`import_file_text`]: the config's path and whether an administrator
+/// set it. None without an absolute path.
+pub fn read_import_file(text: &str) -> Option<(String, bool)> {
+    let mut lines = text.lines().map(str::trim);
+    let path = lines.next().filter(|path| path.get(1..3) == Some(":\\"))?;
+    Some((path.to_owned(), lines.next() == Some("administrator")))
 }
 
 /// Ends the processes of the client's executable `exe_name`.exe; `filter`
@@ -179,6 +296,26 @@ reg add {link_command} /f /ve /t REG_SZ /d \"\\\"{exe}\\\" \\\"%%1\\\"\"
     )
 }
 
+/// Set while an exe install is complete: only then its service writes a
+/// missing entry under Apps and the shortcuts again (app_entry.rs). An MSI
+/// never sets it, Windows Installer looks after its own.
+pub const EXE_INSTALL_VALUE: &str = "EXEINSTALL";
+
+/// The last word of an install: [`EXE_INSTALL_VALUE`].
+pub fn mark_exe_install(ext: &str) -> String {
+    add_install_option(ext, EXE_INSTALL_VALUE, "1")
+}
+
+/// The first line of every removal, also of the one before an install over
+/// it: from here on nothing brings the entry back, even when the rest of the
+/// script never runs.
+pub fn unmark_exe_install(ext: &str) -> String {
+    format!(
+        "reg delete {} /f /v {EXE_INSTALL_VALUE} >nul 2>&1",
+        quoted(&format!("HKEY_CLASSES_ROOT\\.{ext}"))
+    )
+}
+
 /// Stores the install option `option` = `value` in the file class `.ext`.
 pub fn add_install_option(ext: &str, option: &str, value: &str) -> String {
     format!(
@@ -228,7 +365,7 @@ pub fn install_firewall_rules(
         commands.push_str(&format!("if defined {NOT_REPLACED} {}\n", save(previous)));
     }
     commands.push_str(&format!(
-        "if not defined {NOT_REPLACED} ({} || set \"{NOT_REPLACED}=1\")",
+        "if not defined {NOT_REPLACED} {}",
         save(enabled),
     ));
     if let Some(previous_exe) = previous_exe {
@@ -257,7 +394,7 @@ pub fn remove_firewall_rules(app_name: &str, exe: &str) -> String {
         .map(|rule| {
             let rule = quoted(&rule);
             format!(
-                "netsh advfirewall firewall show rule name={rule} | findstr /L /C:{rule} >nul\nif not errorlevel 1 netsh advfirewall firewall delete rule name={rule} program={exe}"
+                "netsh advfirewall firewall show rule name={rule} | find {rule} >nul\nif not errorlevel 1 netsh advfirewall firewall delete rule name={rule} program={exe}"
             )
         })
         .join("\n")
@@ -358,20 +495,15 @@ pub const MARKER_FONT_FILE: &str = "NeoDeskMarker.ttf";
 pub const MARKER_FONT_VALUE: &str = "NeoDesk Marker Regular (TrueType)";
 const FONTS_KEY: &str = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts";
 
-/// Writes the marker font, `encoded` in base64, into the Fonts folder and
-/// registers it. Any of these lines may fail (a font file in use, no
-/// certutil) without stopping the install: none of them ends the script.
-pub fn add_marker_font(encoded: &str) -> String {
-    let staged = format!("%RUSTDESK_OUTPUT_DIR%\\{MARKER_FONT_FILE}");
+/// Copies the marker font from `staged` into the Fonts folder and registers
+/// it. Any of these lines may fail (a font file in use) without stopping the
+/// install: none of them ends the script.
+pub fn add_marker_font(staged: &str) -> String {
     let installed = format!("%WINDIR%\\Fonts\\{MARKER_FONT_FILE}");
     format!(
         "
-> \"%~f0.marker_font.b64\" echo {encoded}
-certutil -f -decode \"%~f0.marker_font.b64\" \"{staged}\" >nul 2>&1
 if exist \"{staged}\" copy /Y \"{staged}\" \"{installed}\" >nul 2>&1
 if exist \"{installed}\" reg add {key} /f /v {value} /t REG_SZ /d {file} >nul 2>&1
-if exist \"{staged}\" del /f /q \"{staged}\"
-if exist \"%~f0.marker_font.b64\" del /f /q \"%~f0.marker_font.b64\"
 ",
         key = quoted(FONTS_KEY),
         value = quoted(MARKER_FONT_VALUE),
@@ -444,8 +576,7 @@ pub fn write_version(app_name: &str, version: &str) -> String {
 }
 
 /// The variable the script sets when a step failed: the program wasn't
-/// replaced, its version couldn't be written, or the service couldn't be
-/// created or started.
+/// replaced, or the service couldn't be created or started.
 const NOT_REPLACED: &str = "ND_PROGRAM_NOT_REPLACED";
 
 /// Whether a copy of the program's folder that left `name` behind leaves a
@@ -485,8 +616,10 @@ pub fn compare_program_files(files: &[String], new_dir: &str, installed_dir: &st
 /// program `installed_exe` is now the same file as the new one `new_exe`,
 /// and `compare_files` ([`compare_program_files`]) finds the files next to
 /// it replaced too, so a copy that failed never names a version the
-/// computer doesn't run. Otherwise, and when the registry refuses the
-/// write, the script notes it and [`replaced_check`] ends it with a failure.
+/// computer doesn't run; [`replaced_check`] ends the script with a failure
+/// then. A registry that refuses the write fails nothing: the app is
+/// installed, and its service writes the version later
+/// (note_installed_version in platform/windows.rs).
 pub fn write_version_if_replaced(
     app_name: &str,
     version: &str,
@@ -510,7 +643,7 @@ pub fn write_version_if_replaced(
     if write.is_empty() {
         return compare;
     }
-    format!("{compare}\nif not defined {NOT_REPLACED} ({write} || set \"{NOT_REPLACED}=1\")")
+    format!("{compare}\nif not defined {NOT_REPLACED} {write}")
 }
 
 /// The portable launcher that waits for this install, which the commands
@@ -569,7 +702,11 @@ pub fn silent_install_status(allowed: bool, installed: bool) -> i32 {
 /// The script's last line: it fails when the program wasn't replaced, after
 /// every other step (the service started again) ran.
 pub fn replaced_check() -> String {
-    format!("if defined {NOT_REPLACED} exit /b 1")
+    format!(
+        "if defined {NOT_REPLACED} if not \"%{SERVICE_ERROR}%\"==\"0\" set /a \"{SERVICE_ERROR}+={BY_SCRIPT_FAILED}\" >nul
+if defined {NOT_REPLACED} if not \"%{SERVICE_ERROR}%\"==\"0\" exit /b %{SERVICE_ERROR}%
+if defined {NOT_REPLACED} exit /b 1"
+    )
 }
 
 /// Whether `value` can stand inside the elevated script's quotes: nothing
@@ -645,6 +782,7 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
 {marker_font}
 {import_config}
 {after_install}
+{mark_exe_install}
 {install_remote_printer}
 {sleep}
 {replaced_check}
@@ -674,6 +812,7 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
         marker_font = s.marker_font,
         import_config = s.import_config,
         after_install = s.after_install,
+        mark_exe_install = mark_exe_install(&s.app_name.to_lowercase()),
         install_remote_printer = s.install_remote_printer,
         sleep = s.sleep,
         replaced_check = replaced_check(),
@@ -776,7 +915,7 @@ mod tests {
         let write = write_version_if_replaced("NeoDesk Desktop", "1.6.1", "new.exe", "old.exe", &compare);
         let at = |part: &str| write.find(part).unwrap_or_else(|| panic!("{part} missing in {write}"));
         assert!(at("set \"ND_PROGRAM_NOT_REPLACED=\"") < at("flutter_windows.dll"));
-        assert!(at("app.so") < at("if not defined ND_PROGRAM_NOT_REPLACED (reg add"));
+        assert!(at("app.so") < at("if not defined ND_PROGRAM_NOT_REPLACED reg add"));
     }
 
     #[test]
@@ -885,7 +1024,7 @@ mod tests {
         );
         assert!(write.starts_with("set \"ND_PROGRAM_NOT_REPLACED=\" & fc /b "), "{write}");
         assert!(
-            write.contains(" >nul 2>&1 || set \"ND_PROGRAM_NOT_REPLACED=1\"\nif not defined ND_PROGRAM_NOT_REPLACED (reg add \"HKEY_LOCAL_MACHINE\\SOFTWARE\\NeoDesk\\NeoDesk Desktop\" /f /reg:64 /v Version /t REG_SZ /d \"1.6.1\" || set \"ND_PROGRAM_NOT_REPLACED=1\")"),
+            write.contains(" >nul 2>&1 || set \"ND_PROGRAM_NOT_REPLACED=1\"\nif not defined ND_PROGRAM_NOT_REPLACED reg add \"HKEY_LOCAL_MACHINE\\SOFTWARE\\NeoDesk\\NeoDesk Desktop\" /f /reg:64 /v Version /t REG_SZ /d \"1.6.1\""),
             "{write}"
         );
         let script = update_script(&UpdateSteps {
@@ -955,6 +1094,11 @@ mod tests {
         assert!(at("UNINSTALL-OLD") < at("XCOPY-PROGRAM"));
         assert!(at("XCOPY-PROGRAM") < at("fc /b"), "the version after the copy");
         assert!(at("fc /b") < at("AFTER-INSTALL"));
+        // The entry may come back only once all of it is there, and not from
+        // the moment something takes it away (app_entry.rs)
+        let mark = r#"reg add "HKEY_CLASSES_ROOT\.neodesk desktop" /f /v EXEINSTALL /t REG_SZ /d "1""#;
+        assert!(at("/v DisplayName ") < at(mark) && at("AFTER-INSTALL") < at(mark), "{script}");
+        assert_eq!(unmark_exe_install("neodesk desktop"), r#"reg delete "HKEY_CLASSES_ROOT\.neodesk desktop" /f /v EXEINSTALL >nul 2>&1"#);
         assert!(script.trim_end().ends_with("if defined ND_PROGRAM_NOT_REPLACED exit /b 1"), "{script}");
     }
 
@@ -1186,7 +1330,7 @@ mod tests {
         for name in NAMES {
             let exe = exe_of(name);
             let commands: Vec<Vec<String>> = script_commands(&create_service(name, &exe)).iter().map(|c| unguarded(c)).collect();
-            assert_only_programs(&commands, &["sc", "set", "findstr"]);
+            assert_only_programs(&commands, &["sc", "set", "find"]);
             let binpath = format!("\"{exe}\" --service");
             let display = format!("{name} Service");
             let create = find(&commands, &["sc", "create"]);
@@ -1241,7 +1385,7 @@ mod tests {
         assert_eq!(start, start_service_or_fail("NeoDesk Desktop"));
         assert_eq!(
             start,
-            "sc start \"NeoDesk Desktop\" || sc query \"NeoDesk Desktop\" | findstr /C:\"RUNNING\" >nul || set \"ND_PROGRAM_NOT_REPLACED=1\""
+            "sc start \"NeoDesk Desktop\" || sc query \"NeoDesk Desktop\" | find \"RUNNING\" >nul || set \"ND_PROGRAM_NOT_REPLACED=1\""
         );
         // In the install script the service comes before the final check
         let script = install_script(&InstallSteps {
@@ -1275,6 +1419,63 @@ mod tests {
         });
         let at = |part: &str| script.find(part).unwrap_or_else(|| panic!("{part} missing"));
         assert!(at("sc start ") < at("if defined ND_PROGRAM_NOT_REPLACED exit /b 1"));
+    }
+
+    /// The program does the service step; `sc` does it when the program is an
+    /// older one, which doesn't know the command, or couldn't.
+    #[test]
+    fn a_service_step_runs_through_sc_unless_the_new_program_did_it() {
+        for name in NAMES {
+            let exe = exe_of(name);
+            for (step, operation, script, by_sc) in [
+                (ServiceStep::Create, "create", create_service(name, &exe), 6),
+                (ServiceStep::Start, "start", start_service_or_fail(name), 1),
+                (ServiceStep::Remove, "remove", format!("{}\n{}", stop_service(name), delete_service(name)), 2),
+            ] {
+                let step = service_step(step, name, &exe, &script);
+                let lines: Vec<&str> = step.lines().filter(|line| !line.is_empty()).collect();
+                assert_eq!(lines[0], "set \"ND_SERVICE_BY_SCRIPT=\"");
+                assert_eq!(lines[1], "if defined ND_PROGRAM_NOT_REPLACED set \"ND_SERVICE_BY_SCRIPT=1\"");
+                assert!(
+                    lines[2].starts_with(&format!(
+                        "if not defined ND_SERVICE_BY_SCRIPT \"{exe}\" --service-control {operation} \"{name}\""
+                    )),
+                    "{}",
+                    lines[2]
+                );
+                assert_eq!(lines[3], "if not defined ND_SERVICE_BY_SCRIPT set \"ND_SERVICE_ERROR=%ERRORLEVEL%\"");
+                assert_eq!(lines[6], "if not \"%ND_SERVICE_ERROR%\"==\"0\" set \"ND_SERVICE_BY_SCRIPT=1\"");
+                assert_eq!(lines[7..].len(), by_sc, "{lines:?}");
+                assert!(lines[7..].iter().all(|line| line.starts_with("if defined ND_SERVICE_BY_SCRIPT ")), "{lines:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_service_reads_whose_settings_it_takes_over() {
+        let path = r"C:\Users\Zoë\AppData\Roaming\NeoDesk Desktop\config\NeoDesk Desktop.toml";
+        for administrator in [true, false] {
+            let text = import_file_text(path, administrator);
+            assert_eq!(read_import_file(&text), Some((path.to_owned(), administrator)));
+            assert_eq!(read_import_file(&text.replace('\n', "\r\n")), Some((path.to_owned(), administrator)));
+        }
+        for text in ["", "\n", "config.toml\nadministrator\n", r"\\server\share\config.toml"] {
+            assert_eq!(read_import_file(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_exit_code_says_why_the_script_did_the_service_step() {
+        assert_eq!(by_script(BY_SCRIPT_DONE + 5), Some(ByScript { done: true, error: Some(5) }));
+        assert_eq!(by_script(BY_SCRIPT_FAILED + 1072), Some(ByScript { done: false, error: Some(1072) }));
+        assert_eq!(by_script(BY_SCRIPT_DONE + SERVICE_ERROR_UNKNOWN), Some(ByScript { done: true, error: None }));
+        // Everything else a script ends with: done, not replaced, a reason of
+        // the handoff (0x5253_0005), a crash
+        for other in [0, 1, 0x5253_0005, 0x5253_000C, 0xC000_0005] {
+            assert_eq!(by_script(other), None, "{other:#x}");
+        }
+        // cmd.exe calculates with signed 32-bit numbers
+        assert!(BY_SCRIPT_FAILED + SERVICE_ERROR_UNKNOWN < i32::MAX as u32);
     }
 
     #[test]
@@ -1409,30 +1610,17 @@ mod tests {
     }
 
     const INSTALLED_FONT: &str = r"C:\Windows\Fonts\NeoDeskMarker.ttf";
-    const STAGED_FONT: &str = r"C:\Temp\install.bat.dir\NeoDeskMarker.ttf";
+    const STAGED_FONT: &str = r"C:\Windows\Temp\neodesk-install-1.stage\neodesk-install-1.ttf";
 
     #[test]
     fn the_install_puts_the_marker_font_into_the_fonts_folder_and_registers_it() {
-        let encoded = "AAEAAAAKAIAAAwAgT1MvMg==";
-        let commands = conditional_commands(&add_marker_font(encoded));
+        let commands = conditional_commands(&add_marker_font(STAGED_FONT));
         for (_, args) in &commands {
             assert!(
-                ["echo", "certutil", "copy", "reg", "del"].contains(&args[0].as_str()),
+                ["copy", "reg"].contains(&args[0].as_str()),
                 "unexpected command {args:?}, the font must not end the install"
             );
         }
-        let encoded_file = r"C:\Temp\install.bat.marker_font.b64";
-        assert!(
-            commands.contains(&(None, strings(&["echo", encoded]))),
-            "{commands:?}"
-        );
-        assert!(
-            commands.contains(&(
-                None,
-                strings(&["certutil", "-f", "-decode", encoded_file, STAGED_FONT])
-            )),
-            "{commands:?}"
-        );
         assert!(
             commands.contains(&(
                 Some(STAGED_FONT.to_owned()),
@@ -1550,21 +1738,24 @@ mod tests {
             assert!(line.contains("|| set \"ND_PROGRAM_NOT_REPLACED=1\""), "{version}: {line}");
             assert_eq!(line.contains("reg add"), valid_version(version), "{version}: {line}");
             if valid_version(version) {
-                assert!(line.contains("\nif not defined ND_PROGRAM_NOT_REPLACED (reg add "), "{line}");
+                assert!(line.contains("\nif not defined ND_PROGRAM_NOT_REPLACED reg add "), "{line}");
             }
             assert!(!line.contains("%TEMP%"), "{line}");
         }
     }
 
-    /// A registry that refuses the version after a good copy fails the
-    /// script like a failed copy, after the service is started again
-    /// (#1018).
+    /// A registry that refuses the version or the firewall choice after a
+    /// good copy, as an antivirus does until the next restart, leaves the
+    /// install a good one: the service writes both later, the rules are
+    /// added and the script doesn't fail (#1276).
     #[test]
-    fn a_refused_version_write_fails_the_script() {
+    fn a_refused_version_write_does_not_fail_the_script() {
         let write = write_version_if_replaced("NeoDesk Desktop", "1.6.1", r"C:\Temp\nd\neodesk.exe", r"C:\Program Files\NeoDesk Desktop\neodesk.exe", "");
         let (_, line) = write.split_once('\n').expect("the compare, then the write");
-        assert!(line.starts_with("if not defined ND_PROGRAM_NOT_REPLACED (reg add "), "{line}");
-        assert!(line.ends_with(" || set \"ND_PROGRAM_NOT_REPLACED=1\")"), "{line}");
+        assert!(line.starts_with("if not defined ND_PROGRAM_NOT_REPLACED reg add "), "{line}");
+        assert!(!line.contains("set "), "{line}");
+        let firewall = install_firewall_rules("NeoDesk Desktop", r"C:\Program Files\NeoDesk Desktop\neodesk.exe", true, None, None);
+        assert!(firewall.contains("reg add ") && !firewall.contains("set "), "{firewall}");
         let script = update_script(&UpdateSteps {
             stop_service: "STOP",
             kill_processes: "KILL",
@@ -1582,7 +1773,7 @@ mod tests {
             sleep: "",
         });
         let at = |part: &str| script.find(part).unwrap_or_else(|| panic!("{part} missing"));
-        assert!(at("|| set \"ND_PROGRAM_NOT_REPLACED=1\")") < at("START"));
+        assert!(at("reg add ") < at("START"));
         assert!(at("START") < at("if defined ND_PROGRAM_NOT_REPLACED exit /b 1"));
     }
 

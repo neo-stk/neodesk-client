@@ -18,6 +18,11 @@ on:
       - "src/virtual_display_manager.rs"
       - "src/platform/windows.rs"
       - "src/platform/windows/acl.rs"
+      - "src/platform/windows/install*"
+      - "src/platform/windows/install*/**"
+      - "src/platform/windows/verified_update*"
+      - "src/platform/windows/verified_update/**"
+      - "src/update_hash.rs"
       - "src/server/portable_service.rs"
       - "src/server/portable_service/**"
       - "src/ipc/portable.rs"
@@ -126,6 +131,7 @@ jobs:
           "server::clipboard_service::" "privacy_mode::" "reg_display_settings::" "virtual_display_manager::"
           "ipc::portable::" "server::portable_service::" "platform::windows::acl::"
           "fleet::place::" "fleet::wazuh::win::"
+          "platform::windows::install" "platform::windows::verified_update" "update_hash::"
 
       # A library of its own, so the run above doesn't hold its tests
       - name: Run the file clipboard's tests

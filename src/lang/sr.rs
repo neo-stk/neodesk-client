@@ -1566,6 +1566,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-error-not-older", "Instalirani NeoDesk nije stariji od ove datoteke"),
         ("nd-update-error-not-installed", "{} nije instaliran"),
         ("nd-install-error-setup", "Instalacija nije mogla da se završi"),
+        ("nd-install-error-antivirus", "Možda ju je zaustavio antivirusni program. Ponovo pokrenite računar i pokušajte ponovo."),
         ("nd-port-forward-usage", "Pogrešni argumenti. Upotreba: {} --port-forward <ID> <lokalni port> <ciljna adresa> <ciljni port>"),
         ("nd-port-forward-listen-failed", "Nije moguće otvoriti port {}"),
         ("nd-pair-error-http", "Server je odgovorio sa HTTP {}."),

@@ -1582,6 +1582,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-error-not-older", ""),
         ("nd-update-error-not-installed", ""),
         ("nd-install-error-setup", ""),
+        ("nd-install-error-antivirus", ""),
         ("nd-port-forward-usage", ""),
         ("nd-port-forward-listen-failed", ""),
         ("nd-pair-error-http", ""),

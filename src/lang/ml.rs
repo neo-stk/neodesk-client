@@ -1502,6 +1502,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-error-not-older", "ഇൻസ്റ്റാൾ ചെയ്ത NeoDesk ഈ ഫയലിനേക്കാൾ പഴയതല്ല"),
         ("nd-update-error-not-installed", "{} ഇൻസ്റ്റാൾ ചെയ്തിട്ടില്ല"),
         ("nd-install-error-setup", "സെറ്റപ്പ് പൂർത്തിയാക്കാൻ കഴിഞ്ഞില്ല"),
+        ("nd-install-error-antivirus", "ഒരു ആന്റിവൈറസ് പ്രോഗ്രാം ഇത് തടഞ്ഞിരിക്കാം. കമ്പ്യൂട്ടർ പുനരാരംഭിച്ച് വീണ്ടും ശ്രമിക്കുക."),
         ("nd-port-forward-usage", "തെറ്റായ ആർഗ്യുമെന്റുകൾ. ഉപയോഗിക്കേണ്ടത്: {} --port-forward <ID> <local port> <target address> <target port>"),
         ("nd-port-forward-listen-failed", "പോർട്ട് {} തുറക്കാൻ കഴിഞ്ഞില്ല"),
         ("nd-pair-error-http", "സെർവർ HTTP {} എന്ന് മറുപടി നൽകി."),

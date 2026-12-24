@@ -1,10 +1,7 @@
-use super::{wide_string, ResultType};
-use hbb_common::{
-    anyhow::anyhow,
-    bail,
-    base64::{engine::general_purpose::STANDARD, Engine as _},
-    log,
+use super::{
+    installer_files::ProtectedInstallFile, installer_handoff::directory, wide_string, ResultType,
 };
+use hbb_common::{anyhow::anyhow, bail, log};
 use std::{
     ffi::OsString,
     io, mem,
@@ -26,7 +23,7 @@ use windows::{
 };
 
 pub(super) const CMD_RELATIVE_PATH: &str = "cmd.exe";
-pub(super) const BATCH_SHORTCUT_DECODE_FAILURE_EXIT_CODE: u32 = 0x5253_0008;
+pub(super) const BATCH_SHORTCUT_COPY_FAILURE_EXIT_CODE: u32 = 0x5253_0008;
 // The elevated install command runs through cmd.exe, whose command line
 // holds at most 8,191 characters
 pub(super) const ELEVATED_MAX_PARAMETER_CHARS: usize = 8191;
@@ -73,26 +70,31 @@ pub(super) fn shortcut_bytes(
     Ok(bytes)
 }
 
-pub(super) fn embedded_shortcut_commands(bytes: Vec<u8>, filename: &str, name: &str) -> String {
-    let encoded = STANDARD.encode(bytes);
-    let encoded_path = format!("%~f0.{name}.b64");
-    format!(
-        "> \"{encoded_path}\" echo {encoded}\r\n\
-         certutil -f -decode \"{encoded_path}\" \"%RUSTDESK_OUTPUT_DIR%\\{filename}\" > nul || exit /b {BATCH_SHORTCUT_DECODE_FAILURE_EXIT_CODE}"
-    )
+/// The command that copies a protected file with `bytes` into the script's
+/// output folder as `filename`, and the file.
+pub(super) fn staged_file_commands(
+    bytes: Vec<u8>,
+    filename: &str,
+) -> ResultType<(String, ProtectedInstallFile)> {
+    validate_install_value(filename)?;
+    let file = ProtectedInstallFile::new(&directory::path()?.with_extension("tmp"), &bytes)?;
+    let source = path_for_cmd_environment(file.path())?;
+    let commands = format!(
+        "copy /B /Y \"{source}\" \"%RUSTDESK_OUTPUT_DIR%\\{filename}\" > nul || exit /b {BATCH_SHORTCUT_COPY_FAILURE_EXIT_CODE}"
+    );
+    Ok((commands, file))
 }
 
-pub(super) fn embedded_tray_shortcut_commands(
+pub(super) fn staged_tray_shortcut_commands(
     app_name: &str,
     exe: &str,
     icon_location: Option<&str>,
-) -> ResultType<String> {
+) -> ResultType<(String, ProtectedInstallFile)> {
     let filename = format!("{app_name} Tray.lnk");
-    Ok(embedded_shortcut_commands(
+    staged_file_commands(
         shortcut_bytes(exe, Some("--tray"), icon_location)?,
         &filename,
-        "tray_shortcut",
-    ))
+    )
 }
 
 pub(super) fn validate_install_value(value: &str) -> ResultType<()> {
@@ -135,14 +137,6 @@ pub(super) fn path_for_cmd_environment(path: &Path) -> ResultType<&str> {
         bail!("Path is unsafe for an elevated cmd.exe handoff: {:?}", path);
     }
     Ok(value)
-}
-
-// Bootstrap assignments are parsed before DisableDelayedExpansion takes effect.
-// Escape carets first so `^!` preserves each literal exclamation mark.
-pub(super) fn path_for_cmd_assignment(path: &Path) -> ResultType<String> {
-    Ok(path_for_cmd_environment(path)?
-        .replace('^', "^^")
-        .replace('!', "^!"))
 }
 
 pub(super) fn trusted_install_environment() -> ResultType<String> {
@@ -203,7 +197,27 @@ fn initialize_shell_com() -> ResultType<Option<ShellComGuard>> {
     Ok(Some(ShellComGuard))
 }
 
-struct ProcessHandle(HANDLE);
+pub(super) struct ProcessHandle(HANDLE);
+impl ProcessHandle {
+    /// The exit code, None when the process still runs after `limit`.
+    pub(super) fn wait(self, limit: Option<std::time::Duration>) -> ResultType<Option<u32>> {
+        let wait_result = unsafe {
+            Threading::WaitForSingleObject(self.0, super::install_commands::wait_millis(limit))
+        };
+        if wait_result == Foundation::WAIT_TIMEOUT {
+            return Ok(None);
+        }
+        if wait_result == Foundation::WAIT_FAILED {
+            return Err(io::Error::last_os_error().into());
+        }
+        if wait_result != Foundation::WAIT_OBJECT_0 {
+            bail!("Unexpected elevated process wait result: {}", wait_result.0);
+        }
+        let mut exit_code = 0;
+        unsafe { Threading::GetExitCodeProcess(self.0, &mut exit_code) }?;
+        Ok(Some(exit_code))
+    }
+}
 
 impl Drop for ProcessHandle {
     fn drop(&mut self) {
@@ -219,12 +233,11 @@ fn elevated_working_directory(executable: &Path) -> ResultType<&Path> {
         .ok_or_else(|| anyhow!("Elevated executable has no parent directory"))
 }
 
-pub(super) fn run_elevated_and_wait(
+pub(super) fn launch_elevated(
     executable: &Path,
     parameters: &str,
     show: bool,
-    limit: Option<std::time::Duration>,
-) -> ResultType<u32> {
+) -> ResultType<ProcessHandle> {
     let parameter_chars = parameters.encode_utf16().count();
     if parameter_chars >= ELEVATED_MAX_PARAMETER_CHARS {
         bail!("Elevated command is too long: {parameter_chars} UTF-16 characters");
@@ -238,7 +251,10 @@ pub(super) fn run_elevated_and_wait(
     let parameters = wide_string(parameters);
     let mut info = Shell::SHELLEXECUTEINFOW::default();
     info.cbSize = mem::size_of::<Shell::SHELLEXECUTEINFOW>() as u32;
-    info.fMask = Shell::SEE_MASK_NOCLOSEPROCESS | Shell::SEE_MASK_NOASYNC;
+    // Without Windows' own error window: a silent install would wait behind it
+    // for ever, and it says nothing about why (an antivirus refuses cmd.exe)
+    info.fMask =
+        Shell::SEE_MASK_NOCLOSEPROCESS | Shell::SEE_MASK_NOASYNC | Shell::SEE_MASK_FLAG_NO_UI;
     info.lpVerb = PCWSTR(verb.as_ptr());
     info.lpFile = PCWSTR(executable.as_ptr());
     info.lpParameters = PCWSTR(parameters.as_ptr());
@@ -252,26 +268,14 @@ pub(super) fn run_elevated_and_wait(
     if info.hProcess.0.is_null() {
         bail!("Windows did not return an elevated process handle");
     }
-    let process = ProcessHandle(info.hProcess);
-    let wait_result = unsafe {
-        Threading::WaitForSingleObject(process.0, super::install_commands::wait_millis(limit))
-    };
-    if wait_result == Foundation::WAIT_TIMEOUT {
-        // The command goes on; whoever waits hears that it didn't finish
-        bail!(
-            "The elevated command did not finish within {} seconds",
-            limit.unwrap_or_default().as_secs()
-        );
-    }
-    if wait_result == Foundation::WAIT_FAILED {
-        return Err(io::Error::last_os_error().into());
-    }
-    if wait_result != Foundation::WAIT_OBJECT_0 {
-        bail!("Unexpected elevated process wait result: {}", wait_result.0);
-    }
-    let mut exit_code = 0;
-    unsafe { Threading::GetExitCodeProcess(process.0, &mut exit_code) }?;
-    Ok(exit_code)
+    Ok(ProcessHandle(info.hProcess))
+}
+
+/// Starts `executable` as an administrator and waits for its exit code.
+pub(super) fn run_elevated_and_wait(executable: &Path, parameters: &str, show: bool) -> ResultType<u32> {
+    launch_elevated(executable, parameters, show)?
+        .wait(None)?
+        .ok_or_else(|| anyhow!("The elevated process did not end"))
 }
 
 // Escape `^` before using it to escape `&` so both survive nested cmd.exe parsing.

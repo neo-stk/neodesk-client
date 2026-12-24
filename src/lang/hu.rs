@@ -1558,6 +1558,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-error-not-older", "A telepített NeoDesk nem régebbi ennél a fájlnál"),
         ("nd-update-error-not-installed", "{} nincs telepítve"),
         ("nd-install-error-setup", "A telepítés nem fejeződött be"),
+        ("nd-install-error-antivirus", "Lehet, hogy egy víruskereső állította le. Indítsa újra a számítógépet, és próbálja újra."),
         ("nd-port-forward-usage", "Hibás argumentumok. Használat: {} --port-forward <azonosító> <helyi port> <célcím> <célport>"),
         ("nd-port-forward-listen-failed", "A(z) {} port nem nyitható meg"),
         ("nd-pair-error-http", "A kiszolgáló HTTP {} kóddal válaszolt."),

@@ -988,7 +988,7 @@ pub fn core_main() -> Option<CoreMainAction> {
 /// so it can't stand in for the settings the Server and Security pages
 /// keep under Unlock.
 /// `administrator`: the settings are those of an administrator's account.
-fn import_config_command(path: &str, is_root: bool, administrator: bool) -> Result<(), &'static str> {
+pub(crate) fn import_config_command(path: &str, is_root: bool, administrator: bool) -> Result<(), &'static str> {
     if !is_root {
         return Err(CLI_NEEDS_ADMIN);
     }
@@ -1008,7 +1008,8 @@ fn import_config_command(path: &str, is_root: bool, administrator: bool) -> Resu
     Ok(())
 }
 
-/// `--import-config`, run as the service by an install: see
+/// `--import-config`, run as the service by an install, or by the service
+/// itself (platform/windows.rs take_over_settings): see
 /// [`config::Config::import_profile`].
 fn import_config(path: &str, administrator: bool) {
     log::info!("import config from {path:?}");

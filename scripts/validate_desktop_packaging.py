@@ -462,8 +462,24 @@ font_component = re.search(r'<StandardDirectory Id="FontsFolder">.*?</StandardDi
 if not font_component or r'Source="Resources\NeoDeskMarker.ttf" TrueType="yes"' not in font_component.group(0):
     failures.append("res/msi/Package/Components/RustDesk.wxs: the MSI does not install the marker font into FontsFolder")
 require("res/msi/Package/Components/RustDesk.wxs", msi_components, '<ComponentRef Id="App.MarkerFont" />')
-for needle in ("let marker_font = add_marker_font_commands();", "marker_font: &marker_font,", "install_commands::remove_marker_font()"):
-    require("src/platform/windows.rs", windows_rs, needle)
+require("src/platform/windows.rs", windows_rs, "install_commands::remove_marker_font()")
+# The exe's install and its update copy the font from a file that goes along
+# with the script. The copy is skipped when the file isn't there, so a script
+# without it would install no font and say nothing.
+for name, commands, handed_over in (
+    ("install_me_with", "let (marker_font, marker_font_file) = add_marker_font_commands()?;", "                    marker_font_file,\n"),
+    ("update_me", "let (commands, file) = add_marker_font_commands()?;\n        files.push(file);\n        commands\n", "InstallCommands { script: cmds, files }"),
+):
+    body = re.search(rf"\n(?:pub )?fn {name}\(.*?\n}}\n", windows_rs, re.S)
+    if not body:
+        failures.append(f"src/platform/windows.rs: {name} is missing")
+        continue
+    for needle in (commands, "marker_font: &marker_font,", handed_over):
+        require(f"src/platform/windows.rs, {name}", body.group(0), needle)
+# Antivirus programs end installers that use these (neo-stk/neodesk#1276)
+for relative in ("install_commands.rs", "installer_files.rs", "installer_handoff.rs", "installer_shell.rs", "verified_update.rs"):
+    if re.search(r"certutil|findstr", read(f"src/platform/windows/{relative}")):
+        failures.append(f"src/platform/windows/{relative}: uses certutil or findstr")
 require("src/core_main.rs", read("src/core_main.rs"), "crate::platform::macos::ensure_marker_font();")
 
 # The rename of 2026-11-29 ("NeoDesk Client" to NeoDesk Desktop, "NeoDesk

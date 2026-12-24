@@ -1566,6 +1566,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-error-not-older", "Instalētais NeoDesk nav vecāks par šo failu"),
         ("nd-update-error-not-installed", "{} nav instalēts"),
         ("nd-install-error-setup", "Iestatīšanu neizdevās pabeigt"),
+        ("nd-install-error-antivirus", "Iespējams, to apturēja pretvīrusu programma. Restartējiet datoru un mēģiniet vēlreiz."),
         ("nd-port-forward-usage", "Nepareizi argumenti. Lietojums: {} --port-forward <ID> <lokālais ports> <mērķa adrese> <mērķa ports>"),
         ("nd-port-forward-listen-failed", "Neizdevās atvērt portu {}"),
         ("nd-pair-error-http", "Serveris atbildēja ar HTTP {}."),
