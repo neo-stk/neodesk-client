@@ -113,7 +113,7 @@ jobs:
 
   # The macOS signing script's notarisation, against a stand-in rcodesign
   scripts:
-    name: macos_codesign.sh notarisation
+    name: release scripts and packaging
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
@@ -129,6 +129,8 @@ jobs:
       - name: Packaging contract and release scripts
         run: |
           python3 scripts/validate_desktop_packaging.py
+          python3 scripts/validate_release_metadata.py --version "$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          python3 scripts/test_build_steps.py
           python3 scripts/test_check_drm_package.py
           python3 scripts/test_check_linux_runpath.py
           python3 scripts/test_collect_desktop_dist.py
@@ -137,6 +139,9 @@ jobs:
           python3 scripts/test_set_custom_client_signing_key.py
           python3 scripts/test_write_companion_manifest.py
           python3 scripts/test_write_desktop_release_list.py
+          python3 packaging/winget/test_make_manifests.py
+          python3 res/update/test_generate_update_metadata.py
+          python3 res/update/test_update_metadata_cli.py
 
       - name: Notarisation retries
         run: python3 scripts/test_macos_codesign_notarize.py
@@ -182,5 +187,5 @@ jobs:
       - name: Flutter tests
         working-directory: flutter
         run: |
-          flutter pub get
+          flutter pub get --enforce-lockfile
           flutter test
