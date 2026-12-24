@@ -1,4 +1,7 @@
-use std::sync::{Arc, RwLock};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, RwLock},
+};
 
 use crate::client::*;
 use crate::kcp_stream::KcpStream;
@@ -12,7 +15,11 @@ use hbb_common::{
     protobuf::Message as _,
     rendezvous_proto::ConnType,
     tcp, timeout,
-    tokio::{self, net::TcpStream, sync::mpsc},
+    tokio::{
+        self,
+        net::TcpStream,
+        sync::{mpsc, watch, Semaphore},
+    },
     tokio_util::codec::{BytesCodec, Framed},
     ResultType, Stream,
 };
@@ -78,10 +85,53 @@ enum Setup {
     Ready(Stream, bool, Option<KcpStream>),
     /// The program here closed its side before.
     Left,
+    /// Another connection asks the person right now: this one is set up again
+    /// once that is done, with what was answered.
+    Again,
     /// The device turned the login down for good; the person was told.
     Refused,
     /// The person doesn't want an unencrypted tunnel.
     CloseTunnel,
+}
+
+/// How many connections of a window send a password at the same time. When
+/// the device got a new one, each of them is a wrong attempt, and after 7 in a
+/// minute the device takes none for a while.
+const MAX_LOGINS: usize = 3;
+
+/// The logins of a window's tunnels, one for all of them.
+pub struct TunnelLogins {
+    turns: Arc<Semaphore>,
+    /// Whether a connection asks the person something. Only one does at a
+    /// time, and no other one logs in meanwhile.
+    asking: watch::Sender<bool>,
+}
+
+impl Default for TunnelLogins {
+    fn default() -> Self {
+        Self {
+            turns: Arc::new(Semaphore::new(MAX_LOGINS)),
+            asking: watch::channel(false).0,
+        }
+    }
+}
+
+impl TunnelLogins {
+    /// The right to ask the person, until it is dropped. None while another
+    /// connection has it.
+    fn ask(self: &Arc<Self>) -> Option<Asking> {
+        self.asking
+            .send_if_modified(|asking| !std::mem::replace(asking, true))
+            .then(|| Asking(self.clone()))
+    }
+}
+
+struct Asking(Arc<TunnelLogins>);
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.asking.send_replace(false);
+    }
 }
 
 /// How many connections of one tunnel are set up at the same time. The device
@@ -93,7 +143,7 @@ const MAX_CONNECTING: usize = 8;
 ///
 /// The first connection is set up alone, since it may ask for the password or
 /// for a permission. Once one has logged in, up to [`MAX_CONNECTING`] are set
-/// up side by side, until one fails.
+/// up side by side, until one fails or has to ask.
 pub async fn listen<I: Interface>(
     id: String,
     password: String,
@@ -116,27 +166,41 @@ pub async fn listen<I: Interface>(
     // What the person answers goes to every connection that is being set up
     let mut answers: Vec<mpsc::UnboundedSender<Data>> = Vec::new();
     let mut logged_in = false;
+    let mut asking = lc.read().unwrap().tunnel_logins.asking.subscribe();
+    // Connections to set up, with what the program here sent already
+    let mut waiting = VecDeque::new();
     loop {
-        let room = if logged_in { MAX_CONNECTING } else { 1 };
+        let room = if *asking.borrow_and_update() {
+            0
+        } else if logged_in {
+            MAX_CONNECTING
+        } else {
+            1
+        };
+        while connecting.len() < room {
+            let Some((mut forward, mut buffer, addr)) = waiting.pop_front() else {
+                break;
+            };
+            let interface = connection();
+            let (answer, mut ui_receiver) = mpsc::unbounded_channel();
+            answers.retain(|answer| !answer.is_closed());
+            answers.push(answer);
+            let (id, password, lc) = (&id, &password, &lc);
+            connecting.push(async move {
+                let result = connect_and_login(id, password, &mut ui_receiver, interface.clone(), lc, &mut forward, &mut buffer, key, token, is_rdp).await;
+                (result, forward, buffer, interface, addr)
+            });
+        }
         tokio::select! {
             Ok((forward, addr)) = listener.accept(), if connecting.len() < room => {
                 log::info!("new connection from {:?}", addr);
-                let interface = connection();
-                let (answer, mut ui_receiver) = mpsc::unbounded_channel();
-                answers.retain(|answer| !answer.is_closed());
-                answers.push(answer);
-                let (id, password) = (&id, &password);
-                connecting.push(async move {
-                    let mut forward = Framed::new(forward, BytesCodec::new());
-                    let result = connect_and_login(id, password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp).await;
-                    (result, forward, interface, addr)
-                });
+                waiting.push_back((Framed::new(forward, BytesCodec::new()), Vec::new(), addr));
             }
-            Some((result, forward, interface, addr)) = connecting.next(), if !connecting.is_empty() => {
+            Ok(()) = asking.changed() => {}
+            Some((result, forward, buffer, interface, addr)) = connecting.next(), if !connecting.is_empty() => {
                 match result {
                     Ok(Setup::Ready(stream, frames, kcp)) => {
                         logged_in = true;
-                        lc.write().unwrap().take_login(&interface.get_lch().read().unwrap());
                         tokio::spawn(async move {
                             match run_forward(forward, stream, frames).await {
                                 // The device ended the tunnel on purpose
@@ -158,6 +222,10 @@ pub async fn listen<I: Interface>(
                         break;
                     }
                     Ok(Setup::Left) => {}
+                    Ok(Setup::Again) => {
+                        logged_in = false;
+                        waiting.push_front((forward, buffer, addr));
+                    }
                     Ok(Setup::Refused) => logged_in = false,
                     Err(err) => {
                         logged_in = false;
@@ -184,13 +252,16 @@ pub async fn listen<I: Interface>(
     Ok(())
 }
 
-/// Connects and logs in.
+/// Connects and logs in. `lc` is the tunnel's own state, `buffer` what the
+/// program here sent already.
 async fn connect_and_login(
     id: &str,
     password: &str,
     ui_receiver: &mut mpsc::UnboundedReceiver<Data>,
     interface: impl Interface,
+    lc: &Arc<RwLock<LoginConfigHandler>>,
     forward: &mut Framed<TcpStream, BytesCodec>,
+    buffer: &mut Vec<u8>,
     key: &str,
     token: &str,
     is_rdp: bool,
@@ -203,19 +274,20 @@ async fn connect_and_login(
     let ((mut stream, direct, _pk, kcp, _stream_type), (feedback, rendezvous_server)) =
         Client::start(id, key, token, conn_type, interface.clone()).await?;
     interface.update_direct(Some(direct));
+    let logins = lc.read().unwrap().tunnel_logins.clone();
     // Also for direct IP access, which is never encrypted (neodeskapp/neodesk#786)
     if !stream.is_secured() {
+        let Some(_asking) = logins.ask() else {
+            return Ok(Setup::Again);
+        };
         if !confirm_insecure_connection(&interface, ui_receiver).await {
             return Ok(Setup::CloseTunnel);
         }
     }
-    let mut buffer = Vec::new();
     let mut received = false;
     let frames;
-    // The password prompt's answer goes to every connection. One that comes
-    // before this device's challenge waits for it
-    let mut challenged = false;
-    let mut early_login = None;
+    let mut turn = None;
+    let mut asking = None;
 
     let _keep_it = hc_connection(feedback, rendezvous_server, token).await;
 
@@ -233,17 +305,40 @@ async fn connect_and_login(
                     let msg_in = Message::parse_from_bytes(&bytes)?;
                     match msg_in.union {
                         Some(message::Union::Hash(hash)) => {
-                            challenged = true;
-                            if let Some((os_username, os_password, password, remember)) = early_login.take() {
-                                interface.get_lch().write().unwrap().set_hash(hash);
-                                interface.handle_login_from_ui(os_username, os_password, password, remember, &mut stream).await;
-                            } else if !interface.handle_hash(password, hash, &mut stream).await {
+                            turn = Some(logins.turns.clone().acquire_owned().await?);
+                            if asking.is_none() && *logins.asking.borrow() {
+                                return Ok(Setup::Again);
+                            }
+                            // Another connection may have got a newer password
+                            interface.get_lch().write().unwrap().take_password(&lc.read().unwrap());
+                            if !interface.handle_hash(password, hash, &mut stream).await {
                                 return Ok(Setup::Refused);
+                            }
+                            if asking.is_none() && interface.get_lch().read().unwrap().asked_for_password {
+                                turn = None;
+                                asking = logins.ask();
+                                if asking.is_none() {
+                                    return Ok(Setup::Again);
+                                }
                             }
                         }
                         Some(message::Union::LoginResponse(lr)) => match lr.union {
                             Some(login_response::Union::Error(err)) => {
-                                if !interface.handle_login_error(&err) {
+                                if err == LOGIN_MSG_PASSWORD_WRONG
+                                    && lc.read().unwrap().has_newer_password(&interface.get_lch().read().unwrap())
+                                {
+                                    return Ok(Setup::Again);
+                                }
+                                if asking.is_none() && login_error_asks(&err) {
+                                    asking = logins.ask();
+                                    if asking.is_none() {
+                                        return Ok(Setup::Again);
+                                    }
+                                }
+                                turn = None;
+                                let goes_on = interface.handle_login_error(&err);
+                                lc.write().unwrap().forget_refused_password(&interface.get_lch().read().unwrap());
+                                if !goes_on {
                                     return Ok(Setup::Refused);
                                 }
                             }
@@ -253,6 +348,8 @@ async fn connect_and_login(
                                     bail!(crate::kx_minimum::RAW_TUNNEL_NOT_STARTED);
                                 }
                                 interface.handle_peer_info(pi);
+                                // Before the next one logs in or asks
+                                lc.write().unwrap().take_login(&interface.get_lch().read().unwrap());
                                 break;
                             }
                             _ => {}
@@ -272,11 +369,11 @@ async fn connect_and_login(
             },
             d = ui_receiver.recv() => {
                 match d {
-                    Some(Data::Login(login)) if !challenged => early_login = Some(login),
-                    Some(Data::Login((os_username, os_password, password, remember))) => {
+                    // The answer is for the connection that asked
+                    Some(Data::Login((os_username, os_password, password, remember))) if asking.is_some() => {
                         interface.handle_login_from_ui(os_username, os_password, password, remember, &mut stream).await;
                     }
-                    Some(Data::Message(msg)) => {
+                    Some(Data::Message(msg)) if asking.is_some() => {
                         allow_err!(stream.send(&msg).await);
                     }
                     _ => {}
@@ -291,6 +388,7 @@ async fn connect_and_login(
             },
         }
     }
+    drop((asking, turn));
     if !buffer.is_empty() {
         allow_err!(
             TunnelStream::new(&mut stream, frames)
@@ -333,4 +431,22 @@ async fn run_forward(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Of the connections that run into a question at the same time one asks,
+    /// and the others see that until it is answered.
+    #[test]
+    fn one_connection_at_a_time_asks_the_person() {
+        let logins = Arc::new(TunnelLogins::default());
+        let first = logins.ask();
+        assert!(first.is_some() && logins.ask().is_none());
+        assert!(*logins.asking.borrow());
+        drop(first);
+        assert!(!*logins.asking.borrow());
+        assert!(logins.ask().is_some());
+    }
 }

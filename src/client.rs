@@ -1811,6 +1811,9 @@ pub struct LoginConfigHandler {
     pub remember: bool,
     config: PeerConfig,
     pub port_forward: (String, i32),
+    /// The logins of this window's tunnels.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub tunnel_logins: Arc<crate::port_forward::TunnelLogins>,
     pub version: i64,
     features: Option<Features>,
     pub session_id: u64, // used for local <-> server communication
@@ -1840,6 +1843,14 @@ pub struct LoginConfigHandler {
     /// it down, its password changed meanwhile (a one-time password changes
     /// after each session): nobody typed a wrong one.
     password_from_last_login: bool,
+    /// The password sent last, also after the other computer turned it down.
+    sent_password: Vec<u8>,
+    /// The password the other computer turned down last. A remembered one
+    /// isn't sent a second time: after 7 wrong ones in a minute the device
+    /// takes none for a while.
+    refused_password: Vec<u8>,
+    /// [`handle_hash`] knew no password and asked the person for one.
+    pub asked_for_password: bool,
     shared_password: Option<String>, // Store the shared password
     pub enable_trusted_devices: bool,
     pub record_state: bool,
@@ -1867,6 +1878,8 @@ impl LoginConfigHandler {
             port_forward: target,
             hash: Default::default(),
             nd_caller_secret: String::new(),
+            sent_password: Vec::new(),
+            asked_for_password: false,
             direct: None,
             received: false,
             ..self.clone()
@@ -1877,11 +1890,7 @@ impl LoginConfigHandler {
     /// next one logs in the same way without asking.
     pub fn take_login(&mut self, connection: &Self) {
         self.hash = connection.hash.clone();
-        self.password = connection.password.clone();
-        self.password_source = connection.password_source.clone();
-        self.password_from_last_login = connection.password_from_last_login;
-        self.shared_password = connection.shared_password.clone();
-        self.remember = connection.remember;
+        self.take_password(connection);
         self.version = connection.version;
         self.features = connection.features.clone();
         self.supported_encoding = connection.supported_encoding.clone();
@@ -1892,16 +1901,57 @@ impl LoginConfigHandler {
         self.config = self.load_config();
     }
 
-    /// The device's salt and challenge, for a login the person typed before
-    /// they came.
-    pub fn set_hash(&mut self, hash: Hash) {
-        self.hash = hash;
+    /// Takes over the password of `newer`, and where it came from.
+    pub fn take_password(&mut self, newer: &Self) {
+        self.password = newer.password.clone();
+        self.password_source = newer.password_source.clone();
+        self.password_from_last_login = newer.password_from_last_login;
+        self.shared_password = newer.shared_password.clone();
+        self.refused_password = newer.refused_password.clone();
+        self.remember = newer.remember;
+    }
+
+    /// Notes that the other computer turned down the password sent last.
+    fn note_refused_password(&mut self) {
+        self.password.clear();
+        self.refused_password = self.sent_password.clone();
+    }
+
+    /// `password`, or none when the other computer turned it down already.
+    fn unless_refused(&self, password: Vec<u8>) -> Vec<u8> {
+        if password == self.refused_password {
+            Vec::new()
+        } else {
+            password
+        }
+    }
+
+    /// Whether another connection logged in with a newer password than the one
+    /// `connection` sent.
+    pub fn has_newer_password(&self, connection: &Self) -> bool {
+        !self.password.is_empty() && self.password != connection.sent_password
+    }
+
+    /// Drops the password the device turned down for `connection`, so no other
+    /// connection sends it again. A newer password stays: another connection
+    /// may have logged in with it meanwhile.
+    pub fn forget_refused_password(&mut self, connection: &Self) {
+        if !connection.password.is_empty() || connection.sent_password.is_empty() {
+            return;
+        }
+        if self.password == connection.sent_password {
+            self.password.clear();
+        }
+        self.refused_password = connection.sent_password.clone();
+        // Used once, as the first password
+        self.shared_password = None;
     }
 
     /// Keeps the hashed `password` that goes out with the login, and whether
     /// it is `last`, the one this session logged in with before.
     fn note_sent_password(&mut self, password: Vec<u8>, last: &[u8]) {
         self.password_from_last_login = !password.is_empty() && password == last;
+        self.sent_password = password.clone();
         self.password = password;
     }
 
@@ -2720,6 +2770,8 @@ impl LoginConfigHandler {
     /// * `username` - The name of the peer.
     /// * `pi` - The peer info.
     pub fn handle_peer_info(&mut self, pi: &PeerInfo) {
+        // Logged in: the device may have its old password back
+        self.refused_password.clear();
         if !pi.version.is_empty() {
             self.version = hbb_common::get_version_number(&pi.version);
         }
@@ -3554,6 +3606,14 @@ lazy_static::lazy_static! {
 
 /// Handle login error.
 /// Return true if the password is wrong, return false if there's an actual error.
+/// Whether [`handle_login_error`] asks the person for something or lets them
+/// wait, and the connection stays.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn login_error_asks(err: &str) -> bool {
+    [LOGIN_MSG_PASSWORD_EMPTY, LOGIN_MSG_PASSWORD_WRONG, LOGIN_MSG_2FA_WRONG, REQUIRE_2FA].contains(&err)
+        || LOGIN_ERROR_MAP.get(err).map_or(false, |msgbox| msgbox.try_again)
+}
+
 pub fn handle_login_error(
     lc: Arc<RwLock<LoginConfigHandler>>,
     err: &str,
@@ -3566,7 +3626,7 @@ pub fn handle_login_error(
     } else if err == LOGIN_MSG_PASSWORD_WRONG {
         let changed = {
             let mut lc = lc.write().unwrap();
-            lc.password = Default::default();
+            lc.note_refused_password();
             std::mem::take(&mut lc.password_from_last_login)
         };
         if changed {
@@ -3800,6 +3860,7 @@ pub async fn handle_hash(
             lc.write().unwrap().password_source = PasswordSource::SharedAb(p); // reuse SharedAb here
         }
     }
+    password = lc.read().unwrap().unless_refused(password);
 
     lc.write()
         .unwrap()
@@ -3835,6 +3896,7 @@ pub async fn handle_hash(
 
     let password = if password.is_empty() {
         // login without password, the remote side can click accept
+        lc.write().unwrap().asked_for_password = true;
         interface.msgbox("input-password", "Password Required", "", "");
         Vec::new()
     } else {
@@ -4883,6 +4945,47 @@ mod nd_caller_secret_tests {
         let next = session.for_tunnel_connection(("db".to_owned(), 5432));
         assert_eq!(next.password, vec![7; 32]);
         assert_eq!(asks(&next), ("db".to_owned(), 5432, "".to_owned()));
+    }
+
+    /// The device got a new password. The person types it for one connection
+    /// while an older one is still on its way with the old password: its
+    /// refusal must not take the new one away, nor may a connection that ends
+    /// before it sent any. The old one isn't sent again, also when the app had
+    /// remembered it.
+    #[test]
+    fn a_late_refusal_keeps_the_password_typed_meanwhile() {
+        let _config = crate::ipc::device_key_tests::lock();
+        let (old, new) = (vec![1; 32], vec![2; 32]);
+        let mut session = LoginConfigHandler::default();
+        session.id = "tunnel-late-refusal-test".to_owned();
+        session.password = old.clone();
+        session.remember = true;
+        let connection = |session: &LoginConfigHandler| session.for_tunnel_connection(("".to_owned(), 80));
+        let refuse = |connection: &mut LoginConfigHandler| {
+            connection.note_sent_password(old.clone(), &old);
+            connection.note_refused_password();
+        };
+        let (mut late, mut first, mut ended) = (connection(&session), connection(&session), connection(&session));
+
+        refuse(&mut first);
+        assert!(!session.has_newer_password(&first));
+        session.forget_refused_password(&first);
+        assert!(!session.has_newer_password(&first));
+        assert!(session.password.is_empty(), "the old password is sent again");
+        assert!(connection(&session).unless_refused(old.clone()).is_empty(), "the remembered one is sent again");
+        first.note_sent_password(new.clone(), &[]);
+        first.handle_peer_info(&PeerInfo::new());
+        session.take_login(&first);
+        assert_eq!(session.unless_refused(old.clone()), old, "refused although it may be right again");
+
+        refuse(&mut late);
+        assert!(session.has_newer_password(&late), "the person is asked again for nothing");
+        session.forget_refused_password(&late);
+        ended.password.clear();
+        session.forget_refused_password(&ended);
+        assert_eq!(session.password, new);
+        assert_eq!(session.unless_refused(new.clone()), new);
+        assert!(session.remember);
     }
 
     /// The controller copies the caller secret of signal's relay response
