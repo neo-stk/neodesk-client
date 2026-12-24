@@ -346,8 +346,11 @@ async fn connect_and_login(
     };
     let logins = lc.read().unwrap().tunnel_logins.clone();
     let _setup = logins.setups.clone().acquire_owned().await?;
-    let ((mut stream, direct, _pk, kcp, _stream_type), (feedback, rendezvous_server)) =
+    let ((mut stream, direct, pk, kcp, _stream_type), (feedback, rendezvous_server)) =
         Client::start(id, key, token, conn_type, interface.clone()).await?;
+    // This tunnel connection's own handshake, for its trusted-device proof
+    // (trusted_device.rs); each connection proves on its own.
+    interface.get_lch().write().unwrap().nd_peer_keys = pk;
     interface.update_direct(Some(direct));
     // Also for direct IP access, which is never encrypted (neodeskapp/neodesk#786)
     if !stream.is_secured() {
@@ -405,6 +408,31 @@ async fn connect_and_login(
                                 {
                                     return Ok(Setup::Again);
                                 }
+                                if err == REQUIRE_2FA {
+                                    // The window's 2FA dialog shows "Trust this
+                                    // device" from the window's own state, which
+                                    // a tunnel connection never fills on its own.
+                                    // Offer it only when the device announced v2
+                                    // trust (nd_trusted_device_v2) and this
+                                    // connection is encrypted (#1298).
+                                    let encrypted = !interface
+                                        .get_lch()
+                                        .read()
+                                        .unwrap()
+                                        .nd_peer_keys
+                                        .device_handshake
+                                        .is_empty();
+                                    lc.write().unwrap().enable_trusted_devices =
+                                        lr.nd_trusted_device_v2 && encrypted;
+                                    // Forget a stale key only when the device
+                                    // runs trusted devices and refused it, read
+                                    // from the answer here, not the window's
+                                    // state, and dropped on the connection's own
+                                    // config (#1298).
+                                    if lr.nd_trusted_device_v2 {
+                                        interface.get_lch().write().unwrap().nd_forget_trust_secret();
+                                    }
+                                }
                                 if asking.is_none() && login_error_asks(&err) {
                                     asking = logins.ask();
                                     if asking.is_none() {
@@ -453,7 +481,28 @@ async fn connect_and_login(
                     Some(Data::Login((os_username, os_password, password, remember))) if asking.is_some() => {
                         interface.handle_login_from_ui(os_username, os_password, password, remember, &mut stream).await;
                     }
-                    Some(Data::Message(msg)) if asking.is_some() => {
+                    Some(Data::Message(mut msg)) if asking.is_some() => {
+                        // The person ticked "trust this device" in the tunnel
+                        // window, which has no session of its own: make the key
+                        // on this connection, the one that asks, with its own
+                        // handshake and config (#422, neodeskapp/neodesk#1298).
+                        if msg.has_auth_2fa() {
+                            if lc.read().unwrap().nd_trust_requested
+                                && msg.auth_2fa().nd_trusted_key.is_empty()
+                            {
+                                let key =
+                                    interface.get_lch().write().unwrap().nd_make_trust_key();
+                                if !key.is_empty() {
+                                    msg.mut_auth_2fa().nd_trusted_key = key;
+                                }
+                            } else {
+                                // The box is off: drop any key a ticked-but-
+                                // wrong-code try left pending on this connection,
+                                // so a secret the device never got is not stored
+                                // (neodeskapp/neodesk#1298).
+                                interface.get_lch().write().unwrap().nd_pending_trust = None;
+                            }
+                        }
                         allow_err!(stream.send(&msg).await);
                     }
                     _ => {}

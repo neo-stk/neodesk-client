@@ -114,6 +114,15 @@ pub struct ConnectionMeta {
     /// The connection came over KCP (rendezvous_mediator.rs): its last
     /// message needs a moment before the transport goes (server/close_wait.rs)
     pub is_kcp: bool,
+    /// The bytes the device signed in the identity handshake (SignedId.id)
+    /// of this session, new every session; the trusted-device v2 proof signs
+    /// them, so a login can't carry to another session. Empty for an
+    /// unencrypted connection.
+    pub nd_signed_id: Vec<u8>,
+    /// The caller's handshake reply (its PublicKey message) of this session,
+    /// signed too, so the caller's part of the handshake is bound. Empty for
+    /// an unencrypted connection.
+    pub nd_caller_handshake: Vec<u8>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -235,7 +244,7 @@ pub async fn create_tcp_connection(
     stream: Stream,
     addr: SocketAddr,
     secure: bool,
-    meta: ConnectionMeta,
+    mut meta: ConnectionMeta,
 ) -> ResultType<()> {
     let mut stream = stream;
     // The address the connection layer keys on, whitelist and admission alike.
@@ -248,12 +257,14 @@ pub async fn create_tcp_connection(
     };
     // Before the handshake, so its read is bounded too; lifted again at authorization.
     stream.set_max_packet_length(MAX_UNAUTHORIZED_MESSAGE);
-    tokio::select! {
+    let (nd_signed_id, nd_caller_handshake) = tokio::select! {
         handshake = identity_handshake(&mut stream, secure) => handshake?,
         _ = unauthorized.evicted() => {
             bail!("evicted to make room for a newer unauthenticated connection");
         }
-    }
+    };
+    meta.nd_signed_id = nd_signed_id;
+    meta.nd_caller_handshake = nd_caller_handshake;
     // The Companion, a Get help session and an installed app take encrypted
     // connections only: someone on the way could strip the encryption and
     // read the login and the session (neodeskapp/neodesk#786)
@@ -335,8 +346,10 @@ async fn tell_refused(stream: &mut Stream, reason: String) {
 
 /// Our signed identity goes out and, when `secure`, the controller's reply keys `stream`.
 /// Separate so it can be raced against the connection's eviction.
-async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()> {
+async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<(Vec<u8>, Vec<u8>)> {
     let (sk, pk) = Config::get_key_pair();
+    let mut nd_signed_id = Vec::new();
+    let mut nd_caller_handshake = Vec::new();
     if secure && pk.len() == sign::PUBLICKEYBYTES && sk.len() == sign::SECRETKEYBYTES {
         let mut sk_ = [0u8; sign::SECRETKEYBYTES];
         sk_[..].copy_from_slice(&sk);
@@ -363,10 +376,12 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()>
             id: signed_id.clone().into(),
             ..Default::default()
         });
+        nd_signed_id = signed_id.clone();
         timeout(CONNECT_TIMEOUT, stream.send(&msg_out)).await??;
         match timeout(CONNECT_TIMEOUT, stream.next()).await? {
             Some(res) => {
                 let bytes = res?;
+                nd_caller_handshake = bytes.to_vec();
                 if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
                     if let Some(message::Union::PublicKey(pk)) = msg_in.union {
                         if !pk.nd_kem_ct.is_empty() {
@@ -438,7 +453,14 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()>
         }
     }
 
-    Ok(())
+    // Only a session that ended up encrypted has real handshake parts. An
+    // answer that did not secure the stream (a force-update, an unexpected
+    // message, an empty key) must leave them empty, so a trusted-device proof
+    // needs a real encrypted session (neodeskapp/neodesk#1298).
+    if !stream.is_secured() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    Ok((nd_signed_id, nd_caller_handshake))
 }
 
 pub(crate) async fn accept_connection(
@@ -1159,7 +1181,7 @@ mod kx_minimum_tests {
         });
         let (socket, peer) = listener.accept().await.unwrap();
         let mut stream = Stream::Tcp(FramedStream::from(socket, peer));
-        let result = identity_handshake(&mut stream, true).await;
+        let result = identity_handshake(&mut stream, true).await.map(|_| ());
         drop(stream);
         (result, controller.await.unwrap())
     }
@@ -1244,8 +1266,9 @@ mod kx_minimum_tests {
     }
 
     /// What `identity_handshake` makes of the controller's `answer`: its error,
-    /// and whether the connection is encrypted.
-    async fn controller_answers(answer: PublicKey) -> (Option<String>, bool) {
+    /// whether the connection is encrypted, and the trusted-device handshake
+    /// parts it returns (empty unless the session is encrypted).
+    async fn controller_answers(answer: PublicKey) -> (Option<String>, bool, (Vec<u8>, Vec<u8>)) {
         let _key = lock();
         let listener = new_listener("127.0.0.1:0", false).await.unwrap();
         let host = listener.local_addr().unwrap().to_string();
@@ -1262,7 +1285,11 @@ mod kx_minimum_tests {
         let mut stream = Stream::Tcp(FramedStream::from(socket, peer));
         let result = identity_handshake(&mut stream, true).await;
         sent.await.unwrap();
-        (result.err().map(|err| err.to_string()), stream.is_secured())
+        let parts = match &result {
+            Ok(parts) => parts.clone(),
+            Err(_) => (Vec::new(), Vec::new()),
+        };
+        (result.err().map(|err| err.to_string()), stream.is_secured(), parts)
     }
 
     /// hbb_common's `kx2::respond` sees the ciphertext only, so the fields of
@@ -1278,13 +1305,14 @@ mod kx_minimum_tests {
             ("a sealed key", PublicKey { symmetric_value: vec![2; 48].into(), ..hybrid() }),
             ("a version", PublicKey { kx_version: 1, ..hybrid() }),
         ] {
-            let (err, secured) = controller_answers(answer).await;
+            let (err, secured, parts) = controller_answers(answer).await;
             assert!(err.as_deref().map_or(false, |err| err.contains("two kinds of key")), "{name}: {err:?}");
             assert!(!secured, "{name}");
+            assert_eq!(parts, (Vec::new(), Vec::new()), "{name}: no handshake parts without encryption");
         }
         for length in [1, hybrid::CIPHERTEXT_SIZE - 1, hybrid::CIPHERTEXT_SIZE + 1] {
             let answer = PublicKey { nd_kem_ct: vec![3; length].into(), ..Default::default() };
-            let (err, secured) = controller_answers(answer).await;
+            let (err, secured, _) = controller_answers(answer).await;
             assert!(err.is_some() && !secured, "{length} bytes");
         }
     }
@@ -1294,13 +1322,19 @@ mod kx_minimum_tests {
     /// at any minimum above 0. One that is only partly empty is no such thing.
     #[tokio::test]
     async fn an_empty_answer_leaves_the_connection_without_encryption() {
-        assert_eq!(controller_answers(PublicKey::new()).await, (None, false));
+        // An empty answer does not encrypt the stream, so no trusted-device
+        // handshake parts come back: a caller that filled them itself can't pass
+        // the trust check on an unencrypted session (neodeskapp/neodesk#1298).
+        let (err, secured, parts) = controller_answers(PublicKey::new()).await;
+        assert_eq!((err, secured), (None, false));
+        assert_eq!(parts, (Vec::new(), Vec::new()), "no handshake parts without encryption");
         for answer in [
             PublicKey { symmetric_value: vec![2; 48].into(), ..Default::default() },
             PublicKey { kx_version: 1, ..Default::default() },
         ] {
-            let (err, secured) = controller_answers(answer.clone()).await;
+            let (err, secured, parts) = controller_answers(answer.clone()).await;
             assert!(err.is_some() && !secured, "{answer:?}");
+            assert_eq!(parts, (Vec::new(), Vec::new()), "no handshake parts: {answer:?}");
         }
         for minimum in [1, 2] {
             assert!(crate::kx_minimum::refusal_under(0, minimum).is_some());

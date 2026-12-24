@@ -1355,6 +1355,18 @@ pub(crate) fn is_login_agent(uid: u32, pid: u32) -> bool {
 /// silent auto-update thread.
 pub fn start_os_service() {
     log::info!("Username: {}", crate::username());
+    if !crate::headless::ENABLED {
+        // Root's own trusted list counts nowhere here while a person's process
+        // runs, so empty once whatever an older version left in it; the floor
+        // is left as it is, so a person's own trusts are not touched (#1298).
+        let root_trusts: Vec<_> = hbb_common::config::Config::get_trusted_devices()
+            .into_iter()
+            .map(|d| d.key)
+            .collect();
+        if !root_trusts.is_empty() {
+            hbb_common::config::Config::remove_trusted_devices(&root_trusts);
+        }
+    }
     move_to_own_jobs_later();
     run_copy::watch();
     // Silent auto-update — runs as root via LaunchDaemon, no osascript dialog needed

@@ -218,8 +218,13 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.handler.update_direct(Some(direct));
                 if conn_type == ConnType::DEFAULT_CONN || conn_type == ConnType::VIEW_CAMERA {
                     self.handler
-                        .set_fingerprint(crate::common::pk_to_fingerprint(pk.unwrap_or_default()));
+                        .set_fingerprint(crate::common::pk_to_fingerprint(
+                            pk.identity.clone().unwrap_or_default(),
+                        ));
                 }
+                // Keep this session's handshake and the device's identity key, so
+                // the login request can prove a trusted device (trusted_device.rs)
+                self.handler.lc.write().unwrap().nd_peer_keys = pk;
 
                 // just build for now
                 #[cfg(not(any(target_os = "windows", feature = "unix-file-copy-paste")))]
@@ -1515,8 +1520,26 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::LoginResponse(lr)) => match lr.union {
                     Some(login_response::Union::Error(err)) => {
                         if err == client::REQUIRE_2FA {
+                            // Offer "Trust this device" only when the device
+                            // announced v2 trust (nd_trusted_device_v2) and this
+                            // session is encrypted, so the box never shows where
+                            // ticking it does nothing (#1298).
+                            let encrypted = !self
+                                .handler
+                                .lc
+                                .read()
+                                .unwrap()
+                                .nd_peer_keys
+                                .device_handshake
+                                .is_empty();
                             self.handler.lc.write().unwrap().enable_trusted_devices =
-                                lr.enable_trusted_devices;
+                                lr.nd_trusted_device_v2 && encrypted;
+                            // Forget a stale key only when the device actually
+                            // runs trusted devices and refused it; a device with
+                            // the feature off must not cost us the key.
+                            if lr.nd_trusted_device_v2 {
+                                self.handler.lc.write().unwrap().nd_forget_trust_secret();
+                            }
                         }
                         if !self.handler.handle_login_error(&err) {
                             return false;

@@ -1368,18 +1368,29 @@ impl<T: InvokeUiSession> Session<T> {
 
     pub fn send2fa(&self, code: String, trust_this_device: bool) {
         let mut msg_out = Message::new();
-        let hwid = if trust_this_device {
-            crate::get_hwid()
-        } else {
-            Bytes::new()
-        };
         self.lc.write().unwrap().set_option(
             "trust-this-device".to_string(),
             if trust_this_device { "Y" } else { "" }.to_string(),
         );
+        // Trusted devices v2 (neodeskapp/neodesk#1298): on "Trust this device"
+        // the app makes a fresh key, stashes the secret as pending (kept in the
+        // device's own config only once the login succeeds) and sends the
+        // public key. Nothing over an unencrypted session. For a tunnel the
+        // window has no session of its own (each connection has its own, #422),
+        // so the request is flagged here and the connection that sends the code
+        // makes the key (port_forward.rs).
+        self.lc.write().unwrap().nd_trust_requested = trust_this_device;
+        let nd_trusted_key = if trust_this_device {
+            self.lc.write().unwrap().nd_make_trust_key()
+        } else {
+            // The box is off: drop any key a ticked-but-wrong-code try left
+            // pending, so a secret the device never got is not stored (#1298).
+            self.lc.write().unwrap().nd_pending_trust = None;
+            Bytes::new()
+        };
         msg_out.set_auth_2fa(Auth2FA {
             code,
-            hwid,
+            nd_trusted_key,
             ..Default::default()
         });
         self.send(Data::Message(msg_out));
@@ -1801,6 +1812,11 @@ impl<T: InvokeUiSession> Interface for Session<T> {
             if crate::client::headless_peer::files_need_sign_in(&pi)
                 && pi.windows_sessions.sessions.is_empty()
             {
+                // The login succeeded and the device trusted this caller, so
+                // keep the trust key before returning (#1298). Only the key,
+                // not the whole peer info, which would save the empty user name
+                // over the known one and lose the last folder.
+                self.lc.write().unwrap().nd_commit_pending_trust();
                 self.on_error("No active console user logged on, please connect and logon first.");
                 return;
             }
