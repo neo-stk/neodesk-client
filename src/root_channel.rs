@@ -91,6 +91,8 @@ const HYBRID_OPTION: &str = "nd-root-hybrid";
 /// What the device's key signs, so a request for approval of the service's
 /// key comes from the computer the server knows.
 const PROOF_LABEL: &str = "neodesk root service key";
+/// How often the Wazuh agent's report goes along.
+const INVENTORY: Duration = Duration::from_secs(3600);
 /// How long the app keeps what the service said about itself.
 const STATUS_FOR: Duration = Duration::from_secs(30);
 /// And how long when the service doesn't answer, as while it restarts.
@@ -445,7 +447,7 @@ const TOO_LARGE: &str = "the request was too large for the server (HTTP 413)";
 
 /// One question to the server: hands over `results` and returns the work.
 /// Ok only for its sealed answer to this question, so then it has them.
-async fn ask_server(paired: &Paired, key: &ServiceKey, results: &[Value]) -> ResultType<Work> {
+async fn ask_server(paired: &Paired, key: &ServiceKey, results: &[Value], snapshots: &[Value]) -> ResultType<Work> {
     let nonce = randombytes(32);
     let url = format!("{}/api/telemetry/key?nonce={}", paired.api, URL_SAFE_NO_PAD.encode(&nonce));
     let (status, text) = send(|client| client.get(&url), &url).await?;
@@ -482,6 +484,9 @@ async fn ask_server(paired: &Paired, key: &ServiceKey, results: &[Value]) -> Res
         "device_proof": proof(&device_id, &service_key, &paired.key_text, &device_key),
         "computer": computer(),
     });
+    if !snapshots.is_empty() {
+        payload["snapshots"] = json!(snapshots);
+    }
     if let Some(report) = crate::response::report() {
         payload["response_report"] = report;
     }
@@ -653,6 +658,8 @@ async fn service_loop(paired: Paired, key: ServiceKey) {
     let server = crate::fleet::Server::of(&paired.key_text);
     let mut failed = String::new();
     CONTACT.lock().unwrap().known = LocalConfig::get_option(ANSWERED_OPTION) == paired.key_text;
+    // What only root can read of the computer goes along every hour
+    let mut inventory: Option<Instant> = None;
     loop {
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(3)) => {}
@@ -671,9 +678,18 @@ async fn service_loop(paired: Paired, key: ServiceKey) {
         asked = false;
         last = Some(Instant::now());
         let results = pace.take(&mut waiting, 0, Instant::now());
-        match ask_server(&paired, &key, &results).await {
+        let snapshots = if inventory.map_or(true, |at| at.elapsed() >= INVENTORY) {
+            vec![crate::fleet::wazuh::snapshot()]
+        } else {
+            Vec::new()
+        };
+        let extras = !snapshots.is_empty();
+        match ask_server(&paired, &key, &results, &snapshots).await {
             Ok(work) => {
-                pace.after(Outcome::Delivered, results, false, Instant::now());
+                if extras {
+                    inventory = Some(Instant::now());
+                }
+                pace.after(Outcome::Delivered, results, extras, Instant::now());
                 // The answer took its time: the administrator may have
                 // moved the computer meanwhile
                 if let Some(why) = left_now(&paired) {
@@ -694,7 +710,11 @@ async fn service_loop(paired: Paired, key: ServiceKey) {
                 let err = err.to_string();
                 CONTACT.lock().unwrap().failed(&err);
                 let outcome = if err == TOO_LARGE { Outcome::TooLarge } else { Outcome::Failed };
-                let again = pace.after(outcome, results, false, Instant::now());
+                // Too large with the report: the next request goes without it
+                if extras && outcome == Outcome::TooLarge {
+                    inventory = Some(Instant::now());
+                }
+                let again = pace.after(outcome, results, extras, Instant::now());
                 waiting.splice(0..0, again);
                 if err != failed {
                     log::warn!("root channel: {err}");
@@ -734,7 +754,12 @@ pub(crate) fn status_for_app(asked: bool) -> Status {
 }
 
 fn capabilities_of_service() -> Vec<String> {
-    vec![CAPABILITY.to_owned()]
+    let mut out = vec![CAPABILITY.to_owned()];
+    if crate::fleet::wazuh::capable() {
+        out.push(crate::fleet::wazuh::CAPABILITY.to_owned());
+        out.push(crate::fleet::wazuh::ACTIONS_CAPABILITY.to_owned());
+    }
+    out
 }
 
 /// In the app, before a heartbeat: asks the service how it is.

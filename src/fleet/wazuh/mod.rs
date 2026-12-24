@@ -10,15 +10,18 @@
 //!
 //! Besides ensure and report the job takes remove, manage and upgrade
 //! (capability `wazuh_agent_v2`), and places the configuration-check (SCA)
-//! policy the server generated (`sca_policy`). It runs on Linux as root
-//! and on Windows as SYSTEM; macOS answers `unsupported_os` until the
-//! Companion's root service takes administrator tasks (neodesk#885).
+//! policy the server generated (`sca_policy`). It runs on Linux as root,
+//! on Windows as SYSTEM and on macOS in the Companion's background service
+//! (root_channel.rs).
 
 pub mod acl;
 mod agent;
 #[cfg(unix)]
 mod files;
 pub mod job;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod mac;
 pub mod text;
 #[cfg(windows)]
 pub(in crate::fleet) mod win;
@@ -59,7 +62,7 @@ const STATE_FILE: &str = "managed.json";
 
 /// Whether the job runs on `os` at all.
 pub fn runs_on(os: &str) -> bool {
-    os == "linux" || (ON_WINDOWS && os == "windows")
+    matches!(os, "linux" | "macos") || (ON_WINDOWS && os == "windows")
 }
 
 /// Whether a client on `os` with these rights lists the capabilities: a
@@ -80,12 +83,7 @@ fn refusal(os: &str, elevated: bool) -> Option<Outcome> {
         return Some((
             "unsupported",
             "unsupported_os",
-            if ON_WINDOWS {
-                "This version manages the Wazuh agent on Linux and Windows only."
-            } else {
-                "This version manages the Wazuh agent on Linux only."
-            }
-            .to_owned(),
+            "This version manages the Wazuh agent on Linux, Windows and macOS only.".to_owned(),
         ));
     }
     if !elevated {
@@ -879,6 +877,14 @@ fn fetch_and_install(
         short if short < Duration::from_secs(30) => deadline.left(),
         left => left,
     };
+    #[cfg(target_os = "macos")]
+    if install_budget < mac::INSTALL_TIME {
+        return Err((
+            "error",
+            "download_failed",
+            "The download took so long that the job has no time left to install the package.".to_owned(),
+        ));
+    }
     let installed = agent::install(&file.path, package, manager, fresh, install_budget)
         .map_err(|f| ("error", f.code, f.message))?;
     drop(file);
@@ -1952,12 +1958,8 @@ mod tests {
     fn an_unprivileged_ensure_changes_nothing_and_says_why() {
         let job = job::parse(&ensure_job()).unwrap();
         let (status, result) = execute(5, &job, Duration::from_secs(60), false);
-        if cfg!(target_os = "linux") {
-            assert_eq!(status, "permission_denied");
-            assert_eq!(result["code"], "not_elevated");
-        } else {
-            assert_eq!(result["code"], "unsupported_os");
-        }
+        assert_eq!(status, "permission_denied");
+        assert_eq!(result["code"], "not_elevated");
         assert_eq!(result["changes"], json!([]));
         assert_eq!(result["snapshot"]["kind"], "wazuh_agent");
         assert_eq!(result["wazuh_agent"]["v"], 1);
@@ -1968,15 +1970,15 @@ mod tests {
     }
 
     #[test]
-    fn only_linux_and_windows_with_full_rights_take_the_job() {
-        for os in ["linux", "windows"] {
+    fn a_client_with_full_rights_takes_the_job_where_wazuh_has_an_agent() {
+        for os in ["linux", "windows", "macos"] {
             assert!(announced(os, true), "{os}");
             assert!(!announced(os, false), "{os}");
             assert!(refusal(os, true).is_none(), "{os}");
             assert_eq!(refusal(os, false).unwrap().1, "not_elevated", "{os}");
         }
-        assert!(!announced("macos", true));
-        let (status, code, _) = refusal("macos", true).unwrap();
+        assert!(!announced("freebsd", true));
+        let (status, code, _) = refusal("freebsd", true).unwrap();
         assert_eq!((status, code), ("unsupported", "unsupported_os"));
     }
 

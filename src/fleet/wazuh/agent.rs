@@ -78,7 +78,11 @@ pub fn paths() -> Paths {
 
 #[cfg(not(windows))]
 pub fn paths() -> Paths {
-    let dir = PathBuf::from("/var/ossec");
+    let dir = PathBuf::from(if cfg!(target_os = "macos") {
+        "/Library/Ossec"
+    } else {
+        "/var/ossec"
+    });
     Paths {
         dir,
         trust: super::files::Trust::system(),
@@ -141,11 +145,14 @@ pub fn arch() -> &'static str {
     }
 }
 
-/// The package format of this computer: msi, deb where dpkg keeps the
+/// The package format of this computer: msi, pkg, deb where dpkg keeps the
 /// packages, else rpm.
 pub fn package_format() -> Option<&'static str> {
     if cfg!(windows) {
         return Some("msi");
+    }
+    if cfg!(target_os = "macos") {
+        return Some("pkg");
     }
     if Path::new("/var/lib/dpkg/status").is_file() && which("dpkg") {
         Some("deb")
@@ -565,6 +572,9 @@ pub fn service(p: &Paths, deadline: Deadline) -> Service {
     if !installed(p) {
         return Service::Missing;
     }
+    #[cfg(target_os = "macos")]
+    return super::mac::service(p);
+    #[allow(unreachable_code)]
     if systemd() {
         let mut command = Command::new("systemctl");
         command.args(["is-active", SERVICE]);
@@ -769,6 +779,8 @@ pub fn download_dir() -> PathBuf {
             .map(|p| p.join("NeoDesk Wazuh"))
             .unwrap_or_else(|| PathBuf::from("C:\\Program Files\\NeoDesk Wazuh"));
     }
+    #[cfg(target_os = "macos")]
+    return PathBuf::from("/Library/Application Support/NeoDesk Wazuh");
     #[allow(unreachable_code)]
     PathBuf::from("/var/lib/neodesk-wazuh")
 }
@@ -963,6 +975,8 @@ pub fn install(
             }
             c
         }
+        #[cfg(target_os = "macos")]
+        "pkg" => super::mac::installer(file),
         "deb" => {
             let mut c = if which("apt-get") {
                 let mut c = Command::new("apt-get");
@@ -995,6 +1009,11 @@ pub fn install(
             c
         }
     };
+    // macOS's installer hands no environment on: the package reads a file,
+    // which stays ours until it is done
+    #[cfg(target_os = "macos")]
+    let environment =
+        super::mac::environment(fresh.then_some((manager.address.as_str(), manager.port)))?;
     if fresh && package.format != "msi" {
         command.env("WAZUH_MANAGER", &manager.address);
         command.env("WAZUH_MANAGER_PORT", &port);
@@ -1006,6 +1025,8 @@ pub fn install(
         )
     })?;
     if outcome.timed_out {
+        #[cfg(target_os = "macos")]
+        environment.stays();
         return Err(failed(
             "install_failed",
             "The installer did not finish in time.",
@@ -1040,11 +1061,14 @@ pub fn install(
     }
 }
 
-/// The package manager that knows the agent's package: "deb", "rpm", or
-/// None when neither does (or this is Windows).
+/// The package manager that knows the agent's package: "deb", "rpm",
+/// "pkg", or None when none does (or this is Windows).
 #[cfg(not(windows))]
 pub fn package_known(deadline: Deadline) -> Option<&'static str> {
     let limit = deadline.cap(Duration::from_secs(30));
+    #[cfg(target_os = "macos")]
+    return super::mac::package_known(limit).then_some("pkg");
+    #[allow(unreachable_code)]
     if which("dpkg-query") {
         // Removed but not purged ("config-files") still has files
         if let Ok(status) = process::quick(
@@ -1075,6 +1099,10 @@ const UNIT_FILES: [&str; 3] = [
 /// service. Remove answers `installed: false` only when none is.
 #[cfg(not(windows))]
 pub fn present(p: &Paths, deadline: Deadline) -> bool {
+    #[cfg(target_os = "macos")]
+    if super::mac::job_present() {
+        return true;
+    }
     std::fs::symlink_metadata(&p.dir).is_ok()
         || package_known(deadline).is_some()
         || UNIT_FILES
@@ -1083,6 +1111,7 @@ pub fn present(p: &Paths, deadline: Deadline) -> bool {
 }
 
 /// Stops the agent's service and keeps it from starting again.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn stop(deadline: Deadline) {
     let limit = deadline.cap(Duration::from_secs(90));
     if cfg!(windows) {
@@ -1102,6 +1131,15 @@ pub fn stop(deadline: Deadline) {
 #[cfg(not(windows))]
 pub fn uninstall(p: &Paths, budget: Duration) -> Result<(), Failed> {
     let deadline = Deadline::after(budget);
+    #[cfg(target_os = "macos")]
+    return super::mac::uninstall(p, deadline);
+    #[allow(unreachable_code)]
+    uninstall_package(p, deadline)
+}
+
+#[cfg(not(windows))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn uninstall_package(p: &Paths, deadline: Deadline) -> Result<(), Failed> {
     stop(deadline);
     let run = |program: &str, args: &[&str]| -> Result<(), Failed> {
         let mut command = Command::new(program);
@@ -1223,7 +1261,13 @@ pub fn start(restart: bool, deadline: Deadline) -> Result<(), Failed> {
         }
         process::quick(program, args, deadline.cap(Duration::from_secs(90)))
     };
-    let result = if cfg!(windows) {
+    #[cfg(target_os = "macos")]
+    let on_mac = Some(super::mac::start(&paths(), deadline).map(|_| String::new()));
+    #[cfg(not(target_os = "macos"))]
+    let on_mac: Option<Result<String, String>> = None;
+    let result = if let Some(done) = on_mac {
+        done
+    } else if cfg!(windows) {
         if restart {
             let _ = run("net.exe", &["stop", SERVICE]);
         }

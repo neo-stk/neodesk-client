@@ -369,8 +369,7 @@ fn parse_package(package: &Value) -> Result<Package, Bad> {
     let os = text_of(package, "os").unwrap_or("");
     let arch = text_of(package, "arch").unwrap_or("");
     let format = text_of(package, "format").unwrap_or("");
-    // macos stays accepted for the macOS part, which this version doesn't
-    // run; a client picks only a package of its own system
+    // A client picks only a package of its own system
     if !matches!(os, "windows" | "linux" | "macos")
         || !matches!(arch, "x86_64" | "aarch64" | "any")
         || !matches!(format, "msi" | "deb" | "rpm" | "pkg")

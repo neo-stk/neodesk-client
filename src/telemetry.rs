@@ -334,8 +334,16 @@ pub fn heartbeat() -> Value {
         }));
         // The Wazuh agent's report goes with the hourly inventory
         // (docs/wazuh-agent-job.md)
+        // The background service of a Mac, which can read it, sends it
+        // itself (root_channel.rs)
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let sent_by_root = crate::root_channel::listed().ready;
+        #[cfg(windows)]
+        let sent_by_root = false;
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-        snapshots.push(crate::fleet::wazuh::snapshot());
+        if !sent_by_root {
+            snapshots.push(crate::fleet::wazuh::snapshot());
+        }
     }
 
     if Config::get_option("telemetry-activity-enabled") == "Y" {
