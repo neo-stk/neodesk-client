@@ -10,6 +10,7 @@ import urllib.request
 import shutil
 import hashlib
 import re
+import shlex
 import subprocess
 import argparse
 import sys
@@ -1046,7 +1047,12 @@ def build_flutter_dmg(version, features):
     # so the universal-by-default ARCHS_STANDARD doesn't try to link a missing slice.
     # FLUTTER_XCODE_* env vars are forwarded to xcodebuild as build settings.
     mac_arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'
-    xcode_env = f'FLUTTER_XCODE_ARCHS={mac_arch} FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES'
+    # NDVersion in the Info.plist: the Companion's own version, or the release
+    # with its suffix, which the bundle's version can't have. The background
+    # service compares it (src/platform/macos/run_copy.rs).
+    nd_version = os.environ.get('NEODESK_COMPANION_VERSION', '').strip() or release_version(version)
+    xcode_env = (f'FLUTTER_XCODE_ARCHS={mac_arch} FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES '
+                 f'FLUTTER_XCODE_ND_VERSION={shlex.quote(nd_version)}')
     flutter_build = f'flutter build macos --release{FLUTTER_PUB_FLAG}'
     if RELEASE_BUILD:
         # Flutter installs CocoaPods dependencies in config-only mode, before Xcode compiles.

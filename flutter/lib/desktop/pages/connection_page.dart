@@ -298,6 +298,25 @@ class _ConnectionPageState extends State<ConnectionPage>
               () => onConnect(isTcpTunneling: true)
             ),
           ],
+          approvalWays: [
+            (translate('Connect'), () => onConnect(requestApproval: true)),
+            (
+              connectWayLabel(ConnectWay.files),
+              () => onConnect(requestApproval: true, isFileTransfer: true)
+            ),
+            (
+              connectWayLabel(ConnectWay.camera),
+              () => onConnect(requestApproval: true, isViewCamera: true)
+            ),
+            (
+              connectWayLabel(ConnectWay.terminal),
+              () => onConnect(requestApproval: true, isTerminal: true)
+            ),
+            (
+              connectWayLabel(ConnectWay.tunnel),
+              () => onConnect(requestApproval: true, isTcpTunneling: true)
+            ),
+          ],
         ),
         ConnectSignedOutNotice(
           show: bind.isOutgoingOnly(),
@@ -316,7 +335,8 @@ class _ConnectionPageState extends State<ConnectionPage>
       {bool isFileTransfer = false,
       bool isViewCamera = false,
       bool isTerminal = false,
-      bool isTcpTunneling = false}) {
+      bool isTcpTunneling = false,
+      bool requestApproval = false}) {
     var id = _idController.id;
     if (id.replaceAll(' ', '').isEmpty) {
       // connect() returns without a word on an empty ID, so say what is
@@ -330,6 +350,7 @@ class _ConnectionPageState extends State<ConnectionPage>
       return;
     }
     connect(context, id,
+        loginMethod: requestApproval ? kLoginRequestApproval : '',
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,
         isTerminal: isTerminal,

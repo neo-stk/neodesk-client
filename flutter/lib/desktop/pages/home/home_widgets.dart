@@ -417,6 +417,7 @@ class ConnectHeader extends StatelessWidget {
     required this.field,
     required this.onConnect,
     required this.moreWays,
+    this.approvalWays = const [],
     this.error,
   });
 
@@ -426,6 +427,9 @@ class ConnectHeader extends StatelessWidget {
 
   /// (label, action) of More ways to connect.
   final List<(String, VoidCallback)> moreWays;
+
+  /// (label, action) of Request approval below them.
+  final List<(String, VoidCallback)> approvalWays;
 
   /// Shown in place of the hint, such as when Connect is pressed without an
   /// ID.
@@ -471,6 +475,16 @@ class ConnectHeader extends StatelessWidget {
               menuChildren: [
                 for (final m in moreWays)
                   NdMenuItem(label: m.$1, onPressed: m.$2),
+                if (approvalWays.isNotEmpty) ...[
+                  const NdMenuDivider(),
+                  NdSubmenu(
+                    label: translate('Request approval'),
+                    children: [
+                      for (final m in approvalWays)
+                        NdMenuItem(label: m.$1, onPressed: m.$2),
+                    ],
+                  ),
+                ],
               ],
               builder: (context, controller, _) => NdButton(
                 label: tr('nd-home-more-ways'),

@@ -95,10 +95,12 @@ jobs:
         run: cargo test --locked --manifest-path libs/portable/Cargo.toml
 
       # macOS only in the app, but std only: its tests run anywhere
-      - name: macOS launchd jobs
+      - name: macOS launchd jobs and the copy that runs as root
         run: |
-          rustc --edition 2021 --test src/platform/macos/job_names.rs -o "$RUNNER_TEMP/job_names"
-          "$RUNNER_TEMP/job_names"
+          for file in job_names service_copy renamed_bundle bundle_layout; do
+            rustc --edition 2021 --test "src/platform/macos/$file.rs" -o "$RUNNER_TEMP/$file"
+            "$RUNNER_TEMP/$file"
+          done
 
       - name: hbb_common
         run: cargo test --locked -p hbb_common --lib
@@ -110,6 +112,16 @@ jobs:
       # display
       - name: NeoDesk
         run: xvfb-run -a cargo test --locked --features linux-pkg-config,drm --lib
+
+      # The runner's own account can't drop to another one, and the test
+      # skips itself there
+      - name: The file helper as root
+        run: |
+          exe="$(cargo test --locked --features linux-pkg-config,drm --lib --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "librustdesk") | .executable // empty')"
+          sudo env HOME=/root "$exe" file_helper:: --nocapture 2>&1 | tee root-tests.txt
+          grep -q 'test result: ok. [1-9]' root-tests.txt
+          ! grep 'skipped: ' root-tests.txt
 
   # The macOS signing script's notarisation, against a stand-in rcodesign
   scripts:
@@ -124,6 +136,7 @@ jobs:
           python3 scripts/test_retry_fetch.py
           python3 scripts/test_release_tag.py
           python3 scripts/test_tidy_build_caches.py
+          python3 scripts/test_report_nightly.py
 
       # The release builds run them too; here a mistake shows before the merge
       - name: Packaging contract and release scripts

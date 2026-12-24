@@ -789,7 +789,8 @@ pub fn is_can_screen_recording(_prompt: bool) -> bool {
 #[inline]
 pub fn is_installed_daemon(_prompt: bool) -> bool {
     #[cfg(target_os = "macos")]
-    return crate::platform::macos::is_installed_daemon(_prompt);
+    return crate::platform::macos::is_installed_daemon(_prompt)
+        && (_prompt || !crate::platform::macos::service_needs_install());
     #[cfg(windows)]
     return !crate::platform::windows::is_self_service_missing();
     #[cfg(not(any(windows, target_os = "macos")))]

@@ -149,7 +149,15 @@ fn macos_service_ipc_allows_gui_and_service_binaries(
     let Some(current_dir) = current_exe.parent() else {
         return false;
     };
-    if !executable_paths_match(peer_dir, current_dir) {
+    // The service, and the app at the login window, run from root's copy of the app, the person's
+    // app from /Applications (platform/macos/service_copy.rs)
+    if !executable_paths_match(peer_dir, current_dir)
+        && !crate::platform::macos::service_copy::both_installed(
+            peer_dir,
+            current_dir,
+            &crate::platform::macos::app_link::installed_bundles(&crate::get_app_name()),
+        )
+    {
         return false;
     }
 
@@ -885,12 +893,14 @@ fn authorize_user_server_process(
     let Ok(peer_exe) = peer_exe_canonical_path_by_pid(peer_pid) else {
         return false;
     };
-    let expected_path = PathBuf::from(format!(
-        "/Applications/{}.app/Contents/MacOS/{}",
-        crate::get_app_name(),
-        crate::get_app_name()
-    ));
-    let Ok(expected_path) = fs::canonicalize(expected_path) else {
+    // At the login window root runs its copy of the app
+    let bundle = if expected_uid == 0 {
+        use crate::platform::macos::service_copy;
+        service_copy::bundle(Path::new(service_copy::LIBRARY), &crate::get_app_name())
+    } else {
+        PathBuf::from(format!("/Applications/{}.app", crate::get_app_name()))
+    };
+    let Ok(expected_path) = fs::canonicalize(bundle.join("Contents/MacOS").join(crate::get_app_name())) else {
         return false;
     };
     paths_refer_to_same_file(&peer_exe, &expected_path)

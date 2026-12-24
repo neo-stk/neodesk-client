@@ -1608,7 +1608,7 @@ impl<T: InvokeUiSession> Session<T> {
             if let Some(pi) = pi {
                 if pi.windows_sessions.current_sid == sid {
                     if self.is_file_transfer() {
-                        if pi.username.is_empty() {
+                        if crate::client::headless_peer::files_need_sign_in(&pi) {
                             self.on_error(
                                 "No active console user logged on, please connect and logon first.",
                             );
@@ -1798,7 +1798,9 @@ impl<T: InvokeUiSession> Interface for Session<T> {
             self.set_permission("restart", false);
         }
         if self.is_file_transfer() {
-            if pi.username.is_empty() && pi.windows_sessions.sessions.is_empty() {
+            if crate::client::headless_peer::files_need_sign_in(&pi)
+                && pi.windows_sessions.sessions.is_empty()
+            {
                 self.on_error("No active console user logged on, please connect and logon first.");
                 return;
             }

@@ -150,6 +150,10 @@ const String kOptionAllowRemoteConfigModification =
     "allow-remote-config-modification";
 const String kOptionVerificationMethod = "verification-method";
 const String kOptionApproveMode = "approve-mode";
+
+/// The session asks the person at the other computer and sends no password
+/// (src/client/login_method.rs).
+const String kLoginRequestApproval = "request-approval";
 const String kOptionAllowNumericOneTimePassword =
     "allow-numeric-one-time-password";
 const String kOptionCollapseToolbar = "collapse_toolbar";

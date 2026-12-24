@@ -2815,6 +2815,9 @@ impl Connection {
             nd_signin::add_capability(&mut platform_additions, nd_signin_host::can_sign_in());
             platform_additions.insert(crate::auto_login::CAPABILITY_KEY.into(), json!(true));
             platform_additions.insert(crate::client::skipped_files::CAPABILITY_KEY.into(), json!(true));
+            if crate::headless::ENABLED {
+                platform_additions.insert(crate::client::headless_peer::CAPABILITY_KEY.into(), json!(true));
+            }
         }
 
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -4478,6 +4481,17 @@ impl Connection {
                 }
                 self.nd_ask_person(lr.my_id, lr.my_name, &lr.nd_caller_secret)
                     .await;
+                // Nobody can click Allow here: a caller who asked for
+                // approval hears it (client/login_method.rs), any other one
+                // has the password prompt open
+                #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+                let vouched = self.nd_caller.is_some();
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                let vouched = false;
+                if password::approve_mode() == ApproveMode::Password && !vouched {
+                    self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_EMPTY)
+                        .await;
+                }
             } else {
                 let (failure, res) = self.check_failure(0).await;
                 if !res {
