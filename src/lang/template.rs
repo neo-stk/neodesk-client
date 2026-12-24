@@ -898,6 +898,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-title", ""),
         ("nd-join-leave", ""),
         ("nd-wazuh-removed", ""),
+        ("nd-approval-password-only", ""),
+        ("Request approval", ""),
         ("nd-wazuh-taken-over", ""),
         ("nd-join-leave-password", ""),
         ("nd-console-password-ended", ""),

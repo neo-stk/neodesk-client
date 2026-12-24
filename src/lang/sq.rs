@@ -841,6 +841,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-title", "Të bashkohet me një server tjetër?"),
         ("nd-join-leave", "Të largohet nga {} dhe të bashkohet me {}? Ky kompjuter nuk do të arrihet më përmes serverit të vjetër."),
         ("nd-wazuh-removed", "Serveri juaj NeoDesk hoqi agjentin Wazuh që serveri juaj i mëparshëm menaxhonte në këtë kompjuter."),
+        ("nd-approval-password-only", "Kompjuteri tjetër pranon vetëm fjalëkalim. Atje askush nuk mund ta miratojë seancën."),
+        ("Request approval", "Kërko miratim"),
         ("nd-wazuh-taken-over", "Serveri juaj NeoDesk tani e menaxhon agjentin Wazuh në këtë kompjuter. Më parë e menaxhonte serveri juaj i mëparshëm."),
         ("nd-join-leave-password", "Fjalëkalimi që serveri i vjetër vendosi për këtë kompjuter do të hiqet. Nëse serveri i ri nuk vendos asnjë, vendosni tuajin te Cilësimet, Siguria."),
         ("nd-console-password-ended", "Fjalëkalimi që serveri juaj i mëparshëm kishte vendosur për këtë kompjuter u hoq. Mund të vendosni tuajin te Cilësimet, Siguria."),

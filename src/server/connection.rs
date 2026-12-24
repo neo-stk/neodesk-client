@@ -4481,6 +4481,17 @@ impl Connection {
                 }
                 self.nd_ask_person(lr.my_id, lr.my_name, &lr.nd_caller_secret)
                     .await;
+                // Nobody can click Allow here: a caller who asked for
+                // approval hears it (client/login_method.rs), any other one
+                // has the password prompt open
+                #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+                let vouched = self.nd_caller.is_some();
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                let vouched = false;
+                if password::approve_mode() == ApproveMode::Password && !vouched {
+                    self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_EMPTY)
+                        .await;
+                }
             } else {
                 let (failure, res) = self.check_failure(0).await;
                 if !res {
