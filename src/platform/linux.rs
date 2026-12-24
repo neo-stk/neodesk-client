@@ -1470,11 +1470,11 @@ fn should_start_server(
         // Its audit records would be lost with it. When it can't be asked, it
         // is gone or hangs, and the restart is what helps.
         match hold.decide(Instant::now(), || {
-            crate::ipc::get_undelivered_audit_records().unwrap_or(0)
+            crate::ipc::get_audit_records_at_risk().unwrap_or(0)
         }) {
             Restart::Wait { first } => {
                 if first {
-                    log::info!("The restart of the server process waits, it has audit records to deliver");
+                    log::info!("The restart of the server process waits, it has audit records that are not on the disk");
                 }
                 return false;
             }

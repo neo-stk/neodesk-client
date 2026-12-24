@@ -1701,7 +1701,7 @@ fn neodesk_api_url(url: &str) -> bool {
 }
 
 #[cfg(not(target_os = "ios"))]
-fn is_sealed_api_url(url: &str, api: &str) -> bool {
+pub(crate) fn is_sealed_api_url(url: &str, api: &str) -> bool {
     let on_server = url::Url::parse(url).map_or(false, |parsed| {
         path_after_api_server(&parsed, api).map_or(false, |path| path.contains("/api/"))
     });
@@ -1888,6 +1888,11 @@ pub enum SealedPost {
     TooLarge(String),
     /// Nothing was sent: the URL isn't one of the API server of the settings.
     OtherServer,
+    /// Nothing was sent: the server doesn't take the time of so old a record,
+    /// and would store it as newer than it is.
+    TooOld,
+    /// Nobody answered, or a proxy said that nobody is behind it.
+    Unreachable(String),
     Failed(String),
 }
 
@@ -1896,16 +1901,22 @@ pub enum SealedPost {
 /// ([`crate::hbbs_http::neodesk::telemetry_server_key`]).
 #[cfg(not(target_os = "ios"))]
 pub async fn post_sealed_record(url: &str, record: &Value) -> SealedPost {
+    if configured_api_server().is_empty() {
+        return SealedPost::Unreachable("no server is set".to_owned());
+    }
     if !neodesk_api_url(url) {
         return SealedPost::OtherServer;
     }
     for _ in 0..2 {
         let key = match crate::hbbs_http::neodesk::telemetry_server_key().await {
+            Ok(key) if !takes_age(record, key.as_ref().is_some_and(|key| key.hybrid.is_some())) => {
+                return SealedPost::TooOld;
+            }
             Ok(Some(key)) => key,
             Ok(None) => {
                 return match post_request_with_status(url.to_owned(), record.to_string(), "").await {
                     Ok((status, text)) => SealedPost::Answer(status, text),
-                    Err(err) => SealedPost::Failed(err.to_string()),
+                    Err(err) => SealedPost::Unreachable(err.to_string()),
                 };
             }
             Err(err) => return SealedPost::NotOpened(err.to_string()),
@@ -1924,7 +1935,7 @@ pub async fn post_sealed_record(url: &str, record: &Value) -> SealedPost {
         };
         let (status, text, reply) = match crate::hbbs_http::sealed_turn::one_record(exchange).await {
             Ok(answer) => answer,
-            Err(err) => return SealedPost::Failed(err.to_string()),
+            Err(err) => return SealedPost::Unreachable(err.to_string()),
         };
         let answer = serde_json::from_str::<Value>(&text).unwrap_or_default();
         if let Some(envelope) = answer.get("neodesk_envelope") {
@@ -1942,6 +1953,7 @@ pub async fn post_sealed_record(url: &str, record: &Value) -> SealedPost {
         match unsealed_verdict(status, &answer) {
             Unsealed::Busy => return SealedPost::Busy(told),
             Unsealed::TooLarge => return SealedPost::TooLarge(told),
+            Unsealed::Nobody => return SealedPost::Unreachable(told),
             verdict => {
                 if matches!(reply, ReplyKey::OneTime(_)) {
                     crate::hbbs_http::neodesk::refetch_telemetry_key("a sealed record got an unsealed answer");
@@ -1957,11 +1969,22 @@ pub async fn post_sealed_record(url: &str, record: &Value) -> SealedPost {
     SealedPost::NotOpened("the server has no key for it".to_owned())
 }
 
+/// How old a record may be for the server to keep its own time: 7 days for one
+/// that has a hybrid key (docs/hybrid-encryption.md in neodesk, Audit records).
+/// Those before it, up to 4.2.1, know no age, and get none older than 48 hours.
+#[cfg(not(target_os = "ios"))]
+fn takes_age(record: &Value, hybrid: bool) -> bool {
+    let days = if hybrid { 7 } else { 2 };
+    record["age_seconds"].as_u64().map_or(true, |age| age <= days * 24 * 3600)
+}
+
 #[derive(Debug, PartialEq)]
 enum Unsealed {
     Busy,
     TooLarge,
     NotOpened,
+    /// A proxy has no server behind it.
+    Nobody,
     /// Whoever answered, it wasn't about the content.
     Other,
 }
@@ -1974,6 +1997,7 @@ fn unsealed_verdict(status: u16, answer: &Value) -> Unsealed {
     match status {
         429 => Unsealed::Busy,
         413 => Unsealed::TooLarge,
+        502..=504 => Unsealed::Nobody,
         401 if answer.get("error").and_then(Value::as_str) == Some("secure_envelope_rejected") => {
             Unsealed::NotOpened
         }
@@ -5297,9 +5321,25 @@ mod kx_tests {
             (400, json!({"error": "Invalid conn_type"}), Unsealed::Other),
             (401, json!({"error": "unauthorized"}), Unsealed::Other),
             (404, Value::Null, Unsealed::Other),
-            (502, Value::Null, Unsealed::Other),
+            (502, Value::Null, Unsealed::Nobody),
         ] {
             assert_eq!(unsealed_verdict(status, &answer), want, "{status} {answer}");
+        }
+    }
+
+    /// A wrong time in the audit log is worse than a missing record.
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn a_record_goes_only_to_a_server_that_keeps_its_time() {
+        let day = 24 * 3600;
+        for (age, hybrid, takes) in [
+            (json!({}), false, true),
+            (json!({"age_seconds": 2 * day}), false, true),
+            (json!({"age_seconds": 2 * day + 1}), false, false),
+            (json!({"age_seconds": 7 * day}), true, true),
+            (json!({"age_seconds": 7 * day + 1}), true, false),
+        ] {
+            assert_eq!(takes_age(&age, hybrid), takes, "{age} {hybrid}");
         }
     }
 

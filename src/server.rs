@@ -75,6 +75,7 @@ pub mod input_service {
 }
 
 pub(crate) mod audit_outbox;
+pub(crate) mod kept_records;
 mod connection;
 mod idle_tracker;
 mod login_failure_check;
@@ -834,6 +835,7 @@ pub async fn start_server(is_server: bool, no_server: bool) {
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         wait_initial_config_sync().await;
+        audit_outbox::start();
         #[cfg(target_os = "windows")]
         crate::platform::try_kill_broker();
         #[cfg(feature = "hwcodec")]
