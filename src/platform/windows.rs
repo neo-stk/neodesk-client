@@ -3419,6 +3419,12 @@ pub fn is_elevated(process_id: Option<DWORD>) -> ResultType<bool> {
             )
         }
         let _token = RAIIHandle(token);
+        token_is_elevated(token)
+    }
+}
+
+fn token_is_elevated(token: HANDLE) -> ResultType<bool> {
+    unsafe {
         let mut token_elevation: TOKEN_ELEVATION = mem::zeroed();
         let mut size: DWORD = 0;
         if GetTokenInformation(
@@ -3517,13 +3523,16 @@ pub fn is_process_running_as_system(process_id: DWORD) -> ResultType<bool> {
     }
 }
 
-/// Whether the client of the named pipe `pipe` (this process's end of it)
-/// runs as LocalSystem, read from the client's own token by impersonating
-/// it. Unlike opening the client's process, this works when this process
-/// isn't elevated: the Identification level, which needs no privilege, is
-/// enough to read the token. An error when the client allows no
+/// Reads the token of the client of the named pipe `pipe` (this process's
+/// end of it) by impersonating it. Unlike opening the client's process, this
+/// works when this process isn't elevated, and it is the client itself, not
+/// whoever has its process ID now: the Identification level, which needs no
+/// privilege, is enough to read the token. An error when the client allows no
 /// impersonation (anonymous) or the token can't be read.
-pub fn pipe_client_is_local_system(pipe: WinHANDLE) -> ResultType<bool> {
+fn with_pipe_client_token<T>(
+    pipe: WinHANDLE,
+    read: impl FnOnce(WinHANDLE) -> ResultType<T>,
+) -> ResultType<T> {
     use windows::Win32::{
         Security::RevertToSelf,
         System::{
@@ -3541,15 +3550,31 @@ pub fn pipe_client_is_local_system(pipe: WinHANDLE) -> ResultType<bool> {
             std::process::abort();
         }
         opened.map_err(|e| anyhow!("Failed to open the pipe client's token: {}", e))?;
-        let result = (|| -> ResultType<bool> {
-            let buffer = read_token_user_buffer(token, "the pipe client")?;
-            let token_user: TOKEN_USER =
-                std::ptr::read_unaligned(buffer.as_ptr() as *const TOKEN_USER);
-            Ok(IsWellKnownSid(token_user.User.Sid, WinLocalSystemSid).as_bool())
-        })();
+        let result = read(token);
         let _ = WinCloseHandle(token);
         result
     }
+}
+
+fn token_is_local_system(token: WinHANDLE) -> ResultType<bool> {
+    unsafe {
+        let buffer = read_token_user_buffer(token, "the pipe client")?;
+        let token_user: TOKEN_USER = std::ptr::read_unaligned(buffer.as_ptr() as *const TOKEN_USER);
+        Ok(IsWellKnownSid(token_user.User.Sid, WinLocalSystemSid).as_bool())
+    }
+}
+
+/// Whether the client of the named pipe `pipe` runs as LocalSystem.
+pub fn pipe_client_is_local_system(pipe: WinHANDLE) -> ResultType<bool> {
+    with_pipe_client_token(pipe, token_is_local_system)
+}
+
+/// Whether the client of the named pipe `pipe` runs as LocalSystem or with
+/// the rights of an administrator.
+pub fn pipe_client_is_privileged(pipe: WinHANDLE) -> ResultType<bool> {
+    with_pipe_client_token(pipe, |token| {
+        Ok(token_is_local_system(token)? || token_is_administrator(token.0 as HANDLE))
+    })
 }
 
 pub fn get_process_executable_path(process_id: DWORD) -> ResultType<PathBuf> {
@@ -3926,27 +3951,16 @@ pub fn is_user_token_admin(user_token: HANDLE) -> ResultType<bool> {
     }
 }
 
-/// Whether the process `pid` runs with the rights of an administrator: an
+/// Whether a program with this token has the rights of an administrator: an
 /// elevated token in which the Administrators group is enabled. A token
 /// that `runas /trustlevel` or another restriction made keeps its
 /// elevation but has the group for deny only (neodeskapp/neodesk#439).
-pub fn is_process_administrator(pid: DWORD) -> bool {
-    use hbb_common::platform::windows::RAIIHandle;
+fn token_is_administrator(token: HANDLE) -> bool {
     use winapi::um::winnt::{SE_GROUP_ENABLED, SE_GROUP_USE_FOR_DENY_ONLY};
-    if !is_elevated(Some(pid)).unwrap_or(false) {
+    if !token_is_elevated(token).unwrap_or(false) {
         return false;
     }
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        if handle == NULL {
-            return false;
-        }
-        let _handle = RAIIHandle(handle);
-        let mut token: HANDLE = mem::zeroed();
-        if OpenProcessToken(handle, TOKEN_QUERY, &mut token) == FALSE {
-            return false;
-        }
-        let _token = RAIIHandle(token);
         let mut size: DWORD = 0;
         GetTokenInformation(token, TokenGroups, std::ptr::null_mut(), 0, &mut size);
         if size == 0 {
