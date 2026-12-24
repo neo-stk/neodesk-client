@@ -26,9 +26,9 @@ class TidyBuildCaches(unittest.TestCase):
     def test_keeps_the_newest_of_each_platform(self) -> None:
         self.assertEqual(
             self.ids(
-                cache(1, "macos-15-build-for-macOS-Darwin-arm64-a3de43cd-e38ab21a"),
-                cache(2, "macos-15-intel-build-for-macOS-Darwin-x64-0a0727fd-e38ab21a"),
-                cache(3, "macos-15-build-for-macOS-Darwin-arm64-b4de43cd-4e87c819"),
+                cache(1, f"macos-aarch64-apple-darwin-rust-1.100.1-{HASH_A}"),
+                cache(2, f"macos-x86_64-apple-darwin-rust-1.100.1-{HASH_A}"),
+                cache(3, f"macos-aarch64-apple-darwin-rust-1.101.0-{HASH_B}"),
                 cache(4, f"linux-x86_64-unknown-linux-gnu-rust-1.100.1-{HASH_A}"),
                 cache(5, f"linux-aarch64-unknown-linux-gnu-rust-1.100.1-{HASH_A}"),
                 cache(6, f"linux-x86_64-unknown-linux-gnu-rust-1.101.0-{HASH_B}"),
@@ -40,11 +40,11 @@ class TidyBuildCaches(unittest.TestCase):
         )
 
     def test_leaves_other_branches_and_other_caches_alone(self) -> None:
-        key = "macos-15-build-for-macOS-Darwin-arm64-a3de43cd-"
+        key = "macos-aarch64-apple-darwin-rust-1.100.1-"
         self.assertEqual(
             self.ids(
-                cache(1, key + "11111111", "refs/pull/1/merge"),
-                cache(2, key + "22222222"),
+                cache(1, key + HASH_A, "refs/pull/1/merge"),
+                cache(2, key + HASH_B),
                 cache(3, f"bridge-files-v1-flutter3.22.3-frb1.80.1-{HASH_A}"),
                 cache(4, f"bridge-files-v1-flutter3.22.3-frb1.80.1-{HASH_B}"),
                 cache(5, "SignCli-0.9.1-beta.26227.3"),

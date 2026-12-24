@@ -339,7 +339,9 @@ jobs:
     if: >-
       !cancelled() && needs.package.result == 'success' &&
       needs.package.outputs.macos == 'true'
-    runs-on: macos-26
+    # The check reads the files and runs none of them, so the processor doesn't
+    # matter, and Intel runners are free sooner
+    runs-on: macos-15-intel
     timeout-minutes: 30
     permissions:
       contents: read

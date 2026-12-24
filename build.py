@@ -1036,9 +1036,11 @@ def build_flutter_dmg(version, features):
     if companion_build():
         name_macos_bundle('NeoDesk Companion')
     if not skip_cargo:
+        # The library and the service are all the bundle takes; the other programs
+        # would each be linked with LTO for nothing.
         # set minimum osx build target, now is 10.14, which is the same as the flutter xcode project
         system2(
-            f'MACOSX_DEPLOYMENT_TARGET=10.14 cargo build --locked --features {features} --release')
+            f'MACOSX_DEPLOYMENT_TARGET=10.14 cargo build --locked --features {features} --lib --bin service --release')
     # copy dylib
     system2(
         "cp target/release/liblibrustdesk.dylib target/release/librustdesk.dylib")
