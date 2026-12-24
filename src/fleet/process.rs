@@ -333,11 +333,11 @@ mod tests {
         let marker =
             std::env::temp_dir().join(format!("neodesk-fleet-kill-{}", uuid::Uuid::new_v4()));
         let script = format!(
-            "(sleep 5; touch '{}') & echo started; sleep 30",
+            "(sleep 2; touch '{}') & echo started; sleep 30",
             marker.display()
         );
         let begun = Instant::now();
-        let outcome = run(shell(&script), Duration::from_secs(3)).unwrap();
+        let outcome = run(shell(&script), Duration::from_secs(1)).unwrap();
         assert!(outcome.timed_out);
         assert_eq!(outcome.exit_code, None);
         assert!(outcome.output.contains("started"));
@@ -347,7 +347,7 @@ mod tests {
             begun.elapsed()
         );
         // The background child died with the group
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(Duration::from_secs(2));
         assert!(!marker.exists(), "a child outlived the timeout");
     }
 

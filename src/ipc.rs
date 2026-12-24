@@ -3920,17 +3920,32 @@ pub(crate) mod device_key_tests {
         panic!("the test IPC server did not start");
     }
 
-    /// Sends each request as raw bytes and collects what came back within
-    /// five seconds each, enough for a busy computer. None when the server cannot be reached.
+    /// Sends each request as raw bytes and collects what came back. A request
+    /// the server leaves unanswered is followed by one it always answers, so
+    /// silence shows with that answer; the five seconds are for a busy
+    /// computer. None when the server cannot be reached.
     #[tokio::main(flavor = "current_thread")]
     pub(crate) async fn ask(postfix: &str, requests: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
         let mut c = connect(5000, postfix).await.ok()?;
         let mut answers = Vec::new();
         for request in requests {
             c.send_raw(request.clone().into()).await.ok()?;
-            if let Ok(Ok(answer)) = timeout(5000, c.next_raw()).await {
-                answers.push(answer.to_vec());
+            let always_answered = matches!(answer_of(Some(request)), Some(Data::SyncConfig(_)));
+            if !always_answered {
+                // Fails when the server closed the connection over the request
+                let _ = c.send_raw(self::request(&Data::SyncConfig(None)).into()).await;
             }
+            let Ok(Ok(answer)) = timeout(5000, c.next_raw()).await else {
+                continue;
+            };
+            let answer = answer.to_vec();
+            if !always_answered {
+                if matches!(answer_of(Some(&answer)), Some(Data::SyncConfig(Some(_)))) {
+                    continue;
+                }
+                let _ = timeout(5000, c.next_raw()).await;
+            }
+            answers.push(answer);
         }
         Some(answers)
     }

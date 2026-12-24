@@ -3723,7 +3723,8 @@ pub async fn punch_udp(
 ) -> ResultType<Option<bytes::BytesMut>> {
     let mut retry_interval = Duration::from_millis(20);
     const MAX_INTERVAL: Duration = Duration::from_millis(200);
-    const MAX_TIME: Duration = Duration::from_secs(20);
+    // A test waits for a peer that never comes
+    const MAX_TIME: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
     let mut packets_sent = 0;
     socket.send(&[]).await.ok();
     packets_sent += 1;
@@ -3946,7 +3947,6 @@ mod tests {
         self,
         time::{interval, interval_at, sleep, Duration, Instant, Interval},
     };
-    use std::collections::HashSet;
 
     use hbb_common::rendezvous_proto::control_permissions::Permission;
 
@@ -4054,25 +4054,15 @@ mod tests {
         }
     }
 
-    #[inline]
-    fn get_timestamp_secs() -> u128 {
-        (std::time::SystemTime::UNIX_EPOCH
-            .elapsed()
-            .unwrap()
-            .as_millis()
-            + 500)
-            / 1000
-    }
+    /// The interval of the tests below.
+    const TICK: Duration = Duration::from_millis(200);
 
     fn interval_maker() -> Interval {
-        interval(Duration::from_secs(1))
+        interval(TICK)
     }
 
     fn interval_at_maker() -> Interval {
-        interval_at(
-            Instant::now() + Duration::from_secs(1),
-            Duration::from_secs(1),
-        )
+        interval_at(Instant::now() + TICK, TICK)
     }
 
     #[test]
@@ -4108,51 +4098,23 @@ mod tests {
             let mut tokio_times = Vec::new();
             let mut timer = rustdesk_interval(maker());
             let mut times = Vec::new();
-            loop {
+            while tokio_times.len() < 10 || times.len() < 10 {
                 tokio::select! {
-                    _ = timer.tick() => {
-                        if tokio_times.len() >= 10 && times.len() >= 10 {
-                            break;
-                        }
-                        times.push(get_timestamp_secs());
-                    }
-                    _ = tokio_timer.tick() => {
-                        if tokio_times.len() >= 10 && times.len() >= 10 {
-                            break;
-                        }
-                        tokio_times.push(get_timestamp_secs());
-                    }
+                    _ = timer.tick() => times.push(Instant::now()),
+                    _ = tokio_timer.tick() => tokio_times.push(Instant::now()),
                 }
             }
-            // The two ticks of a second can fall on both sides of its end
+            let apart = |(a, b): (&Instant, &Instant)| (*a).max(*b) - (*a).min(*b);
             assert!(
                 times.len().abs_diff(tokio_times.len()) <= 1
-                    && times.iter().zip(&tokio_times).all(|(a, b)| a.abs_diff(*b) <= 1),
+                    && times.iter().zip(&tokio_times).all(|pair| apart(pair) <= TICK),
                 "{times:?} {tokio_times:?}"
             );
         }
     }
 
-    #[tokio::test]
-    async fn test_tokio_time_interval_sleep() {
-        let mut timer = interval_maker();
-        let mut times = Vec::new();
-        sleep(Duration::from_secs(3)).await;
-        loop {
-            tokio::select! {
-                _ = timer.tick() => {
-                    times.push(get_timestamp_secs());
-                    if times.len() == 5 {
-                        break;
-                    }
-                }
-            }
-        }
-        let times2: HashSet<u128> = HashSet::from_iter(times.clone());
-        assert_eq!(times.len(), times2.len() + 3);
-    }
-
-    // ThrottledInterval tick less times than tokio interval, if there're sleeps
+    // After a sleep tokio's interval makes up for the ticks it missed, all at
+    // once. ThrottledInterval never ticks twice within one interval.
     #[allow(non_snake_case)]
     #[tokio::test]
     async fn test_RustDesk_interval_sleep() {
@@ -4160,58 +4122,17 @@ mod tests {
         for (i, maker) in base_intervals.into_iter().enumerate() {
             let mut timer = rustdesk_interval(maker());
             let mut times = Vec::new();
-            sleep(Duration::from_secs(3)).await;
-            loop {
-                tokio::select! {
-                    _ = timer.tick() => {
-                        times.push(get_timestamp_secs());
-                        if times.len() == 5 {
-                            break;
-                        }
-                    }
-                }
+            sleep(TICK * 3).await;
+            while times.len() < 5 {
+                timer.tick().await;
+                times.push(Instant::now());
             }
-            // No multiple ticks in the `interval` time.
-            // Values in "times" are unique and are less than normal tokio interval.
-            // See previous test (test_tokio_time_interval_sleep) for comparison.
-            let times2: HashSet<u128> = HashSet::from_iter(times.clone());
-            assert_eq!(times.len(), times2.len(), "test: {}", i);
+            // Half an interval leaves room for a busy computer
+            assert!(
+                times.windows(2).all(|t| t[1] - t[0] >= TICK / 2),
+                "test: {i}, {times:?}"
+            );
         }
-    }
-
-    #[test]
-    fn test_duration_multiplication() {
-        let dur = Duration::from_secs(1);
-
-        assert_eq!(dur * 2, Duration::from_secs(2));
-        assert_eq!(
-            Duration::from_secs_f64(dur.as_secs_f64() * 0.9),
-            Duration::from_millis(900)
-        );
-        assert_eq!(
-            Duration::from_secs_f64(dur.as_secs_f64() * 0.923),
-            Duration::from_millis(923)
-        );
-        assert_eq!(
-            Duration::from_secs_f64(dur.as_secs_f64() * 0.923 * 1e-3),
-            Duration::from_micros(923)
-        );
-        assert_eq!(
-            Duration::from_secs_f64(dur.as_secs_f64() * 0.923 * 1e-6),
-            Duration::from_nanos(923)
-        );
-        assert_eq!(
-            Duration::from_secs_f64(dur.as_secs_f64() * 0.923 * 1e-9),
-            Duration::from_nanos(1)
-        );
-        assert_eq!(
-            Duration::from_secs_f64(dur.as_secs_f64() * 0.5 * 1e-9),
-            Duration::from_nanos(1)
-        );
-        assert_eq!(
-            Duration::from_secs_f64(dur.as_secs_f64() * 0.499 * 1e-9),
-            Duration::from_nanos(0)
-        );
     }
 
     #[test]

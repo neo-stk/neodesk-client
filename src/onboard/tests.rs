@@ -383,12 +383,14 @@ fn a_console_that_never_answers_is_unreachable_within_15_seconds() {
     };
     let started = Instant::now();
     let result = block_on(async {
-        let http = Http::new(console).await?;
+        let mut http = Http::new(console).await?;
+        assert!(http.timeout <= Duration::from_secs(15), "{:?}", http.timeout);
+        http.timeout = Duration::from_secs(1);
         redeem_join(&http, "ABCDEF23", &device(), &[]).await
     });
     assert_eq!(result, Err(OnboardError::Unreachable));
     assert!(
-        started.elapsed() < Duration::from_secs(17),
+        started.elapsed() < Duration::from_secs(10),
         "{:?}",
         started.elapsed()
     );

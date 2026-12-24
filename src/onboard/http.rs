@@ -219,11 +219,12 @@ impl Answer {
 /// closed in between would fail the next poll.
 pub struct Http {
     console: Console,
+    pub(super) timeout: Duration,
 }
 
 impl Http {
     pub async fn new(console: Console) -> Result<Self, OnboardError> {
-        let http = Self { console };
+        let http = Self { console, timeout: REQUEST_TIMEOUT };
         // Learns how TLS works with this console once.
         http.client().await?;
         Ok(http)
@@ -278,7 +279,7 @@ impl Http {
         bearer: Option<&str>,
     ) -> Result<Answer, OnboardError> {
         let mut request = request
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(self.timeout)
             .header(reqwest::header::ACCEPT, "application/json");
         if let Some(token) = bearer {
             request = request.bearer_auth(token);
