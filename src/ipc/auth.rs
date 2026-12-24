@@ -900,12 +900,14 @@ fn authorize_user_server_process(
     let Ok(peer_exe) = peer_exe_canonical_path_by_pid(peer_pid) else {
         return false;
     };
-    // At the login window root runs its copy of the app
-    let bundle = if expected_uid == 0 {
+    // At the login window root runs its copy of the app, and so does the
+    // person on a managed Mac whose app is gone (run_copy::run_agent)
+    let app = PathBuf::from(format!("/Applications/{}.app", crate::get_app_name()));
+    let bundle = if expected_uid == 0 || !app.exists() {
         use crate::platform::macos::service_copy;
         service_copy::bundle(Path::new(service_copy::LIBRARY), &crate::get_app_name())
     } else {
-        PathBuf::from(format!("/Applications/{}.app", crate::get_app_name()))
+        app
     };
     let Ok(expected_path) = fs::canonicalize(bundle.join("Contents/MacOS").join(crate::get_app_name())) else {
         return false;

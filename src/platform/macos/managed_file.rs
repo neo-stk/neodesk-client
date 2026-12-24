@@ -26,7 +26,11 @@ pub fn folder(app_name: &str) -> PathBuf {
 }
 
 pub fn path(app_name: &str) -> PathBuf {
-    folder(app_name).join(FILE_NAME)
+    in_folder(&folder(app_name))
+}
+
+pub fn in_folder(folder: &Path) -> PathBuf {
+    folder.join(FILE_NAME)
 }
 
 /// The file with the service's own key.

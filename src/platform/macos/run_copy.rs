@@ -3,7 +3,7 @@
 //! new version someone dragged to /Applications.
 
 use super::{
-    bundle_layout, get_bundle_id, is_root, job_names, job_stem, read_bundle_plist_value,
+    bundle_layout, get_bundle_id, is_root, job_names, job_stem, managed_file, read_bundle_plist_value,
     renamed_bundle, service_copy, validate_update_tree, write_plists,
 };
 use hbb_common::{
@@ -623,7 +623,9 @@ pub fn run_starter(service: &str) -> i32 {
 
 /// `service --agent`, which launchd starts in each session: becomes the
 /// app's `--server`. The signed-in person gets the app in /Applications. At
-/// the login window this is root, and root gets the copy.
+/// the login window this is root, and root gets the copy. So does the person
+/// on a managed Mac whose app is gone, or nobody could look after it until
+/// somebody puts the app back.
 pub fn run_agent() -> i32 {
     let Some(copy) = std::env::current_exe().ok().and_then(|exe| service_copy::bundle_of_program(&exe)) else {
         return 1;
@@ -632,18 +634,40 @@ pub fn run_agent() -> i32 {
     let Some(name) = copy.file_stem().map(|name| name.to_owned()) else {
         return 1;
     };
-    let app = if unsafe { libc::geteuid() } == 0 {
-        copy
-    } else {
-        hide_from_launch_services(&copy);
-        Path::new(renamed_bundle::APPLICATIONS).join(copy.file_name().unwrap_or_default())
+    let program = |app: &Path| app.join("Contents/MacOS").join(&name);
+    let become_app = |app: &Path| {
+        let err = Command::new(program(app)).arg("--server").exec();
+        eprintln!("{}: {err}", app.display());
     };
-    let err = Command::new(app.join("Contents/MacOS").join(name)).arg("--server").exec();
-    eprintln!("{}: {err}", app.display());
+    if unsafe { libc::geteuid() } == 0 {
+        become_app(&copy);
+        std::thread::sleep(Duration::from_secs(10));
+        return 1;
+    }
+    hide_from_launch_services(&copy);
+    let app = Path::new(renamed_bundle::APPLICATIONS).join(copy.file_name().unwrap_or_default());
+    become_app(&app);
     // launchd starts a job again that failed: a new version may be on its
     // way to /Applications
-    std::thread::sleep(Duration::from_secs(10));
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_secs(10));
+        if program(&app).exists() {
+            return 1;
+        }
+    }
+    if is_managed(&copy) {
+        become_app(&copy);
+    }
     1
+}
+
+/// Whether a server manages this Mac, by the install-time file next to the
+/// folder of the copy.
+fn is_managed(copy: &Path) -> bool {
+    let Some(folder) = copy.parent().and_then(Path::parent) else {
+        return false;
+    };
+    matches!(managed_file::read(&managed_file::in_folder(folder)), Ok(Some(_)))
 }
 
 /// Takes the copy out of the list of apps macOS opens links and files with: a
