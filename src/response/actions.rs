@@ -307,21 +307,6 @@ pub fn show_message(args: &MessageArgs, it_name: &str, shown: impl FnOnce()) -> 
 
 #[cfg(windows)]
 fn show_platform(args: &MessageArgs, it_name: &str, shown: impl FnOnce()) -> Pressed {
-    #[link(name = "wtsapi32")]
-    extern "system" {
-        fn WTSSendMessageW(
-            server: *mut std::ffi::c_void,
-            session_id: u32,
-            title: *const u16,
-            title_len: u32,
-            message: *const u16,
-            message_len: u32,
-            style: u32,
-            timeout: u32,
-            response: *mut u32,
-            wait: i32,
-        ) -> i32;
-    }
     const MB_OK: u32 = 0x0;
     const MB_ICONINFORMATION: u32 = 0x40;
     const MB_SYSTEMMODAL: u32 = 0x1000;
@@ -333,32 +318,23 @@ fn show_platform(args: &MessageArgs, it_name: &str, shown: impl FnOnce()) -> Pre
         return Pressed::NoUser;
     }
     let session = crate::platform::windows::get_current_session_id(true);
-    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
-    // Windows draws the box's text as it is: no markup, no links
-    let title = wide(&window_title(it_name));
-    let body = wide(&message_body(&args.title, &args.text).replace('\n', "\r\n"));
     shown();
-    let mut response = 0u32;
-    let ok = unsafe {
-        WTSSendMessageW(
-            std::ptr::null_mut(),
-            session,
-            title.as_ptr(),
-            (title.len() * 2) as u32,
-            body.as_ptr(),
-            (body.len() * 2) as u32,
-            MB_OK | MB_ICONINFORMATION | MB_SYSTEMMODAL | MB_SETFOREGROUND | MB_TOPMOST,
-            args.wait_seconds as u32,
-            &mut response,
-            1,
-        )
+    let response = match crate::platform::windows::show_box(
+        session,
+        &window_title(it_name),
+        &message_body(&args.title, &args.text),
+        MB_OK | MB_ICONINFORMATION | MB_SYSTEMMODAL | MB_SETFOREGROUND | MB_TOPMOST,
+        args.wait_seconds as u32,
+        true,
+    ) {
+        Ok(response) => response,
+        Err(err) => {
+            return Pressed::Failed(format!(
+                "The window could not be shown (error {}).",
+                err.raw_os_error().unwrap_or(0)
+            ))
+        }
     };
-    if ok == 0 {
-        return Pressed::Failed(format!(
-            "The window could not be shown (error {}).",
-            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
-        ));
-    }
     match response {
         IDOK => Pressed::Ok,
         IDTIMEOUT => Pressed::TimedOut,

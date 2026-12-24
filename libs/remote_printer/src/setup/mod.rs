@@ -6,8 +6,13 @@ use winapi::{
     shared::{
         minwindef::{BOOL, DWORD, FALSE, LPBYTE, LPDWORD},
         ntdef::{LPCWSTR, LPWSTR},
+        winerror::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS},
     },
-    um::winbase::{lstrcmpiW, lstrlenW},
+    um::{
+        winbase::{lstrcmpiW, lstrlenW},
+        winnt::KEY_READ,
+        winreg::{RegCloseKey, RegOpenKeyExW, HKEY_LOCAL_MACHINE},
+    },
 };
 use windows_strings::PCWSTR;
 
@@ -16,11 +21,25 @@ mod port;
 pub(crate) mod printer;
 pub(crate) mod setup;
 
-#[inline]
+/// Whether our printer is set up. From the registry: Windows lists it only
+/// for accounts that may print on it at the moment (access.rs).
 pub fn is_rd_printer_installed(app_name: &str) -> ResultType<bool> {
-    let printer_name = crate::wide(&crate::printer_name(app_name));
-    let rd_printer_name = PCWSTR::from_raw(printer_name.as_ptr());
-    printer::is_printer_added(&rd_printer_name)
+    let path = crate::wide(&format!(
+        "SYSTEM\\CurrentControlSet\\Control\\Print\\Printers\\{}",
+        crate::printer_name(app_name)
+    ));
+    let mut key = null_mut();
+    let result = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ, &mut key) } as u32;
+    match result {
+        ERROR_SUCCESS => {
+            unsafe { RegCloseKey(key) };
+            Ok(true)
+        }
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(false),
+        // There, but not for everybody to read
+        ERROR_ACCESS_DENIED => Ok(true),
+        err => bail!("The printers in the registry can't be read: {}", io::Error::from_raw_os_error(err as _)),
+    }
 }
 
 fn get_wstr_bytes(p: LPWSTR) -> Vec<u16> {

@@ -6,7 +6,7 @@
 //! the jobs, each with the name of the person who printed it, and lets only
 //! that person and administrators open one.
 
-use crate::setup::common_enum;
+use crate::{setup::common_enum, wide};
 use hbb_common::{bail, ResultType};
 use std::{
     io,
@@ -43,6 +43,8 @@ pub struct Job {
     pub id: u32,
     /// The account name of the person who printed it, without a domain.
     pub user: String,
+    /// The name the printing program gave it, mostly the document's.
+    pub document: String,
     /// Everything of it is in the queue.
     pub finished: bool,
     pub size: usize,
@@ -57,7 +59,26 @@ pub enum Step {
     /// Hand it to the caller of this session, or drop it when nobody is there.
     Take,
     /// Remove it unread, for the reason given.
-    Drop(&'static str),
+    Drop(Why),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    TooLarge,
+    NeverFinished,
+    FromBefore,
+    NoSession,
+}
+
+impl std::fmt::Display for Why {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::TooLarge => "it is too large",
+            Self::NeverFinished => "it was never finished",
+            Self::FromBefore => "it was printed before the service started",
+            Self::NoSession => "its person has no session here",
+        })
+    }
 }
 
 /// A job of somebody in no session, or in one whose server doesn't run, is
@@ -71,19 +92,19 @@ const UNFINISHED: Duration = Duration::from_secs(3600);
 /// a job goes to whoever is connected at the moment it was printed.
 pub fn next_step(job: &Job, mine: bool, watched: Duration) -> Step {
     if !job.finished {
-        return if job.age > UNFINISHED { Step::Drop("it was never finished") } else { Step::Wait };
+        return if job.age > UNFINISHED { Step::Drop(Why::NeverFinished) } else { Step::Wait };
     }
     if job.size > MAX_JOB {
-        return Step::Drop("it is too large");
+        return Step::Drop(Why::TooLarge);
     }
     if mine {
         if job.age > watched + Duration::from_secs(1) {
-            return Step::Drop("it was printed before the service started");
+            return Step::Drop(Why::FromBefore);
         }
         return Step::Take;
     }
     if job.age > UNCLAIMED {
-        return Step::Drop("its person has no session here");
+        return Step::Drop(Why::NoSession);
     }
     Step::Wait
 }
@@ -106,11 +127,7 @@ impl Drop for Queue {
     }
 }
 
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
-}
-
-fn open(name: &str, access: u32) -> io::Result<HANDLE> {
+pub(crate) fn open(name: &str, access: u32) -> io::Result<HANDLE> {
     let mut wanted = PRINTER_DEFAULTSW {
         pDataType: null_mut(),
         pDevMode: null_mut(),
@@ -185,6 +202,7 @@ impl Queue {
                     jobs.push(Job {
                         id: info.JobId,
                         user: text(info.pUserName),
+                        document: text(info.pDocument),
                         finished: info.Status & JOB_STATUS_SPOOLING == 0
                             && info.Status & JOB_STATUS_PRINTED != 0,
                         size: info.Size as usize,
@@ -231,6 +249,14 @@ impl Queue {
         }
     }
 
+    /// Removes every job.
+    pub fn clear(&self) -> ResultType<()> {
+        for job in self.jobs()? {
+            self.remove(job.id)?;
+        }
+        Ok(())
+    }
+
     pub fn remove(&self, id: u32) -> ResultType<()> {
         if unsafe { SetJobW(self.printer, id, 0, null_mut(), JOB_CONTROL_DELETE) } == FALSE {
             bail!("print job {id} can't be removed: {}", io::Error::last_os_error());
@@ -267,7 +293,7 @@ mod tests {
     use super::*;
 
     fn job(finished: bool, size: usize, age: u64) -> Job {
-        Job { id: 1, user: "anna".to_owned(), finished, size, age: Duration::from_secs(age) }
+        Job { id: 1, user: "anna".to_owned(), document: String::new(), finished, size, age: Duration::from_secs(age) }
     }
 
     #[test]
@@ -277,11 +303,11 @@ mod tests {
         assert_eq!(next_step(&job(false, 10, 0), true, long), Step::Wait);
         // Somebody else's: their own server takes it, or it goes unread
         assert_eq!(next_step(&job(true, 10, 5), false, long), Step::Wait);
-        assert!(matches!(next_step(&job(true, 10, 61), false, long), Step::Drop(_)));
+        assert_eq!(next_step(&job(true, 10, 61), false, long), Step::Drop(Why::NoSession));
         // From before this server watched: no later caller gets it
-        assert!(matches!(next_step(&job(true, 10, 30), true, Duration::from_secs(5)), Step::Drop(_)));
-        assert!(matches!(next_step(&job(true, MAX_JOB + 1, 0), true, long), Step::Drop(_)));
-        assert!(matches!(next_step(&job(false, 10, 3601), true, long), Step::Drop(_)));
+        assert_eq!(next_step(&job(true, 10, 30), true, Duration::from_secs(5)), Step::Drop(Why::FromBefore));
+        assert_eq!(next_step(&job(true, MAX_JOB + 1, 0), true, long), Step::Drop(Why::TooLarge));
+        assert_eq!(next_step(&job(false, 10, 3601), true, long), Step::Drop(Why::NeverFinished));
     }
 
     #[test]

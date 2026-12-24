@@ -252,45 +252,45 @@ pub fn own_program_files() -> ResultType<Vec<PathBuf>> {
 ///   https://learn.microsoft.com/en-us/windows/win32/api/sddl/nf-sddl-convertsidtostringsidw
 pub(crate) fn current_process_user_sid_string() -> ResultType<String> {
     let mut token = HANDLE::default();
-    let result = (|| -> ResultType<String> {
-        unsafe {
-            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
-                .map_err(|e| anyhow!("Failed to open current process token: {}", e))?;
-        }
-
-        let buffer = unsafe { read_token_user_buffer(token, "current process")? };
-        let token_user: TOKEN_USER =
-            unsafe { std::ptr::read_unaligned(buffer.as_ptr() as *const TOKEN_USER) };
-        if token_user.User.Sid.0.is_null() {
-            bail!("Token SID is null");
-        }
-
-        let mut sid_string_ptr = PWSTR::null();
-        unsafe {
-            ConvertSidToStringSidW(token_user.User.Sid, &mut sid_string_ptr).map_err(|e| {
-                anyhow!(
-                    "ConvertSidToStringSidW failed for current process token SID: {}",
-                    e
-                )
-            })?;
-        }
-        if sid_string_ptr.is_null() {
-            bail!("ConvertSidToStringSidW returned null SID string pointer");
-        }
-        let _sid_string_guard = LocalAllocGuard(sid_string_ptr.0 as *mut std::ffi::c_void);
-        unsafe {
-            sid_string_ptr
-                .to_string()
-                .map_err(|e| anyhow!("Failed to decode SID string as UTF-16: {}", e))
-        }
-    })();
-
-    if !token.is_invalid() {
-        unsafe {
-            let _ = CloseHandle(token);
-        }
+    unsafe {
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
+            .map_err(|e| anyhow!("Failed to open current process token: {}", e))?;
+    }
+    let result = token_user_sid_string(token, "current process");
+    unsafe {
+        let _ = CloseHandle(token);
     }
     result
+}
+
+/// The SID of the account a token is for; `whose` names it in an error.
+pub(crate) fn token_user_sid_string(token: HANDLE, whose: &str) -> ResultType<String> {
+    let buffer = unsafe { read_token_user_buffer(token, whose)? };
+    let token_user: TOKEN_USER =
+        unsafe { std::ptr::read_unaligned(buffer.as_ptr() as *const TOKEN_USER) };
+    if token_user.User.Sid.0.is_null() {
+        bail!("Token SID is null");
+    }
+
+    let mut sid_string_ptr = PWSTR::null();
+    unsafe {
+        ConvertSidToStringSidW(token_user.User.Sid, &mut sid_string_ptr).map_err(|e| {
+            anyhow!(
+                "ConvertSidToStringSidW failed for the token SID of {}: {}",
+                whose,
+                e
+            )
+        })?;
+    }
+    if sid_string_ptr.is_null() {
+        bail!("ConvertSidToStringSidW returned null SID string pointer");
+    }
+    let _sid_string_guard = LocalAllocGuard(sid_string_ptr.0 as *mut std::ffi::c_void);
+    unsafe {
+        sid_string_ptr
+            .to_string()
+            .map_err(|e| anyhow!("Failed to decode SID string as UTF-16: {}", e))
+    }
 }
 
 #[derive(Debug)]

@@ -2,6 +2,7 @@
 //! It uses a driver that comes with Windows and no file of ours.
 #![cfg(target_os = "windows")]
 
+pub mod access;
 pub mod jobs;
 mod setup;
 pub use setup::{

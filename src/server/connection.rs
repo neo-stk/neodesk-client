@@ -8441,23 +8441,39 @@ pub fn recording_stopped(reason: &str) {
     }
 }
 
-/// Whether a caller is connected whose app can print.
+/// The caller print jobs go to: connected, with an app that can print, and
+/// allowed to, by the session's permission, the policy and the setting as
+/// they are now.
 #[cfg(all(target_os = "windows", feature = "flutter"))]
-pub fn takes_print_jobs() -> bool {
-    crate::server::AUTHED_CONNS.lock().unwrap().iter().any(|c| c.printer)
-}
-
-#[cfg(all(target_os = "windows", feature = "flutter"))]
-pub fn on_printer_data(data: Vec<u8>) {
-    crate::server::AUTHED_CONNS
+fn print_caller() -> Option<mpsc::UnboundedSender<Data>> {
+    let callers: Vec<_> = AUTHED_CONNS
         .lock()
         .unwrap()
         .iter()
         .filter(|c| c.printer)
-        .next()
-        .map(|c| {
-            c.sender.send(Data::PrinterData(data)).ok();
-        });
+        .map(|c| (c.conn_id, c.sender.clone()))
+        .collect();
+    callers.into_iter().find_map(|(id, sender)| {
+        let permissions = CONTROL_PERMISSIONS_ARRAY
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(conn, _)| *conn == id)
+            .map(|(_, permissions)| permissions.clone());
+        Connection::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &permissions).then_some(sender)
+    })
+}
+
+#[cfg(all(target_os = "windows", feature = "flutter"))]
+pub fn takes_print_jobs() -> bool {
+    print_caller().is_some()
+}
+
+#[cfg(all(target_os = "windows", feature = "flutter"))]
+pub fn on_printer_data(data: Vec<u8>) {
+    if let Some(caller) = print_caller() {
+        caller.send(Data::PrinterData(data)).ok();
+    }
 }
 
 #[cfg(windows)]

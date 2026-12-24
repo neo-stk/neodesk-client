@@ -10,7 +10,7 @@ use winapi::{
     um::winspool::{
         AddPrinterW, ClosePrinter, DeletePrinter, EnumPrintersW, OpenPrinterW, SetPrinterW,
         PRINTER_ALL_ACCESS, PRINTER_ATTRIBUTE_KEEPPRINTEDJOBS, PRINTER_ATTRIBUTE_LOCAL, PRINTER_CONTROL_PURGE, PRINTER_DEFAULTSW,
-        PRINTER_ENUM_LOCAL, PRINTER_INFO_1W, PRINTER_INFO_2W,
+        PRINTER_ENUM_LOCAL, PRINTER_INFO_2W,
     },
 };
 use windows_strings::{w, PCWSTR};
@@ -41,23 +41,6 @@ fn enum_local_printer(
 }
 
 #[inline]
-pub fn is_printer_added(name: &PCWSTR) -> ResultType<bool> {
-    let r = common_enum(
-        "EnumPrintersW",
-        enum_local_printer,
-        1,
-        |info: &PRINTER_INFO_1W| {
-            if is_name_equal(name, info.pName) {
-                Some(true)
-            } else {
-                None
-            }
-        },
-        || None,
-    )?;
-    Ok(r.unwrap_or(false))
-}
-
 // Only return the first matched printer
 pub fn get_printer_installed_on_port(port: &PCWSTR) -> ResultType<Option<Vec<u16>>> {
     common_enum(
@@ -76,6 +59,8 @@ pub fn get_printer_installed_on_port(port: &PCWSTR) -> ResultType<Option<Vec<u16
 }
 
 pub fn add_printer(name: &PCWSTR, driver: &PCWSTR, port: &PCWSTR) -> ResultType<()> {
+    // Until the service lets somebody
+    let rights = crate::access::Rights::new(None)?;
     let mut printer_info = PRINTER_INFO_2W {
         pServerName: null_mut(),
         pPrinterName: name.as_ptr() as _,
@@ -89,7 +74,7 @@ pub fn add_printer(name: &PCWSTR, driver: &PCWSTR, port: &PCWSTR) -> ResultType<
         pPrintProcessor: w!("WinPrint").as_ptr() as _,
         pDatatype: w!("RAW").as_ptr() as _,
         pParameters: null_mut(),
-        pSecurityDescriptor: null_mut(),
+        pSecurityDescriptor: rights.0,
         // A printed job stays until we took it (jobs.rs)
         Attributes: PRINTER_ATTRIBUTE_LOCAL | PRINTER_ATTRIBUTE_KEEPPRINTEDJOBS,
         Priority: 0,
