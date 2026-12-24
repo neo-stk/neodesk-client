@@ -13,6 +13,9 @@ Reads the changed paths from stdin, one per line, and prints a line
 A path no rule names needs everything, so a new folder is checked until
 someone decides otherwise.
 
+Mac runners are scarce, so shared Rust code doesn't ask for one here: it is
+checked for macOS on main, after the merge.
+
   gh api --paginate repos/<repo>/pulls/<n>/files --jq '.[]|.filename,.previous_filename//empty' \
     | python3 scripts/changed_parts.py
 """
@@ -21,7 +24,7 @@ import sys
 
 PARTS = ('rust', 'libraries', 'flutter', 'macos', 'windows')
 EVERYTHING = set(PARTS)
-SYSTEMS = {'rust', 'macos', 'windows'}
+SHARED = {'rust', 'windows'}
 
 # The first rule that matches a path decides
 RULES = [
@@ -32,11 +35,13 @@ RULES = [
     # Texts: languages_fit_test.dart and others read them
     (r'src/lang/.*', {'rust', 'flutter'}),
     # The Dart side of the bridge is made from these
-    (r'src/flutter[^/]*\.rs|src/lang\.rs', SYSTEMS | {'flutter'}),
-    (r'src/platform/(macos|privileges_scripts).*|src/resource_control/macos.*', {'rust', 'macos'}),
+    (r'src/flutter[^/]*\.rs|src/lang\.rs', SHARED | {'flutter'}),
+    # Mac files, wherever they are; src/service.rs is the Mac's service program
+    (r'src/(.*/)?mac(os)?(\.rs|\.mm|/.*)|src/platform/(privileges_scripts/.*|delegate\.rs)|src/service\.rs', {'rust', 'macos'}),
     (r'src/platform/windows.*|src/privacy_mode/win_.*|src/headless/windows\.rs', {'rust', 'windows'}),
     (r'src/platform/linux.*|src/platform/gtk_sudo\.rs', {'rust'}),
-    (r'src/.*|build\.rs', SYSTEMS),
+    (r'src/.*', SHARED),
+    (r'build\.rs', SHARED | {'macos'}),
     (r'libs/portable/.*', {'libraries'}),
     # Rust tests read flutter/lib (src/lang.rs, src/ui_session_interface.rs)
     # and flutter/test/nd/home_status_cases.txt (src/tray_model.rs)

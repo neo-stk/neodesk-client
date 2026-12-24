@@ -4,6 +4,11 @@
 # runs the parts its files can break (scripts/changed_parts.py); main and the
 # nightly run take all of them.
 #
+# Shared Rust code meets the Mac on main, after the merge: Mac runners are too
+# scarce for every pull request to wait for one. A newer merge cancels the run
+# of the one before, so the newest always runs to its end. When the Mac check
+# is still red at night, nightly.yml opens an issue.
+#
 # The Rust tests build with the distribution's codec libraries
 # (linux-pkg-config) instead of vcpkg, and with a newer Rust than the
 # release builds: hbb_common's tests build webrtc-util, which needs one.

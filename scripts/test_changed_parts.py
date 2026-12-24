@@ -6,14 +6,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from changed_parts import EVERYTHING, SYSTEMS, parts  # noqa: E402
+from changed_parts import EVERYTHING, SHARED, parts  # noqa: E402
 
 
 class ChangedParts(unittest.TestCase):
-    def test_shared_rust_is_checked_for_every_system(self):
-        for path in ('src/client.rs', 'src/service.rs', 'src/server/connection.rs', 'src/platform/mod.rs',
-                     'src/privacy_mode.rs', 'build.rs'):
-            self.assertEqual(parts([path]), SYSTEMS, path)
+    def test_shared_rust_is_checked_for_windows_and_waits_for_no_mac(self):
+        for path in ('src/client.rs', 'src/server/service.rs', 'src/platform/mod.rs', 'src/privacy_mode.rs'):
+            self.assertEqual(parts([path]), SHARED, path)
+        self.assertEqual(parts(['src/lang.rs']), SHARED | {'flutter'})
+
+    def test_every_mac_file_asks_for_the_mac(self):
+        for path in ('src/fleet/wazuh/mac.rs', 'src/whiteboard/macos.rs', 'src/privacy_mode/macos.rs',
+                     'src/resource_control/drives/macos.rs', 'src/resource_control/macos/health.rs',
+                     'src/platform/macos.mm', 'src/platform/privileges_scripts/update.scpt', 'src/service.rs',
+                     'build.rs'):
+            self.assertIn('macos', parts([path]), path)
 
     def test_what_no_rule_names_needs_everything(self):
         for path in ('libs/hbb_common', 'libs/scrap/src/lib.rs', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml',
@@ -30,7 +37,7 @@ class ChangedParts(unittest.TestCase):
 
     def test_the_parts_of_all_files_add_up(self):
         self.assertEqual(parts(['README.md']), set())
-        self.assertEqual(parts(['README.md', 'src/platform/windows.rs', 'src/platform/macos.rs']), SYSTEMS)
+        self.assertEqual(parts(['README.md', 'src/platform/windows.rs', 'src/platform/macos.rs']), SHARED | {'macos'})
 
 
 if __name__ == '__main__':
