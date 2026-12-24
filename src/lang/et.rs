@@ -1062,6 +1062,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:allow-only-conn-window-open-tip", "Ühendused töötavad ainult siis, kui NeoDeski aken on avatud."),
         ("nd-desc:auto_disconnect_option_tip", "Lõpetab seansi, kui nii mitu minutit pole sisendit olnud."),
         ("nd-desc:Use IP Whitelisting", "Ühenduse saavad luua ainult need aadressid. Tühi loend lubab kõiki."),
+        ("nd-blocked-ips", "Blokeeritud IP-aadressid"),
+        ("nd-desc:nd-blocked-ips", "Need aadressid ei saa ühendust luua, isegi kui need on lubatud."),
         ("nd-desc:Use ID whitelisting", "Ühenduse saavad luua ainult need NeoDeski ID-d. Tühi loend lubab kõiki."),
         ("nd-desc:Deny LAN discovery", "Teised selle võrgu arvutid ei näe seda arvutit oma loendis."),
         ("nd-desc:keep-awake-during-incoming-sessions-label", "See arvuti ei lähe unerežiimi, kui keegi on ühendatud."),

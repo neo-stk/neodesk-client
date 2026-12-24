@@ -79,6 +79,7 @@ pub(crate) mod kept_records;
 mod connection;
 pub(crate) mod port_forward_mux;
 mod idle_tracker;
+pub(crate) mod ip_lists;
 mod login_failure_check;
 mod close_wait;
 mod permission_switch;

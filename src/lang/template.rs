@@ -1121,6 +1121,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:allow-only-conn-window-open-tip", ""),
         ("nd-desc:auto_disconnect_option_tip", ""),
         ("nd-desc:Use IP Whitelisting", ""),
+        ("nd-blocked-ips", ""),
+        ("nd-desc:nd-blocked-ips", ""),
         ("nd-desc:Use ID whitelisting", ""),
         ("nd-desc:Deny LAN discovery", ""),
         ("nd-desc:keep-awake-during-incoming-sessions-label", ""),

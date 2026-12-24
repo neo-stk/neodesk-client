@@ -585,7 +585,7 @@ pub fn session_rules_of(answer: &Value) -> SessionPolicy {
         },
         Some(_) => Switch::Malformed,
     };
-    let ranges = match answer.pointer("/policies/network/ip_allowlist") {
+    let ranges = |pointer: &str| match answer.pointer(pointer) {
         None | Some(Value::Null) => Ranges::NotSet,
         Some(Value::Array(list)) => Ranges::List(
             list.iter()
@@ -594,7 +594,8 @@ pub fn session_rules_of(answer: &Value) -> SessionPolicy {
         ),
         Some(_) => Ranges::Malformed,
     };
-    SessionPolicy::of(switch, ranges)
+    SessionPolicy::of(switch, ranges("/policies/network/ip_allowlist"))
+        .blocking(ranges("/policies/network/ip_blocklist"))
 }
 
 /// Applies the session rules of an answer of GET /api/nd/device-policy to
@@ -605,12 +606,13 @@ fn note_session_rules(answer: &Value) {
     let before = SESSION_RULES.lock().unwrap().replace(rules.clone());
     if before.as_ref() != Some(&rules) {
         log::info!(
-            "Organization session rules: off {:?}, allowed IP ranges {}",
+            "Organization session rules: off {:?}, allowed IP ranges {}, blocked {:?}",
             rules.off,
             rules
                 .ranges
                 .as_ref()
-                .map_or("not set".to_owned(), |ranges| ranges.len().to_string())
+                .map_or("not set".to_owned(), |ranges| ranges.len().to_string()),
+            rules.blocked.as_ref().map(Vec::len)
         );
     }
     let saved = if rules.is_empty() {
@@ -618,7 +620,10 @@ fn note_session_rules(answer: &Value) {
     } else {
         json!({ "policies": {
             "features": answer.pointer("/policies/features"),
-            "network": { "ip_allowlist": answer.pointer("/policies/network/ip_allowlist") },
+            "network": {
+                "ip_allowlist": answer.pointer("/policies/network/ip_allowlist"),
+                "ip_blocklist": answer.pointer("/policies/network/ip_blocklist"),
+            },
         } })
         .to_string()
     };

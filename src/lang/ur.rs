@@ -1146,6 +1146,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:allow-only-conn-window-open-tip", "کنکشن صرف تب کام کرتے ہیں جب NeoDesk کی ونڈو کھلی ہو۔"),
         ("nd-desc:auto_disconnect_option_tip", "اتنے منٹ تک کوئی ان پٹ نہ ہو تو سیشن ختم کر دیتا ہے۔"),
         ("nd-desc:Use IP Whitelisting", "صرف یہ ایڈریس کنیکٹ ہو سکتے ہیں۔ خالی ہو تو سب کو اجازت ہے۔"),
+        ("nd-blocked-ips", "مسدود IP پتے"),
+        ("nd-desc:nd-blocked-ips", "یہ پتے اجازت ہونے کے باوجود جڑ نہیں سکتے۔"),
         ("nd-desc:Use ID whitelisting", "صرف یہ NeoDesk IDs کنیکٹ ہو سکتی ہیں۔ خالی ہو تو سب کو اجازت ہے۔"),
         ("nd-desc:Deny LAN discovery", "اس نیٹ ورک کے دوسرے کمپیوٹرز اسے اپنی فہرست میں نہیں دکھاتے۔"),
         ("nd-desc:keep-awake-during-incoming-sessions-label", "جب کوئی کنیکٹ ہو تو یہ کمپیوٹر سلیپ میں نہیں جاتا۔"),

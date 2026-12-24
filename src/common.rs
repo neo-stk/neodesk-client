@@ -3421,7 +3421,7 @@ fn apply_custom_client_map(data: &[u8]) {
         map_local_settings.insert(s.replace("_", "-"), s);
     }
     let mut map_settings = HashMap::new();
-    for s in keys::KEYS_SETTINGS {
+    for s in keys::KEYS_SETTINGS.iter().chain(&["ip-blacklist"]) {
         map_settings.insert(s.replace("_", "-"), s);
     }
     let mut buildin_settings = HashMap::new();

@@ -81,6 +81,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _enableAbr = false;
   var _denyLANDiscovery = false;
   var _onlyWhiteList = false;
+  var _blocksIps = false;
   var _onlyIdWhiteList = false;
   var _enableDirectIPAccess = false;
   var _enableRecordSession = false;
@@ -112,7 +113,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         kOptionEnableAbr, bind.mainGetOptionSync(key: kOptionEnableAbr));
     _denyLANDiscovery = !option2bool(kOptionEnableLanDiscovery,
         bind.mainGetOptionSync(key: kOptionEnableLanDiscovery));
-    _onlyWhiteList = whitelistNotEmpty();
+    _onlyWhiteList = ipListNotEmpty(kOptionWhitelist);
+    _blocksIps = ipListNotEmpty(kOptionIpBlocklist);
     _onlyIdWhiteList = idWhitelistNotEmpty();
     _enableDirectIPAccess = option2bool(
         kOptionDirectServer, bind.mainGetOptionSync(key: kOptionDirectServer));
@@ -393,7 +395,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         initialValue: _onlyWhiteList,
         onToggle: (_) async {
           update() async {
-            final onlyWhiteList = whitelistNotEmpty();
+            final onlyWhiteList = ipListNotEmpty(kOptionWhitelist);
             if (onlyWhiteList != _onlyWhiteList) {
               setState(() {
                 _onlyWhiteList = onlyWhiteList;
@@ -401,8 +403,22 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             }
           }
 
-          changeWhiteList(callback: update);
+          changeIpList(kOptionWhitelist, callback: update);
         },
+      ),
+      SettingsTile.switchTile(
+        title: Row(children: [
+          Expanded(child: Text(translate('nd-blocked-ips'))),
+          Offstage(
+                  offstage: !_blocksIps,
+                  child: Icon(NdIcons.warning,
+                      color: context.nd.warning))
+              .marginOnly(left: 5)
+        ]),
+        initialValue: _blocksIps,
+        onToggle: (_) => changeIpList(kOptionIpBlocklist, callback: () {
+          setState(() => _blocksIps = ipListNotEmpty(kOptionIpBlocklist));
+        }),
       ),
       SettingsTile.switchTile(
         title: Row(children: [

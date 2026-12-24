@@ -2347,7 +2347,8 @@ fn session_rules_come_from_the_policys_features_and_ip_ranges() {
         "org_id": "org-1",
         "policies": {
             "features": {"allow_file_transfer": false, "allow_clipboard": true, "allow_printing": false},
-            "network": {"block_direct_p2p": true, "ip_allowlist": ["10.0.1.0/24", "2001:db8::/32"]},
+            "network": {"block_direct_p2p": true, "ip_allowlist": ["10.0.1.0/24", "2001:db8::/32"],
+                "ip_blocklist": ["10.0.1.66", "2001:db8:bad::/48"]},
             "security": {"allow_uninstall": true}
         },
         "shell": {}
@@ -2361,11 +2362,15 @@ fn session_rules_come_from_the_policys_features_and_ip_ranges() {
     assert!(rules.allows_ip(ip("::ffff:10.0.1.9")));
     assert!(!rules.allows_ip(ip("10.0.2.9")));
     assert!(rules.allows_ip(ip("2001:db8::1")));
+    assert!(rules.blocks_ip(ip("::ffff:10.0.1.66")) && rules.blocks_ip(ip("2001:db8:bad::1")));
+    assert!(!rules.blocks_ip(ip("10.0.1.9")) && !rules.blocks_ip(ip("2001:db8::1")));
 
     let none = session_rules_of(&json!({"policies": {"security": {"allow_uninstall": true}}}));
     assert!(none.is_empty());
     assert!(none.allows("enable-file-transfer"));
-    assert!(none.allows_ip(ip("203.0.113.1")));
+    assert!(none.allows_ip(ip("203.0.113.1")) && !none.blocks_ip(ip("203.0.113.1")));
+    let blocked = session_rules_of(&json!({"policies": {"network": {"ip_blocklist": "10.0.0.0/8"}}}));
+    assert!(blocked.blocks_ip(ip("203.0.113.1")), "a list nobody can read opens nothing");
 
     let broken = session_rules_of(&json!({"policies": {
         "features": {"allow_audio": "no"},

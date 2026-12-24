@@ -1,6 +1,7 @@
 //! The organization policy's session rules: the switches of its features
-//! group and its allowed IP ranges (`GET /api/nd/device-policy`,
-//! `policies.features` and `policies.network.ip_allowlist`).
+//! group and its allowed and blocked IP ranges (`GET /api/nd/device-policy`,
+//! `policies.features`, `policies.network.ip_allowlist` and
+//! `policies.network.ip_blocklist`).
 //!
 //! - A feature switched off is off in every session of this computer,
 //!   whatever its own setting, the operator's account or the person's
@@ -9,9 +10,10 @@
 //!   the computer's own setting, as the server's account features do: a
 //!   policy never turns on what the person at the computer turned off.
 //! - With allowed IP ranges, a connection from any other address is
-//!   refused before it signs in ([`SessionPolicy::allows_ip`]): the address
-//!   of a direct connection, or the one the server names for a connection
-//!   through it.
+//!   refused before it signs in, and one from a blocked range always
+//!   ([`SessionPolicy::blocks_ip`], [`SessionPolicy::allows_ip`]): the
+//!   address of a direct connection, or the one the server names for a
+//!   connection through it.
 //!
 //! The rules apply to sessions that start after the policy arrived; a
 //! switch turned off also can't be turned back on in a running session.
@@ -52,13 +54,22 @@ pub enum Switch {
 }
 
 /// The session rules of an organization's policy.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionPolicy {
     /// The client options (`enable-…`) the policy switched off.
     pub off: Vec<&'static str>,
     /// The allowed IP ranges; None for no rule. Some of an empty list lets
     /// nobody in: a list of the wrong kind.
     pub ranges: Option<Vec<String>>,
+    /// The blocked IP ranges; None for a list of the wrong kind, which
+    /// blocks everybody.
+    pub blocked: Option<Vec<String>>,
+}
+
+impl Default for SessionPolicy {
+    fn default() -> Self {
+        SessionPolicy { off: Vec::new(), ranges: None, blocked: Some(Vec::new()) }
+    }
 }
 
 impl SessionPolicy {
@@ -82,7 +93,17 @@ impl SessionPolicy {
                 (!list.is_empty()).then_some(list)
             }
         };
-        SessionPolicy { off, ranges }
+        SessionPolicy { off, ranges, ..Default::default() }
+    }
+
+    /// The same rules with the blocked IP ranges `blocked`.
+    pub fn blocking(mut self, blocked: Ranges) -> Self {
+        self.blocked = match blocked {
+            Ranges::NotSet => Some(Vec::new()),
+            Ranges::Malformed => None,
+            Ranges::List(list) => Some(list),
+        };
+        self
     }
 
     /// Whether a session may use the feature of the client option
@@ -101,7 +122,15 @@ impl SessionPolicy {
             .map_or(true, |(_, option)| self.allows(option))
     }
 
-    /// Whether a connection from `ip` may sign in.
+    /// Whether `ip` is in a blocked range, which counts before
+    /// [`Self::allows_ip`].
+    pub fn blocks_ip(&self, ip: IpAddr) -> bool {
+        self.blocked
+            .as_ref()
+            .map_or(true, |blocked| blocked.iter().any(|range| range_contains(range, ip)))
+    }
+
+    /// Whether the allowed IP ranges let a connection from `ip` sign in.
     pub fn allows_ip(&self, ip: IpAddr) -> bool {
         self.ranges
             .as_ref()
@@ -110,7 +139,7 @@ impl SessionPolicy {
 
     /// Whether the policy has any session rule.
     pub fn is_empty(&self) -> bool {
-        self.off.is_empty() && self.ranges.is_none()
+        *self == Self::default()
     }
 }
 
