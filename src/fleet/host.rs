@@ -12,6 +12,32 @@ pub fn store(key: &str, value: String) {
     hbb_common::config::LocalConfig::set_option(key.to_owned(), value);
 }
 
+/// [`store`], and whether it is on the disk now: a full one keeps nothing, and
+/// says so in the log only.
+#[cfg(not(test))]
+pub fn store_for_sure(key: &str, value: String) -> bool {
+    use hbb_common::config::{Config, LocalConfig, APP_NAME};
+    LocalConfig::set_option(key.to_owned(), value.clone());
+    let file = Config::path(format!("{}_local.toml", APP_NAME.read().unwrap()));
+    LocalConfig::get_option_from_file(key) == value
+        && std::fs::OpenOptions::new().append(true).open(file).and_then(|file| file.sync_all()).is_ok()
+}
+
+/// In a test the disk is full while [`FULL`] is set.
+#[cfg(test)]
+pub fn store_for_sure(key: &str, value: String) -> bool {
+    let full = FULL.with(|full| full.get());
+    if !full {
+        store(key, value);
+    }
+    !full
+}
+
+#[cfg(test)]
+thread_local! {
+    pub static FULL: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
+
 #[cfg(test)]
 lazy_static::lazy_static! {
     static ref STORE: std::sync::Mutex<std::collections::HashMap<String, String>> =

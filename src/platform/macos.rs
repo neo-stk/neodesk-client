@@ -9,6 +9,7 @@ mod managed_file;
 pub mod peer_code;
 mod renamed_bundle;
 mod run_copy;
+pub mod settings_import;
 pub mod service_copy;
 mod update_temp;
 mod verified_dmg;

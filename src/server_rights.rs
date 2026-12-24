@@ -41,7 +41,7 @@ pub const OPTION: &str = "nd-allowed-server";
 
 /// No server is allowed. Not the same as an empty option, which says that
 /// this version hasn't looked yet.
-const OPEN: &str = "none";
+pub const OPEN: &str = "none";
 
 /// Goes along with options an administrator sends when they set the server,
 /// with its key. It is taken out again and never stored.

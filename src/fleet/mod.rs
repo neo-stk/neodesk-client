@@ -41,7 +41,7 @@ pub const COMPLIANCE: &str = "fleet.compliance";
 
 /// Final results kept to answer a command the server sends again
 const FINISHED_KEPT: usize = 16;
-/// fleet.run command ids the ledger remembers across restarts
+/// fleet.run command ids the ledger remembers across restarts, for each server
 const LEDGER_KEPT: usize = 64;
 const LEDGER_OPTION: &str = "nd-fleet-runs";
 
@@ -223,7 +223,21 @@ fn accept_run(server: &Server, id: i64, args: &Value) -> Option<Value> {
         }
         state.jobs.insert(job.clone(), vec![id]);
     }
-    ledger_put(server, id, "running");
+    // Without the note it would run again after a restart
+    if !ledger_put(server, id, "running") {
+        state().jobs.remove(&job);
+        log::error!("fleet task {id} did not start: the disk doesn't take the note about it");
+        return Some(entry(
+            id,
+            "error",
+            json!({
+                "run_id": task.run_id,
+                "exit_code": null,
+                "code": "client_error",
+                "output": "The task was not started: NeoDesk can't write to this computer's disk.",
+            }),
+        ));
+    }
     spawn(job, move || run::execute(&task));
     Some(running)
 }
@@ -344,8 +358,12 @@ fn ledger_with(text: &str, server: &Server, id: i64, status: &str, keep: usize) 
     let mut entries = ledger_parse(text);
     entries.retain(|ran| ran.id != id || !ran.server.may_be(server));
     entries.push(Ran { server: server.clone(), id, status: status.to_owned() });
-    let excess = entries.len().saturating_sub(keep);
-    entries.drain(..excess);
+    let mut excess = entries.iter().filter(|ran| ran.server == *server).count().saturating_sub(keep);
+    entries.retain(|ran| {
+        let goes = excess > 0 && ran.server == *server;
+        excess -= usize::from(goes);
+        !goes
+    });
     ledger_format(&entries)
 }
 
@@ -368,10 +386,11 @@ pub fn mark_server(server: &Server) {
     }
 }
 
-fn ledger_put(server: &Server, id: i64, status: &str) {
+/// Whether the disk has it.
+fn ledger_put(server: &Server, id: i64, status: &str) -> bool {
     let _lock = LEDGER_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let text = host::load(LEDGER_OPTION);
-    host::store(LEDGER_OPTION, ledger_with(&text, server, id, status, LEDGER_KEPT));
+    host::store_for_sure(LEDGER_OPTION, ledger_with(&text, server, id, status, LEDGER_KEPT))
 }
 
 fn ledger_status(server: &Server, id: i64) -> Option<String> {
@@ -564,6 +583,35 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(lines(&file), 3);
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_task_the_disk_can_not_note_does_not_start() {
+        let file = scratch_file("full");
+        let args = script_args(46, &counting_script(&file));
+        host::FULL.with(|full| full.set(true));
+        let answer = accept(&server(), 700_050, RUN, &args, false).expect("an answer");
+        assert_eq!((answer["status"].as_str(), answer["result"]["run_id"].as_i64()), (Some("error"), Some(46)));
+        assert!(!state().is_running(&server(), 700_050));
+        // Once there is room it runs
+        host::FULL.with(|full| full.set(false));
+        assert_eq!(accept(&server(), 700_050, RUN, &args, false).unwrap()["status"], "running");
+        assert!(wait_result(700_050, Duration::from_secs(30)).is_some());
+        assert_eq!(lines(&file), 1);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn one_servers_runs_do_not_push_out_anothers() {
+        let (a, b) = (Server::of("a"), Server::of("b"));
+        let mut text = ledger_with("", &a, 5, "ok", 3);
+        for id in 1..=9 {
+            text = ledger_with(&text, &b, id, "ok", 3);
+        }
+        let ids = |server: &Server| {
+            ledger_parse(&text).iter().filter(|ran| ran.server == *server).map(|ran| ran.id).collect::<Vec<_>>()
+        };
+        assert_eq!((ids(&a), ids(&b)), (vec![5], vec![7, 8, 9]));
     }
 
     #[test]
