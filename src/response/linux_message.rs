@@ -507,7 +507,6 @@ mod tests {
     /// reaped (#977).
     #[test]
     fn the_dialog_runs_with_only_the_session_environment_and_ends_as_it_says() {
-        std::env::set_var("ND_DIALOG_TEST_SERVICE_ONLY", "proxy-secret");
         for (code, want) in [("exit 0", "ok"), ("exit 5", "timeout"), ("exit 1", "failed")] {
             let (dir, path) = fake_tool("zenity", code);
             let mut env = x11_env();
@@ -518,7 +517,12 @@ mod tests {
             assert!(shown);
             assert_eq!(pressed_name(&pressed), want, "{code}");
             let seen_env = std::fs::read_to_string(dir.join("env")).unwrap();
-            assert!(!seen_env.contains("ND_DIALOG_TEST_SERVICE_ONLY"), "{seen_env}");
+            // The rest comes from the shell that runs the fake tool
+            let given: Vec<&str> = env.iter().map(|(name, _)| *name).chain(["PATH", "PWD", "OLDPWD", "SHLVL", "_"]).collect();
+            for line in seen_env.lines() {
+                let name = line.split('=').next().unwrap_or_default();
+                assert!(given.contains(&name), "{name} is not from the session: {seen_env}");
+            }
             assert!(seen_env.lines().any(|l| l == format!("PATH={}", dm::TOOL_PATH)), "{seen_env}");
             assert!(seen_env.lines().any(|l| l == "DISPLAY=:1"), "{seen_env}");
             let seen_args = std::fs::read_to_string(dir.join("args")).unwrap();
@@ -538,7 +542,6 @@ mod tests {
         let child = std::fs::read_to_string(dir.join("child")).unwrap();
         assert!(gone(&child), "what the tool started is ended too");
         let _ = std::fs::remove_dir_all(&dir);
-        std::env::remove_var("ND_DIALOG_TEST_SERVICE_ONLY");
     }
 
     /// The dialog reads its text in a UTF-8 locale, so a message with
