@@ -21,7 +21,8 @@ pub const RESOLVE_EVERY_MS: u64 = 5 * 60 * 1000;
 /// release a lasting state.
 pub const SILENT_ANSWERS: usize = 3;
 pub const SILENT_SPAN_MS: u64 = 5 * 60 * 1000;
-/// How long a start tries to put the saved isolation back.
+/// How long every tick tries to put an isolation back that is out of force,
+/// and how often it goes on after that.
 pub const RESTORE_RETRY_MS: u64 = 5 * 60 * 1000;
 
 /// The device's clocks at one moment: the monotonic one in milliseconds
@@ -130,10 +131,11 @@ pub struct Lasting {
     silent: Vec<u64>,
     /// A release of the rules failed and waits for the next try.
     release_pending: bool,
-    /// The saved isolation didn't go back in force at start (the firewall
-    /// not up yet, a failed call): it is tried again at every tick until
-    /// this time, monotonic.
-    restore_until: Option<u64>,
+    /// The saved isolation is out of force (the firewall not up yet or
+    /// switched off, a failed call): since when, and the next try, monotonic.
+    /// It is never given up: its rules can still be there and count again as
+    /// soon as the firewall does.
+    out_of_force: Option<(u64, u64)>,
     /// The outcome the report had before the rules went out of force; it
     /// comes back when they are in force again.
     lapsed: Option<(String, String, String)>,
@@ -204,7 +206,7 @@ impl Lasting {
             last_resolve: None,
             silent: Vec::new(),
             release_pending: false,
-            restore_until: None,
+            out_of_force: None,
             lapsed: None,
             unreadable: false,
         };
@@ -280,6 +282,8 @@ impl Lasting {
         self.saved.isolation = None;
         self.confirm_deadline = None;
         self.until_deadline = None;
+        self.out_of_force = None;
+        self.lapsed = None;
         if !by.is_empty() {
             self.saved.released_by = by.to_owned();
         }
@@ -371,7 +375,11 @@ impl Lasting {
             None => self.saved.block = None,
         }
         match &state.isolation {
-            None => self.release_isolation(enf, ""),
+            None => {
+                // Rules nothing saved stands behind go too
+                self.release_pending |= self.saved.isolation.is_none() && enf.rules_present();
+                self.release_isolation(enf, "");
+            }
             Some(new) => {
                 let until_left = new.until.map(left_ms);
                 if until_left.map_or(false, |left| left <= 0) {
@@ -435,7 +443,7 @@ impl Lasting {
                         self.last_resolve = Some(arrived);
                         // In force now: a retry after a start or a lapse is
                         // over, and the report says so at once
-                        self.restore_until = None;
+                        self.out_of_force = None;
                         self.lapsed = None;
                         self.release_pending = false;
                     }
@@ -516,28 +524,6 @@ impl Lasting {
         if self.release_pending && self.saved.isolation.is_none() && !self.unreadable {
             self.release_isolation(enf, "");
         }
-        if let (Some(until), Some(iso)) = (self.restore_until, self.saved.isolation.as_ref()) {
-            match enf.isolate(&saved_plan(iso)) {
-                Ok(()) => {
-                    self.restore_until = None;
-                    if let Some((outcome, c, message)) = self.lapsed.take() {
-                        self.set_outcome(&outcome, &c, &message);
-                    }
-                    return true;
-                }
-                Err((c, message)) if now.mono_ms >= until => {
-                    hbb_common::log::error!("response: the isolation was not restored ({c}): {message}");
-                    self.restore_until = None;
-                    self.lapsed = None;
-                    self.saved.isolation = None;
-                    self.confirm_deadline = None;
-                    self.until_deadline = None;
-                    self.set_outcome("failed", c, &message);
-                    return true;
-                }
-                Err(_) => return false,
-            }
-        }
         if self.saved.isolation.is_none() {
             return false;
         }
@@ -548,6 +534,29 @@ impl Lasting {
         if self.until_deadline.map_or(false, |at| now.mono_ms >= at) {
             self.release_isolation(enf, "until");
             return true;
+        }
+        if let (Some((since, next)), Some(iso)) = (self.out_of_force, self.saved.isolation.as_ref()) {
+            if now.mono_ms < next {
+                return false;
+            }
+            return match enf.isolate(&saved_plan(iso)) {
+                Ok(()) => {
+                    self.out_of_force = None;
+                    if let Some((outcome, c, message)) = self.lapsed.take() {
+                        self.set_outcome(&outcome, &c, &message);
+                    }
+                    true
+                }
+                Err((c, message)) => {
+                    if now.mono_ms.saturating_sub(since) >= RESTORE_RETRY_MS {
+                        hbb_common::log::error!("response: the isolation is still not back ({c}): {message}");
+                        self.out_of_force = Some((since, now.mono_ms + RESTORE_RETRY_MS));
+                    }
+                    let before = self.saved.clone();
+                    self.set_outcome("failed", c, &message);
+                    self.saved != before
+                }
+            };
         }
         // The rules can go without NeoDesk: a firewall service that flushes
         // the ruleset, a policy that keeps local rules out of force. They
@@ -609,15 +618,15 @@ impl Lasting {
     }
 
     /// The rules are out of force and couldn't go back: the report says
-    /// not isolated with the reason, and every tick tries again for
-    /// [`RESTORE_RETRY_MS`].
+    /// not isolated with the reason, and the ticks try again, after
+    /// [`RESTORE_RETRY_MS`] less often.
     fn lapse(&mut self, c: &str, message: &str, now: Now) {
         if self.lapsed.is_none() {
             self.lapsed = Some((self.saved.outcome.clone(), self.saved.code.clone(), self.saved.message.clone()));
         }
         self.set_outcome("failed", c, message);
-        if self.restore_until.is_none() {
-            self.restore_until = Some(now.mono_ms + RESTORE_RETRY_MS);
+        if self.out_of_force.is_none() {
+            self.out_of_force = Some((now.mono_ms, now.mono_ms));
         }
     }
 
@@ -636,7 +645,7 @@ impl Lasting {
     /// Whether the isolation is in force: saved and not waiting to be put
     /// back after a start.
     fn isolation_in_force(&self) -> bool {
-        self.saved.isolation.is_some() && self.restore_until.is_none()
+        self.saved.isolation.is_some() && self.out_of_force.is_none()
     }
 
     /// An administrator of the device released block and isolation
@@ -1117,18 +1126,55 @@ mod tests {
         let r = s.report(at(131));
         assert_eq!(r["isolated"], true);
         assert_eq!(r["confirmed"], true);
-        // Without the firewall for five minutes it is given up and said so
+    }
+
+    #[test]
+    fn an_isolation_out_of_force_is_never_given_up_and_can_still_be_released() {
+        let out = || {
+            let (mut s, mut fw) = (fresh(), Fake::default());
+            s.on_answer(Some(&state(2, false, true, None, 'c')), &me(), at(0), &mut fw);
+            s.on_answer(Some(&state(2, false, true, None, 'c')), &me(), at(10), &mut fw);
+            // The firewall is switched off: the rules are there and don't count
+            fw.out_of_force = Some(code::FIREWALL_UNAVAILABLE);
+            assert!(s.tick(at(100), &mut fw));
+            for seconds in (115..3600).step_by(15) {
+                s.tick(at(seconds), &mut fw);
+                let r = s.report(at(seconds));
+                assert_eq!((&r["isolated"], &r["outcome"]), (&json!(false), &json!("failed")), "{seconds}");
+            }
+            (s, fw)
+        };
+        // At every tick for five minutes, then every five minutes
+        let (mut s, mut fw) = out();
+        assert!((25..45).contains(&fw.isolates), "{}", fw.isolates);
+        // It is on again, an hour later
+        fw.out_of_force = None;
+        s.tick(at(3900), &mut fw);
+        let r = s.report(at(3900));
+        assert_eq!((&r["isolated"], &r["outcome"]), (&json!(true), &json!("done")));
+
+        // The server ends it while it is out of force: the rules go
+        let (mut s, mut fw) = out();
+        assert!(fw.rules.is_some());
+        s.on_answer(Some(&state(3, false, false, None, 'c')), &me(), at(3600), &mut fw);
+        assert!(fw.rules.is_none());
+        let r = s.report(at(3600));
+        assert_eq!((&r["isolated"], &r["outcome"]), (&json!(false), &json!("done")));
+        // And so does its own end
         let (mut s, mut fw) = (fresh(), Fake::default());
-        s.on_answer(Some(&state(2, false, true, None, 'c')), &me(), at(0), &mut fw);
-        fw.rules = None;
-        fw.fail_isolate = Some(code::FIREWALL_UNAVAILABLE);
-        let mut s = Lasting::load(s.saved.clone(), at(100));
-        s.restore(&mut fw, at(100));
-        s.tick(at(100 + 299), &mut fw);
-        assert!(s.saved.isolation.is_some());
-        assert!(s.tick(at(100 + 300), &mut fw));
-        assert_eq!(s.report(at(401))["isolated"], false);
-        assert_eq!(s.report(at(401))["outcome"], "failed");
+        s.on_answer(Some(&state(2, false, true, Some("2026-12-07T12:10:00.000Z"), 'c')), &me(), at(0), &mut fw);
+        let ends = s.until_deadline.unwrap() / 1000;
+        fw.out_of_force = Some(code::FIREWALL_UNAVAILABLE);
+        s.tick(at(15), &mut fw);
+        s.tick(at(ends + 1), &mut fw);
+        assert!(fw.rules.is_none() && !s.isolated());
+    }
+
+    #[test]
+    fn a_release_takes_rules_that_nothing_saved_stands_behind() {
+        let (mut s, mut fw) = (fresh(), Fake { rules: Some(Plan::default()), ..Fake::default() });
+        s.on_answer(Some(&state(3, false, false, None, 'c')), &me(), at(0), &mut fw);
+        assert!(fw.rules.is_none());
     }
 
     #[test]
