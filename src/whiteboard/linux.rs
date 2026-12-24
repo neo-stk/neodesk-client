@@ -59,7 +59,68 @@ extern "C" {
     ) -> ();
 }
 
-const SHAPE_INPUT: std::ffi::c_int = 2;
+const SHAPE_BOUNDING: c_int = 0;
+const SHAPE_INPUT: c_int = 2;
+
+/// Cuts the window to `rects`: what it shows (`SHAPE_BOUNDING`) or where it
+/// takes the mouse (`SHAPE_INPUT`).
+fn set_window_shape(window: &Window, kind: c_int, rects: &mut [XRectangle]) -> ResultType<()> {
+    let (window, display) = (window.window_handle()?, window.display_handle()?);
+    let (RawWindowHandle::Xlib(window), RawDisplayHandle::Xlib(display)) =
+        (window.as_raw(), display.as_raw())
+    else {
+        bail!("Unsupported windowing system for shape extension");
+    };
+    let Some(display) = display.display else {
+        bail!("No X11 display");
+    };
+    let display = display.as_ptr() as *mut Display;
+    // SAFETY: the window and its display live as long as `window`, and the
+    // rectangles are only read during the call.
+    unsafe {
+        let region = XFixesCreateRegion(display, rects.as_mut_ptr(), rects.len() as c_int);
+        if region == 0 {
+            bail!("XFixesCreateRegion failed: returned null region");
+        }
+        XFixesSetWindowShapeRegion(display, window.window, kind, 0, 0, region);
+        XFixesDestroyRegion(display, region);
+    }
+    Ok(())
+}
+
+/// The rectangles that cover exactly the pixels something is drawn on.
+fn drawn_rects(pixels: &[u32], width: usize) -> Vec<XRectangle> {
+    let mut rects: Vec<XRectangle> = Vec::new();
+    // The rectangles that reach down to the row before
+    let mut open = 0..0;
+    for (y, row) in pixels.chunks_exact(width).enumerate() {
+        let first = rects.len();
+        let mut x = 0;
+        while let Some(start) = row[x..].iter().position(|pixel| *pixel != 0) {
+            let start = x + start;
+            let len = row[start..].iter().take_while(|pixel| **pixel != 0).count();
+            x = start + len;
+            rects.push(XRectangle {
+                x: start as _,
+                y: y as _,
+                width: len as _,
+                height: 1,
+            });
+        }
+        // The same spans as in the row before only make those higher
+        let same = rects.len() - first == open.len()
+            && (open.clone().zip(first..)).all(|(above, here)| {
+                (rects[above].x, rects[above].width) == (rects[here].x, rects[here].width)
+            });
+        if same {
+            rects.truncate(first);
+            rects[open.clone()].iter_mut().for_each(|rect| rect.height += 1);
+        } else {
+            open = first..rects.len();
+        }
+    }
+    rects
+}
 
 fn get_display_from_xwayland() -> Option<String> {
     if let Ok(output) = crate::platform::run_cmds("pgrep -a Xwayland") {
@@ -137,6 +198,8 @@ struct WindowState {
     surface: Surface<DisplayHandle<'static>, Arc<Window>>,
     ripples: Vec<Ripple>,
     last_cursors: HashMap<String, Cursor>,
+    /// What the window is cut to now.
+    shape: Vec<XRectangle>,
 }
 
 struct WhiteboardApplication {
@@ -218,6 +281,7 @@ impl ApplicationHandler<(String, CustomEvent)> for WhiteboardApplication {
             .with_position(PhysicalPosition::new(x, y))
             .with_decorations(false)
             .with_transparent(true)
+            .with_visible(false)
             .with_window_level(WindowLevel::AlwaysOnTop)
             .with_x11_window_type(vec![WindowType::Dock])
             .with_override_redirect(true);
@@ -231,59 +295,22 @@ impl ApplicationHandler<(String, CustomEvent)> for WhiteboardApplication {
             }
         };
 
-        let display = match window.display_handle() {
-            Ok(d) => d,
-            Err(e) => {
-                log::error!("Failed to get display handle: {}", e);
-                self.close_requested = true;
-                return;
-            }
-        };
-        let rwh = match window.window_handle() {
-            Ok(w) => w,
-            Err(e) => {
-                log::error!("Failed to get window handle: {}", e);
-                self.close_requested = true;
-                return;
-            }
-        };
-
         // Both the following block and `window.set_cursor_hittest(false)` in `draw()` are necessary to ensure cursor events are properly passed through the window.
         // These issues may be related to winit X11 handling.
         // https://github.com/rust-windowing/winit/issues/3509
         // https://github.com/rust-windowing/winit/issues/4120
         // If either block is removed, cursor events may not be passed through as expected.
         // If you update winit, please revisit this workaround.
-        match (rwh.as_raw(), display.as_raw()) {
-            (RawWindowHandle::Xlib(xlib_window), RawDisplayHandle::Xlib(xlib_display)) => {
-                unsafe {
-                    let xwindow = xlib_window.window;
-                    if let Some(display_ptr) = xlib_display.display {
-                        let xdisplay = display_ptr.as_ptr() as *mut Display;
-                        // Mouse event passthrough
-                        let empty_region = XFixesCreateRegion(xdisplay, std::ptr::null_mut(), 0);
-                        if empty_region == 0 {
-                            log::error!("XFixesCreateRegion failed: returned null region");
-                        } else {
-                            XFixesSetWindowShapeRegion(
-                                xdisplay,
-                                xwindow,
-                                SHAPE_INPUT,
-                                0,
-                                0,
-                                empty_region,
-                            );
-                            XFixesDestroyRegion(xdisplay, empty_region);
-                        }
-                    }
-                }
-            }
-            _ => {
-                log::error!("Unsupported windowing system for shape extension");
+        //
+        // It shows nothing until something is drawn (see `draw()`).
+        for kind in [SHAPE_INPUT, SHAPE_BOUNDING] {
+            if let Err(e) = set_window_shape(&window, kind, &mut []) {
+                log::error!("Failed to shape the window: {}", e);
                 self.close_requested = true;
                 return;
             }
         }
+        window.set_visible(true);
 
         let Some(ctx) = self.context.as_ref() else {
             // unreachable
@@ -305,6 +332,7 @@ impl ApplicationHandler<(String, CustomEvent)> for WhiteboardApplication {
             surface,
             ripples: Vec::new(),
             last_cursors: HashMap::new(),
+            shape: Vec::new(),
         };
 
         self.windows.push(state);
@@ -450,6 +478,15 @@ impl WindowState {
             }
         }
 
+        // The window covers the whole screen, and without a compositor X11 shows
+        // its transparent pixels black. A compositor can start and stop at any
+        // time, so the window is always cut to what is drawn.
+        let mut shape = drawn_rects(&buffer, width.get() as usize);
+        if shape != self.shape {
+            set_window_shape(&self.window, SHAPE_BOUNDING, &mut shape)?;
+            self.shape = shape;
+        }
+
         self.window.pre_present_notify();
 
         if let Err(e) = buffer.present() {
@@ -459,5 +496,29 @@ impl WindowState {
         self.window.set_cursor_hittest(false).ok();
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{drawn_rects, XRectangle};
+
+    #[test]
+    fn the_window_is_cut_to_the_drawn_pixels() {
+        let rect = |x, y, width, height| XRectangle { x, y, width, height };
+        #[rustfmt::skip]
+        let pixels = [
+            0, 0, 0, 0, 0,
+            0, 1, 1, 0, 1,
+            0, 1, 1, 0, 1,
+            0, 1, 1, 1, 0,
+            0, 0, 0, 0, 0,
+            0, 1, 1, 1, 0,
+        ];
+        assert_eq!(
+            drawn_rects(&pixels, 5),
+            [rect(1, 1, 2, 2), rect(4, 1, 1, 2), rect(1, 3, 3, 1), rect(1, 5, 3, 1)]
+        );
+        assert!(drawn_rects(&[0; 25], 5).is_empty());
     }
 }
