@@ -846,6 +846,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-ready", "Pripravljeno. Povezano s strežnikom {}"),
         ("nd-home-status-connecting", "Povezovanje s strežnikom {}"),
         ("nd-home-status-offline", "Strežnik {} ni dosegljiv."),
+        ("nd-home-status-offline-proxy", "Strežnik {} ni dosegljiv prek posredniškega strežnika {}."),
+        ("nd-home-proxy-settings", "Nastavitve posredniškega strežnika"),
         ("nd-home-try-now", "Poskusi zdaj"),
         ("nd-home-status-approval", "Čakanje, da skrbnik odobri ta računalnik."),
         ("nd-home-status-no-server", "Strežnik ni nastavljen."),

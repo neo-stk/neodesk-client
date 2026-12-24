@@ -846,6 +846,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-ready", "Гатова. Падключана да {}"),
         ("nd-home-status-connecting", "Падключэнне да {}"),
         ("nd-home-status-offline", "Не ўдаецца падключыцца да {}."),
+        ("nd-home-status-offline-proxy", "Не ўдаецца падключыцца да {} праз проксі {}."),
+        ("nd-home-proxy-settings", "Налады проксі"),
         ("nd-home-try-now", "Паспрабаваць зараз"),
         ("nd-home-status-approval", "Чакаем, пакуль адміністратар зацвердзіць гэты камп’ютар."),
         ("nd-home-status-no-server", "Сервер не наладжаны."),

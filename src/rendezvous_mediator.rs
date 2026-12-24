@@ -358,11 +358,15 @@ impl RendezvousMediator {
         register_now();
         // Whether the log already says that no server is set
         let mut said_no_server = false;
+        let mut reach = Reach::default();
         loop {
             let timeout = Arc::new(RwLock::new(CONNECT_TIMEOUT));
             let conn_start_time = Instant::now();
+            let failed = Arc::new(AtomicBool::new(false));
             *SOLVING_PK_MISMATCH.lock().await = "".to_owned();
-            Config::reset_online();
+            if !reach.is_out() {
+                Config::reset_online();
+            }
             // The Companion has no pause (onboard/companion.rs)
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             crate::onboard::companion::lift_pause();
@@ -392,8 +396,10 @@ impl RendezvousMediator {
                 for host in servers.clone() {
                     let server = server.clone();
                     let timeout = timeout.clone();
+                    let failed = failed.clone();
                     futs.push(tokio::spawn(async move {
                         if let Err(err) = Self::start(server, host).await {
+                            failed.store(true, Ordering::SeqCst);
                             #[cfg(target_os = "macos")]
                             if crate::platform::is_host_unreachable_error(&err) {
                                 // An update can briefly invalidate the app's Local Network policy.
@@ -417,7 +423,14 @@ impl RendezvousMediator {
             } else {
                 server.write().unwrap().close_connections();
             }
+            let failed = failed.load(Ordering::SeqCst) && !MANUAL_RESTARTED.load(Ordering::SeqCst);
+            reach.tried(failed, config::get_online_state() > 0);
             Config::reset_online();
+            if reach.is_out() {
+                for host in Config::get_rendezvous_servers() {
+                    Config::update_latency(&host, -1);
+                }
+            }
             let timeout = *timeout.read().unwrap();
             if !MANUAL_RESTARTED.load(Ordering::SeqCst) {
                 let remaining = reconnect_wait(conn_start_time.elapsed(), timeout);
@@ -1427,6 +1440,32 @@ fn repeats_last_relay(
     repeats
 }
 
+/// Whether the servers can be reached, over the rounds of connecting to
+/// them. The UDP loop finds that out by itself while it runs; over TCP,
+/// WebSocket or a proxy a round ends with the failure, and without this the
+/// app would say "Connecting" for as long as nothing answers.
+#[derive(Default)]
+struct Reach {
+    failures: u32,
+}
+
+impl Reach {
+    /// A round ended: whether it failed, and whether it was connected before.
+    fn tried(&mut self, failed: bool, was_online: bool) {
+        self.failures = match (failed, was_online) {
+            (false, _) => 0,
+            (true, true) => 1,
+            (true, false) => self.failures.saturating_add(1),
+        };
+    }
+
+    /// Not after the first failure: a connection that just broke is usually
+    /// back with the next round.
+    fn is_out(&self) -> bool {
+        self.failures > 1
+    }
+}
+
 #[cfg(test)]
 mod retry_delay_tests {
     use super::{reconnect_wait, Duration, FAST_RETRY_TIMEOUT};
@@ -1459,6 +1498,24 @@ mod tests {
         assert!(!repeats_last_relay(&mut last, other, "two", now));
         let later = now + Duration::from_millis(100);
         assert!(!repeats_last_relay(&mut last, other, "two", later));
+    }
+
+    #[test]
+    fn a_server_is_out_of_reach_from_the_second_failure_on() {
+        let mut reach = super::Reach::default();
+        let mut after = |failed, was_online| {
+            reach.tried(failed, was_online);
+            reach.is_out()
+        };
+        assert!(!after(true, false));
+        assert!(after(true, false));
+        assert!(after(true, false));
+        // Connected again, then the connection breaks
+        assert!(!after(true, true));
+        assert!(after(true, false));
+        // A restart on purpose or a pause
+        assert!(!after(false, false));
+        assert!(!after(true, false));
     }
 
     /// A computer without a server yet logged an error every 5 seconds

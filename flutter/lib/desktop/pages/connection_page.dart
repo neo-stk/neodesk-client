@@ -8,6 +8,8 @@ import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/common/widgets/login.dart' show loginDialog;
 import 'package:flutter_hbb/desktop/pages/home/home_status.dart';
 import 'package:flutter_hbb/desktop/pages/home/home_widgets.dart';
+import 'package:flutter_hbb/companion/companion_links.dart'
+    show ndCompanionMode;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
@@ -38,6 +40,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
   final _svcIsUsingPublicServer = true.obs;
   final _statusReason = 'connecting'.obs;
   final _standing = ''.obs;
+  final _proxy = ''.obs;
   Timer? _updateTimer;
 
   double get em => 14.0;
@@ -47,6 +50,18 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
     // NeoDesk: open Network settings instead of rustdesk.com pricing.
     DesktopSettingPage.switch2page(SettingsTabKey.network);
   }
+
+  /// Whether this window's settings let the person change the proxy.
+  static bool _canChangeProxy() =>
+      !ndCompanionMode &&
+      DesktopSettingPage.tabKeys.contains(SettingsTabKey.network) &&
+      bind.mainGetBuildinOption(key: kOptionHideProxySetting) != 'Y' &&
+      !isOptionFixed(kOptionProxyUrl);
+
+  /// The proxy's dialog, on an installed app after Unlock as on the page.
+  void _openProxySettings() => bind.mainIsInstalled()
+      ? unlockSettings(changeSocks5Proxy)
+      : changeSocks5Proxy();
 
   @override
   void initState() {
@@ -97,6 +112,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
           standing: _standing.value,
           serviceStopped: _svcStopped.value,
           noServer: serverHost().isEmpty && _svcIsUsingPublicServer.value,
+          proxy: _proxy.value,
         ),
         onTurnOn: () => start_service(true),
         onSetUp: onUsePublicServerGuide,
@@ -106,6 +122,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
         },
         onStartService:
             bind.mainIsInstalled() ? () => start_service(true) : null,
+        onProxySettings: _canChangeProxy() ? _openProxySettings : null,
       );
       return HomeStatusLine(status: status);
     });
@@ -125,6 +142,10 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
       stateGlobal.svcStatus.value = SvcStatus.ready;
     } else {
       stateGlobal.svcStatus.value = SvcStatus.notReady;
+    }
+    if (stateGlobal.svcStatus.value == SvcStatus.notReady) {
+      final socks = await bind.mainGetSocks();
+      _proxy.value = socks.isEmpty ? '' : homeProxyName(socks.first);
     }
     _svcIsUsingPublicServer.value = await bind.mainIsUsingPublicServer();
     try {

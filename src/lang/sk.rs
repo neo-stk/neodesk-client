@@ -846,6 +846,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-ready", "Pripravené. Pripojené k {}"),
         ("nd-home-status-connecting", "Pripája sa k {}"),
         ("nd-home-status-offline", "Nedá sa pripojiť k {}."),
+        ("nd-home-status-offline-proxy", "Nedá sa pripojiť k {} cez proxy {}."),
+        ("nd-home-proxy-settings", "Nastavenia proxy"),
         ("nd-home-try-now", "Skúsiť teraz"),
         ("nd-home-status-approval", "Čaká sa, kým správca tento počítač schváli."),
         ("nd-home-status-no-server", "Nie je nastavený žiadny server."),

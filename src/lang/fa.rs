@@ -846,6 +846,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-ready", "آماده. وصل به {}"),
         ("nd-home-status-connecting", "در حال اتصال به {}"),
         ("nd-home-status-offline", "اتصال به {} ممکن نیست."),
+        ("nd-home-status-offline-proxy", "اتصال به {} از طریق پروکسی {} ممکن نیست."),
+        ("nd-home-proxy-settings", "تنظیمات پروکسی"),
         ("nd-home-try-now", "اکنون امتحان کنید"),
         ("nd-home-status-approval", "در انتظار تأیید این رایانه توسط مدیر."),
         ("nd-home-status-no-server", "هیچ سروری تنظیم نشده است."),

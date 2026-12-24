@@ -910,6 +910,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-ready", "Klar. Koblet til {}"),
         ("nd-home-status-connecting", "Kobler til {}"),
         ("nd-home-status-offline", "Får ikke kontakt med {}."),
+        ("nd-home-status-offline-proxy", "Får ikke kontakt med {} via proxyen {}."),
+        ("nd-home-proxy-settings", "Proxyinnstillinger"),
         ("nd-home-try-now", "Prøv nå"),
         ("nd-home-status-approval", "Venter på at en administrator godkjenner denne datamaskinen."),
         ("nd-home-status-no-server", "Ingen server er satt opp."),

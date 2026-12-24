@@ -846,6 +846,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-ready", "מוכן. מחובר אל {}"),
         ("nd-home-status-connecting", "מתחבר אל {}"),
         ("nd-home-status-offline", "לא ניתן להתחבר אל {}."),
+        ("nd-home-status-offline-proxy", "לא ניתן להתחבר אל {} דרך הפרוקסי {}."),
+        ("nd-home-proxy-settings", "הגדרות פרוקסי"),
         ("nd-home-try-now", "נסה עכשיו"),
         ("nd-home-status-approval", "ממתין שמנהל המערכת יאשר את המחשב הזה."),
         ("nd-home-status-no-server", "לא הוגדר שרת."),
