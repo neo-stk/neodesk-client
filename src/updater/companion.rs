@@ -787,12 +787,15 @@ pub(crate) async fn answer_root_update_check(response_key: &str) -> ResultType<S
     // Format 1: the answer goes to the root process, which may be a version
     // older or newer than this one while an update is under way
     let key = crate::hbbs_http::neodesk::fetch_telemetry_server_key().await?;
-    let envelope = crate::telemetry::seal_payload_with_response_key(
-        &payload, &key.id, &key.public_key, &id, Some(&response_key),
-    )
-    .map_err(|err| anyhow!(err))?;
-    let request = json!({"id": id, "uuid": uuid, "neodesk_envelope": envelope});
-    crate::post_request(format!("{api}/api/heartbeat"), request.to_string(), "").await
+    crate::hbbs_http::sealed_turn::in_turn(async {
+        let envelope = crate::telemetry::seal_payload_with_response_key(
+            &payload, &key.id, &key.public_key, &id, Some(&response_key),
+        )
+        .map_err(|err| anyhow!(err))?;
+        let request = json!({"id": id, "uuid": uuid, "neodesk_envelope": envelope});
+        crate::post_request(format!("{api}/api/heartbeat"), request.to_string(), "").await
+    })
+    .await
 }
 
 #[cfg(target_os = "macos")]

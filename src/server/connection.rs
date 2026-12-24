@@ -262,22 +262,34 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     x == 0
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-/// Whether an audit post's 2xx answer says the record is stored: an empty
-/// body (hbbs), or a JSON object without an error (the NeoDesk server
-/// answers `{}`). A body with an error, or one that isn't JSON (a proxy's
-/// page), is not storage and is retried.
-fn audit_body_stored(text: &str) -> bool {
-    let text = text.trim();
-    if text.is_empty() {
-        return true;
-    }
-    match serde_json::from_str::<Value>(text) {
-        Ok(Value::Object(map)) => match map.get("error") {
-            None | Some(Value::Null) => true,
-            Some(Value::String(e)) => e.is_empty(),
-            Some(_) => false,
-        },
+/// The viewer's answer to a session that needs somebody signed in.
+const NOBODY_SIGNED_IN: &str = "No active console user logged on, please connect and logon first.";
+
+/// Whether a session of this kind does its work as the person who is signed
+/// in. At the sign-in screen (`common::serves_sign_in_screen`) this process
+/// can have full rights and nobody is signed in, so there it is refused. The
+/// screen with its keyboard and mouse is what the process is there for, and
+/// a port forward takes no rights.
+fn login_needs_person(kind: Option<&login_request::Union>) -> bool {
+    matches!(
+        kind,
+        Some(login_request::Union::FileTransfer(_) | login_request::Union::Terminal(_))
+    )
+}
+
+/// The same for what a running session asks for: files, also as a clipboard
+/// or for a printer, a terminal, and to switch sides, which starts the app.
+fn message_needs_person(msg: &Message) -> bool {
+    match msg.union.as_ref() {
+        Some(
+            message::Union::FileAction(_)
+            | message::Union::FileResponse(_)
+            | message::Union::Cliprdr(_)
+            | message::Union::TerminalAction(_),
+        ) => true,
+        Some(message::Union::Misc(misc)) => {
+            matches!(misc.union.as_ref(), Some(misc::Union::SwitchSidesRequest(_)))
+        }
         _ => false,
     }
 }
@@ -1752,7 +1764,7 @@ impl Connection {
 
     async fn post_seq_loop(mut rx: mpsc::UnboundedReceiver<(String, Value)>) {
         while let Some((url, v)) = rx.recv().await {
-            allow_err!(Self::post_audit_async(url, v).await);
+            allow_err!(super::audit_outbox::post(url, v).await);
         }
         log::debug!("post_seq_loop exited");
     }
@@ -2307,7 +2319,7 @@ impl Connection {
             "nonce": uuid::Uuid::new_v4().to_string(),
         });
         tokio::spawn(async move {
-            allow_err!(Self::post_audit_async(url, v).await);
+            allow_err!(super::audit_outbox::post(url, v).await);
         });
     }
 
@@ -2333,7 +2345,7 @@ impl Connection {
             }
         }
         tokio::spawn(async move {
-            allow_err!(Self::post_audit_async(url, v).await);
+            allow_err!(super::audit_outbox::post(url, v).await);
         });
     }
 
@@ -2352,105 +2364,6 @@ impl Connection {
                 "message": message,
             }),
         );
-    }
-
-    async fn post_audit_async(url: String, v: Value) -> ResultType<String> {
-        // Audit records are compliance evidence; retry transport errors and
-        // 5xx (e.g. a reverse proxy answering while the api server restarts)
-        // so transient failures don't silently drop them. A 4xx is a
-        // deterministic rejection and fails immediately.
-        //
-        // The delays, not the attempt count, are what cover the case this exists
-        // for: a proxy answering 502 during a restart fails fast, so without them
-        // every attempt lands within a few seconds and none outlives the restart.
-        //
-        // The window is bounded on the other side: the api server only remembers a
-        // record's nonce for five minutes, so a retry arriving after that expired
-        // would be stored a second time. Counting attempts cannot bound it - one
-        // attempt is already up to 84s (post_request_ retries the TLS handshake up
-        // to four times at 12s each, then the TCP-proxy fallback adds 36s), and a
-        // suspend between attempts stretches the wall clock without limit. So stop
-        // by elapsed time instead, early enough that the last attempt still lands
-        // inside the server's window.
-        const RETRY_DEADLINE: Duration = Duration::from_secs(120);
-        // One delay per retry, so the attempt count follows from the table and the
-        // two cannot drift apart.
-        const RETRY_BACKOFF_SECS: [u64; 2] = [10, 30];
-        const ATTEMPTS: usize = RETRY_BACKOFF_SECS.len() + 1;
-        let body = v.to_string();
-        let started = Instant::now();
-        let mut attempt = 0usize;
-        loop {
-            attempt += 1;
-            let (retryable, err) =
-                match crate::post_request_with_status(url.clone(), body.clone(), "").await {
-                    Ok((status, text)) => {
-                        if (200..300).contains(&status) {
-                            // Success is an empty body. hbbs reports handler
-                            // failures (e.g. a db write error) as 200 with an
-                            // {"error": ...} body - retryable: the server
-                            // releases the record's nonce when its write fails,
-                            // so trying again is what stores the record. Any
-                            // other nonempty body did not come from the audit
-                            // handler (a proxy interposing a 2xx maintenance
-                            // page, a malformed error) and must not be mistaken
-                            // for storage, so it is retried rather than dropped.
-                            if audit_body_stored(&text) {
-                                return Ok(text);
-                            }
-                            let server_err = serde_json::from_str::<Value>(&text)
-                                .ok()
-                                .and_then(|v| v.get("error")?.as_str().map(|s| s.to_owned()))
-                                .filter(|e| !e.is_empty());
-                            let (label, detail) = match &server_err {
-                                Some(e) => ("server error", e.as_str()),
-                                None => ("unexpected response body", text.as_str()),
-                            };
-                            let brief: String = detail.chars().take(128).collect();
-                            (true, format!("{}: {}", label, brief))
-                        } else {
-                            let brief: String = text.chars().take(128).collect();
-                            // 408 and 429 are the transient 4xx: the request timed
-                            // out upstream, or a proxy is shedding load. Every other
-                            // 4xx is a deterministic rejection and retrying it would
-                            // only delay the log line.
-                            let transient = status >= 500 || status == 408 || status == 429;
-                            (transient, format!("status {}: {}", status, brief))
-                        }
-                    }
-                    Err(e) => (true, e.to_string()),
-                };
-            let elapsed = started.elapsed();
-            if !retryable || attempt >= ATTEMPTS || elapsed >= RETRY_DEADLINE {
-                log::error!(
-                    "Audit post dropped (attempt {}/{}, {:?} elapsed): {}",
-                    attempt,
-                    ATTEMPTS,
-                    elapsed,
-                    err
-                );
-                bail!("{}", err);
-            }
-            log::warn!(
-                "Audit post failed (attempt {}/{}): {}",
-                attempt,
-                ATTEMPTS,
-                err
-            );
-            // In range by construction: the guard above returns at ATTEMPTS.
-            time::sleep(Duration::from_secs(RETRY_BACKOFF_SECS[attempt - 1])).await;
-            // Re-checked after the delay so no attempt starts past the deadline;
-            // the check above alone would let one begin up to a backoff later.
-            if started.elapsed() >= RETRY_DEADLINE {
-                log::error!(
-                    "Audit post dropped (attempt {}/{}, deadline passed during backoff): {}",
-                    attempt,
-                    ATTEMPTS,
-                    err
-                );
-                bail!("{}", err);
-            }
-        }
     }
 
     fn set_conn_audit_primary_auth(&mut self, method: ConnAuditPrimaryAuth) {
@@ -3536,7 +3449,7 @@ impl Connection {
     /// remote session that may use the keyboard gets it checked and typed;
     /// the answer goes out on this connection once the typing is done.
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-    fn on_nd_signin(&mut self, packet: &[u8]) {
+    fn on_nd_signin(&mut self, packet: &[u8], format: u64) {
         use nd_signin::Outcome;
         let tx = self.inner.tx.clone();
         let answer = move |msg: Message| {
@@ -3551,6 +3464,7 @@ impl Connection {
         }
         nd_signin_host::on_request(
             packet,
+            format,
             self.nd_relay_uuid.as_deref(),
             &mut self.nd_signin_gate,
             answer,
@@ -4096,6 +4010,10 @@ impl Connection {
             if let Some(message) = self.authorized_scope_violation(&msg) {
                 return self.handle_authorized_scope_violation(message).await;
             }
+            if crate::common::serves_sign_in_screen() && message_needs_person(&msg) {
+                log::warn!("#{} Left out: nobody is signed in", self.inner.id);
+                return true;
+            }
         }
         // After handling CloseReason messages, proceed to process other message types
         if let Some(message::Union::LoginRequest(lr)) = msg.union {
@@ -4117,6 +4035,11 @@ impl Connection {
             }
             self.reset_session_scope_for_login();
             if !self.check_id_whitelist().await {
+                return false;
+            }
+            if crate::common::serves_sign_in_screen() && login_needs_person(lr.union.as_ref()) {
+                self.send_login_error(NOBODY_SIGNED_IN).await;
+                sleep(1.).await;
                 return false;
             }
             match lr.union {
@@ -4190,10 +4113,7 @@ impl Connection {
                 && lr.os_login.username.trim().is_empty()
                 && crate::platform::is_prelogin()
             {
-                self.send_login_error(
-                    "No active console user logged on, please connect and logon first.",
-                )
-                .await;
+                self.send_login_error(NOBODY_SIGNED_IN).await;
                 sleep(1.).await;
                 return false;
             }
@@ -5475,7 +5395,9 @@ impl Connection {
                     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
                     Some(misc::Union::PluginRequest(p)) => {
                         if p.id == super::nd_signin::ID_SIGNIN {
-                            self.on_nd_signin(&p.content);
+                            self.on_nd_signin(&p.content, super::nd_signin::FORMAT);
+                        } else if p.id == super::nd_signin::ID_SIGNIN2 {
+                            self.on_nd_signin(&p.content, crate::nd_packet::FORMAT);
                         }
                     }
                     _ => {}
@@ -5596,7 +5518,7 @@ impl Connection {
 
         if crate::platform::is_prelogin() {
             self.terminal_user_token = None;
-            return Some("No active console user logged on, please connect and logon first.");
+            return Some(NOBODY_SIGNED_IN);
         }
 
         if crate::platform::is_installed() {
@@ -9108,6 +9030,34 @@ mod test {
     use super::*;
 
     #[test]
+    fn at_the_sign_in_screen_only_the_screen_and_a_tunnel_are_left() {
+        use login_request::Union as Kind;
+        assert!(login_needs_person(Some(&Kind::FileTransfer(Default::default()))));
+        assert!(login_needs_person(Some(&Kind::Terminal(Default::default()))));
+        assert!(!login_needs_person(None));
+        assert!(!login_needs_person(Some(&Kind::PortForward(Default::default()))));
+
+        let needs = |union: message::Union| {
+            let mut msg = Message::new();
+            msg.union = Some(union);
+            message_needs_person(&msg)
+        };
+        let misc = |union: misc::Union| {
+            let mut misc = Misc::new();
+            misc.union = Some(union);
+            message::Union::Misc(misc)
+        };
+        assert!(needs(message::Union::FileAction(Default::default())));
+        assert!(needs(message::Union::Cliprdr(Default::default())));
+        assert!(needs(message::Union::TerminalAction(Default::default())));
+        assert!(needs(misc(misc::Union::SwitchSidesRequest(Default::default()))));
+        assert!(!needs(message::Union::MouseEvent(Default::default())));
+        assert!(!needs(message::Union::KeyEvent(Default::default())));
+        assert!(!needs(message::Union::Clipboard(Default::default())));
+        assert!(!needs(misc(misc::Union::RestartRemoteDevice(true))));
+    }
+
+    #[test]
     fn a_callers_sound_plays_only_during_an_accepted_call() {
         assert!(plays_callers_sound(false, true));
         assert!(!plays_callers_sound(false, false), "nobody accepted a call");
@@ -9438,21 +9388,6 @@ mod test {
         assert_eq!(ConnAuditPrimaryAuth::None.let_in(false, false), LetIn::Unknown);
         assert_eq!(LetIn::Unattended.unattended(), Some(true));
         assert_eq!(LetIn::Click.unattended(), Some(false));
-    }
-
-    #[test]
-    fn an_audit_answer_without_an_error_is_stored() {
-        // hbbs answers nothing, the NeoDesk server an empty object
-        assert!(audit_body_stored(""));
-        assert!(audit_body_stored("{}
-"));
-        assert!(audit_body_stored(r#"{"error":""}"#));
-        assert!(audit_body_stored(r#"{"error":null}"#));
-        // A handler's error and a page that isn't JSON are retried
-        assert!(!audit_body_stored(r#"{"error":"database is locked"}"#));
-        assert!(!audit_body_stored("<html>maintenance</html>"));
-        assert!(!audit_body_stored("[]"));
-        assert!(!audit_body_stored(r#"{"error":{"code":1}}"#));
     }
 
     #[test]

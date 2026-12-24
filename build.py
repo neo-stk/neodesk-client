@@ -422,14 +422,14 @@ def ffi_bindgen_function_refactor():
 # The commit is fetched directly by sha, so no branch or tag name takes part in the build: see
 # build_libdrmtap_so(). This is the SINGLE source of truth for the pin, deliberately not duplicated in
 # any workflow, so a bump is one edit here (plus the informational version comment in
-# libs/scrap/Cargo.toml). This commit is libdrmtap v0.6.1.
+# libs/scrap/Cargo.toml). This commit is libdrmtap v0.6.5.
 LIBDRMTAP_REPO_PINNED = 'https://github.com/rustdesk-org/libdrmtap'
-LIBDRMTAP_SHA_PINNED = '12600215d37ae66417a8dcef1e56c01ccf2933ac'
+LIBDRMTAP_SHA_PINNED = '7cb07f45fb3a59037e9f4833e723d6cbfcd85496'
 # SHA-256 over the source tree at LIBDRMTAP_SHA_PINNED (libdrmtap_source_digest). The commit id is a
 # SHA-1 and names the tree; this second, independent hash means a changed tree cannot pass for the
 # pinned one even where SHA-1 does not hold. A bump moves both lines together:
 #   python3 build.py --print-libdrmtap-digest
-LIBDRMTAP_SOURCE_SHA256_PINNED = '937045812beb13b8129ac38aaa994de3d153e0282f8f2fc34dba5c26dfb36bfd'
+LIBDRMTAP_SOURCE_SHA256_PINNED = '074f5212e258e40275d0b3f7e39ac700a6e1390c0058a03cc1fbacaa397e8801'
 LIBDRMTAP_REPO = os.environ.get('DRMTAP_REPO', LIBDRMTAP_REPO_PINNED)
 LIBDRMTAP_SHA = os.environ.get('DRMTAP_SHA', LIBDRMTAP_SHA_PINNED)
 # Every way of getting a different .so than the pin needs the same explicit opt-in. Otherwise the

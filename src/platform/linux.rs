@@ -5,7 +5,7 @@ pub use hbb_common::platform::linux::*;
 
 pub(crate) mod account;
 pub(crate) mod terminal;
-use terminal::LOGIND_SESSION_ARG;
+pub(crate) use terminal::LOGIND_SESSION_ARG;
 
 #[cfg(feature = "drm")]
 pub fn dispatch_wayland_display_probe() {
