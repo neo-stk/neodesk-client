@@ -101,6 +101,7 @@ const MAX_LOGINS: usize = 3;
 
 /// The logins of a window's tunnels, one for all of them.
 pub struct TunnelLogins {
+    setups: Arc<Semaphore>,
     turns: Arc<Semaphore>,
     /// Whether a connection asks the person something. Only one does at a
     /// time, and no other one logs in meanwhile.
@@ -110,6 +111,7 @@ pub struct TunnelLogins {
 impl Default for TunnelLogins {
     fn default() -> Self {
         Self {
+            setups: Arc::new(Semaphore::new(MAX_CONNECTING)),
             turns: Arc::new(Semaphore::new(MAX_LOGINS)),
             asking: watch::channel(false).0,
         }
@@ -134,8 +136,8 @@ impl Drop for Asking {
     }
 }
 
-/// How many connections of one tunnel are set up at the same time. The device
-/// takes 16 from one address that haven't logged in yet.
+/// How many connections of a window are set up at the same time, over all its
+/// tunnels. The device takes 16 from one address that haven't logged in yet.
 const MAX_CONNECTING: usize = 8;
 
 /// Listens on `port` and forwards every connection through a session of its
@@ -271,10 +273,11 @@ async fn connect_and_login(
     } else {
         ConnType::PORT_FORWARD
     };
+    let logins = lc.read().unwrap().tunnel_logins.clone();
+    let _setup = logins.setups.clone().acquire_owned().await?;
     let ((mut stream, direct, _pk, kcp, _stream_type), (feedback, rendezvous_server)) =
         Client::start(id, key, token, conn_type, interface.clone()).await?;
     interface.update_direct(Some(direct));
-    let logins = lc.read().unwrap().tunnel_logins.clone();
     // Also for direct IP access, which is never encrypted (neodeskapp/neodesk#786)
     if !stream.is_secured() {
         let Some(_asking) = logins.ask() else {

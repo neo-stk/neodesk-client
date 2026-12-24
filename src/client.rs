@@ -4708,6 +4708,7 @@ async fn test_udp_uat(
     mut stop_udp_rx: oneshot::Receiver<()>,
 ) -> ResultType<()> {
     let (tx, mut rx) = oneshot::channel::<_>();
+    let mut stun_done = false;
     tokio::spawn(async {
         if let Ok(v) = crate::test_nat_ipv4().await {
             tx.send(v).ok();
@@ -4739,10 +4740,15 @@ async fn test_udp_uat(
 
     loop {
         tokio::select! {
-            Ok((addr, server)) = &mut rx => {
-                *udp_port.lock().unwrap() = addr.port();
-                log::debug!("UDP NAT test received response from {}: {}", addr, server);
-                break;
+            res = &mut rx, if !stun_done => {
+                // Without an answer the ID server's may still come. The
+                // channel must not be asked again: that panics
+                stun_done = true;
+                if let Ok((addr, server)) = res {
+                    *udp_port.lock().unwrap() = addr.port();
+                    log::debug!("UDP NAT test received response from {}: {}", addr, server);
+                    break;
+                }
             }
             _ = &mut stop_udp_rx => {
                 log::debug!("UDP NAT test received stop signal after {} packets", packets_sent);
