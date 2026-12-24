@@ -47,7 +47,6 @@ const RESPONSE_PUBLIC_KEY: &str = "neodesk-telemetry-response-public-key";
 const RESPONSE_SECRET_KEY: &str = "neodesk-telemetry-response-secret-key";
 const TELEMETRY_SERVER_KEY_ID: &str = "neodesk-telemetry-server-key-id";
 /// The channel of the root service's sealed requests (root_channel.rs)
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) const ROOT_CHANNEL: &str = "root";
 const CONNECTION_MODE_NORMAL: &str = "normal";
 const CONNECTION_MODE_INCOMING_ONLY: &str = "incoming-only";
