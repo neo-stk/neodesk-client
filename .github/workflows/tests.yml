@@ -1,6 +1,8 @@
 # The unit tests on every pull request: cargo test --lib of the app and of
-# libs/hbb_common on Linux, and the Flutter tests. The builds run none of
-# them, so a broken test only showed in a test harness run.
+# the libraries on Linux, and the Flutter tests, and a type check of the app
+# for macOS and Windows, which the Linux tests don't compile. A pull request
+# runs the parts its files can break (scripts/changed_parts.py); main and the
+# nightly run take all of them.
 #
 # The Rust tests build with the distribution's codec libraries
 # (linux-pkg-config) instead of vcpkg, and with a newer Rust than the
@@ -13,12 +15,13 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.event.pull_request.number || github.ref }}
+  group: tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -29,16 +32,48 @@ env:
   FLUTTER_VERSION: "3.24.5"
 
 jobs:
+  changes:
+    name: what changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.parts.outputs.rust }}
+      libraries: ${{ steps.parts.outputs.libraries }}
+      flutter: ${{ steps.parts.outputs.flutter }}
+      macos: ${{ steps.parts.outputs.macos }}
+      windows: ${{ steps.parts.outputs.windows }}
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Choose the checks
+        id: parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          python3 scripts/test_changed_parts.py
+          if [ -n "${NUMBER}" ]; then
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${NUMBER}/files?per_page=100" \
+              --jq '.[] | .filename, (.previous_filename // empty)' > changed.txt
+          else
+            echo "everything" > changed.txt
+          fi
+          python3 scripts/changed_parts.py < changed.txt | tee -a "$GITHUB_OUTPUT"
+
   rust:
     name: cargo test (Linux)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      # Removing them takes two minutes, so it runs beside the next steps;
-      # the build needs the space only later.
-      - name: Maximize build space
-        run: nohup sudo rm -rf /opt/ghc /usr/local/lib/android /usr/share/dotnet >/dev/null 2>&1 &
-
       - name: Checkout source code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -50,26 +85,7 @@ jobs:
         run: echo "RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_ENV"
 
       - name: Install prerequisites
-        run: |
-          sudo apt-get update -y
-          sudo apt-get install -y \
-            clang libclang-dev nasm pkg-config libgtk-3-dev libasound2-dev \
-            libpulse-dev libva-dev libxcb-randr0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libxdo-dev libxfixes-dev libpam0g-dev \
-            libssl-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-            libvpx-dev libopus-dev libaom-dev libyuv-dev xvfb
-          # Ubuntu's libyuv-dev has no pkg-config file, which scrap's
-          # build script asks for
-          sudo tee /usr/lib/x86_64-linux-gnu/pkgconfig/libyuv.pc >/dev/null <<'EOF'
-          prefix=/usr
-          libdir=${prefix}/lib/x86_64-linux-gnu
-          includedir=${prefix}/include
-          Name: libyuv
-          Description: libyuv
-          Version: 0
-          Libs: -L${libdir} -lyuv
-          Cflags: -I${includedir}
-          EOF
+        run: bash .github/scripts/install-test-libraries.sh
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
@@ -84,16 +100,6 @@ jobs:
       - name: Modules that test on their own
         run: python3 scripts/test_standalone.py
 
-      # The portable package's file table (libs/portable/generate.py)
-      - name: Portable packer
-        run: |
-          python3 -m venv "${RUNNER_TEMP}/packer-venv"
-          "${RUNNER_TEMP}/packer-venv/bin/pip" install --disable-pip-version-check -q -r libs/portable/requirements.txt
-          "${RUNNER_TEMP}/packer-venv/bin/python" libs/portable/test_generate.py
-
-      - name: Portable launcher
-        run: cargo test --locked --manifest-path libs/portable/Cargo.toml
-
       # macOS only in the app, but std only: its tests run anywhere
       - name: macOS launchd jobs and the copy that runs as root
         run: |
@@ -101,12 +107,6 @@ jobs:
             rustc --edition 2021 --test "src/platform/macos/$file.rs" -o "$RUNNER_TEMP/$file"
             "$RUNNER_TEMP/$file"
           done
-
-      - name: hbb_common
-        run: cargo test --locked -p hbb_common --lib
-
-      - name: Screen capture
-        run: xvfb-run -a cargo test --locked -p scrap --features linux-pkg-config,drm --lib
 
       # Some tests read the cursor and the screen, so they run on an X
       # display
@@ -122,6 +122,114 @@ jobs:
           sudo env HOME=/root "$exe" file_helper:: --nocapture 2>&1 | tee root-tests.txt
           grep -q 'test result: ok. [1-9]' root-tests.txt
           ! grep 'skipped: ' root-tests.txt
+
+  libraries:
+    name: cargo test, libraries (Linux)
+    needs: changes
+    if: needs.changes.outputs.libraries == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          submodules: recursive
+
+      - name: Install prerequisites
+        run: bash .github/scripts/install-test-libraries.sh
+
+      # rustup installs the version of rust-toolchain.toml
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # The portable package's file table (libs/portable/generate.py)
+      - name: Portable packer
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/packer-venv"
+          "${RUNNER_TEMP}/packer-venv/bin/pip" install --disable-pip-version-check -q -r libs/portable/requirements.txt
+          "${RUNNER_TEMP}/packer-venv/bin/python" libs/portable/test_generate.py
+
+      - name: Portable launcher
+        run: cargo test --locked --manifest-path libs/portable/Cargo.toml
+
+      - name: hbb_common
+        run: cargo test --locked -p hbb_common --lib
+
+      - name: Screen capture
+        run: xvfb-run -a cargo test --locked -p scrap --features linux-pkg-config,drm --lib
+
+  # Only the compiler's front end: no code is made and nothing is linked.
+  # The features are the ones the packages have. The binaries have code of
+  # their own for each system (src/service.rs on macOS).
+  check:
+    name: type check (${{ matrix.system }})
+    needs: [changes, bridge]
+    if: >-
+      !cancelled() && needs.bridge.result == 'success' &&
+      (needs.changes.outputs.macos == 'true' || needs.changes.outputs.windows == 'true')
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(needs.changes.outputs.macos != 'true' && '["Windows"]' || needs.changes.outputs.windows != 'true' && '["macOS"]' || '["macOS", "Windows"]') }}
+    # Intel Macs are free sooner than the ARM ones
+    runs-on: ${{ matrix.system == 'macOS' && 'macos-15-intel' || 'windows-2022' }}
+    timeout-minutes: 45
+    env:
+      VCPKG_BINCACHE: "${{ github.workspace }}/vcpkg-bincache"
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-bincache,read"
+      VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+      VCPKG_TRIPLET: ${{ matrix.system == 'macOS' && 'x64-osx' || 'x64-windows-static' }}
+      VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.system == 'macOS' && 'x64-osx' || 'x64-windows-static' }}
+      FEATURES: ${{ matrix.system == 'macOS' && 'hwcodec,flutter,unix-file-copy-paste,screencapturekit' || 'hwcodec,vram,flutter' }}
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          submodules: recursive
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Install LLVM and Clang
+        if: matrix.system == 'Windows'
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: "15.0.6"
+
+      # The ports the package builds of main saved; nothing is saved here
+      - name: Restore vcpkg binary cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ env.VCPKG_BINCACHE }}
+          key: vcpkg-${{ matrix.system == 'macOS' && 'macos-15-intel' || 'windows-2022' }}-${{ env.VCPKG_TRIPLET }}-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}-${{ github.run_id }}
+          restore-keys: |
+            vcpkg-${{ matrix.system == 'macOS' && 'macos-15-intel' || 'windows-2022' }}-${{ env.VCPKG_TRIPLET }}-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}-
+            vcpkg-${{ matrix.system == 'macOS' && 'macos-15-intel' || 'windows-2022' }}-${{ env.VCPKG_TRIPLET }}-${{ env.VCPKG_COMMIT_ID }}-
+
+      # rustup installs the version of rust-toolchain.toml
+      - name: Fetch the crates beside the next steps
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          bash .github/scripts/fetch-crates.sh "$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: ${{ matrix.system == 'Windows' && 'C:\vcpkg' || '' }}
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Install vcpkg dependencies
+        shell: bash
+        run: $VCPKG_ROOT/vcpkg install --triplet "$VCPKG_TRIPLET" --x-install-root="$VCPKG_ROOT/installed"
+
+      - name: Type check
+        shell: bash
+        run: cargo check --locked --lib --bins --features "$FEATURES"
 
   # The macOS signing script's notarisation, against a stand-in rcodesign
   scripts:
@@ -167,7 +275,10 @@ jobs:
   licences:
     uses: ./.github/workflows/licences.yml
 
+  # The Dart tests and the type checks need it
   bridge:
+    needs: changes
+    if: needs.changes.outputs.flutter == 'true' || needs.changes.outputs.macos == 'true' || needs.changes.outputs.windows == 'true'
     uses: ./.github/workflows/bridge.yml
     with:
       matrix: >-
@@ -176,8 +287,14 @@ jobs:
         "artifact-name": "bridge-artifact"}]
 
   flutter:
-    name: flutter test
-    needs: [bridge]
+    name: flutter test (${{ matrix.part }} of 2)
+    needs: [changes, bridge]
+    if: "!cancelled() && needs.bridge.result == 'success' && needs.changes.outputs.flutter == 'true'"
+    strategy:
+      fail-fast: false
+      matrix:
+        # Most of the time goes into compiling the test files one by one
+        part: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -201,4 +318,8 @@ jobs:
         working-directory: flutter
         run: |
           flutter pub get --enforce-lockfile
-          flutter test
+          # Whole files: flutter's own shards cut through a file, and some
+          # tests need the ones before them
+          mapfile -t files < <(find test -name '*_test.dart' | LC_ALL=C sort | awk 'NR % 2 == ${{ matrix.part }} % 2')
+          echo "${#files[@]} files"
+          flutter test "${files[@]}"
