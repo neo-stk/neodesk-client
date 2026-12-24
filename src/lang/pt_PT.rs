@@ -797,5 +797,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("unicode-input-tip", "Captura texto Unicode enviado por ferramentas como o KeePassXC Auto-Type."),
         ("Keyboard mode", "Modo do teclado"),
         ("nd-sign-in-unavailable", "O início de sessão com palavra-passe está desativado neste servidor e o início de sessão pelo navegador não está disponível. Contacta o teu administrador."),
+        ("The other computer can't show your pointer.", "O outro computador não consegue mostrar o seu cursor."),
+        ("The other computer can't show your pointer. On Linux it needs the library libxkbcommon-x11.", "O outro computador não consegue mostrar o seu cursor. No Linux, precisa da biblioteca libxkbcommon-x11."),
     ].iter().cloned().collect();
 }

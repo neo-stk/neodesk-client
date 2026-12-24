@@ -1618,5 +1618,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "Unicode енгізуін қосу"),
         ("unicode-input-tip", "KeePassXC Auto-Type сияқты құралдар жіберген Unicode мәтінін қабылдау."),
         ("Keyboard mode", "Пернетақта режимі"),
+        ("The other computer can't show your pointer.", "Басқа компьютер сіздің курсорыңызды көрсете алмайды."),
+        ("The other computer can't show your pointer. On Linux it needs the library libxkbcommon-x11.", "Басқа компьютер сіздің курсорыңызды көрсете алмайды. Linux жүйесінде оған libxkbcommon-x11 кітапханасы керек."),
     ].iter().cloned().collect();
 }
