@@ -280,7 +280,9 @@ fn has(options: &HashMap<String, String>, changes: &[(String, String)]) -> Resul
         let now = options.get(name).map_or("", String::as_str);
         let default = config::DEFAULT_SETTINGS.read().unwrap().get(name).cloned().unwrap_or_default();
         if now != value && !(value.is_empty() && now == default) {
-            return Err(Kept(format!("NeoDesk doesn't let {name} be changed here. It stays \"{now}\".")).into());
+            let why = crate::onboard::companion::fixed_by_joining(name)
+                .unwrap_or_else(|| format!("NeoDesk doesn't let {name} be changed here. It stays \"{now}\"."));
+            return Err(Kept(why).into());
         }
     }
     Ok(())
