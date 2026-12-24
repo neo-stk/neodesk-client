@@ -8445,7 +8445,7 @@ pub fn recording_stopped(reason: &str) {
 /// allowed to, by the session's permission, the policy and the setting as
 /// they are now.
 #[cfg(all(target_os = "windows", feature = "flutter"))]
-fn print_caller() -> Option<mpsc::UnboundedSender<Data>> {
+fn print_caller() -> Option<(i32, mpsc::UnboundedSender<Data>)> {
     let callers: Vec<_> = AUTHED_CONNS
         .lock()
         .unwrap()
@@ -8453,26 +8453,30 @@ fn print_caller() -> Option<mpsc::UnboundedSender<Data>> {
         .filter(|c| c.printer)
         .map(|c| (c.conn_id, c.sender.clone()))
         .collect();
-    callers.into_iter().find_map(|(id, sender)| {
+    callers.into_iter().find(|(id, _)| {
         let permissions = CONTROL_PERMISSIONS_ARRAY
             .lock()
             .unwrap()
             .iter()
-            .find(|(conn, _)| *conn == id)
+            .find(|(conn, _)| conn == id)
             .map(|(_, permissions)| permissions.clone());
-        Connection::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &permissions).then_some(sender)
+        Connection::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &permissions)
     })
 }
 
+/// The connection print jobs go to.
 #[cfg(all(target_os = "windows", feature = "flutter"))]
-pub fn takes_print_jobs() -> bool {
-    print_caller().is_some()
+pub fn print_caller_id() -> Option<i32> {
+    print_caller().map(|(id, _)| id)
 }
 
+/// Sends a job to the caller `to`; false when it isn't the one they go to
+/// any more.
 #[cfg(all(target_os = "windows", feature = "flutter"))]
-pub fn on_printer_data(data: Vec<u8>) {
-    if let Some(caller) = print_caller() {
-        caller.send(Data::PrinterData(data)).ok();
+pub fn on_printer_data(to: i32, data: Vec<u8>) -> bool {
+    match print_caller() {
+        Some((id, sender)) if id == to => sender.send(Data::PrinterData(data)).is_ok(),
+        _ => false,
     }
 }
 

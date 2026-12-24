@@ -7,11 +7,11 @@ use winapi::{
         ntdef::HANDLE,
         winerror::ERROR_INVALID_PRINTER_NAME,
     },
-    um::winspool::{
+    um::{winnt::DELETE, winspool::{
         AddPrinterW, ClosePrinter, DeletePrinter, EnumPrintersW, OpenPrinterW, SetPrinterW,
-        PRINTER_ALL_ACCESS, PRINTER_ATTRIBUTE_KEEPPRINTEDJOBS, PRINTER_ATTRIBUTE_LOCAL, PRINTER_CONTROL_PURGE, PRINTER_DEFAULTSW,
+        PRINTER_ACCESS_ADMINISTER, PRINTER_ATTRIBUTE_KEEPPRINTEDJOBS, PRINTER_ATTRIBUTE_LOCAL, PRINTER_CONTROL_PURGE, PRINTER_DEFAULTSW,
         PRINTER_ENUM_LOCAL, PRINTER_INFO_2W,
-    },
+    }},
 };
 use windows_strings::{w, PCWSTR};
 
@@ -105,7 +105,9 @@ pub fn delete_printer(name: &PCWSTR) -> ResultType<()> {
     let mut dft = PRINTER_DEFAULTSW {
         pDataType: null_mut(),
         pDevMode: null_mut(),
-        DesiredAccess: PRINTER_ALL_ACCESS,
+        // Not PRINTER_ALL_ACCESS: it includes printing, which administrators
+        // may not while the printer is closed (access.rs)
+        DesiredAccess: DELETE | PRINTER_ACCESS_ADMINISTER,
     };
     let mut h_printer: HANDLE = null_mut();
     unsafe {
