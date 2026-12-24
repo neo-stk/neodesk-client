@@ -1462,6 +1462,7 @@ mod tests {
     /// secret (A279): only signal hands one out, to the controller.
     #[test]
     fn the_device_relay_response_carries_no_caller_secret() {
+        let _config = crate::ipc::device_key_tests::lock();
         for initiate in [false, true] {
             let rr = super::device_relay_response(
                 vec![1, 2, 3],

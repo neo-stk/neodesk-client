@@ -1407,6 +1407,7 @@ fn a_handed_over_token_keeps_the_status_it_came_with() {
 /// The app's own state, which these steps share; one test runs them in turn.
 #[test]
 fn the_setup_screen_sees_each_join_and_can_leave_a_failed_one() {
+    let _config = crate::ipc::device_key_tests::lock();
     // A join failed; its screen is up, or the setup screen after Try another
     // code.
     super::STATE.update(|s| {

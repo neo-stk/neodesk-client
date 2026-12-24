@@ -9565,7 +9565,8 @@ mod test {
                     () = receive => {}
                 }
             };
-            hbb_common::timeout(5_000, async { tokio::join!(host, client) })
+            // Only for a hang: a round takes seconds on a busy computer
+            hbb_common::timeout(60_000, async { tokio::join!(host, client) })
                 .await
                 .unwrap();
         }

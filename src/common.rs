@@ -4023,7 +4023,12 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(times, tokio_times);
+            // The two ticks of a second can fall on both sides of its end
+            assert!(
+                times.len().abs_diff(tokio_times.len()) <= 1
+                    && times.iter().zip(&tokio_times).all(|(a, b)| a.abs_diff(*b) <= 1),
+                "{times:?} {tokio_times:?}"
+            );
         }
     }
 
@@ -4188,6 +4193,7 @@ mod tests {
 
     #[test]
     fn test_get_tcp_proxy_addr_normalizes_bare_ipv6_host() {
+        let _config = crate::ipc::device_key_tests::lock();
         struct RestoreCustomRendezvousServer(String);
 
         impl Drop for RestoreCustomRendezvousServer {
@@ -4472,10 +4478,7 @@ mod tests {
         }
 
         fn set_to(api: &str) -> Self {
-            static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-            let guard = ONE_AT_A_TIME
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let guard = crate::ipc::device_key_tests::lock();
             config::OVERWRITE_SETTINGS
                 .write()
                 .unwrap()

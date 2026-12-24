@@ -1531,11 +1531,11 @@ mod tests {
         let mut taken = Vec::new();
         for minimum in [2, 1, 2] {
             let _min = crate::kx_minimum::test_minimum(minimum);
-            taken.push(telemetry_server_key().await.map(|key| key.is_none()).ok());
+            taken.push(telemetry_server_key().await.map(|key| key.is_none()).map_err(|e| e.to_string()));
         }
         forget_telemetry_server_key();
         Config::set_option("api-server".to_owned(), before);
-        assert_eq!(taken, [None, Some(true), None]);
+        assert!(matches!(taken[..], [Err(_), Ok(true), Err(_)]), "{taken:?}");
 
         let _min = crate::kx_minimum::test_minimum(2);
         assert!(!cached_key_usable(&api, &api, Duration::from_secs(60), false));
