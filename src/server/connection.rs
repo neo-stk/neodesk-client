@@ -262,7 +262,38 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     x == 0
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// The viewer's answer to a session that needs somebody signed in.
+const NOBODY_SIGNED_IN: &str = "No active console user logged on, please connect and logon first.";
+
+/// Whether a session of this kind does its work as the person who is signed
+/// in. At the sign-in screen (`common::serves_sign_in_screen`) this process
+/// can have full rights and nobody is signed in, so there it is refused. The
+/// screen with its keyboard and mouse is what the process is there for, and
+/// a port forward takes no rights.
+fn login_needs_person(kind: Option<&login_request::Union>) -> bool {
+    matches!(
+        kind,
+        Some(login_request::Union::FileTransfer(_) | login_request::Union::Terminal(_))
+    )
+}
+
+/// The same for what a running session asks for: files, also as a clipboard
+/// or for a printer, a terminal, and to switch sides, which starts the app.
+fn message_needs_person(msg: &Message) -> bool {
+    match msg.union.as_ref() {
+        Some(
+            message::Union::FileAction(_)
+            | message::Union::FileResponse(_)
+            | message::Union::Cliprdr(_)
+            | message::Union::TerminalAction(_),
+        ) => true,
+        Some(message::Union::Misc(misc)) => {
+            matches!(misc.union.as_ref(), Some(misc::Union::SwitchSidesRequest(_)))
+        }
+        _ => false,
+    }
+}
+
 fn should_use_terminal_os_login_scope(is_terminal: bool, os_login_username: &str) -> bool {
     cfg!(target_os = "windows") && is_terminal && !os_login_username.trim().is_empty()
 }
@@ -3418,7 +3449,7 @@ impl Connection {
     /// remote session that may use the keyboard gets it checked and typed;
     /// the answer goes out on this connection once the typing is done.
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-    fn on_nd_signin(&mut self, packet: &[u8]) {
+    fn on_nd_signin(&mut self, packet: &[u8], format: u64) {
         use nd_signin::Outcome;
         let tx = self.inner.tx.clone();
         let answer = move |msg: Message| {
@@ -3433,6 +3464,7 @@ impl Connection {
         }
         nd_signin_host::on_request(
             packet,
+            format,
             self.nd_relay_uuid.as_deref(),
             &mut self.nd_signin_gate,
             answer,
@@ -3978,6 +4010,10 @@ impl Connection {
             if let Some(message) = self.authorized_scope_violation(&msg) {
                 return self.handle_authorized_scope_violation(message).await;
             }
+            if crate::common::serves_sign_in_screen() && message_needs_person(&msg) {
+                log::warn!("#{} Left out: nobody is signed in", self.inner.id);
+                return true;
+            }
         }
         // After handling CloseReason messages, proceed to process other message types
         if let Some(message::Union::LoginRequest(lr)) = msg.union {
@@ -3999,6 +4035,11 @@ impl Connection {
             }
             self.reset_session_scope_for_login();
             if !self.check_id_whitelist().await {
+                return false;
+            }
+            if crate::common::serves_sign_in_screen() && login_needs_person(lr.union.as_ref()) {
+                self.send_login_error(NOBODY_SIGNED_IN).await;
+                sleep(1.).await;
                 return false;
             }
             match lr.union {
@@ -4072,10 +4113,7 @@ impl Connection {
                 && lr.os_login.username.trim().is_empty()
                 && crate::platform::is_prelogin()
             {
-                self.send_login_error(
-                    "No active console user logged on, please connect and logon first.",
-                )
-                .await;
+                self.send_login_error(NOBODY_SIGNED_IN).await;
                 sleep(1.).await;
                 return false;
             }
@@ -5357,7 +5395,9 @@ impl Connection {
                     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
                     Some(misc::Union::PluginRequest(p)) => {
                         if p.id == super::nd_signin::ID_SIGNIN {
-                            self.on_nd_signin(&p.content);
+                            self.on_nd_signin(&p.content, super::nd_signin::FORMAT);
+                        } else if p.id == super::nd_signin::ID_SIGNIN2 {
+                            self.on_nd_signin(&p.content, crate::nd_packet::FORMAT);
                         }
                     }
                     _ => {}
@@ -5478,7 +5518,7 @@ impl Connection {
 
         if crate::platform::is_prelogin() {
             self.terminal_user_token = None;
-            return Some("No active console user logged on, please connect and logon first.");
+            return Some(NOBODY_SIGNED_IN);
         }
 
         if crate::platform::is_installed() {
@@ -8988,6 +9028,34 @@ fn refusal_at_authorization() -> Option<&'static str> {
 mod test {
     #[allow(unused)]
     use super::*;
+
+    #[test]
+    fn at_the_sign_in_screen_only_the_screen_and_a_tunnel_are_left() {
+        use login_request::Union as Kind;
+        assert!(login_needs_person(Some(&Kind::FileTransfer(Default::default()))));
+        assert!(login_needs_person(Some(&Kind::Terminal(Default::default()))));
+        assert!(!login_needs_person(None));
+        assert!(!login_needs_person(Some(&Kind::PortForward(Default::default()))));
+
+        let needs = |union: message::Union| {
+            let mut msg = Message::new();
+            msg.union = Some(union);
+            message_needs_person(&msg)
+        };
+        let misc = |union: misc::Union| {
+            let mut misc = Misc::new();
+            misc.union = Some(union);
+            message::Union::Misc(misc)
+        };
+        assert!(needs(message::Union::FileAction(Default::default())));
+        assert!(needs(message::Union::Cliprdr(Default::default())));
+        assert!(needs(message::Union::TerminalAction(Default::default())));
+        assert!(needs(misc(misc::Union::SwitchSidesRequest(Default::default()))));
+        assert!(!needs(message::Union::MouseEvent(Default::default())));
+        assert!(!needs(message::Union::KeyEvent(Default::default())));
+        assert!(!needs(message::Union::Clipboard(Default::default())));
+        assert!(!needs(misc(misc::Union::RestartRemoteDevice(true))));
+    }
 
     #[test]
     fn a_callers_sound_plays_only_during_an_accepted_call() {

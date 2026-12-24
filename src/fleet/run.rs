@@ -675,14 +675,22 @@ exit $LASTEXITCODE
         )
     } else if cfg!(target_os = "macos") {
         format!(
-            r#"brew=""
-for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$b" ] && brew="$b" && break; done
-if [ -z "$brew" ]; then echo "Homebrew is not installed on this computer." >&2; exit 1; fi
-owner=$(stat -f %Su "$brew")
-if [ "$(id -u)" = 0 ] && [ "$owner" != root ]; then
-    exec sudo -u "$owner" -H env HOMEBREW_NO_AUTO_UPDATE=1 "$brew" install {name}
+            r#"# Homebrew's own folder, by its real place: the one above it is root's, so
+# its owner is who installed Homebrew
+folder=""
+for f in /opt/homebrew /usr/local/Homebrew; do
+    [ -d "$f" ] && [ ! -L "$f" ] && [ -x "$f/bin/brew" ] && folder="$f" && break
+done
+if [ -z "$folder" ]; then echo "Homebrew is not installed on this computer." >&2; exit 1; fi
+if [ "$(/usr/bin/id -u)" = 0 ]; then
+    # Root starts nothing of that folder: its owner does
+    owner=$(/usr/bin/stat -f %Su "$folder")
+    if [ -z "$owner" ] || [ "$owner" = root ]; then
+        echo "Homebrew belongs to root on this computer and doesn't run as root." >&2; exit 1
+    fi
+    exec /usr/bin/sudo -u "$owner" -H /usr/bin/env HOMEBREW_NO_AUTO_UPDATE=1 "$folder/bin/brew" install {name}
 fi
-exec env HOMEBREW_NO_AUTO_UPDATE=1 "$brew" install {name}
+exec /usr/bin/env HOMEBREW_NO_AUTO_UPDATE=1 "$folder/bin/brew" install {name}
 "#,
             name = host::sh_quote(name)
         )
@@ -835,7 +843,12 @@ fn install(task: &Task) -> Result<Done, Refusal> {
                 &extension
             });
             let started = std::time::Instant::now();
-            let (size, hash) = download(&url, &file.0, task.timeout)?;
+            let (size, hash) = download(
+                &url,
+                || std::fs::OpenOptions::new().write(true).create_new(true).open(&file.0),
+                &file.0,
+                task.timeout,
+            )?;
             let left = task
                 .timeout
                 .saturating_sub(started.elapsed())
@@ -857,8 +870,14 @@ fn install(task: &Task) -> Result<Done, Refusal> {
     }
 }
 
-/// Downloads `url` to `target` over https and gives its size and sha256
-fn download(url: &str, target: &Path, timeout: Duration) -> Result<(u64, String), Refusal> {
+/// Downloads `url` over https into the file `create` makes once the answer is
+/// there, and gives its size and sha256. `target` names it in a message.
+fn download(
+    url: &str,
+    create: impl FnOnce() -> std::io::Result<std::fs::File>,
+    target: &Path,
+    timeout: Duration,
+) -> Result<(u64, String), Refusal> {
     use sha2::{Digest, Sha256};
     let client = crate::hbbs_http::create_http_client_with_url_strict(url)
         .map_err(|err| refuse("error", "download_failed", format!("{err}")))?;
@@ -891,17 +910,13 @@ fn download(url: &str, target: &Path, timeout: Duration) -> Result<(u64, String)
             "The file is larger than 2 GiB.",
         ));
     }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(target)
-        .map_err(|err| {
-            refuse(
-                "error",
-                "write_failed",
-                format!("{}: {err}", target.display()),
-            )
-        })?;
+    let mut file = create().map_err(|err| {
+        refuse(
+            "error",
+            "write_failed",
+            format!("{}: {err}", target.display()),
+        )
+    })?;
     let mut hasher = Sha256::new();
     let mut size = 0_u64;
     let mut buffer = vec![0_u8; 64 * 1024];
@@ -944,48 +959,20 @@ fn download(url: &str, target: &Path, timeout: Duration) -> Result<(u64, String)
 }
 
 fn file_deploy(spec: &FileDeploy, timeout: Duration) -> Result<Done, Refusal> {
-    let parent = spec
-        .path
-        .parent()
-        .ok_or_else(|| refuse("error", "invalid_path", "The target path has no folder."))?;
-    std::fs::create_dir_all(parent).map_err(|err| {
-        refuse(
-            "error",
-            "write_failed",
-            format!("{}: {err}", parent.display()),
-        )
-    })?;
-    let partial = parent.join(format!(
-        ".{}.neodesk-{}",
-        spec.path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file"),
-        uuid::Uuid::new_v4().simple()
-    ));
-    let result = download(&spec.url, &partial, timeout).and_then(|(size, hash)| {
-        if let Some(expected) = &spec.sha256 {
-            if *expected != hash {
-                return Err(refuse(
-                    "error",
-                    "sha256_mismatch",
-                    format!("The file's sha256 is {hash}, not {expected}. It was not written."),
-                ));
-            }
-        }
-        replace_file(&partial, &spec.path).map_err(|err| {
-            refuse(
+    let write_failed =
+        |err: std::io::Error| refuse("error", "write_failed", format!("{}: {err}", spec.path.display()));
+    let mut place = super::place::Place::open(&spec.path, host::is_elevated()).map_err(write_failed)?;
+    let (size, hash) = download(&spec.url, || place.create(), &spec.path, timeout)?;
+    if let Some(expected) = &spec.sha256 {
+        if *expected != hash {
+            return Err(refuse(
                 "error",
-                "write_failed",
-                format!("{}: {err}", spec.path.display()),
-            )
-        })?;
-        Ok((size, hash))
-    });
-    if result.is_err() {
-        let _ = std::fs::remove_file(&partial);
+                "sha256_mismatch",
+                format!("The file's sha256 is {hash}, not {expected}. It was not written."),
+            ));
+        }
     }
-    let (size, hash) = result?;
+    place.put().map_err(write_failed)?;
     Ok((
         "ok".to_owned(),
         Some(0),
@@ -995,18 +982,6 @@ fn file_deploy(spec: &FileDeploy, timeout: Duration) -> Result<Done, Refusal> {
         ),
         None,
     ))
-}
-
-fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    match std::fs::rename(from, to) {
-        Ok(()) => Ok(()),
-        Err(_) if to.exists() => {
-            // Windows renames over a file only when nothing holds it open
-            std::fs::remove_file(to)?;
-            std::fs::rename(from, to)
-        }
-        Err(err) => Err(err),
-    }
 }
 
 fn registry(script: &str, timeout: Duration) -> Result<Done, Refusal> {

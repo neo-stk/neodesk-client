@@ -1289,6 +1289,44 @@ fn command_refused(command: &str) -> bool {
     return config::is_incoming_only() && command != "collect.metrics";
 }
 
+/// The commands the app answers at the sign-in screen of macOS and Linux
+/// (`common::serves_sign_in_screen`). It can have full rights there, for the
+/// screen, the keyboard and the mouse, while it runs as the signed-in person
+/// otherwise. So whatever isn't named here, a new command too, waits for
+/// somebody to sign in or is refused.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const AT_SIGN_IN_SCREEN: &[&str] = &[
+    "collect.hardware",
+    "collect.metrics",
+    "collect.processes",
+    "collect.services",
+    crate::response::wire::END_SESSIONS,
+    crate::response::wire::LOCK_SCREEN,
+    crate::response::wire::MESSAGE,
+];
+
+/// What becomes of a command at the sign-in screen.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Debug, PartialEq)]
+enum AtSignInScreen {
+    Runs,
+    /// No answer: the server sends it again until somebody signs in or it
+    /// expires. A fleet task that is refused once is over
+    Waits,
+    Refused,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn at_sign_in_screen(command: &str) -> AtSignInScreen {
+    if AT_SIGN_IN_SCREEN.contains(&command) {
+        AtSignInScreen::Runs
+    } else if crate::fleet::is_fleet_command(command) {
+        AtSignInScreen::Waits
+    } else {
+        AtSignInScreen::Refused
+    }
+}
+
 pub fn process_commands(commands: &[Value]) -> Vec<Value> {
     process_commands_at(commands, std::time::Instant::now())
 }
@@ -1305,6 +1343,21 @@ pub fn process_commands_at(commands: &[Value], arrived: std::time::Instant) -> V
             _ => continue,
         };
         let command_name = command.get("command").and_then(Value::as_str).unwrap_or("");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if crate::common::serves_sign_in_screen() {
+            match at_sign_in_screen(command_name) {
+                AtSignInScreen::Runs => {}
+                AtSignInScreen::Waits => continue,
+                AtSignInScreen::Refused => {
+                    results.push(json!({
+                        "id": id,
+                        "status": "permission_denied",
+                        "result": {"status": "permission_denied", "code": "no_user_session", "data": {}},
+                    }));
+                    continue;
+                }
+            }
+        }
         // Fleet commands keep their own record of what ran, so a command the
         // server sends again while it runs, or after its result got lost, is
         // answered without running twice
@@ -1729,6 +1782,30 @@ mod tests {
     fn file_path_cannot_escape_home() {
         if home_directory().is_some() {
             assert!(safe_file_path(Some("..")).is_err());
+        }
+    }
+
+    /// A command nobody thought of for the sign-in screen doesn't run there.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn at_the_sign_in_screen_only_the_named_commands_run() {
+        for command in ["collect.metrics", "collect.hardware", "response.end_sessions"] {
+            assert_eq!(at_sign_in_screen(command), AtSignInScreen::Runs, "{command}");
+        }
+        for command in ["fleet.run", "fleet.resources", "fleet.compliance"] {
+            assert_eq!(at_sign_in_screen(command), AtSignInScreen::Waits, "{command}");
+        }
+        for command in [
+            "files.browse",
+            "files.read",
+            "service.control",
+            "process.terminate",
+            "collect.events",
+            "response.isolate",
+            "a.command.of.tomorrow",
+            "",
+        ] {
+            assert_eq!(at_sign_in_screen(command), AtSignInScreen::Refused, "{command}");
         }
     }
 

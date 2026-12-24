@@ -46,6 +46,10 @@ pub fn is_elevated() -> bool {
 }
 
 pub(super) fn can_run_admin_tasks() -> bool {
+    // Full rights there are for the screen alone (telemetry.rs)
+    if crate::common::serves_sign_in_screen() {
+        return false;
+    }
     super::identity::can_run_admin(is_elevated(), std::env::consts::OS)
 }
 

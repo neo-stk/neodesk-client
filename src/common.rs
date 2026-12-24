@@ -227,6 +227,22 @@ pub fn is_server() -> bool {
     *IS_SERVER
 }
 
+/// Whether this server process serves the sign-in screen, where nobody is
+/// signed in and it can have full rights: on macOS launchd starts it as root
+/// there, on Linux the service names a login screen in its arguments. In a
+/// person's session it runs as that person. NeoDesk Headless has no sign-in
+/// screen, and on Windows the server has full rights in every session.
+pub fn serves_sign_in_screen() -> bool {
+    #[cfg(target_os = "macos")]
+    return is_server() && unsafe { hbb_common::libc::geteuid() == 0 };
+    #[cfg(target_os = "linux")]
+    return is_server()
+        && !crate::headless::ENABLED
+        && std::env::args().nth(2).as_deref() == Some(crate::platform::linux::LOGIND_SESSION_ARG);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    false
+}
+
 #[inline]
 pub fn need_fs_cm_send_files() -> bool {
     #[cfg(windows)]

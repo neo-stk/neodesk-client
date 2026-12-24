@@ -414,6 +414,10 @@ async fn start_hbbs_sync_async() {
                 if let Some(report) = crate::nd_device_password::report() {
                     v["device_password"] = report;
                 }
+                // The hybrid key the server seals packets for this device to
+                if let Some(key) = crate::nd_packet::heartbeat_field() {
+                    v[crate::nd_packet::HEARTBEAT_FIELD] = key;
+                }
                 // The state of the lasting response actions, counted by the
                 // server only from the sealed heartbeat
                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -623,6 +627,9 @@ async fn start_hbbs_sync_async() {
                         if let Some(count) = sealed_only.remove("tickets_unread").and_then(|v| v.as_u64()) {
                             crate::nd_tickets::set_unread(count);
                         }
+                        if secure_response {
+                            crate::nd_packet::note_answer(sealed_only.get(crate::nd_packet::WANTED_FIELD));
+                        }
                         // The password the console set, sealed once more to
                         // this device's key (nd_device_password.rs)
                         if let Some(push) = sealed_only.remove("device_password") {
@@ -750,6 +757,7 @@ const SEALED_ONLY: &[&str] = &[
     "min_kx_version",
     "response_state",
     "unattended_access",
+    crate::nd_packet::WANTED_FIELD,
 ];
 
 /// Status key with the heartbeat URL whose server said, in its last sealed
