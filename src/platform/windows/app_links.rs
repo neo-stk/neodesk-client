@@ -25,6 +25,8 @@ use super::link_schemes;
 /// SYSTEM write under HKLM\SOFTWARE.
 const COMPANION_KEY: &str = "SOFTWARE\\NeoDesk\\Companion";
 const COMPANION_EXE_VALUE: &str = "Exe";
+/// Set for a process that got its link from the other app.
+const HANDED_LINK_ENV: &str = "NEODESK_LINK_HANDED";
 /// The names Desktop installs under, today's and before the rename.
 const DESKTOP_NAMES: [&str; 2] = ["NeoDesk Desktop", "NeoDesk Client"];
 /// The generic Companion's folders; a branded one is found by its record.
@@ -277,20 +279,36 @@ pub fn uninstall_commands(leaving: &str) -> String {
 }
 
 /// In NeoDesk Desktop: starts the installed Companion with `link` when it
-/// is one of the Companion's links (link_handover.rs [`companion_link`]).
-/// Nothing in the link picks the program: it is the Companion's recorded
-/// exe, started directly (no shell) with the link as its one argument.
-/// True when the Companion took it.
+/// is one of the Companion's links and wasn't handed on before
+/// (link_handover.rs [`hands_to_companion`]). Nothing in the link picks the
+/// program: it is the Companion's recorded exe, started directly (no shell)
+/// with the link as its one argument. True when the Companion took it.
 ///
-/// [`companion_link`]: crate::platform::link_handover::companion_link
+/// A support invite puts the process it starts into quick support, which its
+/// children inherit. The Companion decides for itself whether the invite is
+/// one of its own server.
+///
+/// [`hands_to_companion`]: crate::platform::link_handover::hands_to_companion
 pub fn hand_to_companion(link: &str) -> bool {
-    if crate::onboard::is_companion_package() || !crate::platform::link_handover::may_hand_over(link) {
+    if crate::onboard::is_companion_package() {
         return false;
     }
     let Some(exe) = companion_exe() else {
         return false;
     };
-    match std::process::Command::new(&exe).arg(link).spawn() {
+    let handed = std::env::var_os(HANDED_LINK_ENV).is_some();
+    let own = std::env::current_exe()
+        .ok()
+        .map(|own| own.to_string_lossy().into_owned());
+    if !crate::platform::link_handover::hands_to_companion(link, handed, own.as_deref(), &exe) {
+        return false;
+    }
+    match std::process::Command::new(&exe)
+        .arg(link)
+        .env_remove(crate::onboard::QUICK_SUPPORT_ENV)
+        .env(HANDED_LINK_ENV, "1")
+        .spawn()
+    {
         Ok(_) => {
             log::info!("Handed a Companion link to {exe}");
             true
