@@ -42,6 +42,9 @@ pub enum Attempt {
     Refused(String),
     /// It may take it later.
     Failed(String),
+    /// It takes no more just now (HTTP 429): a device may send 20 records a
+    /// minute, and a long queue goes out at that pace.
+    Busy(String),
     /// Nothing was sent: there is no accepted key to seal it to.
     NoKey(String),
 }
@@ -142,7 +145,7 @@ impl Outbox {
                 self.wait(record);
                 Ok(())
             }
-            Attempt::Refused(err) | Attempt::Failed(err) => bail!("{err}"),
+            Attempt::Refused(err) | Attempt::Failed(err) | Attempt::Busy(err) => bail!("{err}"),
         }
     }
 
@@ -166,7 +169,7 @@ impl Outbox {
         let started = Instant::now();
         for number in 1.. {
             let err = match (self.send)(record.url.clone(), record.body(false)).await {
-                Attempt::Failed(err) => err,
+                Attempt::Failed(err) | Attempt::Busy(err) => err,
                 done => {
                     if let Attempt::Refused(err) = &done {
                         log::error!("Audit post dropped, the server refused it: {err}");
@@ -250,7 +253,7 @@ impl Outbox {
             };
             match attempt {
                 Attempt::Stored => {}
-                Attempt::NoKey(_) => return,
+                Attempt::NoKey(_) | Attempt::Busy(_) => return,
                 Attempt::Refused(err) => {
                     log::error!("A waiting audit record was dropped, the server refused it: {err}");
                     waiting.dropped += 1;
@@ -306,10 +309,12 @@ fn verdict(status: u16, text: &str) -> Attempt {
     let brief = |text: &str| text.chars().take(128).collect::<String>();
     if !(200..300).contains(&status) {
         // 408 and 429 are the transient 4xx: the request timed out upstream, or
-        // a proxy is shedding load. Every other 4xx is a deterministic
+        // the server or a proxy sheds load. Every other 4xx is a deterministic
         // rejection and asking again would only delay the log line.
         let err = format!("status {status}: {}", brief(text));
-        return if status >= 500 || status == 408 || status == 429 {
+        return if status == 429 {
+            Attempt::Busy(err)
+        } else if status >= 500 || status == 408 {
             Attempt::Failed(err)
         } else {
             Attempt::Refused(err)
@@ -449,6 +454,26 @@ mod tests {
         assert_eq!(numbers(&got), [1, 3, 5]);
     }
 
+    /// A server that takes no more just now drops nothing, however often.
+    #[tokio::test]
+    async fn a_long_queue_goes_at_the_servers_pace() {
+        let calls = Arc::new(Mutex::new(0));
+        let (outbox, got) = outbox(10, move |_| {
+            let mut calls = calls.lock().unwrap();
+            *calls += 1;
+            match *calls {
+                1 => Attempt::NoKey("refused".to_owned()),
+                call if call % (TRIES + 5) != 0 => Attempt::Busy("status 429".to_owned()),
+                _ => Attempt::Stored,
+            }
+        });
+        for n in 1..=2 {
+            outbox.post(URL.to_owned(), json!({ "n": n })).await.unwrap();
+        }
+        until(|| outbox.waiting.lock().unwrap().running.is_none()).await;
+        assert_eq!(numbers(&got), [1, 2]);
+    }
+
     /// With a key, or at a server without one, a failure ends as before: three
     /// attempts, and what is refused is not repeated.
     #[tokio::test]
@@ -503,9 +528,10 @@ mod tests {
     #[test]
     fn an_answer_says_whether_to_ask_again() {
         assert_eq!(verdict(200, "{}"), Attempt::Stored);
-        for (status, text) in [(200, r#"{"error":"database is locked"}"#), (502, ""), (429, "{}"), (408, "")] {
+        for (status, text) in [(200, r#"{"error":"database is locked"}"#), (502, ""), (408, "")] {
             assert!(matches!(verdict(status, text), Attempt::Failed(_)), "{status} {text}");
         }
+        assert!(matches!(verdict(429, "{}"), Attempt::Busy(_)));
         for status in [400, 401, 404, 413] {
             assert!(matches!(verdict(status, "{}"), Attempt::Refused(_)), "{status}");
         }

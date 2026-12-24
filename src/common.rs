@@ -1901,6 +1901,11 @@ pub async fn sealed_post_with_status(url: &str, body: &str) -> SealedPost {
         let answer = async {
             let (body, header, reply) = secure_neodesk_post(url, body, "").await?;
             let (status, text) = post_request_with_status(url.to_owned(), body, &header).await?;
+            // The limits in front of the server's key answer so, unsealed. It
+            // says no more than "later" and nothing about the key
+            if status == 429 && !text.contains("\"neodesk_envelope\"") {
+                return Ok(Some((status, text)));
+            }
             unwrap_neodesk_answer(status, text, &reply)
         };
         match answer.await {
