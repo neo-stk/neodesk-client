@@ -42,8 +42,9 @@ use windows::{
             SECURITY_ATTRIBUTES,
         },
         Storage::FileSystem::{
-            CreateFileW, GetFileInformationByHandle, MoveFileExW, BY_HANDLE_FILE_INFORMATION,
-            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE,
+            CreateFileW, FileAttributeTagInfo, GetFileInformationByHandle,
+            GetFileInformationByHandleEx, MoveFileExW, BY_HANDLE_FILE_INFORMATION, CREATE_NEW,
+            FILE_ATTRIBUTE_TAG_INFO, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE,
             MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         },
     },
@@ -220,6 +221,42 @@ fn only_trusted(s: &Security, rights: u32) -> io::Result<Result<(), &'static str
     let owner = who(s.owner)?;
     let list = entries(s.dacl)?;
     Ok(acl::only_trusted(owner, list.as_deref(), rights))
+}
+
+/// Which file or folder an open handle is: its volume and its number there.
+pub(in crate::fleet) fn file_id(file: &File) -> io::Result<(u32, u64)> {
+    let i = info(file)?;
+    Ok((
+        i.dwVolumeSerialNumber,
+        (u64::from(i.nFileIndexHigh) << 32) | u64::from(i.nFileIndexLow),
+    ))
+}
+
+/// The kind of reparse point a handle is, opened without following it; None
+/// for a plain file or folder.
+pub(in crate::fleet) fn reparse_tag(file: &File) -> io::Result<Option<u32>> {
+    let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileAttributeTagInfo,
+            &mut tag as *mut _ as *mut _,
+            std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    }
+    .map_err(|e| io::Error::other(e.to_string()))?;
+    Ok((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0).then_some(tag.ReparseTag))
+}
+
+/// Whether a link, opened without following it, belongs to administrators
+/// and nobody else can change it.
+pub(in crate::fleet) fn link_of_administrators(link: &File) -> io::Result<bool> {
+    Ok(only_trusted(&security_of(link)?, acl::CHANGES_FOLDER)?.is_ok())
+}
+
+/// Whether nobody but administrators can put something into the folder.
+pub(in crate::fleet) fn only_administrators_fill(folder: &File) -> io::Result<bool> {
+    Ok(only_trusted(&security_of(folder)?, acl::FILLS_FOLDER)?.is_ok())
 }
 
 /// SE_DACL_PROTECTED: the list inherits nothing from the folder.
