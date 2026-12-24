@@ -2815,6 +2815,9 @@ impl Connection {
             nd_signin::add_capability(&mut platform_additions, nd_signin_host::can_sign_in());
             platform_additions.insert(crate::auto_login::CAPABILITY_KEY.into(), json!(true));
             platform_additions.insert(crate::client::skipped_files::CAPABILITY_KEY.into(), json!(true));
+            if crate::headless::ENABLED {
+                platform_additions.insert(crate::client::headless_peer::CAPABILITY_KEY.into(), json!(true));
+            }
         }
 
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
