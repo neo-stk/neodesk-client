@@ -12,6 +12,7 @@
 mod compliance;
 mod host;
 mod identity;
+mod place;
 mod process;
 mod resources;
 mod run;

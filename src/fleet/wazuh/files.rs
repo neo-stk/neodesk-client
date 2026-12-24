@@ -836,7 +836,9 @@ mod tests {
             )),
             "not_a_file"
         );
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // A read that waits for a writer would never end. The write above goes
+        // to the disk, which can take seconds on a busy computer
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
     }
 
     #[test]

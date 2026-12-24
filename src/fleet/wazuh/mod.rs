@@ -21,7 +21,7 @@ mod files;
 pub mod job;
 pub mod text;
 #[cfg(windows)]
-mod win;
+pub(in crate::fleet) mod win;
 
 use std::time::{Duration, SystemTime};
 
