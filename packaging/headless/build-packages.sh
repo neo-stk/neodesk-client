@@ -174,8 +174,8 @@ install -m 0644 "$HERE/neodesk.service" "$TAR/neodesk.service"
 install -m 0644 "$HERE/neodesk-isolation.service" "$TAR/neodesk-isolation.service"
 cat > "$TAR/install.sh" <<'EOF'
 #!/bin/sh
-# Installs NeoDesk Headless from this folder: /usr/bin/neodesk and the
-# neodesk service, started now and at boot. Run it as root.
+# Installs NeoDesk Headless from this folder, or updates it: /usr/bin/neodesk
+# and the neodesk service, started now and at boot. Run it as root.
 set -e
 [ "$(id -u)" = 0 ] || { echo "Run it as root: sudo ./install.sh"; exit 1; }
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -184,7 +184,9 @@ install -D -m 0644 "$here/neodesk.service" /etc/systemd/system/neodesk.service
 install -D -m 0644 "$here/neodesk-isolation.service" /etc/systemd/system/neodesk-isolation.service
 systemctl daemon-reload
 systemctl enable neodesk-isolation
-systemctl enable --now neodesk
+systemctl enable neodesk
+# restart: over an installed version, the service still runs the old program
+systemctl restart neodesk
 echo "NeoDesk Headless runs. Join it to your server: sudo neodesk --join <invite link>"
 EOF
 chmod 0755 "$TAR/install.sh"
