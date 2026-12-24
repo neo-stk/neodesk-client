@@ -1855,6 +1855,9 @@ pub struct LoginConfigHandler {
     pub remember: bool,
     config: PeerConfig,
     pub port_forward: (String, i32),
+    /// Whether this login asks for one session for all of the tunnel's
+    /// connections (port_forward_mux.rs).
+    pub port_forward_multiplex: bool,
     /// The logins of this window's tunnels.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub tunnel_logins: Arc<crate::port_forward::TunnelLogins>,
@@ -2996,6 +2999,7 @@ impl LoginConfigHandler {
                 host: self.port_forward.0.clone(),
                 port: self.port_forward.1,
                 nd_frames: true,
+                multiplex: self.port_forward_multiplex,
                 ..Default::default()
             }),
             ConnType::TERMINAL => {
@@ -4412,9 +4416,22 @@ fn peer_identity_key(
 /// the same text).
 pub const UNATTENDED_OFF_ENDED: &str = "Session ended: unattended access to this computer is not allowed any more.";
 
+/// What the device says when it ends a tunnel's session because its
+/// permanent password, which let the session in, is another one now.
+pub const PASSWORD_CHANGED_ENDED: &str = "Session ended: the password of this computer changed.";
+
+/// The text the box shows for a device's reason, a language key.
+pub fn close_reason_text(reason: &str) -> &str {
+    match reason {
+        PASSWORD_CHANGED_ENDED => "nd-password-changed-title",
+        _ => reason,
+    }
+}
+
 pub fn close_reason_msgbox(reason: &str) -> (&'static str, &'static str) {
     match reason {
-        "Closed manually by the peer" | "Closed manually by web console" | UNATTENDED_OFF_ENDED => {
+        "Closed manually by the peer" | "Closed manually by web console" | UNATTENDED_OFF_ENDED
+        | PASSWORD_CHANGED_ENDED => {
             ("info-nocancel", "nd-session-ended")
         }
         _ => ("error", "Connection Error"),
@@ -4434,6 +4451,14 @@ mod retry_tests {
         assert_eq!(text, "nd-remote-paused");
         assert!(!check_if_retry("error", "Connection Error", text, true));
         assert_eq!(punch_hole_refusal("Not authorized"), "Not authorized");
+    }
+
+    #[test]
+    fn a_changed_password_is_named_and_not_an_error() {
+        let reason = super::PASSWORD_CHANGED_ENDED;
+        assert_eq!(close_reason_msgbox(reason), ("info-nocancel", "nd-session-ended"));
+        assert_eq!(super::close_reason_text(reason), "nd-password-changed-title");
+        assert_eq!(super::close_reason_text("Closed manually by the peer"), "Closed manually by the peer");
     }
 
     #[test]

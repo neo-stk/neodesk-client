@@ -76,6 +76,7 @@ pub mod input_service {
 
 pub(crate) mod audit_outbox;
 mod connection;
+pub(crate) mod port_forward_mux;
 mod idle_tracker;
 mod login_failure_check;
 mod close_wait;

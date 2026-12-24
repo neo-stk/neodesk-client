@@ -491,6 +491,9 @@ pub struct Connection {
     view_camera: bool,
     terminal: bool,
     port_forward_socket: Option<Framed<TcpStream, BytesCodec>>,
+    /// A tunnel that carries its connections in this session, and what it
+    /// has to send.
+    port_forward_mux: Option<(super::port_forward_mux::PortForwardMux, crate::port_forward_mux::FrameQueue)>,
     port_forward_address: String,
     tx_to_cm: mpsc::UnboundedSender<ipc::Data>,
     authorized: bool,
@@ -650,6 +653,8 @@ struct NdAudit {
     via: Option<hbb_common::audit::Via>,
     /// When it was let in.
     started: Option<Instant>,
+    /// How many connections a tunnel carried.
+    connections: Option<u64>,
     /// A refusal was written for it.
     refused: bool,
     /// The reason of the next refusal, where the message doesn't tell it.
@@ -749,6 +754,38 @@ fn send_timeout_of(lr: &LoginRequest) -> u64 {
         | Some(login_request::Union::PortForward(_)) => SEND_TIMEOUT_OTHER,
         _ => SEND_TIMEOUT_VIDEO,
     }
+}
+
+/// Whether the IP whitelist takes `ip`: it is empty, says 0.0.0.0 or names it.
+fn ip_whitelist_allows(ip: std::net::IpAddr) -> bool {
+    let whitelist = ip_whitelist_entries(&Config::get_option("whitelist"));
+    whitelist.is_empty()
+        || whitelist
+            .iter()
+            .any(|x| x == "0.0.0.0" || IpCidr::from_str(x).map_or(false, |y| y.contains(ip)))
+}
+
+/// Whether a caller at `ip` may connect now, as its login was checked.
+fn ip_allowed(ip: std::net::IpAddr) -> bool {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if !crate::onboard::org_policy_allows_ip(ip) {
+        return false;
+    }
+    ip_whitelist_allows(ip)
+}
+
+fn id_whitelist_entries() -> Vec<String> {
+    Config::get_option(keys::OPTION_ID_WHITELIST)
+        .split(',')
+        .map(|x| x.trim().to_owned())
+        .filter(|x| !x.is_empty())
+        .collect()
+}
+
+/// The same for the ID the caller logged in with.
+fn caller_id_allowed(id: &str) -> bool {
+    let whitelist = id_whitelist_entries();
+    whitelist.is_empty() || id_whitelist_allows(&whitelist, id)
 }
 
 /// The entries of the IP whitelist, without the spaces around them. An entry
@@ -855,6 +892,7 @@ impl Connection {
             view_camera: false,
             terminal: false,
             port_forward_socket: None,
+            port_forward_mux: None,
             port_forward_address: "".to_owned(),
             tx_to_cm,
             authorized: false,
@@ -1070,7 +1108,7 @@ impl Connection {
                             if !conn.send_logon_response_and_keep_alive().await {
                                 break;
                             }
-                            if conn.port_forward_socket.is_some() {
+                            if conn.is_port_forward() {
                                 break;
                             }
                         }
@@ -1392,6 +1430,10 @@ impl Connection {
                                             break;
                                         }
                                     }
+                                    // These keep the message channel, a late answer does no harm
+                                    if conn.port_forward_mux.is_some() && conn.authorized {
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -1648,9 +1690,13 @@ impl Connection {
             raii::AuthedConnID::check_remove_session(conn.inner.id(), conn.session_key());
         }
 
-        conn.post_conn_audit(json!({
+        let mut audit = json!({
             "action": "close",
-        }));
+        });
+        if let Some(connections) = conn.nd_audit.connections {
+            audit["connections"] = json!(connections);
+        }
+        conn.post_conn_audit(audit);
         if let Some(s) = conn.server.upgrade() {
             let mut s = s.write().unwrap();
             s.remove_connection(&conn.inner);
@@ -1820,6 +1866,48 @@ impl Connection {
         hbbs_rx: &mut hbb_common::tokio::sync::broadcast::Receiver<(Vec<i32>, crate::hbbs_http::sync::EndWhy)>,
     ) -> ResultType<()> {
         let id = self.inner.id;
+        if let Some((mux, queue)) = self.port_forward_mux.take() {
+            if !self.authorized {
+                return Ok(());
+            }
+            let by_permanent_password = admitted_by_permanent_password(id);
+            let password = Config::get_local_permanent_password_storage_and_salt();
+            let addr = self.ip.parse().ok();
+            let (permissions, caller) = (self.control_permissions.clone(), self.lr.my_id.clone());
+            let ended = run_shared_tunnel(
+                SharedTunnel {
+                    stream: &mut self.stream,
+                    mux,
+                    queue,
+                    timer: &mut self.timer,
+                    session: (id, by_permanent_password),
+                    connections: &mut self.nd_audit.connections,
+                },
+                rx_from_cm,
+                hbbs_rx,
+                permanent_password_refused,
+                || {
+                    by_permanent_password
+                        && Config::get_local_permanent_password_storage_and_salt() != password
+                },
+                || {
+                    if !Self::permission(keys::OPTION_ENABLE_TUNNEL, &permissions) {
+                        Some("No permission of IP tunneling")
+                    } else if !addr.map_or(true, |addr| ip_allowed(addr)) {
+                        Some("Your ip is blocked by the peer")
+                    } else if !caller_id_allowed(&caller) {
+                        Some("Your ID is blocked by the peer")
+                    } else {
+                        None
+                    }
+                },
+            )
+            .await;
+            return ended;
+        }
+        if self.authorized && self.port_forward_socket.is_some() {
+            self.nd_audit.connections = Some(1);
+        }
         run_tunnel(
             Tunnel {
                 stream: &mut self.stream,
@@ -1860,19 +1948,7 @@ impl Connection {
     }
 
     async fn check_whitelist(&mut self, addr: &SocketAddr) -> bool {
-        let whitelist = ip_whitelist_entries(&Config::get_option("whitelist"));
-        if !whitelist.is_empty()
-            && whitelist
-                .iter()
-                .filter(|x| x == &"0.0.0.0")
-                .next()
-                .is_none()
-            && whitelist
-                .iter()
-                .filter(|x| IpCidr::from_str(x).map_or(false, |y| y.contains(addr.ip())))
-                .next()
-                .is_none()
-        {
+        if !ip_whitelist_allows(addr.ip()) {
             self.send_login_error("Your ip is blocked by the peer")
                 .await;
             self.post_alarm_audit(
@@ -1895,11 +1971,7 @@ impl Connection {
     }
 
     async fn check_id_whitelist(&mut self) -> bool {
-        let id_whitelist: Vec<String> = Config::get_option(keys::OPTION_ID_WHITELIST)
-            .split(',')
-            .map(|x| x.trim().to_owned())
-            .filter(|x| !x.is_empty())
-            .collect();
+        let id_whitelist = id_whitelist_entries();
         if id_whitelist.is_empty() {
             return true;
         }
@@ -2130,6 +2202,7 @@ impl Connection {
                 ConnAuditTwoFactor::None => None,
             },
             operator: hbb_common::audit::clip(&operator, hbb_common::audit::MAX_VALUE).to_owned(),
+            target: hbb_common::audit::clip(&self.port_forward_address, hbb_common::audit::MAX_VALUE).to_owned(),
         }));
     }
 
@@ -2180,6 +2253,7 @@ impl Connection {
                         session,
                         duration_s: started.elapsed().as_secs(),
                         reason: crate::device_audit::end_reason_of(reason),
+                        connections: self.nd_audit.connections,
                     });
                 }
             } else if !self.nd_audit.refused && !self.lr.my_id.is_empty() {
@@ -2424,7 +2498,7 @@ impl Connection {
         }
     }
 
-    fn normalize_port_forward_target(pf: &mut PortForward) -> (String, bool) {
+    pub(super) fn normalize_port_forward_target(pf: &mut PortForward) -> (String, bool) {
         let mut is_rdp = false;
         if pf.host == "RDP" && pf.port == 0 {
             pf.host = "localhost".to_owned();
@@ -2438,14 +2512,17 @@ impl Connection {
     }
 
     async fn connect_port_forward_if_needed(&mut self) -> bool {
-        if self.port_forward_socket.is_some() {
+        if self.is_port_forward() {
             return true;
         }
         let Some(login_request::Union::PortForward(pf)) = self.lr.union.as_ref() else {
             return true;
         };
         let mut pf = pf.clone();
-        if !pf.nd_frames && crate::kx_minimum::requires_encryption() {
+        // Only encrypted, so that it never carries less protection than a
+        // tunnel of today (RustDesk's apps ask for it either way)
+        let shared = pf.multiplex && self.stream.is_secured();
+        if !shared && !pf.nd_frames && crate::kx_minimum::requires_encryption() {
             log::warn!("Refused a tunnel without encryption: the server requires it");
             self.send_login_error_before_close(crate::kx_minimum::RAW_TUNNEL_REFUSED)
                 .await;
@@ -2453,6 +2530,11 @@ impl Connection {
         }
         let (mut addr, is_rdp) = Self::normalize_port_forward_target(&mut pf);
         self.port_forward_address = addr.clone();
+        if shared {
+            // The target is reached with the first connection
+            self.port_forward_mux = Some(super::port_forward_mux::PortForwardMux::new(addr));
+            return true;
+        }
         match timeout(3000, TcpStream::connect(&addr)).await {
             Ok(Ok(sock)) => {
                 self.port_forward_socket = Some(Framed::new(sock, BytesCodec::new()));
@@ -2570,7 +2652,7 @@ impl Connection {
         // The server's recording rule says every session is recorded: one that
         // can't be recorded now doesn't start (hbbs_http::recording_rule)
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if self.file_transfer.is_none() && self.port_forward_socket.is_none() && !self.terminal {
+        if self.file_transfer.is_none() && !self.is_port_forward() && !self.terminal {
             if let Some(refusal) = crate::hbbs_http::recording_rule::check_session().await {
                 log::info!("session refused: {refusal}");
                 self.nd_audit.next_refusal = Some(hbb_common::audit::Refusal::RecordingUnavailable);
@@ -2584,7 +2666,7 @@ impl Connection {
         // leaves. This session's later logins come in on the password the
         // session remembers, so they are not affected.
         password::update_temporary_password();
-        if !self.server_billing_activity.is_empty() && self.port_forward_socket.is_none() {
+        if !self.server_billing_activity.is_empty() && !self.is_port_forward() {
             self.idle_tracker = Some(IdleTracker::new(Instant::now()));
         }
         // Releases the budget `check_id_whitelist` charges against this address: only a peer
@@ -2592,7 +2674,7 @@ impl Connection {
         self.clear_id_whitelist_failures();
         let (conn_type, auth_conn_type) = if self.file_transfer.is_some() {
             (1, AuthConnType::FileTransfer)
-        } else if self.port_forward_socket.is_some() {
+        } else if self.is_port_forward() {
             (2, AuthConnType::PortForward)
         } else if self.view_camera {
             (3, AuthConnType::ViewCamera)
@@ -2623,6 +2705,7 @@ impl Connection {
             // A tunnel's target socket may be open already: it closes now
             // and never reaches raw forwarding
             self.port_forward_socket = None;
+            self.port_forward_mux = None;
             self.send_login_error(PERMANENT_PASSWORD_REFUSED).await;
             return false;
         }
@@ -2638,6 +2721,9 @@ impl Connection {
         }
         if self.conn_audit_two_factor != ConnAuditTwoFactor::None {
             audit["two_factor"] = json!(self.conn_audit_two_factor.as_i64());
+        }
+        if self.is_port_forward() {
+            audit["target"] = json!(self.port_forward_address);
         }
         self.post_conn_audit(audit);
         #[allow(unused_mut)]
@@ -2736,8 +2822,9 @@ impl Connection {
             pi.platform_additions = serde_json::to_string(&platform_additions).unwrap_or("".into());
         }
 
-        if self.port_forward_socket.is_some() {
+        if self.is_port_forward() {
             pi.features = Some(Features {
+                port_forward_mux: self.port_forward_mux.is_some(),
                 nd_tunnel_frames: self.lr.port_forward().nd_frames,
                 ..Default::default()
             })
@@ -2957,10 +3044,16 @@ impl Connection {
         }
     }
 
+    /// Whether this is a tunnel that was let in or is about to be.
+    #[inline]
+    fn is_port_forward(&self) -> bool {
+        self.port_forward_socket.is_some() || self.port_forward_mux.is_some()
+    }
+
     #[inline]
     fn is_remote(&self) -> bool {
         self.file_transfer.is_none()
-            && self.port_forward_socket.is_none()
+            && !self.is_port_forward()
             && !self.view_camera
             && !self.terminal
     }
@@ -3883,6 +3976,7 @@ impl Connection {
                     port,
                     // How the bytes travel, not where to
                     nd_frames: _,
+                    multiplex: _,
                     special_fields: _,
                 } = pf;
                 push(b"port_forward");
@@ -4508,7 +4602,7 @@ impl Connection {
                 }
             }
         } else if self.authorized {
-            if self.port_forward_socket.is_some() {
+            if self.is_port_forward() {
                 return true;
             }
             // Input that doesn't reset the auto-disconnect timer but still means someone is
@@ -6909,6 +7003,7 @@ impl Connection {
         let data = ipc::Data::Close;
         self.tx_to_cm.send(data).ok();
         self.port_forward_socket.take();
+        self.port_forward_mux.take();
     }
 
     // The `reason` should be consistent with `check_if_retry` if not empty
@@ -8980,6 +9075,164 @@ async fn run_tunnel(
     bail!(end.reason)
 }
 
+/// Waits for what ends a tunnel from this side: the person, the server, or
+/// what `check` finds, which it looks at with every tick of `timer`.
+async fn end_by_this_side(
+    timer: &mut crate::RustDeskInterval,
+    (id, by_permanent_password): (i32, bool),
+    rx_from_cm: &mut mpsc::UnboundedReceiver<Data>,
+    hbbs_rx: &mut broadcast::Receiver<(Vec<i32>, crate::hbbs_http::sync::EndWhy)>,
+    refused_now: impl Fn() -> bool,
+    check: impl Fn() -> Option<TunnelEnd>,
+) -> TunnelEnd {
+    let mut hbbs_open = true;
+    loop {
+        tokio::select! {
+            Some(data) = rx_from_cm.recv() => {
+                match data {
+                    ipc::Data::Close => {
+                        return TunnelEnd::told("connection manager", "Closed manually by the peer");
+                    }
+                    // Same end as above: a tunnel must not outlive the window either.
+                    // The caller isn't told, as in a session: it may try again.
+                    #[cfg(target_os = "linux")]
+                    ipc::Data::CmWindowClosed => {
+                        return TunnelEnd::dropped("connection manager window closed");
+                    }
+                    ipc::Data::CmErr(e) => {
+                        log::error!("Connection manager error: {e}");
+                        return TunnelEnd::dropped(e);
+                    }
+                    _ => {}
+                }
+            }
+            _ = timer.tick() => {
+                if let Some(end) = check() {
+                    return end;
+                }
+            }
+            received = hbbs_rx.recv(), if hbbs_open => {
+                if matches!(received, Err(broadcast::error::RecvError::Closed)) {
+                    hbbs_open = false;
+                }
+                if let Some(why) = end_after_receive(received, id, by_permanent_password, refused_now()) {
+                    // todo: check reconnect
+                    let (told, reason) = end_texts(why);
+                    return TunnelEnd::told(reason, told);
+                }
+            }
+        }
+    }
+}
+
+/// What a tunnel that carries its connections in one session needs.
+struct SharedTunnel<'a> {
+    stream: &'a mut super::Stream,
+    mux: super::port_forward_mux::PortForwardMux,
+    queue: crate::port_forward_mux::FrameQueue,
+    timer: &'a mut crate::RustDeskInterval,
+    /// Its ID and whether the permanent password let it in (#1040)
+    session: (i32, bool),
+    /// How many connections it carried, for the audit
+    connections: &'a mut Option<u64>,
+}
+
+/// Runs a tunnel that carries its connections in one session, until either
+/// side ends it.
+///
+/// The login's checks hold for every connection, not only for the first:
+/// with each new one `refusal` looks whether the caller would still be let
+/// in, and the session ends with the reason when it wouldn't. A session the
+/// permanent password let in ends when `password_changed`.
+async fn run_shared_tunnel(
+    t: SharedTunnel<'_>,
+    rx_from_cm: &mut mpsc::UnboundedReceiver<Data>,
+    hbbs_rx: &mut broadcast::Receiver<(Vec<i32>, crate::hbbs_http::sync::EndWhy)>,
+    refused_now: impl Fn() -> bool,
+    password_changed: impl Fn() -> bool,
+    refusal: impl Fn() -> Option<&'static str>,
+) -> ResultType<()> {
+    use hbb_common::duplex::Duplex;
+    log::info!("Running a tunnel that carries its connections in one session");
+    crate::port_forward_mux::cap_packet_size(t.stream);
+    let stream = Duplex::new(t.stream);
+    let mux = std::sync::Mutex::new(t.mux);
+    let mut queue = t.queue;
+    let changed = || password_changed()
+        .then(|| TunnelEnd::told("the permanent password changed", crate::client::PASSWORD_CHANGED_ENDED));
+    // Why no further connection may be opened
+    let refused = || {
+        if t.session.1 && refused_now() {
+            let (told, reason) = end_texts(crate::hbbs_http::sync::EndWhy::UnattendedOff);
+            return Some(TunnelEnd::told(reason, told));
+        }
+        changed().or_else(|| refusal().map(|told| TunnelEnd::told(told, told)))
+    };
+    let receive = async {
+        loop {
+            // The caller answers a TestDelay every second
+            let bytes = match timeout(SEC30.as_millis() as u64, stream.next()).await {
+                Ok(Some(Ok(bytes))) => bytes,
+                Ok(Some(Err(err))) => return TunnelEnd::dropped(err),
+                Ok(None) => return TunnelEnd::dropped("Stream reset by the peer"),
+                Err(_) => return TunnelEnd::dropped("Timeout"),
+            };
+            let Ok(msg) = Message::parse_from_bytes(&bytes) else { continue };
+            let Some(message::Union::PortForwardChannel(frame)) = msg.union else { continue };
+            if matches!(frame.union, Some(port_forward_channel::Union::Open(_))) {
+                if let Some(end) = refused() {
+                    return end;
+                }
+            }
+            mux.lock().unwrap().handle(frame);
+        }
+    };
+    let ask_whether_alive = async {
+        let mut every = time::interval(TEST_DELAY_TIMEOUT);
+        loop {
+            every.tick().await;
+            let mut msg = Message::new();
+            msg.set_test_delay(TestDelay::default());
+            mux.lock().unwrap().send(msg);
+        }
+    };
+    let ended = end_by_this_side(t.timer, t.session, rx_from_cm, hbbs_rx, &refused_now, || {
+        if mux.lock().unwrap().idle_for() >= H1 {
+            return Some(TunnelEnd::told("Timeout", "Connection failed due to inactivity"));
+        }
+        changed()
+    });
+    let end: TunnelEnd = tokio::select! {
+        end = ended => end,
+        err = queue.send_all(&stream) => TunnelEnd::dropped(err),
+        end = receive => end,
+        _ = ask_whether_alive => TunnelEnd::dropped("no timer"),
+    };
+    {
+        // The targets are closed at once, the caller gets the reason
+        let mut mux = mux.lock().unwrap();
+        mux.close_all();
+        *t.connections = Some(mux.connections());
+    }
+    if let Some(told) = end.told {
+        let mut misc = Misc::new();
+        misc.set_close_reason(told.to_owned());
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        // As in tunnel_frames.rs: a caller whose network hangs takes nothing
+        let told: Result<ResultType<()>, _> = timeout(3_000, async {
+            stream.send_raw(msg.write_to_bytes()?).await?;
+            while let Some(Ok(_)) = stream.next().await {}
+            Ok(())
+        })
+        .await;
+        if let Ok(Err(err)) = told {
+            log::debug!("The tunnel's caller didn't get the reason it ended: {err}");
+        }
+    }
+    bail!(end.reason)
+}
+
 /// Forwards between the caller and the target until one of them closes or
 /// this side ends the tunnel. `session` is its ID and whether the
 /// permanent password let it in.
@@ -9026,46 +9279,17 @@ async fn forward_until_end(
             }
         }
     };
-    let ended = async {
-        let mut hbbs_open = true;
-        loop {
-            tokio::select! {
-                Some(data) = rx_from_cm.recv() => {
-                    match data {
-                        ipc::Data::Close => {
-                            return TunnelEnd::told("connection manager", "Closed manually by the peer");
-                        }
-                        // Same end as above: a tunnel must not outlive the window either.
-                        // The caller isn't told, as in a session: it may try again.
-                        #[cfg(target_os = "linux")]
-                        ipc::Data::CmWindowClosed => {
-                            return TunnelEnd::dropped("connection manager window closed");
-                        }
-                        ipc::Data::CmErr(e) => {
-                            log::error!("Connection manager error: {e}");
-                            return TunnelEnd::dropped(e);
-                        }
-                        _ => {}
-                    }
-                }
-                _ = timer.tick() => {
-                    if last_data.lock().unwrap().elapsed() >= H1 {
-                        return TunnelEnd::told("Timeout", "Connection failed due to inactivity");
-                    }
-                }
-                received = hbbs_rx.recv(), if hbbs_open => {
-                    if matches!(received, Err(broadcast::error::RecvError::Closed)) {
-                        hbbs_open = false;
-                    }
-                    if let Some(why) = end_after_receive(received, id, by_permanent_password, refused_now()) {
-                        // todo: check reconnect
-                        let (told, reason) = end_texts(why);
-                        return TunnelEnd::told(reason, told);
-                    }
-                }
-            }
-        }
-    };
+    let ended = end_by_this_side(
+        timer,
+        (id, by_permanent_password),
+        rx_from_cm,
+        hbbs_rx,
+        refused_now,
+        || {
+            let idle = last_data.lock().unwrap().elapsed() >= H1;
+            idle.then(|| TunnelEnd::told("Timeout", "Connection failed due to inactivity"))
+        },
+    );
     tokio::select! {
         end = ended => end,
         end = send => end,
@@ -9329,6 +9553,65 @@ mod test {
             assert_eq!(ended.unwrap_err().to_string(), reason);
             assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
         }
+    }
+
+    /// The checks of the login hold for every connection of a session that
+    /// carries them all: one that isn't allowed any more ends the session,
+    /// with the connections in it, and the caller hears why.
+    #[tokio::test]
+    async fn a_shared_tunnel_ends_when_a_new_connection_is_not_allowed_any_more() {
+        use crate::port_forward_mux::{Report, TunnelSession};
+        use hbb_common::tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = target.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = target.accept().await {
+                tokio::spawn(async move {
+                    let (mut rd, mut wr) = socket.split();
+                    hbb_common::tokio::io::copy(&mut rd, &mut wr).await.ok();
+                });
+            }
+        });
+        let program = || async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let ours = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+            (ours, listener.accept().await.unwrap().0)
+        };
+        let (caller, mut device) = crate::tunnel_frames::tests::encrypted_ends().await;
+        let (reports, mut reported) = mpsc::unbounded_channel();
+        let session = TunnelSession::start(caller, None, move |report| reports.send(report).unwrap());
+        let allowed = std::sync::atomic::AtomicBool::new(true);
+        let (_tx, mut rx) = broadcast::channel(2);
+        let (_cm_tx, mut cm_rx) = mpsc::unbounded_channel::<Data>();
+        let mut timer = crate::rustdesk_interval(time::interval(Duration::from_secs(30)));
+        let (mux, queue) = crate::server::port_forward_mux::PortForwardMux::new(format!("127.0.0.1:{port}"));
+        let mut connections = None;
+        let t = SharedTunnel { stream: &mut device, mux, queue, timer: &mut timer, session: (45, false), connections: &mut connections };
+        let caller = async {
+            let mut open = Vec::new();
+            for i in 0..2u8 {
+                let (mut ours, socket) = program().await;
+                session.open("127.0.0.1", port as i32, socket, vec![i]).unwrap();
+                ours.write_all(b"more").await.unwrap();
+                let mut got = [0; 5];
+                time::timeout(Duration::from_secs(5), ours.read_exact(&mut got)).await.expect("forwarded").unwrap();
+                assert_eq!(got, [i, b'm', b'o', b'r', b'e']);
+                open.push(ours);
+            }
+            allowed.store(false, Ordering::SeqCst);
+            let (_ours, socket) = program().await;
+            session.open("127.0.0.1", port as i32, socket, vec![]).unwrap();
+            for mut ours in open {
+                assert_eq!(ours.read(&mut [0; 1]).await.unwrap(), 0, "closed with the session");
+            }
+            let why = time::timeout(Duration::from_secs(5), reported.recv()).await.expect("told");
+            assert_eq!(why, Some(Report::Ended("No permission of IP tunneling".to_owned())));
+        };
+        let refusal = || (!allowed.load(Ordering::SeqCst)).then(|| "No permission of IP tunneling");
+        let run = run_shared_tunnel(t, &mut cm_rx, &mut rx, || false, || false, refusal);
+        let (ended, ()) = time::timeout(Duration::from_secs(20), async { hbb_common::tokio::join!(run, caller) }).await.expect("ended");
+        assert_eq!(ended.unwrap_err().to_string(), "No permission of IP tunneling");
+        assert_eq!(connections, Some(2));
     }
 
     /// A tunnel that lost messages reads the decision for the way in

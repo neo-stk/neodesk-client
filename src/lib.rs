@@ -81,6 +81,7 @@ mod lang;
 mod own_name;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod port_forward;
+pub(crate) mod port_forward_mux;
 #[cfg(not(target_os = "ios"))]
 mod tunnel_frames;
 

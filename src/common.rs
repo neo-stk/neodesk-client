@@ -1891,6 +1891,18 @@ pub enum SealedPost {
     Failed(String),
 }
 
+/// `record` as a server without a key gets it: without where a tunnel leads
+/// and how much it was used, which go out sealed or not at all.
+#[cfg(not(target_os = "ios"))]
+fn in_the_clear(record: &Value) -> Value {
+    let mut record = record.clone();
+    if let Some(fields) = record.as_object_mut() {
+        fields.remove("target");
+        fields.remove("connections");
+    }
+    record
+}
+
 /// POST an audit record to the NeoDesk API at `url`, sealed and in its turn
 /// (hbbs_http/sealed_turn.rs), and as it is only to a server that has no key
 /// ([`crate::hbbs_http::neodesk::telemetry_server_key`]).
@@ -1903,7 +1915,7 @@ pub async fn post_sealed_record(url: &str, record: &Value) -> SealedPost {
         let key = match crate::hbbs_http::neodesk::telemetry_server_key().await {
             Ok(Some(key)) => key,
             Ok(None) => {
-                return match post_request_with_status(url.to_owned(), record.to_string(), "").await {
+                return match post_request_with_status(url.to_owned(), in_the_clear(record).to_string(), "").await {
                     Ok((status, text)) => SealedPost::Answer(status, text),
                     Err(err) => SealedPost::Failed(err.to_string()),
                 };
@@ -5305,6 +5317,13 @@ mod kx_tests {
 
     /// A sealed request is bound to this path, and the ID server takes no
     /// other one from the TCP proxy.
+    #[test]
+    #[cfg(not(target_os = "ios"))]
+    fn a_tunnels_target_never_goes_out_unsealed() {
+        let record = json!({"type": 2, "peer": ["1", "ana"], "target": "10.0.0.5:3389", "connections": 3});
+        assert_eq!(super::in_the_clear(&record), json!({"type": 2, "peer": ["1", "ana"]}));
+    }
+
     #[test]
     fn the_path_of_the_api_address_is_not_part_of_the_call() {
         for (api, url, want) in [

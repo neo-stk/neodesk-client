@@ -640,6 +640,7 @@ impl HostSessions {
                     session,
                     duration_s: now.saturating_duration_since(since).as_secs(),
                     reason: EndReason::SessionHostStopped,
+                    connections: None,
                 }
             })
             .collect()
@@ -879,7 +880,8 @@ pub fn end_reason_of(reason: &str) -> EndReason {
         "web console" => EndReason::ServerDisconnect,
         "Timeout" => EndReason::Timeout,
         "auto disconnect" => EndReason::Idle,
-        "recording stopped" | "Session scope violation" | "unattended access off" => EndReason::Policy,
+        "recording stopped" | "Session scope violation" | "unattended access off"
+        | "the permanent password changed" => EndReason::Policy,
         "stop service" => EndReason::ServiceStopped,
         "switch sides" => EndReason::SwitchSides,
         _ => EndReason::Error,

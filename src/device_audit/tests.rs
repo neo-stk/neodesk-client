@@ -200,12 +200,14 @@ fn the_service_ends_a_hosts_sessions_when_its_connection_closes_once() {
             let_in: hbb_common::audit::LetIn::Click,
             second_factor: None,
             operator: String::new(),
+            target: String::new(),
         })
     };
     let end = |id: &str| DeviceEvent::SessionEnded {
         session: session(id),
         duration_s: 3,
         reason: EndReason::PeerLeft,
+        connections: None,
     };
     h.note(&start("a"), true, t0);
     h.note(&start("b"), true, t0);
@@ -219,6 +221,7 @@ fn the_service_ends_a_hosts_sessions_when_its_connection_closes_once() {
             session: session("a"),
             duration_s: 42,
             reason: EndReason::SessionHostStopped,
+            connections: None,
         }]
     );
     assert!(h.close(&mut ended, t0).is_empty(), "ended once");

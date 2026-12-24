@@ -5,10 +5,11 @@ use std::{
 
 use crate::client::*;
 use crate::kcp_stream::KcpStream;
+use crate::port_forward_mux::{Report, TunnelSession};
 use crate::tunnel_frames::{Received, TunnelStream};
 use hbb_common::{
     allow_err, bail,
-    config::READ_TIMEOUT,
+    config::{LocalConfig, READ_TIMEOUT},
     futures::{stream::FuturesUnordered, SinkExt, StreamExt},
     log,
     message_proto::*,
@@ -83,6 +84,9 @@ enum Setup {
     /// tunnel (tunnel_frames.rs), and what drives a connection over UDP: the
     /// connection ends with it.
     Ready(Stream, bool, Option<KcpStream>),
+    /// Logged in, and this session carries all of the tunnel's connections:
+    /// the connection and what drives it, as above.
+    Shared(Stream, Option<KcpStream>),
     /// The program here closed its side before.
     Left,
     /// Another connection asks the person right now: this one is set up again
@@ -140,8 +144,46 @@ impl Drop for Asking {
 /// tunnels. The device takes 16 from one address that haven't logged in yet.
 const MAX_CONNECTING: usize = 8;
 
-/// Listens on `port` and forwards every connection through a session of its
-/// own, whose state `connection` makes; `lc` is the tunnel's own state.
+/// Whether tunnels ask the device to carry their connections in one session.
+/// On unless somebody turned it off by hand; no switch in the settings.
+fn shared_sessions() -> bool {
+    const OPTION: &str = "enable-port-forward-mux";
+    hbb_common::config::option2bool(OPTION, &LocalConfig::get_option(OPTION))
+}
+
+/// A tunnel's sessions that carry its connections. They end with the tunnel.
+#[derive(Default)]
+struct SharedSessions(Vec<Arc<TunnelSession>>);
+
+impl SharedSessions {
+    /// One that takes another connection.
+    fn with_room(&mut self) -> Option<&Arc<TunnelSession>> {
+        self.0.retain(|session| !session.is_closed());
+        self.0.iter().find(|session| session.has_room())
+    }
+}
+
+impl Drop for SharedSessions {
+    fn drop(&mut self) {
+        for session in &self.0 {
+            session.close();
+        }
+    }
+}
+
+/// The program's socket and what it sent already, `buffer` first.
+fn into_socket(forward: Framed<TcpStream, BytesCodec>, mut buffer: Vec<u8>) -> (TcpStream, Vec<u8>) {
+    let parts = forward.into_parts();
+    buffer.extend_from_slice(&parts.read_buf);
+    (parts.io, buffer)
+}
+
+/// Listens on `port` and forwards every connection; `lc` is the tunnel's own
+/// state, `connection` makes the state of each session it sets up.
+///
+/// With a device that does it, one session carries all connections
+/// (port_forward_mux.rs) and another is set up only when it is full or gone.
+/// With any other device each connection has a session of its own.
 ///
 /// The first connection is set up alone, since it may ask for the password or
 /// for a permission. Once one has logged in, up to [`MAX_CONNECTING`] are set
@@ -171,10 +213,28 @@ pub async fn listen<I: Interface>(
     let mut asking = lc.read().unwrap().tunnel_logins.asking.subscribe();
     // Connections to set up, with what the program here sent already
     let mut waiting = VecDeque::new();
+    let mut sessions = SharedSessions::default();
+    // Whether the device carried connections in one session last time
+    let mut shares = false;
+    // Where the login said the tunnel leads, the device takes nothing else
+    let mut target = (String::new(), 0);
     loop {
+        while !waiting.is_empty() {
+            let Some(session) = sessions.with_room() else {
+                break;
+            };
+            let Some((forward, buffer, addr)) = waiting.pop_front() else {
+                break;
+            };
+            let (socket, sent) = into_socket(forward, buffer);
+            if let Err(err) = session.open(&target.0, target.1, socket, sent) {
+                log::warn!("connection from {addr:?} wasn't opened: {err}");
+            }
+        }
+        let takes_more = sessions.with_room().is_some();
         let room = if *asking.borrow_and_update() {
             0
-        } else if logged_in {
+        } else if logged_in && !shares {
             MAX_CONNECTING
         } else {
             1
@@ -194,15 +254,27 @@ pub async fn listen<I: Interface>(
             });
         }
         tokio::select! {
-            Ok((forward, addr)) = listener.accept(), if connecting.len() < room => {
+            Ok((forward, addr)) = listener.accept(), if takes_more || connecting.len() < room => {
                 log::info!("new connection from {:?}", addr);
                 waiting.push_back((Framed::new(forward, BytesCodec::new()), Vec::new(), addr));
             }
             Ok(()) = asking.changed() => {}
             Some((result, forward, buffer, interface, addr)) = connecting.next(), if !connecting.is_empty() => {
                 match result {
+                    Ok(Setup::Shared(stream, kcp)) => {
+                        (logged_in, shares) = (true, true);
+                        target = interface.get_lch().read().unwrap().port_forward.clone();
+                        waiting.push_front((forward, buffer, addr));
+                        sessions.0.push(TunnelSession::start(stream, kcp, move |report| match report {
+                            Report::Refused(reason) => interface.msgbox("error", "Error", &reason, ""),
+                            Report::Ended(reason) => {
+                                let (msgtype, title) = close_reason_msgbox(&reason);
+                                interface.msgbox(msgtype, title, close_reason_text(&reason), "");
+                            }
+                        }));
+                    }
                     Ok(Setup::Ready(stream, frames, kcp)) => {
-                        logged_in = true;
+                        (logged_in, shares) = (true, false);
                         tokio::spawn(async move {
                             match run_forward(forward, stream, frames).await {
                                 // The device ended the tunnel on purpose
@@ -287,6 +359,8 @@ async fn connect_and_login(
             return Ok(Setup::CloseTunnel);
         }
     }
+    let shared = stream.is_secured() && shared_sessions();
+    interface.get_lch().write().unwrap().port_forward_multiplex = shared;
     let mut received = false;
     let frames;
     let mut turn = None;
@@ -346,13 +420,17 @@ async fn connect_and_login(
                                 }
                             }
                             Some(login_response::Union::PeerInfo(pi)) => {
+                                let shared = shared && pi.features.port_forward_mux;
                                 frames = pi.features.nd_tunnel_frames;
-                                if !frames && crate::kx_minimum::requires_encryption() {
+                                if !shared && !frames && crate::kx_minimum::requires_encryption() {
                                     bail!(crate::kx_minimum::RAW_TUNNEL_NOT_STARTED);
                                 }
                                 interface.handle_peer_info(pi);
                                 // Before the next one logs in or asks
                                 lc.write().unwrap().take_login(&interface.get_lch().read().unwrap());
+                                if shared {
+                                    return Ok(Setup::Shared(stream, kcp));
+                                }
                                 break;
                             }
                             _ => {}
