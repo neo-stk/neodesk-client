@@ -1131,6 +1131,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-api", "API-servilo"),
         ("nd-set-key", "Ŝlosilo"),
         ("nd-server-rights-open", "La servilo ankoraŭ ne povas administri ĉi tiun komputilon. Administranto devas permesi tion."),
+        ("nd-server-rights-staff", "Ĝis tiam la dungitoj de via organizo ne povas konektiĝi sen demandi."),
         ("nd-server-rights-ask", "Ĉu permesi al {} administri ĉi tiun komputilon kaj instali programojn sur ĝi?"),
         ("nd-server-rights-unsure", "La servilo ne pruvis, ke ĉi tio estas ĝia ŝlosilo. Permesu nur se vi konas la ŝlosilon."),
         ("nd-set-device-token", "Komputila ĵetono"),

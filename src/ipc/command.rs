@@ -327,8 +327,11 @@ fn take_options(mut options: HashMap<String, String>) {
     let set_key = crate::server_rights::take_set_key(&mut options);
     keep_service_owned(&mut options, &current);
     // Only root and administrators get here
-    crate::server_rights::allow_set(&mut options, set_key);
+    let allowed = crate::server_rights::allow_set(&mut options, set_key);
     Config::set_options_from_other_process(options);
+    if allowed {
+        crate::server_rights::note_allowed();
+    }
 }
 
 /// Whether `data` is part of a settings command. The root service answers

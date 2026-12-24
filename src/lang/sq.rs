@@ -1131,6 +1131,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-api", "Serveri API"),
         ("nd-set-key", "Çelësi"),
         ("nd-server-rights-open", "Serveri nuk mund ta menaxhojë ende këtë kompjuter. Një administrator duhet ta lejojë."),
+        ("nd-server-rights-staff", "Deri atëherë, stafi i organizatës suaj nuk mund të lidhet pa pyetur."),
         ("nd-server-rights-ask", "Të lejohet {} ta menaxhojë këtë kompjuter dhe të instalojë programe në të?"),
         ("nd-server-rights-unsure", "Serveri nuk vërtetoi se ky është çelësi i tij. Lejojeni vetëm nëse e njihni çelësin."),
         ("nd-set-device-token", "Tokeni i kompjuterit"),

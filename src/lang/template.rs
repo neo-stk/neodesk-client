@@ -1190,6 +1190,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-api", ""),
         ("nd-set-key", ""),
         ("nd-server-rights-open", ""),
+        ("nd-server-rights-staff", ""),
         ("nd-server-rights-ask", ""),
         ("nd-server-rights-unsure", ""),
         ("nd-set-device-token", ""),

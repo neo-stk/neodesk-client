@@ -116,6 +116,7 @@ void main() {
     await show(true);
     expect(find.textContaining('An administrator has to allow it'),
         findsOneWidget);
+    expect(find.textContaining('without asking'), findsNothing);
     await tester.tap(find.text('Allow'));
     expect(asked, 1);
     await show(false);
@@ -132,11 +133,14 @@ void main() {
         api: 'https://desk.example',
         keyText: 'KEY',
         allowCommand: 'sudo neodesk --allow-server',
+        staffAsk: true,
         actions: [],
       ),
       size: const Size(800, 400),
     );
     expect(find.textContaining('An administrator has to allow it'),
+        findsOneWidget);
+    expect(find.textContaining("staff can't connect without asking"),
         findsOneWidget);
     expect(find.text('sudo neodesk --allow-server'), findsOneWidget);
     expect(find.text('Allow'), findsNothing);

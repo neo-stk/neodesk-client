@@ -244,14 +244,17 @@ pub fn allow(shown: &str) -> bool {
     }
     log::info!("An administrator allowed this computer's server to use full rights");
     Config::set_option(OPTION.to_owned(), settled(&shown.key));
-    ask_for_strategy();
+    note_allowed();
     true
 }
 
-/// The server sends its strategy again only when it changed. What it left out
-/// until it was allowed has to come once more.
-fn ask_for_strategy() {
+/// The server was just allowed: what was held back until then counts without
+/// a restart. It sends its strategy again only when that changed, so this
+/// asks for it, and the organization's policy is looked at again.
+pub fn note_allowed() {
     LocalConfig::set_option("strategy_timestamp".to_owned(), String::new());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    crate::onboard::companion::note_server_allowed();
 }
 
 fn may_allow(shown: &Shown, current: &HashMap<String, String>) -> bool {
@@ -358,14 +361,17 @@ pub fn take_set_key(incoming: &mut HashMap<String, String>) -> Option<String> {
 /// An administrator set the server with the key `set` in `options`, which are
 /// about to be stored: it is allowed. Not when `options` have another key by
 /// now, where the server's strategy or the device's IT keeps the server.
-pub fn allow_set(options: &mut HashMap<String, String>, set: Option<String>) {
+/// Whether it is allowed now; once they are stored comes [`note_allowed`].
+#[must_use]
+pub fn allow_set(options: &mut HashMap<String, String>, set: Option<String>) -> bool {
     let Some(set) = set else {
-        return;
+        return false;
     };
-    if options.get(OPTION_KEY).map_or("", |key| key.trim()) == set.trim() {
-        options.insert(OPTION.to_owned(), settled(&set));
-        ask_for_strategy();
+    if options.get(OPTION_KEY).map_or("", |key| key.trim()) != set.trim() {
+        return false;
     }
+    options.insert(OPTION.to_owned(), settled(&set));
+    true
 }
 
 /// Whether `sent` keeps the key and the API address of the server that is
@@ -428,7 +434,7 @@ mod tests {
         set.insert(SET_KEY.to_owned(), "MINE".to_owned());
         let key = take_set_key(&mut set);
         keep(&mut set, &options(NONE));
-        allow_set(&mut set, key);
+        assert!(allow_set(&mut set, key));
         assert!(granted_in(&set));
         assert_eq!(set.get(SET_KEY), None);
         // The person moves it, where the lock lets them: open again
@@ -443,7 +449,7 @@ mod tests {
         assert!(granted_in(&address));
         // The service kept its server where the strategy or IT holds it
         let mut kept = options(MINE);
-        allow_set(&mut kept, Some("OTHER".to_owned()));
+        assert!(!allow_set(&mut kept, Some("OTHER".to_owned())));
         assert!(!granted_in(&kept));
     }
 
@@ -459,7 +465,7 @@ mod tests {
         current.insert("key".to_owned(), "OTHER".to_owned());
         let key = take_set_key(&mut sent);
         keep(&mut sent, &current);
-        allow_set(&mut sent, key);
+        assert!(!allow_set(&mut sent, key));
         assert!(!granted_in(&sent));
     }
 

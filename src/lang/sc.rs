@@ -1131,6 +1131,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-api", "Serbidore API"),
         ("nd-set-key", "Crae"),
         ("nd-server-rights-open", "Su serbidore non podet galu gestire custu computer. Un'amministradore lu depet permìtere."),
+        ("nd-server-rights-staff", "Finas a tando su personale de s'organizatzione tua non si podet connètere sena pregontare."),
         ("nd-server-rights-ask", "Permìtere a {} de gestire custu computer e de bi installare programas?"),
         ("nd-server-rights-unsure", "Su serbidore no at dimustradu chi custa est sa crae sua. Permite·lu petzi si connosches sa crae."),
         ("nd-set-device-token", "Getone de s'elaboradore"),

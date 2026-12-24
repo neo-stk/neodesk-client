@@ -1131,6 +1131,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-api", "سرور API"),
         ("nd-set-key", "کلید"),
         ("nd-server-rights-open", "سرور هنوز نمی‌تواند این رایانه را مدیریت کند. یک مدیر سیستم باید آن را مجاز کند."),
+        ("nd-server-rights-staff", "تا آن زمان، کارکنان سازمان شما نمی‌توانند بدون پرسیدن وصل شوند."),
         ("nd-server-rights-ask", "آیا به {} اجازه می‌دهید این رایانه را مدیریت و روی آن نرم‌افزار نصب کند؟"),
         ("nd-server-rights-unsure", "سرور ثابت نکرد که این کلید آن است. فقط اگر این کلید را می‌شناسید اجازه دهید."),
         ("nd-set-device-token", "توکن رایانه"),

@@ -1195,6 +1195,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-api", "API serveris"),
         ("nd-set-key", "Atslēga"),
         ("nd-server-rights-open", "Serveris vēl nevar pārvaldīt šo datoru. Tas jāatļauj administratoram."),
+        ("nd-server-rights-staff", "Līdz tam jūsu organizācijas darbinieki nevar pieslēgties, nepajautājot."),
         ("nd-server-rights-ask", "Vai atļaut {} pārvaldīt šo datoru un instalēt tajā programmatūru?"),
         ("nd-server-rights-unsure", "Serveris nepierādīja, ka šī ir tā atslēga. Atļaujiet tikai tad, ja zināt šo atslēgu."),
         ("nd-set-device-token", "Datora marķieris"),

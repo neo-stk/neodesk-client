@@ -1131,6 +1131,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-api", "API server"),
         ("nd-set-key", "Kľúč"),
         ("nd-server-rights-open", "Server zatiaľ nemôže spravovať tento počítač. Musí to povoliť správca."),
+        ("nd-server-rights-staff", "Dovtedy sa pracovníci vašej organizácie nemôžu pripojiť bez opýtania."),
         ("nd-server-rights-ask", "Povoliť serveru {} spravovať tento počítač a inštalovať naň softvér?"),
         ("nd-server-rights-unsure", "Server nepreukázal, že je to jeho kľúč. Povoľte to, len ak kľúč poznáte."),
         ("nd-set-device-token", "Token počítača"),

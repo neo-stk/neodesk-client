@@ -116,7 +116,18 @@ pub struct Unattended {
 /// policy not read yet, or an organization policy of the wrong shape,
 /// leaves the client as today; an access policy not heard of yet, or of the
 /// wrong shape, counts as none.
+///
+/// Until an administrator allowed the server (server_rights.rs) nobody gets
+/// in as vouched, and the client's own settings hold.
 pub fn full_client_approval_of(policy: &Policy) -> FullClientApproval {
+    match offered_approval_of(policy) {
+        FullClientApproval::Vouched if crate::server_rights::leaves_locked_settings() => FullClientApproval::AsToday,
+        approval => approval,
+    }
+}
+
+/// [`full_client_approval_of`] as the organization has it.
+pub fn offered_approval_of(policy: &Policy) -> FullClientApproval {
     let Some(org) = policy.org.as_ref().filter(|org| !org.malformed) else {
         return FullClientApproval::AsToday;
     };
@@ -614,6 +625,22 @@ mod tests {
 #[cfg(test)]
 mod full_client_tests {
     use super::*;
+
+    /// The organization of a server that somebody without rights set lets
+    /// nobody in without Allow, and asking always still counts.
+    #[test]
+    fn staff_get_in_without_allow_only_once_the_server_is_allowed() {
+        let vouched = policy(Some("unattended"), Some(None));
+        {
+            let _waits = crate::server_rights::test_granted(false);
+            assert_eq!(full_client_approval_of(&vouched), FullClientApproval::AsToday);
+            assert!(!may_vouch_here(false, false, false, full_client_approval_of(&vouched)));
+            assert_eq!(full_client_approval_of(&policy(Some("ask_always"), None)), FullClientApproval::AskAlways);
+        }
+        let _allowed = crate::server_rights::test_granted(true);
+        assert_eq!(full_client_approval_of(&vouched), FullClientApproval::Vouched);
+        assert!(may_vouch_here(false, false, false, full_client_approval_of(&vouched)));
+    }
 
     fn policy(mode: Option<&str>, access: Option<Option<AccessPolicy>>) -> Policy {
         Policy {

@@ -1529,6 +1529,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
               api: config.apiServer,
               keyText: config.key,
               allowCommand: reading.allowCommand,
+              staffAsk: options[kOptionNdOrgApproval] == 'waits',
               onAllow: reading.waits && isWindows
                   ? () => bind.mainGetCommon(key: 'nd-server-allow')
                   : null,

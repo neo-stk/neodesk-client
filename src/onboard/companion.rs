@@ -655,10 +655,27 @@ fn note_managed(managed: bool) {
 
 /// Keeps the full client's approval in its option for the settings page.
 fn note_full_client_approval() {
-    let approval = unattended::full_client_approval_of(&unattended_policy());
-    let value = companion_policy::approval_option(approval);
+    let policy = unattended_policy();
+    let approval = unattended::full_client_approval_of(&policy);
+    let value = if approval == unattended::offered_approval_of(&policy) {
+        companion_policy::approval_option(approval)
+    } else {
+        APPROVAL_WAITS
+    };
     if Config::get_option(ORG_APPROVAL_OPTION) != value {
         Config::set_option(ORG_APPROVAL_OPTION.to_owned(), value.to_owned());
+    }
+}
+
+/// [`ORG_APPROVAL_OPTION`] while the organization lets staff in without Allow
+/// and no administrator allowed its server yet, for the Server page.
+const APPROVAL_WAITS: &str = "waits";
+
+/// An administrator allowed the server: its approval counts from now on.
+pub fn note_server_allowed() {
+    let known = POLICY.lock().unwrap().org.is_some();
+    if known && !super::is_companion_package() && !super::is_quick_support() {
+        note_full_client_approval();
     }
 }
 

@@ -1195,6 +1195,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-api", "API-server"),
         ("nd-set-key", "Nøgle"),
         ("nd-server-rights-open", "Serveren kan endnu ikke administrere denne computer. En administrator skal tillade det."),
+        ("nd-server-rights-staff", "Indtil da kan din organisations medarbejdere ikke oprette forbindelse uden at spørge."),
         ("nd-server-rights-ask", "Må {} administrere denne computer og installere software på den?"),
         ("nd-server-rights-unsure", "Serveren har ikke bevist, at det er dens nøgle. Tillad det kun, hvis du kender nøglen."),
         ("nd-set-device-token", "Computertoken"),

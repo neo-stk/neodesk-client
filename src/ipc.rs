@@ -1634,10 +1634,11 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                 // What only the service writes stays the service's
                 let set_key = crate::server_rights::take_set_key(&mut value);
                 keep_service_owned(&mut value, &Config::get_options());
-                if peer.may_override_response() {
-                    crate::server_rights::allow_set(&mut value, set_key);
-                }
+                let allowed = peer.may_override_response() && crate::server_rights::allow_set(&mut value, set_key);
                 Config::set_options_from_other_process(value);
+                if allowed {
+                    crate::server_rights::note_allowed();
+                }
                 allow_err!(stream.send(&Data::Options(None)).await);
                 // Not from a UI that hosts this IPC itself: its copy of the config can be older
                 // than the service's, and the sync sends all of it.
