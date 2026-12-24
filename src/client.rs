@@ -669,6 +669,9 @@ impl Client {
         let direct_failures = interface.get_lch().read().unwrap().direct_failures;
         let mut connect_timeout = 0;
         const MIN: u64 = 1000;
+        // Enough for a slow line. A long punch mostly means that the server got no
+        // answer from the device, and then only the relay is left.
+        const MAX: u64 = 3000;
         if is_local || peer_nat_type == NatType::SYMMETRIC {
             connect_timeout = MIN;
         } else {
@@ -691,7 +694,7 @@ impl Client {
                 }
                 if connect_timeout == 0 {
                     let n = if direct_failures > 0 { 3 } else { 6 };
-                    connect_timeout = punch_time_used * (n as u64);
+                    connect_timeout = (punch_time_used * (n as u64)).min(MAX);
                 }
             }
             if connect_timeout < MIN {
