@@ -14,10 +14,14 @@
 //! sides always decide the same way. Raw mode has no encryption, so a server
 //! that requires it (kx_minimum.rs) leaves only frames.
 //!
+//! Both directions run side by side (hbb_common's duplex.rs): when each side
+//! sends a lot, neither may wait with reading until its own data is out.
+//!
 //! A frame's kind is its last byte, so the data in front of it never moves.
 
 use hbb_common::{
     bytes::{Bytes, BytesMut},
+    duplex::Duplex,
     log, timeout, ResultType, Stream,
 };
 
@@ -35,7 +39,7 @@ const END_WAIT_MS: u64 = 3_000;
 
 /// The connection of a tunnel after the login.
 pub struct TunnelStream<'a> {
-    stream: &'a mut Stream,
+    stream: Duplex<'a>,
     frames: bool,
 }
 
@@ -54,19 +58,18 @@ impl<'a> TunnelStream<'a> {
         if !frames {
             stream.set_raw();
         }
-        Self { stream, frames }
+        Self { stream: Duplex::new(stream), frames }
     }
 
-    pub async fn send(&mut self, mut data: BytesMut) -> ResultType<()> {
-        if !self.frames {
-            return self.stream.send_bytes(data.freeze()).await;
+    pub async fn send(&self, mut data: BytesMut) -> ResultType<()> {
+        if self.frames {
+            data.extend_from_slice(&[DATA]);
         }
-        data.extend_from_slice(&[DATA]);
         self.stream.send_raw(data.into()).await
     }
 
     /// The next data or the tunnel's end; None when the connection closed.
-    pub async fn next(&mut self) -> Option<ResultType<Received>> {
+    pub async fn next(&self) -> Option<ResultType<Received>> {
         loop {
             let mut bytes = match self.stream.next().await? {
                 Ok(bytes) => bytes,
@@ -91,7 +94,7 @@ impl<'a> TunnelStream<'a> {
     /// Tells the controller why the device ends the tunnel and waits for it
     /// to close, both within [`END_WAIT_MS`]. In raw mode there is no way to
     /// say it.
-    pub async fn end(&mut self, reason: &str) {
+    pub async fn end(&self, reason: &str) {
         if !self.frames {
             return;
         }
@@ -152,8 +155,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn frames_carry_the_data_and_the_reason_of_the_end() {
         let (mut caller, mut device) = encrypted_ends().await;
-        let mut caller = TunnelStream::new(&mut caller, true);
-        let mut device = TunnelStream::new(&mut device, true);
+        let caller = TunnelStream::new(&mut caller, true);
+        let device = TunnelStream::new(&mut device, true);
         for data in [&b"\x03\x00\x00\x13"[..], b"", &[END; 9000]] {
             caller.send(data.into()).await.unwrap();
             let got = device.next().await.unwrap().unwrap();
@@ -172,7 +175,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_end_keeps_its_limit_when_the_caller_takes_nothing() {
         let (_caller, mut device) = encrypted_ends().await;
-        let mut device = TunnelStream::new(&mut device, true);
+        let device = TunnelStream::new(&mut device, true);
         // Until the connection's buffers are full
         while timeout(200, device.send(vec![0; 256 * 1024][..].into())).await.is_ok() {}
         let started = std::time::Instant::now();
@@ -186,7 +189,7 @@ pub(crate) mod tests {
         let key = key();
         let (mut old_app, device) = sockets().await;
         let mut device = stream(device, &key);
-        let mut device = TunnelStream::new(&mut device, false);
+        let device = TunnelStream::new(&mut device, false);
         device.send(b"SSH-2.0"[..].into()).await.unwrap();
         device.end("Closed manually by web console").await;
         drop(device);
@@ -201,7 +204,7 @@ pub(crate) mod tests {
         let key = key();
         let (mut wire, device) = sockets().await;
         let mut device = stream(device, &key);
-        let mut device = TunnelStream::new(&mut device, true);
+        let device = TunnelStream::new(&mut device, true);
         device.send(b"a password on its way"[..].into()).await.unwrap();
         let mut seen = vec![0; 256];
         let n = wire.read(&mut seen).await.unwrap();
