@@ -1,0 +1,4 @@
+Twemoji, copyright Twitter, Inc and other contributors.
+The graphics are licensed under the Creative Commons Attribution 4.0 International
+licence: https://creativecommons.org/licenses/by/4.0/
+Source: https://github.com/twitter/twemoji
