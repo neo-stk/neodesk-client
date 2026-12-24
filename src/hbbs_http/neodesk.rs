@@ -1579,6 +1579,7 @@ mod tests {
 
     #[test]
     fn a_forgotten_telemetry_key_is_gone() {
+        let _lock = crate::ipc::device_key_tests::lock();
         let cached = || TELEMETRY_SERVER_KEY.lock().unwrap().is_some();
         let cache = || {
             *TELEMETRY_SERVER_KEY.lock().unwrap() = Some(TelemetryServerKey {
