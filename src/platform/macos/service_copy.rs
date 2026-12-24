@@ -49,6 +49,12 @@ pub fn before(library: &Path, app: &str) -> PathBuf {
 /// it as part of it under Login Items, where a shell script is just "sh". Its
 /// path has no "/Applications/" in it: readers of the launchd file take the
 /// first one for the app's (renamed_bundle::plist_bundle).
+///
+/// Root starts it at every start of the Mac, so it does nothing but that, and it
+/// is no older than it has to be: an install or update brings its own, and a
+/// version that was taken in replaces it once it is through its trial. An older
+/// one has to go on understanding the launchd file of a newer one: `--start`
+/// and the path of the service.
 pub fn starter(library: &Path, app: &str) -> PathBuf {
     library.join(app).join("service")
 }
@@ -56,7 +62,7 @@ pub fn starter(library: &Path, app: &str) -> PathBuf {
 /// Makes the service of the copy the [`starter`].
 pub fn place_starter(library: &Path, app: &str, run: Run) -> Result<(), String> {
     let place = starter(library, app);
-    let staged = place.with_file_name(".service.new");
+    let staged = staged_starter(library, app);
     let say = |err: std::io::Error| format!("{}: {err}", place.display());
     remove(&staged)?;
     fs::copy(bundle(library, app).join("Contents/MacOS/service"), &staged).map_err(say)?;
@@ -64,8 +70,22 @@ pub fn place_starter(library: &Path, app: &str, run: Run) -> Result<(), String> 
     run("/usr/sbin/chown", &[arg("root:wheel"), path])?;
     run("/bin/chmod", &[arg("-N"), path])?;
     run("/bin/chmod", &[arg("755"), path])?;
+    // On the disk before it has its name: a power cut leaves the old or the new
+    // one, whole
     fs::File::open(&staged).and_then(|file| file.sync_all()).map_err(say)?;
-    fs::rename(&staged, &place).map_err(say)
+    fs::rename(&staged, &place).map_err(say)?;
+    fs::File::open(library.join(app)).and_then(|dir| dir.sync_all()).map_err(say)
+}
+
+fn staged_starter(library: &Path, app: &str) -> PathBuf {
+    library.join(app).join(".service.new")
+}
+
+/// Whether the [`starter`] is the service of the copy.
+pub fn starter_is_current(library: &Path, app: &str) -> bool {
+    let read = |path: PathBuf| fs::read(path).ok();
+    let live = read(bundle(library, app).join("Contents/MacOS/service"));
+    live.is_some() && live == read(starter(library, app))
 }
 
 /// The bundle a program lies in: `<bundle>/Contents/MacOS/<program>`.
@@ -497,7 +517,8 @@ pub fn restore_commands(app: &str) -> String {
 /// - A power cut while the one before came back left none there: it comes back
 ///   now.
 ///
-/// The one before then finds the name in the note of [`refused_note`].
+/// The one before then finds the name in the note of [`refused_note`]. Whatever
+/// is missing or broken here, the last line starts the service.
 pub const START: &str = r#"live="${0%/Contents/MacOS/service}"
 folder="${live%/*}"
 name="${live##*/}"
@@ -532,7 +553,8 @@ elif [ -f "$trial" ]; then
         ) > /dev/null 2>&1 &
     fi
 fi
-cd "$live/Contents/MacOS" && exec "$0"
+cd "$live/Contents/MacOS"
+exec "$0"
 "#;
 
 /// The jobs and the socket of the service ([`super::job_names`]).
@@ -622,9 +644,10 @@ pub fn settle_commands(app: &str) -> String {
 pub fn remove_commands(app: &str) -> String {
     let library = Path::new(LIBRARY);
     format!(
-        "/bin/rm -rf {} {}; /bin/rmdir {} 2>/dev/null || true",
+        "/bin/rm -rf {} {} {}; /bin/rmdir {} 2>/dev/null || true",
         quoted(&folder(library, app)),
         quoted(&starter(library, app)),
+        quoted(&staged_starter(library, app)),
         quoted(&library.join(app))
     )
 }
@@ -820,7 +843,11 @@ mod tests {
         shell(&here(restore_commands(APP)));
         assert_eq!(place.runs().as_deref(), Some("3"));
         assert_eq!(place.left(), ["NeoDesk Companion.app"]);
+        assert!(!starter_is_current(&place.library(), APP));
         place_starter(&place.library(), APP, &|_, _| Ok(())).unwrap();
+        assert!(starter_is_current(&place.library(), APP));
+        // A power cut left the next one half written
+        fs::write(staged_starter(&place.library(), APP), "").unwrap();
         assert_eq!(fs::read_to_string(starter(&place.library(), APP)).unwrap(), "3");
         shell(&here(remove_commands(APP)));
         assert!(!place.library().join(APP).exists());
@@ -1075,6 +1102,30 @@ mod tests {
         assert_eq!(launchd.start(5), ["1.6.1"; 5]);
         assert_eq!(launchd.refused(), None);
         assert_eq!(on_trial(&place.library(), APP), None);
+    }
+
+    #[test]
+    fn the_service_starts_whatever_the_note_looks_like() {
+        let place = Place::new("notes");
+        let launchd = Launchd::new(&place, "20");
+        take_it(&place, &launchd.version("1.6.1", ""), &|_| Ok(())).unwrap();
+        try_it(&place, &launchd.version("1.6.2", ""), "1.6.2 17").unwrap();
+        let note = trial_note(&place.library(), APP);
+        for text in ["", "\n\n\n\n\n\n", "1.6.", "$(exit) `exit` \" ' \\", "1.6.2 17 \u{0}\u{0}"] {
+            fs::write(&note, text).unwrap();
+            assert_eq!(launchd.start(1), ["1.6.2"], "{text:?}");
+        }
+        fs::remove_file(&note).ok();
+        fs::create_dir(&note).unwrap();
+        assert_eq!(launchd.start(1), ["1.6.2"]);
+        fs::remove_dir(&note).unwrap();
+        // The one before is gone, and the app says no version
+        fs::write(&note, "1.6.2 17\n\n\n\n\n\n").unwrap();
+        fs::remove_dir_all(before(&place.library(), APP)).unwrap();
+        assert_eq!(launchd.start(1), ["1.6.2"]);
+        fs::write(&note, "1.6.2 17\n").unwrap();
+        fs::remove_file(bundle(&place.library(), APP).join("Contents/Info.plist")).unwrap();
+        assert_eq!(launchd.start(1), ["1.6.2"]);
     }
 
     #[test]

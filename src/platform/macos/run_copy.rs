@@ -299,8 +299,9 @@ pub fn place_own() -> ResultType<()> {
     let exe = std::env::current_exe()?;
     let app = crate::get_app_name();
     if is_in_copy(&exe) {
+        renew_starter(false);
         if !service_copy::starter(library(), &app).is_file() {
-            service_copy::place_starter(library(), &app, &run_tool).map_err(|err| anyhow!("the starter: {err}"))?;
+            bail!("without its starter launchd can't start the service");
         }
         return Ok(());
     }
@@ -398,11 +399,19 @@ fn look_at_applications() {
     let mut gone = service_copy::Gone::default();
     let mut first = true;
     let mut proven = false;
+    // Whether the starter is of this version
+    let mut current = false;
     let mut settled = false;
     let begin = Instant::now();
     loop {
+        // Without it launchd couldn't start the service the next time
+        renew_starter(false);
+        if proven && !current {
+            current = renew_starter(true);
+        }
         if !proven && begin.elapsed() > PROVEN && answers() {
             proven = true;
+            current = renew_starter(true);
             if on_trial().is_some() && passes_trial() {
                 return;
             }
@@ -485,14 +494,33 @@ fn on_trial() -> Option<String> {
     service_copy::on_trial(library(), &crate::get_app_name())
 }
 
-/// The copy on trial has run long enough: it is the starter from now on. It
-/// brings its own launchd files when they are others: then it starts once more,
-/// still on trial, and this is true.
+/// Makes this version the starter: when there is none, and once it has `proven`
+/// itself also in the place of another one. Whether it is now.
+fn renew_starter(proven: bool) -> bool {
+    let app = crate::get_app_name();
+    let there = service_copy::starter(library(), &app).is_file();
+    if there && !proven {
+        return false;
+    }
+    if there && service_copy::starter_is_current(library(), &app) {
+        return true;
+    }
+    match service_copy::place_starter(library(), &app, &run_tool) {
+        Ok(()) => {
+            log::info!("The starter of the service is the one of {}", version_of(&copy_of_app()));
+            true
+        }
+        Err(err) => {
+            log::warn!("The starter of the service stays as it is: {err}");
+            false
+        }
+    }
+}
+
+/// The copy on trial has run long enough. It brings its own launchd files when
+/// they are others: then it starts once more, still on trial, and this is true.
 fn passes_trial() -> bool {
     let name = crate::get_app_name();
-    if let Err(err) = service_copy::place_starter(library(), &name, &run_tool) {
-        log::warn!("The starter stays the one before: {err}");
-    }
     if renew_plists() {
         if let Err(err) = service_copy::renew_trial(library(), &name) {
             log::warn!("{err}");
@@ -603,6 +631,8 @@ fn detached(commands: &str) {
 pub fn run_starter(service: &str) -> i32 {
     let err = Command::new("/bin/sh").args(["-c", service_copy::START, service]).exec();
     eprintln!("/bin/sh: {err}");
+    let err = Command::new(service).exec();
+    eprintln!("{service}: {err}");
     1
 }
 
