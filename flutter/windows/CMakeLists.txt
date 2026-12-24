@@ -71,6 +71,7 @@ include(flutter/generated_plugins.cmake)
 # program: `neodesk.exe --service-control` (runner/service_control.h) must
 # answer a setup script when one of them is missing. Windows would show a
 # message box nobody sees instead, and the script would wait for it.
+# runner/delay_load.h finds them.
 foreach(PLUGIN ${FLUTTER_PLUGIN_LIST})
   target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:$<TARGET_FILE_NAME:${PLUGIN}_plugin>")
 endforeach()

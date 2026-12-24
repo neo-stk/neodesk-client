@@ -19,6 +19,8 @@ on:
       - "src/platform/windows.rs"
       - "src/platform/windows/**"
       - "flutter/windows/runner/service_control.h"
+      - "flutter/windows/runner/delay_load.h"
+      - "flutter/windows/runner/test/**"
       - "src/update_hash.rs"
       - "src/server/portable_service.rs"
       - "src/server/portable_service/**"
@@ -59,6 +61,11 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           submodules: recursive
+
+      - name: Test how the program starts without its libraries
+        shell: pwsh
+        timeout-minutes: 5
+        run: ./flutter/windows/runner/test/test.ps1
 
       # rust-toolchain.toml names the Rust version of every build
       - name: Read the Rust version

@@ -11,6 +11,7 @@
 #include "flutter_window.h"
 #include "utils.h"
 #include "service_control.h"
+#include "delay_load.h"
 
 typedef char** (*FUNC_RUSTDESK_CORE_MAIN)(int*);
 typedef void (*FUNC_RUSTDESK_FREE_ARGS)( char**, int);

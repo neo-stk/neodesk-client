@@ -484,6 +484,8 @@ for path in [ROOT / "src/platform/windows.rs", *sorted((ROOT / "src/platform/win
 # The service step answers a setup script without the libraries of the window
 require("flutter/windows/CMakeLists.txt", read("flutter/windows/CMakeLists.txt"), "/DELAYLOAD:flutter_windows.dll")
 require("flutter/windows/CMakeLists.txt", read("flutter/windows/CMakeLists.txt"), "/DELAYLOAD:$<TARGET_FILE_NAME:${PLUGIN}_plugin>")
+# The app limits the search for libraries, so without this no window opens
+require("flutter/windows/runner/main.cpp", read("flutter/windows/runner/main.cpp"), '#include "delay_load.h"')
 require("src/core_main.rs", read("src/core_main.rs"), "crate::platform::macos::ensure_marker_font();")
 
 # The rename of 2026-11-29 ("NeoDesk Client" to NeoDesk Desktop, "NeoDesk
