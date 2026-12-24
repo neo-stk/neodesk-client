@@ -1099,6 +1099,26 @@ pub fn run_as_person(arg: Vec<&str>, session: Option<u32>) -> ResultType<Option<
     }
 }
 
+/// Starts this program with a window for the person signed in to this
+/// computer, on their desktop and with their rights, also from the service's
+/// server process. Err when nobody is signed in: then nothing starts.
+pub fn run_window_as_person(args: Vec<&str>) -> ResultType<()> {
+    if !is_root() {
+        crate::run_me(args)?;
+        return Ok(());
+    }
+    let Some(session) = get_current_process_session_id().and_then(person_session_for) else {
+        bail!("nobody is signed in");
+    };
+    run_exe_in_session(
+        std::env::current_exe()?.to_str().unwrap_or(""),
+        args,
+        session,
+        true,
+    )
+    .map(|_| ())
+}
+
 /// The active sessions and who is signed in to each.
 fn active_session_users() -> Vec<(u32, String)> {
     get_available_sessions(false)
@@ -1169,7 +1189,7 @@ pub fn run_exe_in_session(
     show: bool,
 ) -> ResultType<Option<std::process::Child>> {
     use std::os::windows::ffi::OsStrExt;
-    let cmd = format!("\"{}\" {}", exe, arg.join(" "),);
+    let cmd = super::command_line::command_line(exe, &arg);
     let wstr: Vec<u16> = std::ffi::OsStr::new(&cmd)
         .encode_wide()
         .chain(Some(0).into_iter())
@@ -5093,7 +5113,8 @@ fn run_after_run_cmds(silent: bool) {
     // (the service was just removed) the tray comes from here. A paused
     // client keeps its tray: it says Paused and offers Accept connections.
     if !is_self_service_running() {
-        allow_err!(std::process::Command::new(&exe).arg("--tray").spawn());
+        // As the person also when LocalSystem installs, as an update does
+        allow_err!(run_exe_in_cur_session(&exe, vec!["--tray"], false));
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
 }
