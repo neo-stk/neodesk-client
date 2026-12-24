@@ -488,7 +488,9 @@ pub fn core_main() -> Option<CoreMainAction> {
                 return None;
             } else if args[0] == "--install-remote-printer" {
                 #[cfg(windows)]
-                {
+                if !remote_printer::SUPPORTED {
+                    log::error!("This version has no remote printer");
+                } else {
                     // The printer of the app's name before the rename goes
                     // first: the two share the driver
                     remove_renamed_app_printer();

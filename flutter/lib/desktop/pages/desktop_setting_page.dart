@@ -2045,22 +2045,14 @@ class __PrinterState extends State<_Printer> {
   @override
   Widget build(BuildContext context) {
     return _Card(title: 'nd-sec-printing', children: [
-      outgoing(context),
+      // Without a printer to set up, incoming jobs still print
+      if (bind.mainGetCommonSync(key: 'is-support-printer-driver') == 'true')
+        outgoing(context),
       incoming(context),
     ]);
   }
 
   Widget outgoing(BuildContext context) {
-    final isSupportPrinterDriver =
-        bind.mainGetCommonSync(key: 'is-support-printer-driver') == 'true';
-
-    Widget tipOsNotSupported() {
-      return Align(
-        alignment: Alignment.topLeft,
-        child: Text(translate('printer-os-requirement-tip')),
-      ).marginOnly(left: _kCardLeftMargin);
-    }
-
     Widget tipClientNotInstalled() {
       return Align(
         alignment: Alignment.topLeft,
@@ -2120,17 +2112,11 @@ class __PrinterState extends State<_Printer> {
     final isPrinterInstalled =
         bind.mainGetCommonSync(key: 'is-printer-installed') == 'true';
 
-    final List<Widget> children = [];
-    if (!isSupportPrinterDriver) {
-      children.add(tipOsNotSupported());
-    } else {
-      children.addAll([
-        if (!installed) tipClientNotInstalled(),
-        if (installed && !isPrinterInstalled) tipPrinterNotInstalled(),
-        if (installed && isPrinterInstalled) tipReady()
-      ]);
-    }
-    return _Card(title: 'Outgoing Print Jobs', children: children);
+    return _Card(title: 'Outgoing Print Jobs', children: [
+      if (!installed) tipClientNotInstalled(),
+      if (installed && !isPrinterInstalled) tipPrinterNotInstalled(),
+      if (installed && isPrinterInstalled) tipReady()
+    ]);
   }
 
   Widget incoming(BuildContext context) {

@@ -6,6 +6,12 @@ pub use setup::{
     setup::{install_update_printer, uninstall_printer},
 };
 
+/// Whether the packages have a printer driver and adapter. None has: the
+/// adapter we shipped didn't start in our apps (neodesk#1272). Nothing offers
+/// the printer then, and an update removes one that an older version set up.
+#[cfg(target_os = "windows")]
+pub const SUPPORTED: bool = false;
+
 #[cfg(target_os = "windows")]
 const RD_DRIVER_INF_PATH: &str = "drivers/RustDeskPrinterDriver/RustDeskPrinterDriver.inf";
 

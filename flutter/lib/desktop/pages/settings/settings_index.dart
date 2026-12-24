@@ -170,7 +170,6 @@ const kSettingsIndex = <SettingsIndexEntry>[
   SettingsIndexEntry('advanced', 'nd-sec-drawing', 'Always use software rendering', 'nd-desc:Always use software rendering', 'switch', false, '', [], 'Linux'),
   SettingsIndexEntry('advanced', 'nd-sec-drawing', 'Use texture rendering', 'nd-desc:Use texture rendering', 'switch', true, '', [], ''),
   SettingsIndexEntry('advanced', 'nd-sec-drawing', 'Use D3D rendering', 'nd-desc:Use D3D rendering', 'switch', false, '', [], 'Windows'),
-  SettingsIndexEntry('advanced', 'nd-sec-printing', 'Outgoing Print Jobs', 'nd-desc:nd-set-row-neodesk-printer', 'button', false, 'Install', [], 'Windows'),
   SettingsIndexEntry('advanced', 'nd-sec-printing', 'Incoming Print Jobs', 'nd-desc:nd-set-row-print-jobs-from-other-computers', 'select', false, 'Default printer', ['Don\'t print', 'Default printer', 'This printer: (list)'], 'Windows'),
   SettingsIndexEntry('advanced', 'nd-sec-printing', 'auto-print-tip', 'nd-desc:nd-set-row-print-without-asking', 'switch', false, '', [], 'Windows'),
   SettingsIndexEntry('advanced', 'nd-sec-reports-and-branding', 'Clear branding', 'nd-desc:Clear', 'button', false, 'Edit', [], ''),

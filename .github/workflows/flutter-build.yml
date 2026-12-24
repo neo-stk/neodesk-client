@@ -659,26 +659,6 @@ jobs:
           Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat"
           mv -Force .\usbmmidd_v2 ./rustdesk
 
-          # Download printer driver files and extract them to ./rustdesk
-          try {
-            curl.exe --fail --location --retry 2 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 300 --output rustdesk_printer_driver_v4-1.4.zip https://github.com/rustdesk/hbb_common/releases/download/driver/rustdesk_printer_driver_v4-1.4.zip
-            if ($LASTEXITCODE -ne 0) { throw 'Could not download rustdesk_printer_driver_v4-1.4.zip' }
-            curl.exe --fail --location --retry 2 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 300 --output printer_driver_adapter.zip https://github.com/rustdesk/hbb_common/releases/download/driver/printer_driver_adapter.zip
-            if ($LASTEXITCODE -ne 0) { throw 'Could not download printer_driver_adapter.zip' }
-          } catch {
-            if ("${{ inputs.release-build }}" -eq "true") { throw }
-            Write-Warning "Could not download the optional printer driver: $_"
-            $global:LASTEXITCODE = 0
-            return
-          }
-          if ((Get-FileHash rustdesk_printer_driver_v4-1.4.zip -Algorithm SHA256).Hash -ne 'c4cf4d3b48c4d9079b243edc43bb1db03b076282bc259c9f49883e9db20fa8b5') { throw 'rustdesk_printer_driver_v4-1.4.zip: SHA-256 mismatch' }
-          if ((Get-FileHash printer_driver_adapter.zip -Algorithm SHA256).Hash -ne 'e90e5d52c8807b4c6293c78a52479338715e0bf396b1b34802777b8c452e6781') { throw 'printer_driver_adapter.zip: SHA-256 mismatch' }
-          Expand-Archive rustdesk_printer_driver_v4-1.4.zip -DestinationPath .
-          mkdir ./rustdesk/drivers
-          mv -Force .\rustdesk_printer_driver_v4-1.4 ./rustdesk/drivers/RustDeskPrinterDriver
-          Expand-Archive printer_driver_adapter.zip -DestinationPath .
-          mv -Force .\printer_driver_adapter.dll ./rustdesk
-
       - name: find Runner.res
         # Windows: find Runner.res (compiled from ./flutter/windows/runner/Runner.rc), copy to ./Runner.res
         # Runner.rc does not contain actual version, but Runner.res does

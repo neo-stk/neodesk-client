@@ -22,7 +22,6 @@ const _windowsOnly = [
   'Enable remote printer',
   'Enable blocking user input',
   'Enable privacy mode',
-  'Outgoing Print Jobs',
   'Incoming Print Jobs',
   'nd-set-row-privacy-mode-method',
 ];
