@@ -1315,6 +1315,11 @@ impl Connection {
                                 conn.handle_file_read_error(id, file_num, err).await;
                             }
                         }
+                        ipc::Data::FileReadSkipped { id, file_num, err, conn_id } => {
+                            if conn_id == conn.inner.id() && conn.cm_read_job_ids.contains(&id) {
+                                conn.send(fs::new_skip_error(id, err, file_num)).await;
+                            }
+                        }
                         ipc::Data::FileDigestFromCM { id, file_num, last_modified, file_size, is_resume, content_hash, conn_id } => {
                             if conn_id == conn.inner.id() {
                                 conn.handle_file_digest_from_cm(id, file_num, last_modified, file_size, is_resume, content_hash).await;
@@ -2689,6 +2694,7 @@ impl Connection {
             }
             nd_signin::add_capability(&mut platform_additions, nd_signin_host::can_sign_in());
             platform_additions.insert(crate::auto_login::CAPABILITY_KEY.into(), json!(true));
+            platform_additions.insert(crate::client::skipped_files::CAPABILITY_KEY.into(), json!(true));
         }
 
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -4982,6 +4988,7 @@ impl Connection {
                                                 conn_id: self.inner.id(),
                                                 overwrite_detection: od,
                                                 pipelined: true,
+                                                skip_unreadable: s.skip_unreadable,
                                             });
                                         } else {
                                             // Handle file reading in Connection on non-Windows
@@ -4998,6 +5005,10 @@ impl Connection {
                                                 true, // check file count limit
                                             )
                                             .await;
+                                            if let Some(job) = fs::get_job(id, &mut self.read_jobs)
+                                            {
+                                                job.skip_unreadable = s.skip_unreadable;
+                                            }
                                         }
                                     }
                                     JobType::Printer => {

@@ -55,6 +55,16 @@ typedef ReadRemoteDirectory = Future<void> Function(
     SessionID sessionId, String path, bool includeHidden);
 
 const _kRemoteReadDirTimeout = Duration(seconds: 30);
+
+// A folder is copied with its hidden files, also when the pane doesn't show
+// them. Such folders often have files that can't be opened. A device that
+// doesn't say it goes on past them (client/skipped_files.rs) gets hidden files
+// only when the pane shows them, and so does the web client, which can't ask.
+bool _copyHidden(WeakReference<FFI> ffi, bool showHidden) =>
+    showHidden ||
+    (!isWeb &&
+        ffi.target?.ffiModel.pi.platformAdditions['nd_skip_unreadable'] ==
+            true);
 const _kRemoteSessionChangedError =
     'Remote directory read cancelled because the session changed';
 
@@ -307,7 +317,7 @@ class FileModel {
       final otherSideData = remoteController.directoryData();
       final toPath = otherSideData.directory.path;
       final isWindows = otherSideData.options.isWindows;
-      final showHidden = otherSideData.options.showHidden;
+      final showHidden = _copyHidden(parent, otherSideData.options.showHidden);
       final jobID = jobController.addTransferJob(entry, false);
       jobController.registerTransferConflictBatch([jobID],
           batchId: int.tryParse(obj['batchId']?.toString() ?? ''));
@@ -627,7 +637,7 @@ class FileController {
 
     final toPath = otherSideData.directory.path;
     final isWindows = otherSideData.options.isWindows;
-    final showHidden = otherSideData.options.showHidden;
+    final showHidden = _copyHidden(rootState, otherSideData.options.showHidden);
     final transferJobs = <(Entry, int)>[];
     final transferJobIds = <int>[];
     for (var from in items.items) {
@@ -711,8 +721,18 @@ class FileController {
   Future<void> _downloadEmptyDirectories(
       Entry entry, int jobID, DirectoryData destination) async {
     try {
-      final emptyDirs = await fileFetcher.readEmptyDirs(
-          entry.path, false, destination.options.showHidden);
+      List<FileDirectory> emptyDirs = const [];
+      try {
+        emptyDirs = await fileFetcher.readEmptyDirs(entry.path, false,
+            _copyHidden(rootState, destination.options.showHidden));
+      } on FormatException {
+        rethrow;
+      } catch (err) {
+        debugPrint('Failed to read empty directories for ${entry.path}: $err');
+        // Its empty folders may be missing
+        showToast(
+            '${translate('Empty Directory')}: ${translate('Failed')} (${entry.name})');
+      }
       final localRoot = PathUtil.join(destination.directory.path, entry.name,
           destination.options.isWindows);
       final paths = emptyDirs
@@ -1547,7 +1567,9 @@ class FileFetcher {
     final c = Completer<List<FileDirectory>>();
     tasks[path] = c;
 
-    Timer(Duration(seconds: 2), () {
+    // The peer walks the whole folder, hidden entries included, before it answers.
+    Timer(_kRemoteReadDirTimeout, () {
+      if (!identical(tasks[path], c)) return;
       tasks.remove(path);
       if (c.isCompleted) return;
       c.completeError("Failed to read empty dirs, timeout");

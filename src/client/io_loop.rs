@@ -4,8 +4,9 @@ use crate::clipboard::{update_clipboard, ClipboardSide};
 use crate::{audio_service, clipboard::CLIPBOARD_INTERVAL, ConnInner, CLIENT_SERVER};
 use crate::{
     client::{
-        self, new_voice_call_request, Client, Data, Interface, MediaData, MediaSender,
-        QualityStatus, MILLI1, SEC30,
+        self, new_voice_call_request,
+        skipped_files::{self, SkippedFiles},
+        Client, Data, Interface, MediaData, MediaSender, QualityStatus, MILLI1, SEC30,
     },
     common::get_default_sound_input,
     ui_session_interface::{InvokeUiSession, Session},
@@ -69,6 +70,9 @@ pub struct Remote<T: InvokeUiSession> {
     read_jobs: Vec<fs::TransferJob>,
     write_jobs: Vec<fs::TransferJob>,
     remove_jobs: HashMap<i32, RemoveJob>,
+    skipped_files: SkippedFiles,
+    /// The device goes on past a file of an upload that is left out
+    device_goes_on: bool,
     timer: crate::RustDeskInterval,
     last_update_jobs_status: (Instant, HashMap<i32, u64>),
     is_connected: bool,
@@ -116,6 +120,8 @@ impl<T: InvokeUiSession> Remote<T> {
             read_jobs: Vec::new(),
             write_jobs: Vec::new(),
             remove_jobs: Default::default(),
+            skipped_files: Default::default(),
+            device_goes_on: false,
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             last_update_jobs_status: (Instant::now(), Default::default()),
             is_connected: false,
@@ -290,6 +296,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 break;
                             }
                             if !self.read_jobs.is_empty() {
+                                self.skip_unreadable_upload_files().await;
                                 if let Err(err) = fs::handle_read_jobs(&mut self.read_jobs, &mut peer).await {
                                     self.handler.msgbox("error", "Connection Error", &err.to_string(), "");
                                     break;
@@ -638,10 +645,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         is_remote,
                         od,
                     ));
-                    allow_err!(
-                        peer.send(&fs::new_send(id, r#type, path, file_num, include_hidden))
-                            .await
-                    );
+                    let send = fs::new_send(id, r#type, path, file_num, include_hidden);
+                    let send = skipped_files::ask(send, self.device_goes_on);
+                    allow_err!(peer.send(&send).await);
                 } else {
                     match fs::TransferJob::new_read(
                         id,
@@ -753,16 +759,15 @@ impl<T: InvokeUiSession> Remote<T> {
                     if let Some(job) = get_job(id, &mut self.write_jobs) {
                         job.is_last_job = false;
                         job.is_resume = true;
-                        allow_err!(
-                            peer.send(&fs::new_send(
-                                id,
-                                fs::JobType::Generic,
-                                job.remote.clone(),
-                                job.file_num,
-                                job.show_hidden
-                            ))
-                            .await
+                        let send = fs::new_send(
+                            id,
+                            fs::JobType::Generic,
+                            job.remote.clone(),
+                            job.file_num,
+                            job.show_hidden,
                         );
+                        let send = skipped_files::ask(send, self.device_goes_on);
+                        allow_err!(peer.send(&send).await);
                     }
                 } else {
                     if let Some(job) = get_job(id, &mut self.read_jobs) {
@@ -1158,6 +1163,27 @@ impl<T: InvokeUiSession> Remote<T> {
         }
         let _ = fs::remove_job(id, &mut self.read_jobs);
         self.remove_jobs.remove(&id);
+        self.skipped_files.forget(id);
+    }
+
+    // Files that can't be opened stay out of an upload. An older device finishes the entry it
+    // is at when the next one starts, even one it never wrote, and would put a stale .download
+    // in its place, so uploads to it still end on such a file. So does a resumed upload: the
+    // device takes a resume offset only for the entry it is at.
+    async fn skip_unreadable_upload_files(&mut self) {
+        if !self.device_goes_on {
+            return;
+        }
+        for job in self
+            .read_jobs
+            .iter_mut()
+            .filter(|job| !job.is_last_job && !job.is_resume)
+        {
+            for (file_num, err) in job.skip_unreadable_files().await {
+                let name = job.files()[file_num as usize].name.clone();
+                self.skipped_files.note(job.id(), name, err);
+            }
+        }
     }
 
     pub async fn sync_jobs_status_to_local(&mut self) -> bool {
@@ -1479,6 +1505,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         let peer_version = pi.version.clone();
                         let peer_platform = pi.platform.clone();
                         self.set_peer_info(&pi);
+                        self.device_goes_on = skipped_files::device_goes_on(&pi);
                         if self.handler.is_view_camera() {
                             if !self.check_view_camera_support(&peer_version, &peer_platform) {
                                 self.handler.lc.write().unwrap().handle_peer_info(&pi);
@@ -1861,6 +1888,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                     }
                                 };
                             }
+                            let left_out = self.skipped_files.take_error(d.id);
+                            err = err.or(left_out);
                             match job_type {
                                 fs::JobType::Generic => {
                                     self.handle_job_status(d.id, d.file_num, err);
@@ -1898,7 +1927,19 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             }
                         }
+                        Some(file_response::Union::Error(e)) if e.skipped => {
+                            let name = self
+                                .write_jobs
+                                .iter()
+                                .find(|job| job.id() == e.id)
+                                .and_then(|job| job.files().get(e.file_num as usize))
+                                .map(|file| file.name.clone());
+                            if let Some(name) = name {
+                                self.skipped_files.note(e.id, name, e.error);
+                            }
+                        }
                         Some(file_response::Union::Error(e)) => {
+                            self.skipped_files.forget(e.id);
                             let job_type = fs::remove_job(e.id, &mut self.write_jobs)
                                 .or_else(|| fs::remove_job(e.id, &mut self.read_jobs))
                                 .map(|j| j.r#type)

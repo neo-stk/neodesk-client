@@ -269,7 +269,10 @@ class _FileManagerPageState extends State<FileManagerPage>
                               ),
                               Tooltip(
                                 waitDuration: Duration(milliseconds: 500),
-                                message: status,
+                                message: item.state == JobState.error &&
+                                        item.err.isNotEmpty
+                                    ? '$status\n${item.err}'
+                                    : status,
                                 child: Text(status,
                                     style: TextStyle(
                                       fontSize: 12,
