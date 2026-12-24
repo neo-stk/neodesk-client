@@ -1,0 +1,92 @@
+# One installable package of a branch, for one system, to try a change on a
+# real machine:
+#   gh workflow run test-build.yml --ref my-branch -f system=windows-x86_64
+#   gh workflow run test-build.yml --ref my-branch -f system=linux-x86_64 -f app=companion
+#
+# The package is the run's only package artifact and says "test" in its name
+# and version (neodesk-1.7.0-test.42-windows-x86_64.exe). It is compiled
+# quickly instead of for speed and size (.github/quick-build.env) and has no
+# licence texts. Windows gets the exe, Linux the deb, macOS the dmg with the
+# notarised app. Nothing is published, and there is no SHA256SUMS.sig.
+#
+# For packages compiled like a release, with the MSI and the rpms:
+#   neodesk-desktop-release.yml with -f release=false
+name: Test build
+
+run-name: "Test build: ${{ inputs.app }} for ${{ inputs.system }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: "System"
+        type: choice
+        required: true
+        options:
+          - windows-x86_64
+          - windows-aarch64
+          - linux-x86_64
+          - linux-aarch64
+          - macos-x86_64
+          - macos-aarch64
+      app:
+        description: "App (Headless: no macOS, no Windows arm64)"
+        type: choice
+        default: desktop
+        options:
+          - desktop
+          - companion
+          - headless
+
+permissions:
+  contents: read
+
+# A newer run ends an older one only when it builds the same package
+concurrency:
+  group: test-build-${{ github.ref }}-${{ inputs.system }}-${{ inputs.app }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check the choice
+        if: inputs.app == 'headless' && !contains(fromJSON('["windows-x86_64", "linux-x86_64", "linux-aarch64"]'), inputs.system)
+        run: |
+          echo "::error::There is no NeoDesk Headless for ${{ inputs.system }}."
+          exit 1
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: Cargo.toml
+          sparse-checkout-cone-mode: false
+      - id: version
+        run: |
+          base="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          echo "version=${base}-test.${GITHUB_RUN_NUMBER}" | tee -a "$GITHUB_OUTPUT"
+
+  app:
+    name: ${{ inputs.app }}
+    needs: version
+    if: inputs.app != 'headless'
+    uses: ./.github/workflows/flutter-build.yml
+    with:
+      quick: true
+      platforms: ${{ inputs.system }}
+      version: ${{ needs.version.outputs.version }}
+      generic-support: ${{ inputs.app == 'companion' }}
+      companion-version: ${{ inputs.app == 'companion' && needs.version.outputs.version || '' }}
+    secrets: inherit
+
+  headless:
+    name: headless
+    needs: version
+    if: inputs.app == 'headless'
+    uses: ./.github/workflows/neodesk-headless.yml
+    with:
+      quick: true
+      platform: ${{ inputs.system }}
+      version: ${{ needs.version.outputs.version }}

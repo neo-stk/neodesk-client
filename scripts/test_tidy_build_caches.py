@@ -35,6 +35,7 @@ class TidyBuildCaches(unittest.TestCase):
                 cache(7, f"vcpkg-windows-2022-x64-windows-static-{COMMIT}-{HASH_A}-500"),
                 cache(8, f"vcpkg-windows-11-arm-arm64-windows-static-{COMMIT}-{HASH_A}-500"),
                 cache(9, f"vcpkg-windows-2022-x64-windows-static-{COMMIT}-{HASH_B}-501"),
+                cache(10, f"linux-x86_64-unknown-linux-gnu-rust-quick-1.100.1-{HASH_A}"),
             ),
             [7, 4, 1],
         )

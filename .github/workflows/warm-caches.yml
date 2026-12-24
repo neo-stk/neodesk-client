@@ -48,12 +48,22 @@ jobs:
       upload-artifact: false
       platforms: windows-x86_64 windows-aarch64 linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64
 
+  # The same for the test builds of branches (test-build.yml), which compile
+  # with settings of their own
+  quick:
+    if: github.ref_name == github.event.repository.default_branch
+    uses: ./.github/workflows/flutter-build.yml
+    with:
+      upload-artifact: false
+      quick: true
+      platforms: windows-x86_64 windows-aarch64 linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64
+
   # A changed Cargo.lock, compiler or port saves new entries beside the old
   # ones. Together they are over the repository's 10 GB, and GitHub then drops
   # whatever was read last, not what was replaced: Linux arm64 lost its cache
   # that way.
   tidy:
-    needs: build
+    needs: [build, quick]
     if: "!cancelled() && github.ref_name == github.event.repository.default_branch"
     runs-on: ubuntu-22.04
     permissions:
