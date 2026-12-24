@@ -36,7 +36,8 @@ pub fn typed_by(pi: &PeerInfo) -> TypedBy {
 }
 
 /// RustDesk handles `os_login` without announcing it: on Windows and macOS
-/// from 1.5.1, on Linux from 1.5.6. NeoDesk's versions start at 1.6.0.
+/// from 1.5.1, on Linux from 1.5.6. NeoDesk names 1.6.0 or later
+/// (common.rs PROTOCOL_VERSION).
 fn rustdesk_device_types(pi: &PeerInfo) -> bool {
     let first = match pi.platform.as_str() {
         crate::common::PLATFORM_WINDOWS | crate::common::PLATFORM_MACOS => "1.5.1",
@@ -82,7 +83,7 @@ mod tests {
     #[test]
     fn a_device_that_would_drop_the_message_gets_keys() {
         let old = r#"{"logon_state":"locked"}"#;
-        assert_eq!(device("Windows", "1.6.1", old), TypedBy::Caller);
+        assert_eq!(device("Windows", crate::common::PROTOCOL_VERSION, old), TypedBy::Caller);
         assert_eq!(device("Windows", "1.6.0", ""), TypedBy::Caller);
         assert_eq!(device("Windows", "1.5.0", ""), TypedBy::Caller);
         assert_eq!(device("Linux", "1.5.5", ""), TypedBy::Caller);

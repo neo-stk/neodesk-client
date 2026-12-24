@@ -72,6 +72,14 @@ pub const DEFAULT_KEEP_ALIVE: i32 = 60_000;
 
 const MIN_VER_MULTI_UI_SESSION: &str = "1.2.4";
 
+/// The version the app names in RustDesk's protocol, to other apps and to the
+/// signal server. RustDesk reads from it what the other side can do, so
+/// NeoDesk's own number (27.1.0) would promise every feature RustDesk adds
+/// later. Raise it only to a version whose features this app has, and never
+/// below 1.6.0, which auto_login.rs tells the two apps apart by. What only
+/// NeoDesk can do is announced in PeerInfo.platform_additions.
+pub const PROTOCOL_VERSION: &str = "1.6.1";
+
 pub mod input {
     pub const MOUSE_TYPE_MOVE: i32 = 0;
     pub const MOUSE_TYPE_DOWN: i32 = 1;
