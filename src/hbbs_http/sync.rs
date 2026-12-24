@@ -1935,8 +1935,8 @@ mod nudge_tests {
         assert_eq!(answer.sealed_only.get("unattended_access"), Some(&json!("off")));
     }
 
-    /// A strategy can't write the server's unattended access decision: only
-    /// the sealed answer's own field does (#1017).
+    /// Until an administrator allowed it, a server leaves alone what a person
+    /// has to unlock (server_rights.rs).
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_server_that_is_not_allowed_changes_no_locked_setting() {
@@ -1953,6 +1953,9 @@ mod nudge_tests {
         assert!(strategy_option_locked(crate::headless::OPTION_SHELL_ROOT));
     }
 
+    /// A strategy can't write the server's unattended access decision: only
+    /// the sealed answer's own field does (#1017).
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_strategy_cannot_write_the_unattended_decision() {
         assert!(strategy_option_locked(crate::onboard::unattended_off::OPTION));
