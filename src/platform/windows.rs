@@ -4631,6 +4631,14 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
     let write_version =
         install_commands::write_version_if_replaced(&crate::get_app_name(), &reported_version(), &src_exe, &exe, "");
 
+    let firewall_choice = match saved_firewall_rules(&app_name) {
+        Ok(saved) => install_commands::save_missing_firewall_choice(&app_name, saved),
+        Err(e) => {
+            log::warn!("{e}");
+            String::new()
+        }
+    };
+
     // An install of a Companion build from before neodeskapp/neodesk#805
     // (`--silent-install` of an embedded build) has no install-time file:
     // the update adds the one Install in its window writes, before the
@@ -4706,6 +4714,7 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
         copy_exe: &copy_exe,
         rename_exe: &rename_exe,
         write_version: &write_version,
+        firewall_choice: &firewall_choice,
         install_file: &install_file_cmd,
         remove_meta_toml: &remove_meta_toml,
         marker_font: &marker_font,
