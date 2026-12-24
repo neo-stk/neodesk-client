@@ -769,6 +769,10 @@ impl RendezvousMediator {
     }
 
     async fn handle_request_relay(&self, rr: RequestRelay, server: ServerPtr) -> ResultType<()> {
+        if let Err(err) = crate::common::check_relay_uuid(&rr.uuid) {
+            hbb_common::throttled_log!(Duration::from_secs(60), warn, "Relay request ignored: {}", err);
+            return Ok(());
+        }
         let addr = AddrMangle::decode(&rr.socket_addr);
         let last = *LAST_RELAY_MSG.lock().await;
         *LAST_RELAY_MSG.lock().await = (addr, Instant::now());

@@ -190,17 +190,11 @@ pub fn new() -> ServerPtr {
     }
     #[cfg(all(target_os = "windows", feature = "flutter"))]
     {
-        match printer_service::init(&crate::get_app_name()) {
-            Ok(()) => {
-                log::info!("printer service initialized");
-                server.add_service(Box::new(printer_service::new(
-                    printer_service::NAME.to_owned(),
-                )));
-            }
-            Err(e) => {
-                log::error!("printer service init failed: {}", e);
-            }
-        }
+        // Asking for the printers can block while Windows starts its spooler
+        std::thread::spawn(printer_service::load_if_set_up);
+        server.add_service(Box::new(printer_service::new(
+            printer_service::NAME.to_owned(),
+        )));
     }
     // Terminal service is created per connection, not globally
     Arc::new(RwLock::new(server))
@@ -278,10 +272,8 @@ pub async fn create_tcp_connection(
         bail!("unencrypted connection refused");
     }
     // Every other app follows the server's minimum (kx_minimum.rs): no
-    // encryption is less than version 1, so it counts as version 0
-    if !stream.is_secured() {
-        refuse_below_minimum(&mut stream, 0).await?;
-    }
+    // encryption is less than version 1
+    refuse_unencrypted(&mut stream).await?;
 
     #[cfg(target_os = "macos")]
     {
@@ -315,6 +307,18 @@ async fn refuse_below_minimum(stream: &mut Stream, version: u32) -> ResultType<(
         let told = crate::kx_minimum::controller_told(version, crate::kx_minimum::minimum());
         tell_refused(stream, told).await;
         bail!(refusal);
+    }
+    Ok(())
+}
+
+/// Ends an unencrypted connection when the server's minimum is above 0. The
+/// controller's app may be the newest: it is the way it came that has no
+/// encryption.
+async fn refuse_unencrypted(stream: &mut Stream) -> ResultType<()> {
+    if !stream.is_secured() && crate::kx_minimum::requires_encryption() {
+        log::warn!("Refused an unencrypted connection: the server requires encryption");
+        tell_refused(stream, crate::kx_minimum::UNENCRYPTED_REFUSED_REASON.to_owned()).await;
+        bail!("unencrypted connection refused");
     }
     Ok(())
 }
@@ -1094,24 +1098,18 @@ pub async fn stop_main_window_process() {
 #[cfg(test)]
 mod kx_minimum_tests {
     use super::*;
+    // The handshakes read the device key
+    use crate::ipc::device_key_tests::lock;
     use hbb_common::{
         sodiumoxide::crypto::sign,
         tcp::{FramedStream, KxTranscript},
     };
 
-    /// The handshake reads the device key, which the tests holding this lock
-    /// take away and put back. Without a key the device sends no identity, and
-    /// the controller of a test waits for one without end.
-    fn device_key_stays() -> std::sync::MutexGuard<'static, ()> {
-        crate::ipc::device_key_tests::DEVICE_KEY_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-    }
-
     /// Runs `identity_handshake` against a controller stand-in that picks
     /// `picked`; returns the handshake's result and the close reason the
     /// controller read after it, if any.
     async fn controller_picks(picked: u32) -> (ResultType<()>, Option<String>) {
+        let _key = lock();
         let listener = new_listener("127.0.0.1:0", false).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let controller = tokio::spawn(async move {
@@ -1189,7 +1187,7 @@ mod kx_minimum_tests {
     /// minimum 2, and one that changes its answer.
     #[tokio::test]
     async fn two_apps_run_the_hybrid_exchange() {
-        let _key = device_key_stays();
+        let _key = lock();
         let _min = crate::kx_minimum::test_minimum(2);
         for (change, works) in [(None, true), (Some(3usize), false)] {
             let listener = new_listener("127.0.0.1:0", false).await.unwrap();
@@ -1245,7 +1243,7 @@ mod kx_minimum_tests {
     /// What `identity_handshake` makes of the controller's `answer`: its error,
     /// and whether the connection is encrypted.
     async fn controller_answers(answer: PublicKey) -> (Option<String>, bool) {
-        let _key = device_key_stays();
+        let _key = lock();
         let listener = new_listener("127.0.0.1:0", false).await.unwrap();
         let host = listener.local_addr().unwrap().to_string();
         let (controller, accepted) =

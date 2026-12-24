@@ -1686,8 +1686,8 @@ fn a_join_from_a_window_without_the_device_key_sends_no_key_of_its_own() {
         .unwrap_or_else(|err| err.into_inner());
     let _files = ConfigFilesGuard::new();
     let legacy = test_key_pair();
-    write_key_pair_to_file(&legacy);
     let _not_holder = NotSecretsHolder::new();
+    write_key_pair_to_file(&legacy);
 
     // No server process answers in this test
     let (device, proof) = DeviceIdentity::for_join("123456789".to_owned(), None);

@@ -21,7 +21,16 @@ const REQUESTING_ACCOUNT_AUTH: &str = "Requesting account auth";
 const WAITING_ACCOUNT_AUTH: &str = "Waiting account auth";
 const LOGIN_ACCOUNT_AUTH: &str = "Login account auth";
 
-#[derive(Deserialize, Clone, Debug)]
+/// How often a sign-in that waits may write the same failure to the log.
+const POLL_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Whether the address a server sent for a browser sign-in opens in a browser:
+/// the app hands it to the system, which opens other kinds with other programs.
+fn is_web_address(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
+#[derive(Deserialize, Clone)]
 pub struct OidcAuthUrl {
     code: String,
     url: Url,
@@ -254,8 +263,8 @@ impl OidcSession {
         remember_me: bool,
         auth_attempt: u64,
     ) {
+        log::info!("Requesting OIDC authorization");
         let auth_request_res = Self::auth(&api_server, &op, &id, &uuid);
-        log::info!("Request oidc auth result: {:?}", &auth_request_res);
         if !Self::auth_attempt_is_current(auth_attempt) {
             return;
         }
@@ -278,6 +287,14 @@ impl OidcSession {
                 return;
             }
         };
+        if !is_web_address(&code_url.url) {
+            Self::set_state_if_current(
+                auth_attempt,
+                REQUESTING_ACCOUNT_AUTH,
+                "Invalid auth response".to_owned(),
+            );
+            return;
+        }
 
         {
             let mut session = OIDC_SESSION.write().unwrap();
@@ -331,12 +348,18 @@ impl OidcSession {
                         return;
                     }
                 }
-                Ok(_) => {
-                    // ignore
-                }
-                Err(err) => {
-                    log::trace!("Failed query oidc {}", err);
-                    // ignore
+                // Each failure has its own throttle. Raw errors can contain the login code.
+                Err(err) if !err.is::<serde_json::Error>() => hbb_common::throttled_log!(
+                    POLL_LOG_INTERVAL,
+                    warn,
+                    "OIDC polling failed (request failed), retrying"
+                ),
+                Err(_) | Ok(HbbHttpResponse::ErrorFormat | HbbHttpResponse::DataTypeFormat) => {
+                    hbb_common::throttled_log!(
+                        POLL_LOG_INTERVAL,
+                        warn,
+                        "OIDC polling failed (invalid response), retrying"
+                    );
                 }
             }
             Self::sleep(QUERY_INTERVAL_SECS);
@@ -396,5 +419,26 @@ impl OidcSession {
 
     pub fn get_result() -> AuthResult {
         OIDC_SESSION.read().unwrap().get_result_()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_browser_sign_in_opens_only_web_addresses() {
+        for url in ["https://id.example.test/authorize?code=1", "http://10.0.0.5:3375/device"] {
+            assert!(is_web_address(&Url::parse(url).unwrap()), "{url}");
+        }
+        for url in [
+            "file:///etc/passwd",
+            "file://server/share/start.exe",
+            "neodesk://connection/new/1",
+            "javascript:alert(1)",
+            "ms-settings:network",
+        ] {
+            assert!(!is_web_address(&Url::parse(url).unwrap()), "{url}");
+        }
     }
 }
