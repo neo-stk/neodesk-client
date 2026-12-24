@@ -41,7 +41,7 @@ const LEDGER_OPTION: &str = "nd-fleet-runs";
 pub(crate) fn device_identity() -> identity::FleetIdentity {
     identity::fields(
         crate::onboard::is_installed_companion(),
-        host::is_elevated(),
+        host::can_run_admin_tasks(),
         std::env::consts::OS,
     )
 }
