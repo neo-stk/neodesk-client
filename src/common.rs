@@ -768,13 +768,6 @@ async fn test_nat_type_() -> ResultType<bool> {
                 } else {
                     port2 = tnr.port;
                 }
-                if let Some(cu) = tnr.cu.as_ref() {
-                    Config::set_option(
-                        "rendezvous-servers".to_owned(),
-                        cu.rendezvous_servers.join(","),
-                    );
-                    Config::set_serial(cu.serial);
-                }
             }
         } else {
             break;
@@ -1267,6 +1260,8 @@ pub fn api_server_of_id_server(id_server: &str) -> String {
     let host = hbb_common::socket_client::split_host_port(id_server)
         .map(|(host, _)| host)
         .unwrap_or_else(|| id_server.to_owned());
+    // An IPv6 address without a port comes without brackets
+    let host = if hbb_common::is_ipv6_str(&host) { format!("[{host}]") } else { host };
     format!("http://{host}:{NEODESK_API_PORT}")
 }
 
@@ -3868,6 +3863,7 @@ mod tests {
             ("desk.example.com:21116", "http://desk.example.com:21121"),
             ("10.0.0.5:25116", "http://10.0.0.5:21121"),
             ("[2001:db8::1]:21116", "http://[2001:db8::1]:21121"),
+            ("2001:db8::1", "http://[2001:db8::1]:21121"),
         ] {
             assert_eq!(get_api_server_(String::new(), id_server.to_owned()), api, "{id_server}");
         }

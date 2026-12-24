@@ -718,6 +718,28 @@ const H1: Duration = Duration::from_secs(3600);
 const MILLI1: Duration = Duration::from_millis(1);
 const SEND_TIMEOUT_VIDEO: u64 = 12_000;
 const SEND_TIMEOUT_OTHER: u64 = SEND_TIMEOUT_VIDEO * 10;
+
+/// How long one send to the peer of `lr` may take. A picture that is late is
+/// worth nothing, but a file, a terminal or a tunnel outlasts a break of the
+/// network.
+fn send_timeout_of(lr: &LoginRequest) -> u64 {
+    match lr.union {
+        Some(login_request::Union::FileTransfer(_))
+        | Some(login_request::Union::Terminal(_))
+        | Some(login_request::Union::PortForward(_)) => SEND_TIMEOUT_OTHER,
+        _ => SEND_TIMEOUT_VIDEO,
+    }
+}
+
+/// The entries of the IP whitelist, without the spaces around them. An entry
+/// of only spaces stays as an empty one: such a list lets nobody in.
+fn ip_whitelist_entries(option: &str) -> Vec<String> {
+    option
+        .split(',')
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| entry.trim().to_owned())
+        .collect()
+}
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Whether the DRM backend can serve a Wayland login screen here.
@@ -964,13 +986,9 @@ impl Connection {
         let mut last_recv_time = Instant::now();
         let started = Instant::now();
 
-        conn.stream.set_send_timeout(
-            if conn.file_transfer.is_some() || conn.port_forward_socket.is_some() || conn.terminal {
-                SEND_TIMEOUT_OTHER
-            } else {
-                SEND_TIMEOUT_VIDEO
-            },
-        );
+        // The login request says what kind of connection it is and sets the
+        // limit for it
+        conn.stream.set_send_timeout(SEND_TIMEOUT_VIDEO);
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let input_conn_id = conn.inner.id();
@@ -1822,11 +1840,7 @@ impl Connection {
     }
 
     async fn check_whitelist(&mut self, addr: &SocketAddr) -> bool {
-        let whitelist: Vec<String> = Config::get_option("whitelist")
-            .split(",")
-            .filter(|x| !x.is_empty())
-            .map(|x| x.to_owned())
-            .collect();
+        let whitelist = ip_whitelist_entries(&Config::get_option("whitelist"));
         if !whitelist.is_empty()
             && whitelist
                 .iter()
@@ -4108,6 +4122,7 @@ impl Connection {
                     }
                 }
             }
+            self.stream.set_send_timeout(send_timeout_of(&self.lr));
 
             if !crate::common::is_direct_ip_access(&lr.username) && lr.username != Config::get_id()
             {
@@ -6830,7 +6845,11 @@ impl Connection {
         // But it's not necessary now and we have to consider two audio services(client, server).
         crate::audio_service::set_voice_call_input_device(None, true);
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
-        if lock && self.lock_after_session_end && self.keyboard {
+        if lock
+            && self.lock_after_session_end
+            && self.keyboard
+            && !raii::AuthedConnID::session_reconnected(self.inner.id(), &self.session_key())
+        {
             #[cfg(target_os = "macos")]
             privacy_mode::macos::turn_off_before_lock(self.inner.id());
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -8442,6 +8461,22 @@ mod raii {
     pub struct AuthedConnID(i32, AuthConnType);
 
     impl AuthedConnID {
+        pub(super) fn is_newer_session_remote(c: &AuthedConn, id: i32, key: &SessionKey) -> bool {
+            c.conn_id > id && c.conn_type == AuthConnType::Remote && &c.session_key == key
+        }
+
+        /// Whether a newer remote control connection of this session has
+        /// taken over from `id`. After a break the controller reconnects while
+        /// the connection it left behind runs on until its timeout; locking
+        /// for that one would lock the screen somebody works on again.
+        pub fn session_reconnected(id: i32, key: &SessionKey) -> bool {
+            AUTHED_CONNS
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| Self::is_newer_session_remote(c, id, key))
+        }
+
         pub fn new(
             conn_id: i32,
             conn_type: AuthConnType,
@@ -9570,6 +9605,58 @@ mod test {
                 .await
                 .unwrap();
         }
+    }
+
+    /// Of a session's connections only the last one locks the screen.
+    #[test]
+    fn a_connection_the_controller_replaced_does_not_lock_the_screen() {
+        let replaced_by = super::raii::AuthedConnID::is_newer_session_remote;
+        let key = |session_id, peer: &str| SessionKey {
+            peer_id: peer.to_owned(),
+            name: "".to_owned(),
+            session_id,
+        };
+        let conn = |conn_id, conn_type, session_key| AuthedConn {
+            conn_id,
+            conn_type,
+            session_key,
+            sender: mpsc::unbounded_channel().0,
+            printer: false,
+            by_permanent_password: false,
+        };
+        let (mine, remote) = (key(7, "peer"), AuthConnType::Remote);
+        assert!(replaced_by(&conn(3, remote, mine.clone()), 2, &mine));
+        for other in [
+            conn(1, remote, mine.clone()),
+            conn(2, remote, mine.clone()),
+            conn(3, AuthConnType::Terminal, mine.clone()),
+            conn(3, remote, key(8, "peer")),
+            conn(3, remote, key(7, "other")),
+        ] {
+            assert!(!replaced_by(&other, 2, &mine), "{} {:?}", other.conn_id, other.session_key);
+        }
+    }
+
+    #[test]
+    fn files_terminals_and_tunnels_get_the_long_send_limit() {
+        let mut lr = LoginRequest::new();
+        assert_eq!(send_timeout_of(&lr), SEND_TIMEOUT_VIDEO);
+        lr.set_view_camera(Default::default());
+        assert_eq!(send_timeout_of(&lr), SEND_TIMEOUT_VIDEO);
+        lr.set_file_transfer(Default::default());
+        assert_eq!(send_timeout_of(&lr), SEND_TIMEOUT_OTHER);
+        lr.set_terminal(Default::default());
+        assert_eq!(send_timeout_of(&lr), SEND_TIMEOUT_OTHER);
+        lr.set_port_forward(Default::default());
+        assert_eq!(send_timeout_of(&lr), SEND_TIMEOUT_OTHER);
+    }
+
+    #[test]
+    fn spaces_in_the_ip_whitelist_change_nothing() {
+        assert_eq!(ip_whitelist_entries("192.168.1.0/24, 10.0.0.1 ,,"), ["192.168.1.0/24", "10.0.0.1"]);
+        assert!(ip_whitelist_entries("").is_empty() && ip_whitelist_entries(",").is_empty());
+        // Still on, and lets nobody in
+        assert_eq!(ip_whitelist_entries(" "), [""]);
     }
 
     /// A session that may control this computer hears why privacy mode was
