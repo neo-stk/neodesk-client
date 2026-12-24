@@ -22,7 +22,7 @@ use std::{
     ffi::CString,
     fs::File,
     io::{Read, Write},
-    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    os::fd::{AsRawFd, OwnedFd, RawFd},
     sync::{
         mpsc::{channel, Receiver, Sender},
         Arc, Mutex,
@@ -228,7 +228,7 @@ fn cmd_parent(child: Pid, master: OwnedFd) -> ResultType<()> {
         let errno = std::io::Error::last_os_error();
         bail!("fcntl error: {errno:?}");
     }
-    let mut file = unsafe { File::from_raw_fd(raw_fd) };
+    let mut file = File::from(master);
     let mut stdout = std::io::stdout();
     let stdin = std::io::stdin();
     let stdin_fd = stdin.as_raw_fd();
@@ -334,7 +334,7 @@ fn ui_parent(
         tx_to_ui.send(Message::ErrorDialog(format!("fcntl error: {errno:?}")))?;
         bail!("fcntl error: {errno:?}");
     }
-    let mut file = unsafe { File::from_raw_fd(raw_fd) };
+    let mut file = File::from(master);
 
     let mut first = initial_password.is_none();
     let mut su_password_sent = false;
