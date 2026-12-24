@@ -190,6 +190,26 @@ mod firewall_rules_option;
 pub(crate) use firewall_rules_option::firewall_rules_override;
 pub(crate) use firewall_rules_option::FIREWALL_RULES_VALUE;
 
+/// The command that saves the firewall choice.
+fn save_firewall_choice(app_name: &str, enabled: bool) -> String {
+    let key = quoted(&version_key(app_name));
+    let value = u8::from(enabled);
+    format!("reg add {key} /f /reg:64 /v {FIREWALL_RULES_VALUE} /t REG_SZ /d {value}")
+}
+
+/// An update's step for an install from before the choice was saved: it has
+/// the rules, so the choice is saved as on, as the MSI does. Empty when there
+/// is a choice.
+pub fn save_missing_firewall_choice(app_name: &str, saved: Option<bool>) -> String {
+    match saved {
+        Some(_) => String::new(),
+        None => format!(
+            "if not defined {NOT_REPLACED} {}",
+            save_firewall_choice(app_name, true)
+        ),
+    }
+}
+
 pub fn install_firewall_rules(
     app_name: &str,
     exe: &str,
@@ -197,12 +217,8 @@ pub fn install_firewall_rules(
     previous: Option<bool>,
     previous_exe: Option<&str>,
 ) -> String {
-    let key = quoted(&version_key(app_name));
     let rule = quoted(&format!("{app_name} Service"));
-    let save = |enabled| {
-        let value = u8::from(enabled);
-        format!("reg add {key} /f /reg:64 /v {FIREWALL_RULES_VALUE} /t REG_SZ /d {value}")
-    };
+    let save = |enabled| save_firewall_choice(app_name, enabled);
     let mut commands = String::new();
     if let Some(previous) = previous {
         // The uninstaller deleted the key before the replacement was tried.
@@ -670,6 +686,7 @@ pub struct UpdateSteps<'a> {
     pub copy_exe: &'a str,
     pub rename_exe: &'a str,
     pub write_version: &'a str,
+    pub firewall_choice: &'a str,
     pub install_file: &'a str,
     pub remove_meta_toml: &'a str,
     pub marker_font: &'a str,
@@ -698,6 +715,7 @@ chcp 65001
 {}
 {}
 {}
+{}
     ",
         s.stop_service,
         s.kill_processes,
@@ -705,6 +723,7 @@ chcp 65001
         s.copy_exe,
         s.rename_exe,
         s.write_version,
+        s.firewall_choice,
         s.install_file,
         s.remove_meta_toml,
         s.marker_font,
@@ -799,6 +818,13 @@ mod tests {
     }
 
     #[test]
+    fn an_update_keeps_a_saved_firewall_choice() {
+        for saved in [true, false] {
+            assert_eq!(save_missing_firewall_choice("NeoDesk Desktop", Some(saved)), "");
+        }
+    }
+
+    #[test]
     fn uninstall_filters_both_firewall_rule_names_by_program() {
         let exe = exe_of("NeoDesk Companion");
         let commands = remove_firewall_rules("NeoDesk Companion", &exe);
@@ -866,6 +892,7 @@ mod tests {
             copy_exe: "XCOPY",
             rename_exe: "MOVE",
             write_version: &write,
+            firewall_choice: &save_missing_firewall_choice("NeoDesk Desktop", None),
             install_file: "FILE",
             remove_meta_toml: "META",
             marker_font: "FONT",
@@ -878,6 +905,7 @@ mod tests {
         assert!(at("STOP") < at("XCOPY") && at("XCOPY") < at("MOVE"));
         assert!(at("MOVE") < at("fc /b"), "the version after the copy and the rename");
         assert!(at("fc /b") < at("START"), "before the service starts");
+        assert!(at("fc /b") < at("if not defined ND_PROGRAM_NOT_REPLACED reg add \"HKEY_LOCAL_MACHINE\\SOFTWARE\\NeoDesk\\NeoDesk Desktop\" /f /reg:64 /v FIREWALLRULES /t REG_SZ /d 1\n"));
         assert!(at("START") < at("if defined ND_PROGRAM_NOT_REPLACED exit /b 1"), "the failure after the service is back");
         assert!(script.trim_end().ends_with("if defined ND_PROGRAM_NOT_REPLACED exit /b 1"));
     }
@@ -1538,6 +1566,7 @@ mod tests {
             copy_exe: "XCOPY",
             rename_exe: "MOVE",
             write_version: &write,
+            firewall_choice: &save_missing_firewall_choice("NeoDesk Desktop", None),
             install_file: "FILE",
             remove_meta_toml: "META",
             marker_font: "FONT",

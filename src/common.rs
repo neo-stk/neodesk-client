@@ -38,7 +38,10 @@ use hbb_common::{
 };
 
 use crate::{
-    hbbs_http::{create_http_client_async, get_url_for_tls},
+    hbbs_http::{
+        create_http_client_async, get_url_for_tls,
+        sealed_calls::{no_key_response, NoKey},
+    },
     telemetry::ReplyKey,
     ui_interface::{get_api_server as ui_get_api_server, get_option, set_option},
 };
@@ -2448,9 +2451,17 @@ async fn sealed_http_request_once(
         .and_then(|value| serde_json::from_str::<Value>(value).ok())
         .filter(|value| value.is_object())
         .unwrap_or_else(|| json!({}));
-    let Some(key) = crate::hbbs_http::neodesk::telemetry_server_key().await?
-    else {
-        return unsealed_http_request(url, method, body, header).await.map(Some);
+    let key = match crate::hbbs_http::neodesk::telemetry_server_key().await {
+        Ok(Some(key)) => key,
+        Ok(None) => return unsealed_http_request(url, method, body, header).await.map(Some),
+        // The window says what to do about these
+        Err(err) => {
+            let Some(why) = err.downcast_ref::<NoKey>() else {
+                return Err(err);
+            };
+            log::warn!("{method} {} not sent: {why}", tcp_proxy_log_target(url));
+            return Ok(Some(no_key_response(why)));
+        }
     };
     let entries = if header.trim().is_empty() { Vec::new() } else { parse_json_header_entries(header)? };
     let call = sealed_call(url, method, &entries)?;
@@ -2560,7 +2571,17 @@ fn unwrap_neodesk_http_response(response: String, reply: &ReplyKey) -> ResultTyp
         .unwrap_or_default();
     let envelope = serde_json::from_str::<Value>(body).unwrap_or_default();
     let Some(envelope) = envelope.get("neodesk_envelope") else {
-        return Ok((!unsealed_answer(body, reply)?).then_some(response));
+        let status = outer.get("status_code").and_then(Value::as_u64).unwrap_or_default() as u16;
+        // Two answers without content: the window tells the person what they
+        // mean, and neither signs anybody out
+        return Ok(match unsealed_verdict(status, &envelope) {
+            Unsealed::Busy => Some(response),
+            Unsealed::NotOpened => match unsealed_answer(body, reply) {
+                Ok(true) => None,
+                _ => Some(response),
+            },
+            _ => (!unsealed_answer(body, reply)?).then_some(response),
+        });
     };
     let decrypted = crate::telemetry::open_response(envelope, reply)
         .map_err(|err| anyhow!("NeoDesk response decryption failed: {err}"))?;
@@ -4002,7 +4023,12 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(times, tokio_times);
+            // The two ticks of a second can fall on both sides of its end
+            assert!(
+                times.len().abs_diff(tokio_times.len()) <= 1
+                    && times.iter().zip(&tokio_times).all(|(a, b)| a.abs_diff(*b) <= 1),
+                "{times:?} {tokio_times:?}"
+            );
         }
     }
 
@@ -4167,6 +4193,7 @@ mod tests {
 
     #[test]
     fn test_get_tcp_proxy_addr_normalizes_bare_ipv6_host() {
+        let _config = crate::ipc::device_key_tests::lock();
         struct RestoreCustomRendezvousServer(String);
 
         impl Drop for RestoreCustomRendezvousServer {
@@ -4451,10 +4478,7 @@ mod tests {
         }
 
         fn set_to(api: &str) -> Self {
-            static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-            let guard = ONE_AT_A_TIME
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let guard = crate::ipc::device_key_tests::lock();
             config::OVERWRITE_SETTINGS
                 .write()
                 .unwrap()
@@ -4627,6 +4651,87 @@ mod tests {
             );
             assert!(!request.contains("x-neodesk-"), "{request:?}");
             assert!(!request.contains("neodesk_envelope"), "{request:?}");
+        }
+    }
+
+    /// A key that can't be verified and a 429 reach the window as answers it
+    /// has a sentence for; whatever else stops the key stays an error.
+    #[tokio::test]
+    async fn the_window_learns_why_there_is_no_key_to_seal_with() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let _api = TestApiServer::set_to(&api);
+        let set_key = |value: Option<&str>| {
+            let mut settings = config::OVERWRITE_SETTINGS.write().unwrap();
+            match value {
+                Some(value) => settings.insert("key".to_owned(), value.to_owned()),
+                None => settings.remove("key"),
+            };
+        };
+        let (other_server, _) = sign::gen_keypair();
+        set_key(Some(&base64::engine::general_purpose::STANDARD.encode(other_server.0)));
+        let signed_by_somebody = json!({
+            "key_id": "1",
+            "public_key": "AAAA",
+            "signature": base64::engine::general_purpose::STANDARD.encode([7u8; 80]),
+        })
+        .to_string();
+        let answers = [
+            ("200 OK", signed_by_somebody.as_str()),
+            ("429 Too Many Requests", "slow down"),
+            ("200 OK", "<html>Sign in to the guest network</html>"),
+            ("403 Forbidden", ""),
+        ]
+        .map(|(status, body)| {
+            format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+        });
+        std::thread::spawn(move || {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let read = stream.read(&mut [0u8; 4096]).unwrap();
+                assert!(read > 0);
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let url = format!("{api}/api/peers");
+        let mut told = Vec::new();
+        for _ in 0..4 {
+            crate::hbbs_http::neodesk::forget_telemetry_server_key();
+            told.push(sealed_http_request(&url, "GET", None, "{}").await.ok().map(|answer| {
+                let answer: Value = serde_json::from_str(&answer).unwrap();
+                (answer["status_code"].as_u64().unwrap(), answer["body"].as_str().unwrap().to_owned())
+            }));
+        }
+        set_key(None);
+        assert_eq!(
+            told[0],
+            Some((503, json!({"error": "neodesk_key_refused"}).to_string()))
+        );
+        assert_eq!(told[1].as_ref().map(|(status, _)| *status), Some(429));
+        assert_eq!(told[2..], [None, None]);
+    }
+
+    /// In format 2 nobody signed these answers. The window gets to see the two
+    /// that only say that nothing was done, and no other.
+    #[test]
+    fn only_a_busy_and_a_rejected_unsealed_answer_reach_the_window() {
+        let _api = TestApiServer::set();
+        let reply = ReplyKey::OneTime(crate::telemetry_hybrid::Reply {
+            key: hbb_common::hybrid::PrivateKey::generate().unwrap(),
+            server_key: [0; 32],
+        });
+        for (status, body, shown) in [
+            (429, "slow down", true),
+            (401, r#"{"error":"secure_envelope_rejected"}"#, true),
+            (401, r#"{"error":"Invalid token"}"#, false),
+            (200, r#"{"total":0,"data":[]}"#, false),
+            (502, "", false),
+        ] {
+            let answer = json!({"status_code": status, "headers": {}, "body": body}).to_string();
+            let seen = unwrap_neodesk_http_response(answer.clone(), &reply);
+            assert_eq!(seen.ok(), shown.then_some(Some(answer)), "{status} {body}");
         }
     }
 

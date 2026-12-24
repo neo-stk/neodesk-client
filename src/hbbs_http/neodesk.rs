@@ -27,6 +27,7 @@ use serde_json::Value;
 use super::branding_answer::{
     self, BrandingIconPayload, BrandingLogoPayload, BrandingPayload, BrandingStep,
 };
+use super::sealed_calls::NoKey;
 use super::{create_http_client_async_with_url, enrollment};
 use crate::telemetry_hybrid::server_key_is_signed;
 
@@ -481,22 +482,28 @@ pub async fn telemetry_server_key() -> ResultType<Option<SealingKey>> {
         *TELEMETRY_KEY_ABSENT.lock().unwrap() = Some((base, Instant::now()));
         return Ok(None);
     }
+    if status == 429 {
+        return Err(NoKey::Busy.into());
+    }
     if !(200..300).contains(&status) {
         bail!("telemetry key fetch failed: HTTP {status}");
     }
     if server_key.is_empty() {
-        bail!("NeoDesk server key is not configured");
+        return Err(NoKey::Refused("NeoDesk server key is not configured".to_owned()).into());
     }
     let signing_key = STANDARD
         .decode(&server_key)
         .ok()
         .and_then(|bytes| sign::PublicKey::from_slice(&bytes))
-        .ok_or_else(|| anyhow!("invalid NeoDesk server key"))?;
+        .ok_or_else(|| NoKey::Refused("invalid NeoDesk server key".to_owned()))?;
     // A server that knows format 2 shows it at least once a day, and at
     // minimum 2 nothing less is taken at all
     let lesser = !had_signed_key(&LocalConfig::get_option(TELEMETRY_KEY_HYBRID), &server_key, now)
         && !only_hybrid_keys();
-    let key = read_key_answer(&serde_json::from_str(&text)?, &nonce, &signing_key, lesser)?;
+    // Something that isn't JSON comes from a sign-in page of the network or a
+    // proxy, and says nothing about the key
+    let key = read_key_answer(&serde_json::from_str(&text)?, &nonce, &signing_key, lesser)
+        .map_err(|err| NoKey::Refused(err.to_string()))?;
     let noted = format!("{server_key} {now}");
     if key.hybrid.is_some() {
         LocalConfig::set_option(TELEMETRY_KEY_HYBRID.to_owned(), noted.clone());
@@ -1524,11 +1531,11 @@ mod tests {
         let mut taken = Vec::new();
         for minimum in [2, 1, 2] {
             let _min = crate::kx_minimum::test_minimum(minimum);
-            taken.push(telemetry_server_key().await.map(|key| key.is_none()).ok());
+            taken.push(telemetry_server_key().await.map(|key| key.is_none()).map_err(|e| e.to_string()));
         }
         forget_telemetry_server_key();
         Config::set_option("api-server".to_owned(), before);
-        assert_eq!(taken, [None, Some(true), None]);
+        assert!(matches!(taken[..], [Err(_), Ok(true), Err(_)]), "{taken:?}");
 
         let _min = crate::kx_minimum::test_minimum(2);
         assert!(!cached_key_usable(&api, &api, Duration::from_secs(60), false));

@@ -39,6 +39,27 @@ void main() {
         "of computers. You're still signed in. Click Retry in a moment.");
   });
 
+  test('a key that is not the server\'s names who can fix it', () {
+    expect(
+        groupPullErrorText('neodesk_key_refused'),
+        "NeoDesk couldn't verify the server's key, so the list of computers "
+        "can't load. Ask your admin whether the key in Settings is still "
+        'right.');
+    expect(groupPullSignsOut(503, 'neodesk_key_refused'), isFalse);
+  });
+
+  test('a 429 asks to wait, whatever text it came with', () {
+    final error = groupPullStatusError(429);
+    expect(
+        groupPullErrorText(error!),
+        'The server is getting too many requests. Wait a minute, then click '
+        'Retry.');
+    expect(groupPullSignsOut(429, error), isFalse);
+    for (final status in [200, 401, 500, 503]) {
+      expect(groupPullStatusError(status), isNull);
+    }
+  });
+
   test('both sentences in German', () {
     useLanguage('de');
     expect(

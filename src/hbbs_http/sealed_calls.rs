@@ -26,6 +26,30 @@ const MAX_AUTHORIZATION_LEN: usize = 4096;
 /// The error the window's call answers with when no server process takes it.
 pub const SERVICE_UNAVAILABLE: &str = "neodesk_service_unavailable";
 
+/// The error it answers with when the server's key is refused. Nothing was
+/// sent then.
+pub const KEY_REFUSED: &str = "neodesk_key_refused";
+
+/// Why there is no key to seal with, as far as the window can say what to do.
+#[derive(Debug)]
+pub enum NoKey {
+    /// The key isn't the one of the configured server, or can't be checked.
+    Refused(String),
+    /// The key wasn't handed out: too many requests.
+    Busy,
+}
+
+impl std::fmt::Display for NoKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoKey::Refused(why) => f.write_str(why),
+            NoKey::Busy => f.write_str("telemetry key fetch failed: HTTP 429"),
+        }
+    }
+}
+
+impl std::error::Error for NoKey {}
+
 /// Whether the server process makes the call `method` `path_and_query`
 /// (the path after the API server, with its query) for another process.
 pub fn allows(method: &str, path_and_query: &str) -> bool {
@@ -67,8 +91,20 @@ pub fn authorization_ok(value: &str) -> bool {
 /// form of an HTTP answer (status_code, headers, body), so the Devices tab
 /// can tell it apart from the server's answers and say what to do.
 pub fn service_unavailable_response() -> String {
+    own_answer(503, SERVICE_UNAVAILABLE)
+}
+
+/// The same when there is no key to seal the call with.
+pub fn no_key_response(why: &NoKey) -> String {
+    match why {
+        NoKey::Refused(_) => own_answer(503, KEY_REFUSED),
+        NoKey::Busy => own_answer(429, "too many requests"),
+    }
+}
+
+fn own_answer(status: u16, error: &str) -> String {
     format!(
-        r#"{{"status_code":503,"headers":{{"content-type":"application/json"}},"body":"{{\"error\":\"{SERVICE_UNAVAILABLE}\"}}"}}"#
+        r#"{{"status_code":{status},"headers":{{"content-type":"application/json"}},"body":"{{\"error\":\"{error}\"}}"}}"#
     )
 }
 
