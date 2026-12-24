@@ -18,10 +18,9 @@ import re
 import sys
 from collections.abc import Iterable
 
-# Rust on Windows and macOS (Swatinem/rust-cache), Rust on Linux, vcpkg
+# Rust, vcpkg
 FAMILIES = (
-    re.compile(r"^(?P<family>.+-build-for-.+)-[0-9a-f]{8}-[0-9a-f]{8}$"),
-    re.compile(r"^(?P<family>linux-.+-rust)-[0-9.]+-[0-9a-f]{64}$"),
+    re.compile(r"^(?P<family>(?:linux|macos|windows)-.+-rust)-[0-9.]+-[0-9a-f]{64}$"),
     re.compile(r"^(?P<family>vcpkg-.+)-[0-9a-f]{40}-[0-9a-f]{64}-[0-9]+$"),
 )
 

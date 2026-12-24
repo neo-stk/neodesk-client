@@ -143,3 +143,17 @@ pub mod privacy_mode;
 pub mod virtual_display_manager;
 
 mod kcp_stream;
+
+/// The test program's init_crypto, before its first thread: starting libsodium
+/// swaps the code of Poly1305, and a test that is encrypting at that moment
+/// goes on with a state the new code can't read (hbb_common has the same).
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[used]
+#[cfg_attr(target_os = "linux", link_section = ".init_array")]
+#[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
+static START_SODIUM: extern "C" fn() = {
+    extern "C" fn start() {
+        hbb_common::sodiumoxide::init().expect("libsodium starts");
+    }
+    start
+};
