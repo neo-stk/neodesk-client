@@ -1194,6 +1194,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "Posredni server"),
         ("nd-set-api", "API server"),
         ("nd-set-key", "Ključ"),
+        ("nd-server-rights-open", "Server još ne može da upravlja ovim računarom. Administrator to mora da dozvoli."),
+        ("nd-server-rights-ask", "Dozvoliti serveru {} da upravlja ovim računarom i instalira softver na njega?"),
         ("nd-set-device-token", "Token računara"),
         ("nd-set-not-set", "Nije podešeno"),
         ("nd-set-same-as-server", "Isto kao adresa servera"),

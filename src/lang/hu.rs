@@ -1130,6 +1130,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "Továbbító-kiszolgáló"),
         ("nd-set-api", "API-kiszolgáló"),
         ("nd-set-key", "Kulcs"),
+        ("nd-server-rights-open", "A kiszolgáló még nem tudja kezelni ezt a számítógépet. Egy rendszergazdának engedélyeznie kell."),
+        ("nd-server-rights-ask", "Engedélyezi, hogy {} kezelje ezt a számítógépet, és szoftvereket telepítsen rá?"),
         ("nd-set-device-token", "Számítógép-token"),
         ("nd-set-not-set", "Nincs beállítva"),
         ("nd-set-same-as-server", "Ugyanaz, mint a kiszolgálócím"),

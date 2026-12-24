@@ -1130,6 +1130,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "Igorpen-zerbitzaria"),
         ("nd-set-api", "API zerbitzaria"),
         ("nd-set-key", "Gakoa"),
+        ("nd-server-rights-open", "Zerbitzariak ezin du oraindik ordenagailu hau kudeatu. Administratzaile batek baimendu behar du."),
+        ("nd-server-rights-ask", "{} zerbitzariari ordenagailu hau kudeatzen eta bertan softwarea instalatzen utzi?"),
         ("nd-set-device-token", "Ordenagailuaren tokena"),
         ("nd-set-not-set", "Ezarri gabe"),
         ("nd-set-same-as-server", "Zerbitzariaren helbidearen berdina"),

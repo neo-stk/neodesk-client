@@ -85,17 +85,20 @@ sc failureflag {name} 1
 const FOUND: &str = "ND_SERVICE_FOUND";
 
 /// Runs `exe --import-config config_path` once as the service `name`, which
-/// copies the user's settings into the service's profile.
-pub fn import_config_service(name: &str, exe: &str, config_path: &str) -> String {
+/// copies the user's settings into the service's profile. `administrator`:
+/// the user is one, so the server they set counts as allowed
+/// (server_rights.rs).
+pub fn import_config_service(name: &str, exe: &str, config_path: &str, administrator: bool) -> String {
     let display = quoted(&format!("{name} Service"));
     let name = quoted(name);
     let exe = nested(exe);
     let config_path = nested(config_path);
+    let by = if administrator { " --by-administrator" } else { "" };
     format!(
         "
 sc stop {name}
 sc delete {name}
-sc create {name} binpath= \"\\\"{exe}\\\" --import-config \\\"{config_path}\\\"\" start= auto DisplayName= {display}
+sc create {name} binpath= \"\\\"{exe}\\\" --import-config \\\"{config_path}\\\"{by}\" start= auto DisplayName= {display}
 sc start {name}
 sc stop {name}
 sc delete {name}
@@ -1279,11 +1282,14 @@ mod tests {
         for name in NAMES {
             let exe = exe_of(name);
             let config = format!(r"C:\Users\Zoë\AppData\Roaming\{name}\config\{name}.toml");
-            let commands = script_commands(&import_config_service(name, &exe, &config));
+            let commands = script_commands(&import_config_service(name, &exe, &config, false));
             assert_only_programs(&commands, &["sc"]);
             let create = find(&commands, &["sc", "create"]);
             assert_eq!(create[2], *name);
             assert_eq!(create[4], format!("\"{exe}\" --import-config \"{config}\""));
+            let commands = script_commands(&import_config_service(name, &exe, &config, true));
+            let create = commands.iter().find(|command| command.contains(&"create".to_owned())).unwrap();
+            assert_eq!(create[4], format!("\"{exe}\" --import-config \"{config}\" --by-administrator"));
             assert_eq!(
                 create[7..],
                 [format!("DisplayName="), format!("{name} Service")]

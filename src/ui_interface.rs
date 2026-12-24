@@ -381,6 +381,12 @@ pub fn set_peer_option(id: String, name: String, value: String) {
     c.store(&id);
 }
 
+/// The options of the service as this window last read them.
+#[cfg(windows)]
+pub fn options() -> HashMap<String, String> {
+    OPTIONS.lock().unwrap().clone()
+}
+
 #[inline]
 pub fn get_options() -> String {
     let options = {

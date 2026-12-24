@@ -186,7 +186,7 @@ fn capabilities_of(h: Host) -> Vec<&'static str> {
 pub fn capabilities() -> Vec<&'static str> {
     capabilities_of(Host {
         os: std::env::consts::OS,
-        elevated: crate::fleet::host_is_elevated(),
+        elevated: crate::fleet::host_is_elevated() && crate::server_rights::granted(),
         headless: crate::headless::ENABLED,
         takes_actions: takes_actions(),
         firewall: firewall::available(),

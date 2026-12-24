@@ -183,6 +183,7 @@ async fn start_hbbs_sync_async() {
     let mut pace = Pace::default();
     let mut nudge_gate = NudgeGate::default();
     crate::kx_minimum::mark_unmarked();
+    crate::server_rights::settle();
     LocalConfig::mark_connection_mode_server();
     loop {
         // A nudge from the ID server asks for a sealed heartbeat now
@@ -1050,6 +1051,10 @@ fn strategy_option_locked(key: &str) -> bool {
     if key == crate::kx_minimum::OPTION || key == crate::kx_minimum::SERVER_OPTION {
         return true;
     }
+    // No server allows itself
+    if key == crate::server_rights::OPTION {
+        return true;
+    }
     // What only the service writes for itself: the record of the display
     // settings Windows privacy mode changed, which it writes back beneath HKLM
     if config::HOST_OPTIONS.contains(&key) {
@@ -1883,6 +1888,7 @@ mod nudge_tests {
     fn a_strategy_cannot_write_the_unattended_decision() {
         assert!(strategy_option_locked(crate::onboard::unattended_off::OPTION));
         assert!(strategy_option_locked(crate::kx_minimum::OPTION));
+        assert!(strategy_option_locked(crate::server_rights::OPTION));
         assert!(strategy_option_locked(crate::kx_minimum::SERVER_OPTION));
     }
 

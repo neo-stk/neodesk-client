@@ -1130,6 +1130,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "Serbidore de tràmuda"),
         ("nd-set-api", "Serbidore API"),
         ("nd-set-key", "Crae"),
+        ("nd-server-rights-open", "Su serbidore non podet galu gestire custu computer. Un'amministradore lu depet permìtere."),
+        ("nd-server-rights-ask", "Permìtere a {} de gestire custu computer e de bi installare programas?"),
         ("nd-set-device-token", "Getone de s'elaboradore"),
         ("nd-set-not-set", "No impostadu"),
         ("nd-set-same-as-server", "Su matessi de s'indiritzu de su serbidore"),

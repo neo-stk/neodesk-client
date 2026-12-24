@@ -1130,6 +1130,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "中继服务器"),
         ("nd-set-api", "API 服务器"),
         ("nd-set-key", "密钥"),
+        ("nd-server-rights-open", "服务器还不能管理这台电脑。需要管理员允许。"),
+        ("nd-server-rights-ask", "允许 {} 管理这台电脑并在上面安装软件吗？"),
         ("nd-set-device-token", "电脑令牌"),
         ("nd-set-not-set", "未设置"),
         ("nd-set-same-as-server", "与服务器地址相同"),

@@ -1130,6 +1130,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "റിലേ സെർവർ"),
         ("nd-set-api", "API സെർവർ"),
         ("nd-set-key", "കീ"),
+        ("nd-server-rights-open", "സെർവറിന് ഈ കമ്പ്യൂട്ടർ ഇപ്പോൾ നിയന്ത്രിക്കാൻ കഴിയില്ല. ഒരു അഡ്മിനിസ്ട്രേറ്റർ അത് അനുവദിക്കണം."),
+        ("nd-server-rights-ask", "ഈ കമ്പ്യൂട്ടർ നിയന്ത്രിക്കാനും അതിൽ സോഫ്റ്റ്‌വെയർ ഇൻസ്റ്റാൾ ചെയ്യാനും {}-നെ അനുവദിക്കണോ?"),
         ("nd-set-device-token", "കമ്പ്യൂട്ടർ ടോക്കൺ"),
         ("nd-set-not-set", "സജ്ജമാക്കിയിട്ടില്ല"),
         ("nd-set-same-as-server", "സെർവർ അഡ്രസ് തന്നെ"),

@@ -5045,7 +5045,22 @@ fn get_import_config(exe: &str) -> String {
         &crate::get_app_name(),
         exe,
         config_path.to_str().unwrap_or(""),
+        is_administrators_account(),
     )
+}
+
+/// Whether the account this process runs as is an administrator's, also
+/// while it runs without those rights.
+fn is_administrators_account() -> bool {
+    use hbb_common::platform::windows::RAIIHandle;
+    unsafe {
+        let mut token: HANDLE = mem::zeroed();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == FALSE {
+            return false;
+        }
+        let _token = RAIIHandle(token);
+        is_user_token_admin(token).unwrap_or(false)
+    }
 }
 
 fn get_create_service(exe: &str) -> String {
@@ -5189,6 +5204,28 @@ pub fn message_box(text: &str, copy_to_clipboard: bool) {
         .chain(std::iter::once(0))
         .collect::<Vec<u16>>();
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_OK) };
+}
+
+/// Asks the administrator whether the server at `host` may use the service's
+/// full rights. No is the default answer.
+pub fn ask_to_allow_server(host: &str, key: &str) -> bool {
+    let translate = |name: &str| crate::lang::translate(name.to_owned());
+    let text = format!(
+        "{}\n\n{}: {key}",
+        translate("nd-server-rights-ask").replacen("{}", host, 1),
+        translate("nd-set-key")
+    );
+    let text = wide_string(&text);
+    let caption = wide_string(&crate::own_name::output_box_caption());
+    let kind = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND;
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), kind) == IDYES }
+}
+
+/// The Allow button of the Server page: `--allow-server --ask` as an
+/// administrator.
+pub fn allow_server_as_admin() -> ResultType<bool> {
+    let exe = std::env::current_exe()?;
+    Ok(installer_shell::run_elevated_and_wait(&exe, "--allow-server --ask", true, None)? == 0)
 }
 
 pub fn alloc_console() {

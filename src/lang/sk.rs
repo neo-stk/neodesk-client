@@ -1130,6 +1130,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "Prepojovací server"),
         ("nd-set-api", "API server"),
         ("nd-set-key", "Kľúč"),
+        ("nd-server-rights-open", "Server zatiaľ nemôže spravovať tento počítač. Musí to povoliť správca."),
+        ("nd-server-rights-ask", "Povoliť serveru {} spravovať tento počítač a inštalovať naň softvér?"),
         ("nd-set-device-token", "Token počítača"),
         ("nd-set-not-set", "Nenastavené"),
         ("nd-set-same-as-server", "Rovnaká ako adresa servera"),

@@ -1130,6 +1130,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "रिले सर्वर"),
         ("nd-set-api", "API सर्वर"),
         ("nd-set-key", "कुंजी"),
+        ("nd-server-rights-open", "सर्वर अभी इस कंप्यूटर को प्रबंधित नहीं कर सकता। किसी एडमिनिस्ट्रेटर को इसकी अनुमति देनी होगी।"),
+        ("nd-server-rights-ask", "क्या {} को इस कंप्यूटर को प्रबंधित करने और इस पर सॉफ़्टवेयर इंस्टॉल करने की अनुमति दें?"),
         ("nd-set-device-token", "कंप्यूटर टोकन"),
         ("nd-set-not-set", "सेट नहीं है"),
         ("nd-set-same-as-server", "सर्वर पते जैसा ही"),

@@ -1130,6 +1130,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "რეტრანსლატორი"),
         ("nd-set-api", "API სერვერი"),
         ("nd-set-key", "გასაღები"),
+        ("nd-server-rights-open", "სერვერი ჯერ ვერ მართავს ამ კომპიუტერს. ეს ადმინისტრატორმა უნდა დაუშვას."),
+        ("nd-server-rights-ask", "მიეცეს {}-ს ამ კომპიუტერის მართვისა და მასზე პროგრამების დაყენების უფლება?"),
         ("nd-set-device-token", "კომპიუტერის ტოკენი"),
         ("nd-set-not-set", "არ არის დაყენებული"),
         ("nd-set-same-as-server", "იგივე, რაც სერვერის მისამართი"),

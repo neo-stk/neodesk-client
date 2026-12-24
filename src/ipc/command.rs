@@ -1,6 +1,6 @@
 //! How a settings command of an administrator (`--option`, `--config`,
 //! `--password`, `--set-id`, `--set-unlock-pin`, `--deploy`,
-//! `--clear-unattended-access`) reaches what runs, so it reports success only
+//! `--clear-unattended-access`, `--allow-server`) reaches what runs, so it reports success only
 //! for a change the running service has (neodeskapp/neodesk#1251).
 //!
 //! On Linux and macOS the root service keeps the settings, and the server
@@ -31,6 +31,8 @@ pub enum Change {
     UnlockPin(String),
     /// The server's unattended access decision (onboard/unattended_off.rs).
     ClearUnattended,
+    /// The server with this key may use full rights (server_rights.rs).
+    AllowServer(String),
 }
 
 /// Who has the change now.
@@ -210,6 +212,14 @@ where
             // The PIN has no answer; one to the next question means it was read
             ask_id(conn).await.map(|_| ())
         }
+        Change::AllowServer(key) => {
+            conn.send_config(crate::server_rights::OPTION, key.clone()).await?;
+            match conn.next_timeout(3000).await? {
+                Some(Data::Config((_, Some(taken)))) if taken == "Y" => Ok(()),
+                Some(Data::Config(_)) => Err(Kept("The service has another server by now. Run the command again.".to_owned()).into()),
+                _ => bail!("no answer to the allowed server"),
+            }
+        }
         Change::ClearUnattended => {
             conn.send(&Data::NdUnattendedClear(None)).await?;
             match conn.next_timeout(15_000).await? {
@@ -290,6 +300,7 @@ fn write(change: &Change) -> ResultType<()> {
             crate::onboard::clear_unattended_access();
             true
         }
+        Change::AllowServer(key) => crate::server_rights::allow(key),
     };
     if !taken {
         bail!("The settings file didn't take the change.");
@@ -303,6 +314,8 @@ fn take_options(mut options: HashMap<String, String>) {
     let current = Config::get_options();
     crate::hbbs_http::sync::keep_server_managed(&mut options, &current);
     keep_service_owned(&mut options, &current);
+    // Only root and administrators get here
+    crate::server_rights::keep_or_allow(&mut options, &current);
     Config::set_options_from_other_process(options);
 }
 
@@ -317,6 +330,7 @@ pub(super) fn is_command(data: &Data, peer_uid: Option<u32>) -> bool {
             Data::Config((name, None)) => name == "id",
             Data::Config((name, Some(_))) => {
                 matches!(name.as_str(), "id" | "permanent-password" | "unlock-pin")
+                    || name == crate::server_rights::OPTION
             }
             _ => false,
         }

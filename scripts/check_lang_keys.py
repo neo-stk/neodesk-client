@@ -79,6 +79,8 @@ NOT_TEXT = {
     "nd-device-managed": "whether an organization manages the computer",
     "nd-receiver-install": "onboarding installs the Companion (old name)",
     "nd-screenshot": "the Companion takes a screenshot",
+    "nd-server-allow": "the Server page asks an administrator to allow the server",
+    "nd-server-offer": "whether the Server page offers that",
     "nd-support-dismiss": "onboarding closes the support window",
     "nd-tickets-about": "the Companion asks for the ticket server",
     "nd-update-build": "update check: build can install",
@@ -90,6 +92,7 @@ NOT_TEXT = {
     # Option names in the config.
     "nd-server-managed": "kOptionServerManaged / sync.rs",
     "nd-server-managed-own": "sync.rs OPTION_SERVER_MANAGED_OWN",
+    "nd-allowed-server": "server_rights.rs OPTION, the server an administrator allowed full rights",
     "nd-org-approval": "kOptionNdOrgApproval / onboard/companion.rs ORG_APPROVAL_OPTION",
     "nd-min-kx-version": "kx_minimum.rs OPTION, the server's minimum key exchange version",
     "nd-sealed-server": "kx_minimum.rs SERVER_OPTION, the server whose sealed answer the device keeps",

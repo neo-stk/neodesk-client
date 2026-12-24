@@ -1194,6 +1194,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "릴레이 서버"),
         ("nd-set-api", "API 서버"),
         ("nd-set-key", "키"),
+        ("nd-server-rights-open", "서버에서 아직 이 컴퓨터를 관리할 수 없습니다. 관리자가 허용해야 합니다."),
+        ("nd-server-rights-ask", "{}에서 이 컴퓨터를 관리하고 소프트웨어를 설치하도록 허용할까요?"),
         ("nd-set-device-token", "컴퓨터 토큰"),
         ("nd-set-not-set", "설정되지 않음"),
         ("nd-set-same-as-server", "서버 주소와 같음"),

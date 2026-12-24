@@ -1130,6 +1130,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "เซิร์ฟเวอร์ Relay"),
         ("nd-set-api", "เซิร์ฟเวอร์ API"),
         ("nd-set-key", "คีย์"),
+        ("nd-server-rights-open", "เซิร์ฟเวอร์ยังจัดการคอมพิวเตอร์เครื่องนี้ไม่ได้ ผู้ดูแลระบบต้องอนุญาตก่อน"),
+        ("nd-server-rights-ask", "อนุญาตให้ {} จัดการคอมพิวเตอร์เครื่องนี้และติดตั้งซอฟต์แวร์หรือไม่"),
         ("nd-set-device-token", "โทเค็นของคอมพิวเตอร์"),
         ("nd-set-not-set", "ยังไม่ได้ตั้ง"),
         ("nd-set-same-as-server", "เหมือนกับที่อยู่เซิร์ฟเวอร์"),

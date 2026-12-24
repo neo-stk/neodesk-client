@@ -1130,6 +1130,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "Máy chủ chuyển tiếp"),
         ("nd-set-api", "Máy chủ API"),
         ("nd-set-key", "Khóa"),
+        ("nd-server-rights-open", "Máy chủ chưa thể quản lý máy tính này. Quản trị viên phải cho phép."),
+        ("nd-server-rights-ask", "Cho phép {} quản lý máy tính này và cài đặt phần mềm trên đó?"),
         ("nd-set-device-token", "Token máy tính"),
         ("nd-set-not-set", "Chưa đặt"),
         ("nd-set-same-as-server", "Giống địa chỉ máy chủ"),

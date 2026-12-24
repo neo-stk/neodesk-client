@@ -1479,6 +1479,14 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                 }
                 allow_err!(stream.send(&Data::Config((name, value))).await);
             }
+            // The key of the server an administrator was shown and allowed
+            Some(key) if name == crate::server_rights::OPTION => {
+                let taken = peer.may_change_locked() && crate::server_rights::allow(&key);
+                if !taken {
+                    peer.refused("to allow the server to use full rights");
+                }
+                allow_err!(stream.send(&Data::Config((name, Some(bool_to_yn(taken))))).await);
+            }
             Some(value) => {
                 if crate::settings_lock::is_locked_config(&name) && !peer.may_change_locked() {
                     peer.refused(&format!("a change to {name}"));
@@ -1622,6 +1630,9 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                 crate::hbbs_http::sync::keep_server_managed(&mut value, &Config::get_options());
                 // What only the service writes stays the service's
                 keep_service_owned(&mut value, &Config::get_options());
+                if peer.may_change_locked() {
+                    crate::server_rights::keep_or_allow(&mut value, &Config::get_options());
+                }
                 Config::set_options_from_other_process(value);
                 allow_err!(stream.send(&Data::Options(None)).await);
                 // Not from a UI that hosts this IPC itself: its copy of the config can be older
@@ -1649,6 +1660,7 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
             // The whole config, but not what only the service writes: the
             // server's sealed decisions (#1017)
             keep_service_owned(&mut config2.options, &Config::get_options());
+            crate::server_rights::keep_or_allow(&mut config2.options, &Config::get_options());
             let _chk = CheckIfRestart::new();
             Config::set_from_other_process(config);
             Config2::set_from_other_process(config2);
@@ -2412,6 +2424,7 @@ pub(crate) fn keep_service_owned(
     current: &HashMap<String, String>,
 ) {
     crate::kx_minimum::keep(incoming, current);
+    crate::server_rights::keep(incoming, current);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     crate::onboard::keep_service_options(incoming, current);
 }
@@ -2429,6 +2442,8 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
             let (mut config, mut config2) = *configs;
             let _chk = CheckIfRestart::new();
             if peer.is_service_peer() {
+                // The person's process never says whom an administrator allowed
+                crate::server_rights::keep(&mut config2.options, &Config::get_options());
                 Config::set_from_user_server(config);
                 Config2::set(config2);
                 Data::SyncConfig(None)

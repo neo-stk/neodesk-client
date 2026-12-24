@@ -79,7 +79,8 @@ pub async fn sync() {
         &base,
         token.is_some(),
     );
-    let token = token.filter(|_| reads);
+    // Without the word of an administrator the server's rules count as none
+    let token = token.filter(|_| reads && !crate::server_rights::withheld());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if uses_root_service() {
         // Only the service reports. It fetches policy itself from the
@@ -224,11 +225,13 @@ pub(crate) fn start_root_service() {
 async fn service_loop() {
     #[cfg(target_os = "macos")]
     resource_control::macos::restore();
+    crate::server_rights::settle();
     loop {
         let base = api_base();
         let device_id = Config::get_id();
         let stored = enrollment::StoredToken::load();
-        if let Some(token) = stored.usable_for(&device_id, &base) {
+        let usable = stored.usable_for(&device_id, &base).filter(|_| crate::server_rights::granted());
+        if let Some(token) = usable {
             if poll_due() {
                 fetch_and_report(&base, &device_id, token).await;
             } else {

@@ -1130,6 +1130,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "Perdavimo serveris"),
         ("nd-set-api", "API serveris"),
         ("nd-set-key", "Raktas"),
+        ("nd-server-rights-open", "Serveris dar negali valdyti šio kompiuterio. Tai turi leisti administratorius."),
+        ("nd-server-rights-ask", "Leisti {} valdyti šį kompiuterį ir diegti jame programinę įrangą?"),
         ("nd-set-device-token", "Kompiuterio prieigos raktas"),
         ("nd-set-not-set", "Nenustatyta"),
         ("nd-set-same-as-server", "Toks pat kaip serverio adresas"),

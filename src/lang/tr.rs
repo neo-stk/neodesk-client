@@ -1194,6 +1194,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "Aktarma sunucusu"),
         ("nd-set-api", "API sunucusu"),
         ("nd-set-key", "Anahtar"),
+        ("nd-server-rights-open", "Sunucu bu bilgisayarı henüz yönetemiyor. Bir yöneticinin buna izin vermesi gerekiyor."),
+        ("nd-server-rights-ask", "{} bu bilgisayarı yönetsin ve üzerine yazılım yüklesin mi?"),
         ("nd-set-device-token", "Bilgisayar belirteci"),
         ("nd-set-not-set", "Ayarlanmadı"),
         ("nd-set-same-as-server", "Sunucu adresiyle aynı"),

@@ -1130,6 +1130,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "Serveri rele"),
         ("nd-set-api", "Serveri API"),
         ("nd-set-key", "Çelësi"),
+        ("nd-server-rights-open", "Serveri nuk mund ta menaxhojë ende këtë kompjuter. Një administrator duhet ta lejojë."),
+        ("nd-server-rights-ask", "Të lejohet {} ta menaxhojë këtë kompjuter dhe të instalojë programe në të?"),
         ("nd-set-device-token", "Tokeni i kompjuterit"),
         ("nd-set-not-set", "Nuk është vendosur"),
         ("nd-set-same-as-server", "Njësoj si adresa e serverit"),

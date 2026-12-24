@@ -1194,6 +1194,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-relay", "Relay-server"),
         ("nd-set-api", "API-server"),
         ("nd-set-key", "Nøgle"),
+        ("nd-server-rights-open", "Serveren kan endnu ikke administrere denne computer. En administrator skal tillade det."),
+        ("nd-server-rights-ask", "Må {} administrere denne computer og installere software på den?"),
         ("nd-set-device-token", "Computertoken"),
         ("nd-set-not-set", "Ikke angivet"),
         ("nd-set-same-as-server", "Samme som serveradressen"),
