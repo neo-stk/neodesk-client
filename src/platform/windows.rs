@@ -5280,8 +5280,58 @@ fn import_file() -> Option<(&'static str, String)> {
         return None;
     }
     let config = Config::file();
+    // The service runs as LocalSystem and can't read a profile kept on a
+    // network share or a mapped drive: those belong to the signed-in
+    // person's session. This still runs as that person, so copy the settings
+    // where the service reads them and point it there. A local profile the
+    // service reads itself stays as it is.
+    let config = if is_remote_path(&config) {
+        match installer_handoff::directory::stage_settings_for_service(&config) {
+            Ok(copy) => {
+                let path = copy.config().to_path_buf();
+                // The copy outlives this process so the service imports it at
+                // its start; a later clean-up removes it.
+                std::mem::forget(copy);
+                path
+            }
+            Err(err) => {
+                log::error!(
+                    "The settings on {} were not copied for the service: {err:#}",
+                    config.display()
+                );
+                config
+            }
+        }
+    } else {
+        config
+    };
     let text = install_commands::import_file_text(config.to_str()?, is_administrators_account());
     Some((install_commands::IMPORT_FILE_NAME, text))
+}
+
+/// Whether a profile path lives on a network share or a mapped network
+/// drive, which the LocalSystem service can't read. Those belong to the
+/// signed-in person's session, so the installer copies the settings itself
+/// while it still runs as that person (import_file).
+fn is_remote_path(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let bare = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    // A UNC path (\\server\share\...), also the \\?\UNC\server\... form.
+    if bare.starts_with(r"\\") || bare.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("unc\\")) {
+        return true;
+    }
+    // A mapped network drive: the type of its root is DRIVE_REMOTE. The
+    // windows crate doesn't export the DRIVE_* names; 4 is DRIVE_REMOTE
+    // (winbase.h).
+    const DRIVE_REMOTE: u32 = 4;
+    let bytes = bare.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+        let root = wide_string(&format!("{}:\\", bytes[0] as char));
+        return unsafe {
+            windows::Win32::Storage::FileSystem::GetDriveTypeW(windows::core::PCWSTR(root.as_ptr()))
+        } == DRIVE_REMOTE;
+    }
+    false
 }
 
 fn get_import_config(exe: &str) -> String {
@@ -6670,6 +6720,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn remote_profiles_are_copied_for_the_service() {
+        // A profile on a server (folder redirection) or a mapped drive: the
+        // service can't read it, so the installer copies it as the person.
+        assert!(is_remote_path(Path::new(r"\\server\profiles\u\NeoDesk.toml")));
+        assert!(is_remote_path(Path::new(r"\\?\UNC\server\profiles\u\NeoDesk.toml")));
+        // A local profile stays as it is, also in the verbatim form.
+        assert!(!is_remote_path(Path::new(r"C:\Users\u\AppData\Roaming\NeoDesk.toml")));
+        assert!(!is_remote_path(Path::new(r"\\?\C:\Users\u\AppData\Roaming\NeoDesk.toml")));
+        let local = Config::file();
+        assert!(!is_remote_path(&local), "{} should be local", local.display());
+        // The copy's path is one the service's import file reader accepts.
+        let copy = installer_handoff::directory::stage_settings_for_service(&local)
+            .expect("staging a local profile should work");
+        assert!(
+            install_commands::read_import_file(&install_commands::import_file_text(
+                copy.config().to_str().unwrap(),
+                false
+            ))
+            .is_some(),
+            "the staged copy's path must be accepted: {}",
+            copy.config().display()
+        );
     }
 
     #[test]
