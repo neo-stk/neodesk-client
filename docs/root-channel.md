@@ -87,7 +87,8 @@ lies next to the install-time file, for root alone to read, and never leaves
 the service.
 
 The server gives work for that key only after somebody approved it, on the
-device's page or through the API; it needs the right to admit computers.
+device's page or through the API; it needs the right to admit computers, and
+the device has to be one the account may see.
 
 - The service asks by asking for work. Its request brings the key and the
   device's signature for it, so the request comes from the computer the server
@@ -96,6 +97,10 @@ device's page or through the API; it needs the right to admit computers.
 - A device has one request at a time. A newer one replaces it, and the page
   says so. An approval names the fingerprint that was shown, and fails when
   another key waits by then.
+- Whoever has the device's key can also ask with another key beside the
+  approved one. The request then says that approving it replaces the approved
+  key, which stays in force until then. The list for several devices doesn't
+  tick such a request, nor one that replaced another.
 - While the computer itself waits for approval, or a new key of it does, one
   approval can take both. It names the service's fingerprint as well.
 - A refused key stays refused until somebody approves that key after all. The
