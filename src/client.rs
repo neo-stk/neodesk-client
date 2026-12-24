@@ -3463,6 +3463,27 @@ fn _input_os_password(p: String, activate: bool, interface: impl Interface) {
     interface.send(Data::Message(msg_out));
 }
 
+/// Types the saved OS password after the login, see auto_login.rs.
+pub fn auto_login(p: String, pi: &PeerInfo, interface: impl Interface) {
+    use crate::auto_login::{typed_by, TypedBy};
+    match typed_by(pi) {
+        TypedBy::Nobody => log::info!("Auto login skipped, the device is at an open desktop"),
+        TypedBy::Caller => input_os_password(p, true, interface),
+        TypedBy::Device => {
+            std::thread::spawn(move || {
+                activate_os(&interface, true);
+                std::thread::sleep(Duration::from_millis(1200));
+                let mut msg_out = Message::new();
+                msg_out.set_os_login(OSLogin {
+                    password: p,
+                    ..Default::default()
+                });
+                interface.send(Data::Message(msg_out));
+            });
+        }
+    }
+}
+
 #[derive(Copy, Clone)]
 struct LoginErrorMsgBox {
     msgtype: &'static str,

@@ -600,6 +600,29 @@ Future<void> openLinkOrShowAddress(String url,
   say(tr('nd-link-copied', [url]));
 }
 
+/// The file with the licence of NeoDesk and of everything in the package,
+/// which build.py puts into the app's folder.
+String licenceFilePath(String executable, {required bool macOS}) {
+  final separator = executable.contains(r'\') ? r'\' : '/';
+  final folder = executable.substring(0, executable.lastIndexOf(separator));
+  return macOS
+      ? '${folder.substring(0, folder.lastIndexOf('/'))}/Resources/THIRD-PARTY-LICENSES.txt'
+      : '$folder${separator}THIRD-PARTY-LICENSES.txt';
+}
+
+/// Opens the licence file; the AGPL's page where a build has none or
+/// nothing opens text files.
+Future<void> openLicences(String path,
+    {required bool Function(String path) exists,
+    required Future<bool> Function(Uri uri) launch}) async {
+  if (exists(path)) {
+    try {
+      if (await launch(Uri.file(path, windows: path.contains(r'\')))) return;
+    } catch (_) {}
+  }
+  await launch(Uri.parse('https://www.gnu.org/licenses/agpl-3.0.html'));
+}
+
 /// About: the logo, the facts, Check for updates and the copyright line.
 class AboutView extends StatelessWidget {
   const AboutView({

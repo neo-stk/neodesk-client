@@ -15,6 +15,7 @@ pub use platform::{
 #[cfg(not(any(target_os = "ios")))]
 /// cbindgen:ignore
 mod server;
+mod auto_login;
 #[cfg(not(any(target_os = "ios")))]
 pub use self::server::*;
 mod client;
@@ -70,6 +71,7 @@ mod nd_screenshot;
 mod nd_tickets;
 #[cfg(not(target_os = "ios"))]
 mod nd_device_password;
+mod nd_packet;
 mod nd_login_error;
 /// The oldest key exchange version the server accepts from a peer (kx_minimum.rs)
 mod kx_minimum;
@@ -106,6 +108,7 @@ mod hbbs_http;
 mod device_audit;
 #[cfg(not(target_os = "ios"))]
 mod telemetry;
+mod telemetry_hybrid;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod fleet;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

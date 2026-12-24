@@ -5,7 +5,7 @@ pub use hbb_common::platform::linux::*;
 
 pub(crate) mod account;
 pub(crate) mod terminal;
-use terminal::LOGIND_SESSION_ARG;
+pub(crate) use terminal::LOGIND_SESSION_ARG;
 
 #[cfg(feature = "drm")]
 pub fn dispatch_wayland_display_probe() {
@@ -2045,6 +2045,73 @@ pub fn is_locked() -> bool {
         return false;
     }
     is_session_locked(session)
+}
+
+/// Whether the console is at its sign-in or lock screen. A state that can't
+/// be read counts as an open desktop, because a password is typed on this.
+/// So does a screen locker that doesn't set logind's `LockedHint` (GNOME and
+/// KDE set it). Only the active session of seat0 counts: the lookup falls
+/// back to another session when seat0 has none.
+pub fn is_logon_screen() -> bool {
+    let values = get_values_of_seat0_with_gdm_wayland(&[0, 1]);
+    let (sid, uid) = (&values[0], &values[1]);
+    if sid.is_empty() {
+        return false;
+    }
+    let failure = match Command::new(CMD_LOGINCTL.as_str())
+        .args(["show-session", "-p", "Class", "-p", "LockedHint"])
+        .args(["-p", "Seat", "-p", "State", "--", sid])
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            let props = String::from_utf8_lossy(&output.stdout);
+            return is_logon_screen_props(&props, || is_login_screen_account(uid));
+        }
+        Ok(output) => output.status.to_string(),
+        Err(err) => err.to_string(),
+    };
+    hbb_common::throttled_log!(
+        Duration::from_secs(60),
+        warn,
+        "loginctl show-session {sid} failed ({failure}); not taken for a sign-in or lock screen"
+    );
+    false
+}
+
+fn is_logon_screen_props(props: &str, login_account: impl FnOnce() -> bool) -> bool {
+    let has = |prop: &str| props.lines().any(|line| line.trim() == prop);
+    has("Seat=seat0")
+        && has("State=active")
+        && (has("Class=greeter")
+            || has("Class=lock-screen")
+            || has("LockedHint=yes")
+            || login_account())
+}
+
+#[cfg(test)]
+mod logon_screen_tests {
+    use super::is_logon_screen_props;
+
+    // What `loginctl show-session -p Class -p LockedHint -p Seat -p State` prints
+    fn at_logon_screen(seat: &str, state: &str, class: &str, locked: &str) -> bool {
+        let props = format!("Seat={seat}\nState={state}\nClass={class}\nLockedHint={locked}\n");
+        is_logon_screen_props(&props, || false)
+    }
+
+    #[test]
+    fn only_a_greeter_or_a_locked_session_counts() {
+        assert!(!at_logon_screen("seat0", "active", "user", "no"));
+        assert!(at_logon_screen("seat0", "active", "user", "yes"));
+        assert!(at_logon_screen("seat0", "active", "greeter", "no"));
+    }
+
+    #[test]
+    fn a_session_nobody_sees_does_not_count() {
+        assert!(!at_logon_screen("", "active", "user", "yes"));
+        assert!(!at_logon_screen("seat1", "active", "user", "yes"));
+        assert!(!at_logon_screen("seat0", "online", "greeter", "no"));
+        assert!(!at_logon_screen("seat0", "closing", "user", "yes"));
+    }
 }
 
 pub fn is_root() -> bool {

@@ -42,4 +42,22 @@ void main() {
     expect(() => parseRustHttpResponse('{"body":"x","headers":{},"status_code":0}'),
         throwsA(langTable('de')['nd-server-error-unreachable']));
   });
+
+  test('a call to the server is known however its address is written', () {
+    for (final (api, url, known) in [
+      ('https://desk.example.com', 'https://desk.example.com/api/peers', true),
+      ('https://Desk.Example.com', 'https://Desk.Example.com/api/peers', true),
+      ('https://desk.example.com:443', 'https://desk.example.com:443/api/ab', true),
+      ('http://10.0.0.5:21121/', 'http://10.0.0.5:21121/api/users', true),
+      ('https://Desk.example.com/client-api',
+        'https://Desk.example.com/client-api/api/peers', true),
+      ('https://desk.example.com', 'http://desk.example.com/api/peers', false),
+      ('https://desk.example.com', 'https://desk.example.com:8443/api/x', false),
+      ('https://desk.example.com', 'https://desk.example.com.evil/api/x', false),
+      ('https://desk.example.com', 'https://desk.example.com/logo.png', false),
+      ('', 'https://desk.example.com/api/peers', false),
+    ]) {
+      expect(isApiCallTo(Uri.parse(url), api), known, reason: '$api $url');
+    }
+  });
 }

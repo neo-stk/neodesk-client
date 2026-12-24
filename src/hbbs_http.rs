@@ -22,6 +22,8 @@ pub mod resource_policy;
 pub mod result_pace;
 pub mod seal_sequence;
 pub mod sealed_calls;
+#[cfg(not(target_os = "ios"))]
+pub mod sealed_turn;
 pub mod sync;
 pub(crate) use http_client::create_https_client_without_redirects;
 pub use http_client::{
