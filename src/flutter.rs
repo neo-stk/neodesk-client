@@ -2039,7 +2039,9 @@ pub mod sessions {
     }
 
     #[inline]
+    /// `peer_id` as it was typed, also with a server's key or `/r`.
     pub fn get_session_count(peer_id: String, conn_type: ConnType) -> usize {
+        let peer_id = crate::client::TypedId::parse(&peer_id).id;
         SESSIONS
             .read()
             .unwrap()
@@ -2320,6 +2322,7 @@ pub mod sessions {
         session_id: SessionID,
         displays: Vec<i32>,
     ) -> bool {
+        let peer_id = crate::client::TypedId::parse(&peer_id).id;
         if let Some(s) = SESSIONS.read().unwrap().get(&(peer_id, conn_type)) {
             let mut h = SessionHandler::default();
             h.displays = displays.iter().map(|x| *x as usize).collect::<_>();

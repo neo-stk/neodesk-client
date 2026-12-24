@@ -4475,42 +4475,35 @@ impl Connection {
             #[cfg(feature = "flutter")]
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if let Some(lr) = _s.lr.clone().take() {
-                SWITCH_SIDES_UUID
-                    .lock()
-                    .unwrap()
-                    .retain(|_, v| v.0.elapsed() < SWITCH_SIDES_UUID_TTL);
-                let uuid_old = SWITCH_SIDES_UUID.lock().unwrap().remove(&lr.my_id);
                 if let Ok(uuid) = uuid::Uuid::from_slice(_s.uuid.to_vec().as_ref()) {
-                    if let Some((_instant, uuid_old)) = uuid_old {
-                        if uuid == uuid_old {
-                            if lr.union.is_some() {
-                                log::warn!(
-                                    "Rejected switch sides response for non-remote-desktop session; closing connection"
-                                );
-                                self.send_login_error_before_close("Connection not allowed")
-                                    .await;
-                                return false;
-                            }
-                            self.reset_session_scope_for_login();
-                            self.handle_login_request_without_validation(&lr).await;
-                            // Switching sides authorizes without a password, so it must not bypass
-                            // the whitelist, which can be a locked policy pushed by the server.
-                            if !self.check_id_whitelist().await {
-                                return false;
-                            }
-                            self.from_switch = true;
-                            self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::SwitchSides);
-                            if !self.send_logon_response_and_keep_alive().await {
-                                return false;
-                            }
-                            self.try_start_cm(
-                                lr.my_id.clone(),
-                                lr.my_name.clone(),
-                                self.authorized,
+                    if take_switch_sides_uuid(&lr.my_id, &uuid) {
+                        if lr.union.is_some() {
+                            log::warn!(
+                                "Rejected switch sides response for non-remote-desktop session; closing connection"
                             );
-                            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                            self.try_start_cm_ipc();
+                            self.send_login_error_before_close("Connection not allowed")
+                                .await;
+                            return false;
                         }
+                        self.reset_session_scope_for_login();
+                        self.handle_login_request_without_validation(&lr).await;
+                        // Switching sides authorizes without a password, so it must not bypass
+                        // the whitelist, which can be a locked policy pushed by the server.
+                        if !self.check_id_whitelist().await {
+                            return false;
+                        }
+                        self.from_switch = true;
+                        self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::SwitchSides);
+                        if !self.send_logon_response_and_keep_alive().await {
+                            return false;
+                        }
+                        self.try_start_cm(
+                            lr.my_id.clone(),
+                            lr.my_name.clone(),
+                            self.authorized,
+                        );
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                        self.try_start_cm_ipc();
                     }
                 }
             }
@@ -7915,6 +7908,25 @@ pub fn insert_switch_sides_uuid(id: String, uuid: uuid::Uuid) {
         .insert(id, (tokio::time::Instant::now(), uuid));
 }
 
+/// Whether this computer asked `id` to switch sides with this uuid, once. The
+/// uuid is what proves it. Of the ID only the part before the server counts:
+/// the caller typed the server as it liked, and the other computer names its
+/// own one, with the port.
+#[cfg(feature = "flutter")]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn take_switch_sides_uuid(id: &str, uuid: &uuid::Uuid) -> bool {
+    let without_server = |id: &str| id.split('@').next().unwrap_or_default().to_owned();
+    let mut uuids = SWITCH_SIDES_UUID.lock().unwrap();
+    uuids.retain(|_, (instant, _)| instant.elapsed() < SWITCH_SIDES_UUID_TTL);
+    let asked = uuids
+        .iter()
+        .find(|(asked, (_, asked_uuid))| {
+            asked_uuid == uuid && without_server(asked) == without_server(id)
+        })
+        .map(|(asked, _)| asked.clone());
+    asked.map_or(false, |asked| uuids.remove(&asked).is_some())
+}
+
 #[cfg(feature = "flutter")]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn insert_pending_switch_sides_uuid(id: String, uuid: uuid::Uuid) -> bool {
@@ -9995,6 +10007,20 @@ mod test {
             Err(_) => panic!("the handshake waited for a payload the header should have refused"),
         }
         assert_eq!(unauthorized_count(), 0);
+    }
+
+    /// The other computer names itself with its own server, however the
+    /// caller typed it.
+    #[cfg(feature = "flutter")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn a_switch_is_answered_once_by_the_computer_that_was_asked() {
+        let uuid = uuid::Uuid::new_v4();
+        insert_switch_sides_uuid("switch-1@desk.example".to_owned(), uuid.clone());
+        assert!(!take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid::Uuid::new_v4()));
+        assert!(!take_switch_sides_uuid("switch-2@desk.example", &uuid));
+        assert!(take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid));
+        assert!(!take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid));
     }
 
     #[cfg(feature = "flutter")]

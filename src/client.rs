@@ -1801,6 +1801,45 @@ struct ConnToken {
     session_id: u64,
 }
 
+/// What someone typed to reach a computer: `<id>[/r][@<server>[?key=<key>]]`.
+#[derive(Debug, Default, PartialEq)]
+pub struct TypedId {
+    /// `<id>` or `<id>@<server>`, the name its session and settings go by.
+    pub id: String,
+    /// The ID, the server and its key, when it is at another server.
+    other_server: Option<(String, String, String)>,
+    /// `/r`: only through a relay.
+    relay: bool,
+}
+
+impl TypedId {
+    pub fn parse(typed: &str) -> Self {
+        let mut parts = typed.split('@');
+        let first = parts.next().unwrap_or_default();
+        let real_id = crate::ui_interface::handle_relay_id(first).to_owned();
+        let relay = real_id != first;
+        let mut server_and_args = parts.next().unwrap_or_default().split('?');
+        let server = server_and_args.next().unwrap_or_default();
+        // NeoDesk: ignore @public; keep peer id and use configured Network server only.
+        if server.is_empty() || server == PUBLIC_SERVER {
+            return Self { id: real_id, other_server: None, relay };
+        }
+        let key = server_and_args
+            .next()
+            .unwrap_or_default()
+            .split('&')
+            .filter_map(|arg| arg.split_once('='))
+            .filter(|(name, _)| name.to_lowercase() == "key")
+            .last()
+            .map_or("", |(_, key)| key);
+        Self {
+            id: format!("{real_id}@{server}"),
+            other_server: Some((real_id, server.to_owned(), key.to_owned())),
+            relay,
+        }
+    }
+}
+
 /// Login config handler for [`Client`].
 #[derive(Default)]
 pub struct LoginConfigHandler {
@@ -1899,52 +1938,18 @@ impl LoginConfigHandler {
         shared_password: Option<String>,
         conn_token: Option<String>,
     ) {
-        let mut id = id;
-        if id.contains("@") {
-            let mut v = id.split("@");
-            let raw_id: &str = v.next().unwrap_or_default();
-            let mut server_key = v.next().unwrap_or_default().split('?');
-            let server = server_key.next().unwrap_or_default();
-            let args = server_key.next().unwrap_or_default();
-            let (key, server) = if server == PUBLIC_SERVER {
-                // NeoDesk: ignore @public; keep peer id and use configured Network server only.
-                log::error!(
-                    "Public RustDesk servers are disabled in NeoDesk. Configure your NeoDesk server in Network settings."
-                );
-                ("".to_owned(), "".to_owned())
-            } else {
-                let mut args_map: HashMap<String, &str> = HashMap::new();
-                for arg in args.split('&') {
-                    if let Some(kv) = arg.find('=') {
-                        let k = arg[0..kv].to_lowercase();
-                        let v = &arg[kv + 1..];
-                        args_map.insert(k, v);
-                    }
-                }
-                let key = args_map.remove("key").unwrap_or_default();
-                (key.to_owned(), server.to_owned())
-            };
-
-            // here we can check <id>/r@server
-            let real_id = crate::ui_interface::handle_relay_id(raw_id).to_string();
-            if real_id != raw_id {
-                force_relay = true;
-            }
-            if server.is_empty() {
-                id = real_id;
-            } else {
-                self.other_server = Some((real_id.clone(), server.clone(), key));
-                id = format!("{real_id}@{server}");
-            }
-        } else {
-            let real_id = crate::ui_interface::handle_relay_id(&id);
-            if real_id != id {
-                force_relay = true;
-                id = real_id.to_owned();
-            }
+        if id.split('@').nth(1).and_then(|server| server.split('?').next()) == Some(PUBLIC_SERVER) {
+            log::error!(
+                "Public RustDesk servers are disabled in NeoDesk. Configure your NeoDesk server in Network settings."
+            );
+        }
+        let typed = TypedId::parse(&id);
+        force_relay |= typed.relay;
+        if typed.other_server.is_some() {
+            self.other_server = typed.other_server;
         }
 
-        self.id = id;
+        self.id = typed.id;
         self.conn_type = conn_type;
         let config = self.load_config();
         self.remember = !config.password.is_empty();
@@ -4722,6 +4727,28 @@ async fn udp_nat_connect(
             anyhow!(err)
         })?;
     Ok((res.1, Some(res.0), typ))
+}
+
+#[cfg(test)]
+mod typed_id_tests {
+    use super::TypedId;
+
+    #[test]
+    fn a_session_goes_by_the_id_and_the_server_only() {
+        let parse = |typed| {
+            let typed = TypedId::parse(typed);
+            (typed.id, typed.other_server.map(|(id, server, key)| [id, server, key]), typed.relay)
+        };
+        let at = |key: &str| Some(["123".to_owned(), "desk.example:21116".to_owned(), key.to_owned()]);
+        let name = "123@desk.example:21116".to_owned();
+        assert_eq!(parse("123"), ("123".to_owned(), None, false));
+        assert_eq!(parse("123/r"), ("123".to_owned(), None, true));
+        assert_eq!(parse("123@public"), ("123".to_owned(), None, false));
+        assert_eq!(parse("123@desk.example:21116"), (name.clone(), at(""), false));
+        assert_eq!(parse("123/r@desk.example:21116?key=a/b+c="), (name.clone(), at("a/b+c="), true));
+        // Its own name stays the same
+        assert_eq!(parse(&name).0, name);
+    }
 }
 
 #[cfg(test)]
