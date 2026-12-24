@@ -20,7 +20,7 @@ from collections.abc import Iterable
 
 # Rust, vcpkg
 FAMILIES = (
-    re.compile(r"^(?P<family>(?:linux|macos|windows)-.+-rust)-[0-9.]+-[0-9a-f]{64}$"),
+    re.compile(r"^(?P<family>(?:linux|macos|windows)-.+-rust(?:-quick)?)-[0-9.]+-[0-9a-f]{64}$"),
     re.compile(r"^(?P<family>vcpkg-.+)-[0-9a-f]{40}-[0-9a-f]{64}-[0-9]+$"),
 )
 

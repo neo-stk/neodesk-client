@@ -50,6 +50,10 @@ deb_package() {
     libglib-2.0.so.0|libgobject-2.0.so.0|libgio-2.0.so.0) echo "libglib2.0-0t64 | libglib2.0-0" ;;
     libgdk_pixbuf-2.0.so.0) echo "libgdk-pixbuf-2.0-0 | libgdk-pixbuf2.0-0" ;;
     libcairo.so.2) echo "libcairo2" ;;
+    libcairo-gobject.so.2) echo "libcairo-gobject2" ;;
+    libpango-1.0.so.0) echo "libpango-1.0-0" ;;
+    libpangocairo-1.0.so.0) echo "libpangocairo-1.0-0" ;;
+    libatk-1.0.so.0) echo "libatk1.0-0t64 | libatk1.0-0" ;;
     libpulse.so.0|libpulse-simple.so.0) echo "libpulse0" ;;
     libxkbcommon.so.0) echo "libxkbcommon0" ;;
     libX11.so.6) echo "libx11-6" ;;

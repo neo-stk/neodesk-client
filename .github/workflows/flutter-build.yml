@@ -64,6 +64,13 @@ on:
           of making ad-hoc signed files.
         type: boolean
         default: false
+      quick:
+        description: >-
+          A test build (test-build.yml): compiled without LTO and with less
+          optimisation, without licence texts, MSI and rpm, and uploaded as
+          one package under its final name.
+        type: boolean
+        default: false
 
 env:
   LLVM_VERSION: "15.0.6"
@@ -89,7 +96,11 @@ env:
   NEODESK_RELEASE_VERSION: ${{ inputs.version }}
   NEODESK_COMPANION_VERSION: ${{ inputs.companion-version }}
   # licences.yml's artifact, for build.py. The Linux container has its own path.
-  NEODESK_LICENCE_CRATES: "${{ github.workspace }}/licence-crates"
+  NEODESK_LICENCE_CRATES: ${{ !inputs.quick && format('{0}/licence-crates', github.workspace) || '' }}
+  # Test builds and release builds share no compiled crate
+  RUST_CACHE: ${{ inputs.quick && 'rust-quick' || 'rust' }}
+  # A test build's package: neodesk-1.7.0-test.42
+  TEST_PACKAGE: ${{ inputs.generic-support && 'neodesk-companion' || 'neodesk' }}-${{ inputs.version }}
   # The app's name: the MSI's product, folder and service, the macOS bundle
   # (<name>.app) and the name the signatures carry.
   APP_DISPLAY_NAME: ${{ (inputs.support-config-b64 != '' || inputs.generic-support) && 'NeoDesk Companion' || 'NeoDesk Desktop' }}
@@ -285,6 +296,7 @@ jobs:
   # The licence texts for the packages, beside the bridge: no build waits
   licences:
     needs: [plan]
+    if: ${{ !inputs.quick }}
     uses: ./.github/workflows/licences.yml
     with:
       kind: desktop
@@ -340,6 +352,11 @@ jobs:
         shell: bash
         run: echo "RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_ENV"
 
+      - name: Compile quickly
+        if: inputs.quick
+        shell: bash
+        run: cat .github/quick-build.env >> "$GITHUB_ENV"
+
       - name: Set the console's signing key
         if: inputs.signing-public-key != ''
         shell: bash
@@ -352,6 +369,7 @@ jobs:
         run: python scripts/validate_desktop_packaging.py
 
       - name: Fetch the licences of the crates
+        if: ${{ !inputs.quick }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: licence-crates-desktop
@@ -481,7 +499,7 @@ jobs:
           fi
 
       - name: Test caret placement with Flutter 3.44
-        if: matrix.job.arch == 'aarch64'
+        if: matrix.job.arch == 'aarch64' && !inputs.quick
         working-directory: flutter
         shell: bash
         run: flutter test --no-pub test/dialog_text_field_focus_test.dart test/remote_id_autocomplete_test.dart
@@ -501,6 +519,7 @@ jobs:
       # the user's fonts; the files need only std, so their tests run without
       # building the client.
       - name: Test the install command builders
+        if: ${{ !inputs.quick }}
         shell: bash
         run: |
           if [ -f scripts/test_standalone.py ]; then
@@ -518,9 +537,9 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target
-          key: windows-${{ matrix.job.target }}-rust-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          key: windows-${{ matrix.job.target }}-${{ env.RUST_CACHE }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
           restore-keys: |
-            windows-${{ matrix.job.target }}-rust-${{ env.RUST_VERSION }}-
+            windows-${{ matrix.job.target }}-${{ env.RUST_CACHE }}-${{ env.RUST_VERSION }}-
 
       - name: Fetch the crates beside the next steps
         shell: bash
@@ -701,7 +720,7 @@ jobs:
       # Named "unsigned" for the packaging jobs that read it; with signing on, the
       # files in it are signed.
       - name: Upload unsigned
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && !inputs.quick
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rustdesk-unsigned-windows-${{ matrix.job.arch }}
@@ -721,20 +740,21 @@ jobs:
           # Prefer NeoDesk exe name when packing portable
           EXE=../../rustdesk/neodesk.exe
           if [ ! -f "$EXE" ]; then EXE=../../rustdesk/rustdesk.exe; fi
-          python3 ./generate.py -f ../../rustdesk/ -o . -e "$EXE"
+          python3 ./generate.py -f ../../rustdesk/ -o . -e "$EXE" -l ${{ inputs.quick && 5 || 11 }}
           popd
           mkdir -p ./SignOutput
           mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/neodesk-${{ env.VERSION }}-${{ matrix.job.arch }}.exe
           cp ./SignOutput/neodesk-${{ env.VERSION }}-${{ matrix.job.arch }}.exe ./SignOutput/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.exe
 
       - name: Add MSBuild to PATH
+        if: ${{ !inputs.quick }}
         uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
 
       - name: Build msi
         # Builds the MSI for the matrix arch. res/msi (WiX v4 + native CustomActions) carries
         # both x64 and ARM64 platform configs; WcaUtil/DUtil ship arm64 libs. msbuild platform
         # is x64 / ARM64; the produced Package.msi is globbed since its bin/<platform>/ dir varies.
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && !inputs.quick
         run: |
           pushd ./res/msi
           # The generic Companion names itself "NeoDesk Companion", Desktop
@@ -785,8 +805,21 @@ jobs:
           if ($files.Count -eq 0) { throw "no exe or msi found to check" }
           if ($bad) { throw "$bad file(s) without a valid, timestamped Rath & Blume GbR signature" }
 
+      - name: Name the test build
+        if: env.UPLOAD_ARTIFACT == 'true' && inputs.quick
+        shell: bash
+        run: mv SignOutput/neodesk-*.exe "${TEST_PACKAGE}-windows-${{ matrix.job.arch }}.exe"
+
+      - name: Upload the test build
+        if: env.UPLOAD_ARTIFACT == 'true' && inputs.quick
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.TEST_PACKAGE }}-windows-${{ matrix.job.arch }}
+          path: ${{ env.TEST_PACKAGE }}-windows-${{ matrix.job.arch }}.exe
+          if-no-files-found: error
+
       - name: Upload Windows installers
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && !inputs.quick
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: neodesk-windows-installers-${{ matrix.job.arch }}
@@ -838,6 +871,11 @@ jobs:
       - name: Read the Rust version
         shell: bash
         run: echo "RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_ENV"
+
+      - name: Compile quickly
+        if: inputs.quick
+        shell: bash
+        run: cat .github/quick-build.env >> "$GITHUB_ENV"
 
       - name: Set the console's signing key
         if: inputs.signing-public-key != ''
@@ -971,9 +1009,9 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target
-          key: macos-${{ matrix.job.target }}-rust-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          key: macos-${{ matrix.job.target }}-${{ env.RUST_CACHE }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
           restore-keys: |
-            macos-${{ matrix.job.target }}-rust-${{ env.RUST_VERSION }}-
+            macos-${{ matrix.job.target }}-${{ env.RUST_CACHE }}-${{ env.RUST_VERSION }}-
 
       - name: Fetch the crates beside the next steps
         shell: bash
@@ -984,6 +1022,7 @@ jobs:
           fi
 
       - name: Fetch the licences of the crates
+        if: ${{ !inputs.quick }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: licence-crates-desktop
@@ -1155,11 +1194,14 @@ jobs:
           create-dmg --volname "${APP_DISPLAY_NAME}" --icon "${APP_DISPLAY_NAME}.app" 200 190 --hide-extension "${APP_DISPLAY_NAME}.app" --window-size 800 400 --app-drop-link 600 185 "$dmg" "${APP_BUNDLE}"
           if [ "${MACOS_SIGN}" = true ]; then
             bash "${SIGN_SCRIPT}" sign-dmg "$dmg"
-            bash "${SIGN_SCRIPT}" notarize "$dmg"
+            # A test build's app is notarised, its dmg isn't
+            if [ "${{ inputs.quick }}" != true ]; then
+              bash "${SIGN_SCRIPT}" notarize "$dmg"
+            fi
           fi
 
       - name: Pack the macOS app
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && !inputs.quick
         shell: bash
         run: |
           set -euo pipefail
@@ -1176,8 +1218,14 @@ jobs:
       # Every file this build hands on: signature and team of each Mach-O,
       # hardened runtime, entitlements, Gatekeeper's verdict "Notarized
       # Developer ID" and the stapled ticket, on this runner.
+      - name: Check the test build's app
+        if: env.MACOS_SIGN == 'true' && env.UPLOAD_ARTIFACT == 'true' && inputs.quick
+        shell: bash
+        run: |
+          ENTITLEMENTS="${PWD}/flutter/macos/Runner/Release.entitlements" bash "${SIGN_SCRIPT}" verify "${APP_BUNDLE}"
+
       - name: Check the signatures and the notarisation
-        if: env.MACOS_SIGN == 'true' && env.UPLOAD_ARTIFACT == 'true'
+        if: env.MACOS_SIGN == 'true' && env.UPLOAD_ARTIFACT == 'true' && !inputs.quick
         shell: bash
         run: |
           set -euo pipefail
@@ -1186,8 +1234,20 @@ jobs:
             "neodesk-${{ env.VERSION }}-${{ matrix.job.arch }}-app.tar.gz" \
             "neodesk-${{ env.VERSION }}-${{ matrix.job.arch }}-app.zip"
 
+      - name: Name the test build
+        if: env.UPLOAD_ARTIFACT == 'true' && inputs.quick
+        run: mv "neodesk-${VERSION}-${{ matrix.job.arch }}.dmg" "${TEST_PACKAGE}-macos-${{ matrix.job.arch }}.dmg"
+
+      - name: Upload the test build
+        if: env.UPLOAD_ARTIFACT == 'true' && inputs.quick
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.TEST_PACKAGE }}-macos-${{ matrix.job.arch }}
+          path: ${{ env.TEST_PACKAGE }}-macos-${{ matrix.job.arch }}.dmg
+          if-no-files-found: error
+
       - name: Upload the macOS app artifacts
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && !inputs.quick
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: neodesk-unsigned-macos-${{ matrix.job.arch }}
@@ -1253,6 +1313,11 @@ jobs:
         shell: bash
         run: echo "RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_ENV"
 
+      - name: Compile quickly
+        if: inputs.quick
+        shell: bash
+        run: cat .github/quick-build.env >> "$GITHUB_ENV"
+
       - name: Set the console's signing key
         if: inputs.signing-public-key != ''
         shell: bash
@@ -1296,9 +1361,9 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target
-          key: linux-${{ matrix.job.target }}-rust-${{ env.RUST_TOOLCHAIN_VERSION }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          key: linux-${{ matrix.job.target }}-${{ env.RUST_CACHE }}-${{ env.RUST_TOOLCHAIN_VERSION }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
           restore-keys: |
-            linux-${{ matrix.job.target }}-rust-${{ env.RUST_TOOLCHAIN_VERSION }}-
+            linux-${{ matrix.job.target }}-${{ env.RUST_CACHE }}-${{ env.RUST_TOOLCHAIN_VERSION }}-
 
       - name: Fetch the crates beside the next steps
         if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true'
@@ -1314,7 +1379,7 @@ jobs:
           sed -i  "s/\[\"cdylib\", \"staticlib\", \"rlib\"\]/\[\"cdylib\"\]/g" Cargo.toml
 
       - name: Fetch the licences of the crates
-        if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true'
+        if: ${{ !inputs.quick && (matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true') }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: licence-crates-desktop
@@ -1567,7 +1632,11 @@ jobs:
             export NEODESK_RELEASE_VERSION="${{ inputs.version }}"
             # The .so built on the runner; build.py checks it comes from the pinned checkout.
             export DRMTAP_PREBUILT_DIR=/workspace/third_party/libdrmtap/build-pkg
-            export NEODESK_LICENCE_CRATES=/workspace/licence-crates
+            if [[ "${{ inputs.quick }}" == true ]]; then
+              set -a; . /workspace/.github/quick-build.env; set +a
+            else
+              export NEODESK_LICENCE_CRATES=/workspace/licence-crates
+            fi
             # build.py names the features, so the library and the packaging agree on drm.
             FEATURES="$(python3 ./build.py --flutter --hwcodec --unix-file-copy-paste --print-features)"
             echo "cargo features: ${FEATURES}"
@@ -1652,6 +1721,9 @@ jobs:
               mv "$name" "${name%%.deb}-${{ matrix.job.arch }}.deb"
             done
 
+            # A test build is the deb alone
+            if [[ "${{ inputs.quick }}" == true ]]; then exit 0; fi
+
             # rpm package, with the release's version (1.5.0~rc.4)
             echo -e "start packaging fedora package"
             pushd /workspace
@@ -1699,16 +1771,28 @@ jobs:
           path: target
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
+      - name: Name the test build
+        if: env.UPLOAD_ARTIFACT == 'true' && inputs.quick
+        run: sudo mv "neodesk-${VERSION}-${{ matrix.job.arch }}.deb" "${TEST_PACKAGE}-linux-${{ matrix.job.arch }}.deb"
+
+      - name: Upload the test build
+        if: env.UPLOAD_ARTIFACT == 'true' && inputs.quick
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.TEST_PACKAGE }}-linux-${{ matrix.job.arch }}
+          path: ${{ env.TEST_PACKAGE }}-linux-${{ matrix.job.arch }}.deb
+          if-no-files-found: error
+
       - name: Upload deb package
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && !inputs.quick
         with:
           name: neodesk-${{ env.VERSION }}-${{ matrix.job.arch }}.deb
           path: neodesk-${{ env.VERSION }}-${{ matrix.job.arch }}.deb
 
       - name: Upload rpm packages
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: env.UPLOAD_ARTIFACT == 'true'
+        if: env.UPLOAD_ARTIFACT == 'true' && !inputs.quick
         with:
           name: neodesk-${{ env.VERSION }}-${{ matrix.job.arch }}-rpms
           path: |

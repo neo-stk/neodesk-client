@@ -20,6 +20,8 @@
 # (neodesk-1.5.0-dev.42-windows-x86_64.exe):
 #   gh workflow run neodesk-desktop-release.yml --ref my-branch -f platforms=linux-x86_64
 #
+# To try a branch on one system, test-build.yml has a package much sooner.
+#
 # NeoDesk Companion, the incoming-only app, is a separate workflow:
 #   neodesk-companion-release.yml (tags companion-v*).
 #
@@ -50,10 +52,10 @@ on:
         type: boolean
         default: true
 
-# A newer run ends the older one of the same ref; a manual run only ends an
-# older manual run, so rerunning one platform leaves a tag run alone.
+# A newer run ends the older one of the same ref that builds the same
+# platforms; a manual run leaves a tag run alone.
 concurrency:
-  group: neodesk-desktop-release-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  group: neodesk-desktop-release-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.platforms }}-${{ inputs.release }}
   cancel-in-progress: true
 
 env:

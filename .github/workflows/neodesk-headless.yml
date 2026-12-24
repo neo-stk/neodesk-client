@@ -28,12 +28,21 @@ on:
       version:
         type: string
         default: ""
-  # Pull requests that change the packages. The code itself is tested by the
-  # Tests and the Windows unit tests workflows.
+      quick:
+        description: "A test build (test-build.yml): compiled quickly, without tests and licence texts"
+        type: boolean
+        default: false
+      platform:
+        description: "Build linux-x86_64, linux-aarch64 or windows-x86_64 alone; empty is all three"
+        type: string
+        default: ""
+  # Pull requests that change the packages, compiled quickly. The code itself
+  # is tested by the Tests and the Windows unit tests workflows.
   pull_request:
     paths:
       - "packaging/headless/**"
       - ".github/workflows/neodesk-headless.yml"
+      - ".github/quick-build.env"
 
 permissions:
   contents: read
@@ -50,22 +59,28 @@ env:
 
 jobs:
   licences:
+    if: ${{ !(inputs.quick || github.event_name == 'pull_request') }}
     uses: ./.github/workflows/licences.yml
     with:
       kind: headless
 
   build:
     needs: [licences]
-    name: NeoDesk Headless linux ${{ matrix.job.arch }}
-    runs-on: ${{ matrix.job.on }}
+    if: >-
+      !cancelled() && (needs.licences.result == 'success' || inputs.quick || github.event_name == 'pull_request') &&
+      (!inputs.platform || startsWith(inputs.platform, 'linux-'))
+    name: NeoDesk Headless linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
     # The jobs take about 35 minutes; a hang ends here, not at 6 hours
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        job:
-          - { arch: x86_64, target: x86_64-unknown-linux-gnu, distro: ubuntu18.04, on: ubuntu-22.04, vcpkg-triplet: x64-linux }
-          - { arch: aarch64, target: aarch64-unknown-linux-gnu, distro: ubuntu18.04, on: ubuntu-22.04-arm, vcpkg-triplet: arm64-linux }
+        arch: ${{ fromJSON(inputs.platform == 'linux-x86_64' && '["x86_64"]' || inputs.platform == 'linux-aarch64' && '["aarch64"]' || '["x86_64", "aarch64"]') }}
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-gnu
+      RUNNER_IMAGE: ${{ matrix.arch == 'aarch64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
+      VCPKG_TRIPLET: ${{ matrix.arch == 'aarch64' && 'arm64' || 'x64' }}-linux
     steps:
       # Removing the folders takes two to three minutes, so it runs beside
       # the next steps
@@ -95,7 +110,7 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
       - name: Install CMake for vcpkg on Linux ARM64
-        if: matrix.job.arch == 'aarch64'
+        if: matrix.arch == 'aarch64'
         run: |
           # PyPI times out now and then, which failed the whole job
           for attempt in 1 2 3; do
@@ -111,10 +126,10 @@ jobs:
         if: ${{ !inputs.release-build }}
         with:
           path: ${{ env.VCPKG_BINCACHE }}
-          key: vcpkg-${{ matrix.job.on }}-${{ matrix.job.vcpkg-triplet }}-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}-${{ github.run_id }}
+          key: vcpkg-${{ env.RUNNER_IMAGE }}-${{ env.VCPKG_TRIPLET }}-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}-${{ github.run_id }}
           restore-keys: |
-            vcpkg-${{ matrix.job.on }}-${{ matrix.job.vcpkg-triplet }}-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}-
-            vcpkg-${{ matrix.job.on }}-${{ matrix.job.vcpkg-triplet }}-${{ env.VCPKG_COMMIT_ID }}-
+            vcpkg-${{ env.RUNNER_IMAGE }}-${{ env.VCPKG_TRIPLET }}-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}-
+            vcpkg-${{ env.RUNNER_IMAGE }}-${{ env.VCPKG_TRIPLET }}-${{ env.VCPKG_COMMIT_ID }}-
 
       - name: Setup vcpkg
         id: setup-vcpkg
@@ -139,7 +154,7 @@ jobs:
         run: |
           cached_before="$({ find "${VCPKG_BINCACHE}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
           status=0
-          ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} "$VCPKG_ROOT/vcpkg" install --triplet ${{ matrix.job.vcpkg-triplet }} --x-install-root="$VCPKG_ROOT/installed" || status=$?
+          ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} "$VCPKG_ROOT/vcpkg" install --triplet ${{ env.VCPKG_TRIPLET }} --x-install-root="$VCPKG_ROOT/installed" || status=$?
           cached_after="$({ find "${VCPKG_BINCACHE}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
           echo "vcpkg binary cache: ${cached_before} -> ${cached_after} packages"
           if [ "${cached_after}" -gt "${cached_before}" ]; then
@@ -159,6 +174,7 @@ jobs:
           key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Fetch the licences of the crates
+        if: ${{ !(inputs.quick || github.event_name == 'pull_request') }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: licence-crates-headless
@@ -167,8 +183,8 @@ jobs:
       - uses: rustdesk-org/run-on-arch-action@d3fcfbb632b84cf7f6bc772bfaaa2c2f4f8789a8 # no release tag; commit 2026-05-26
         name: Build and pack
         with:
-          arch: ${{ matrix.job.arch }}
-          distro: ${{ matrix.job.distro }}
+          arch: ${{ matrix.arch }}
+          distro: ubuntu18.04
           githubToken: ${{ !inputs.release-build && github.token || '' }}
           dockerRunArgs: |
             --volume "${PWD}:/workspace"
@@ -186,22 +202,28 @@ jobs:
           run: |
             git config --global --add safe.directory "*"
             pushd /opt
-            bash /workspace/.github/scripts/install-rust-dist.sh "${{ env.RUST_VERSION }}" "${{ matrix.job.target }}" || exit 1
+            bash /workspace/.github/scripts/install-rust-dist.sh "${{ env.RUST_VERSION }}" "${{ env.TARGET }}" || exit 1
             popd
             cd /workspace
             export VCPKG_ROOT=/opt/artifacts/vcpkg
             JOBS=""
-            if [ "${{ matrix.job.arch }}" = aarch64 ]; then JOBS="--jobs 3"; fi
+            if [ "${{ matrix.arch }}" = aarch64 ]; then JOBS="--jobs 3"; fi
+            if [ "${{ inputs.quick || github.event_name == 'pull_request' }}" = true ]; then set -a; . .github/quick-build.env; set +a; fi
             cargo build --locked --release $JOBS --features headless --bin rustdesk
             strip target/release/rustdesk
-            python3 scripts/licences.py file --crates "licence-crates/headless-${{ matrix.job.target }}.json" \
-              --vcpkg "$VCPKG_ROOT/installed/${{ matrix.job.vcpkg-triplet }}" --out THIRD-PARTY-LICENSES.txt
-            bash packaging/headless/build-packages.sh "${{ steps.version.outputs.version }}" "${{ matrix.job.arch }}" target/release/rustdesk dist THIRD-PARTY-LICENSES.txt
+            if [ "${{ inputs.quick || github.event_name == 'pull_request' }}" = true ]; then
+              echo "A test build has no licence texts." > THIRD-PARTY-LICENSES.txt
+              bash packaging/headless/build-packages.sh "${{ steps.version.outputs.version }}" "${{ matrix.arch }}" target/release/rustdesk dist THIRD-PARTY-LICENSES.txt
+              exit 0
+            fi
+            python3 scripts/licences.py file --crates "licence-crates/headless-${{ env.TARGET }}.json" \
+              --vcpkg "$VCPKG_ROOT/installed/${{ env.VCPKG_TRIPLET }}" --out THIRD-PARTY-LICENSES.txt
+            bash packaging/headless/build-packages.sh "${{ steps.version.outputs.version }}" "${{ matrix.arch }}" target/release/rustdesk dist THIRD-PARTY-LICENSES.txt
 
       - name: Upload the packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: neodesk-headless-linux-${{ matrix.job.arch }}
+          name: neodesk-headless-linux-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
 
@@ -211,6 +233,7 @@ jobs:
   install:
     name: Install on ${{ matrix.image }} ${{ matrix.arch }}
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' && !inputs.quick }}
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     strategy:
@@ -245,6 +268,9 @@ jobs:
 
   windows:
     needs: [licences]
+    if: >-
+      !cancelled() && (needs.licences.result == 'success' || inputs.quick || github.event_name == 'pull_request') &&
+      (!inputs.platform || inputs.platform == 'windows-x86_64')
     name: NeoDesk Headless windows x86_64
     runs-on: windows-2022
     # The build takes about 20 minutes; a hang ends here
@@ -345,9 +371,12 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cargo build --locked --release --features headless --bin rustdesk
+        run: |
+          if [ "${{ inputs.quick || github.event_name == 'pull_request' }}" = true ]; then set -a; . .github/quick-build.env; set +a; fi
+          cargo build --locked --release --features headless --bin rustdesk
 
       - name: Fetch the licences of the crates
+        if: ${{ !(inputs.quick || github.event_name == 'pull_request') }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: licence-crates-headless
@@ -360,8 +389,10 @@ jobs:
           New-Item -ItemType Directory -Force "dist\$name" | Out-Null
           Copy-Item target\release\rustdesk.exe "dist\$name\neodesk.exe"
           Copy-Item packaging\headless\windows\install.ps1 "dist\$name\"
-          python scripts\licences.py file --crates licence-crates\headless-x86_64-pc-windows-msvc.json --vcpkg "$env:VCPKG_ROOT\installed\x64-windows-static" --out "dist\$name\THIRD-PARTY-LICENSES.txt"
-          if ($LASTEXITCODE -ne 0) { throw 'no licence texts' }
+          if ('${{ inputs.quick || github.event_name == 'pull_request' }}' -ne 'true') {
+            python scripts\licences.py file --crates licence-crates\headless-x86_64-pc-windows-msvc.json --vcpkg "$env:VCPKG_ROOT\installed\x64-windows-static" --out "dist\$name\THIRD-PARTY-LICENSES.txt"
+            if ($LASTEXITCODE -ne 0) { throw 'no licence texts' }
+          }
           Compress-Archive -Path "dist\$name" -DestinationPath "dist\$name.zip"
           Remove-Item -Recurse "dist\$name"
 
