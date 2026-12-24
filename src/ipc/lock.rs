@@ -105,10 +105,11 @@ impl Peer {
     fn of_windows_main(stream: &Connection) -> Self {
         let pid = stream.peer_pid();
         let holds_lock = crate::platform::is_root();
+        // By the token of the pipe's other end, not by its process ID
         let privileged = holds_lock
-            && pid.map_or(false, |pid| {
-                crate::platform::windows::is_process_running_as_system(pid).unwrap_or(false)
-                    || crate::platform::windows::is_process_administrator(pid)
+            && stream.pipe_client_is_privileged().unwrap_or_else(|err| {
+                log::warn!("The rights of the process {pid:?} on the main pipe can't be read: {err}");
+                false
             });
         Self {
             pid,

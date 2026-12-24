@@ -145,6 +145,26 @@ mod tests {
         drop(client);
     }
 
+    /// The service reads whether a caller is an administrator from the
+    /// pipe, as soon as the caller is there.
+    #[tokio::test]
+    async fn a_callers_rights_come_from_its_pipe_token() {
+        let path = parity_tokio_ipc::dummy_endpoint();
+        let mut listener = Endpoint::new(path.clone()).incoming().unwrap();
+        let client = tokio::spawn(async move { Endpoint::connect(path).await });
+        let server = timeout(Duration::from_secs(5), listener.next())
+            .await
+            .expect("waiting for the client")
+            .unwrap()
+            .unwrap();
+        let stream = crate::ipc::Connection::new(server);
+        assert_eq!(
+            stream.pipe_client_is_privileged().unwrap(),
+            crate::platform::windows::is_elevated(None).unwrap()
+        );
+        drop(client);
+    }
+
     #[tokio::test]
     async fn portable_ipc_rejects_wrong_launcher_before_sending() {
         let path = parity_tokio_ipc::dummy_endpoint();

@@ -1041,6 +1041,17 @@ impl ConnectionTmpl<parity_tokio_ipc::Connection> {
         crate::platform::windows::pipe_client_is_local_system(HANDLE(pipe_handle))
     }
 
+    /// Whether the other end of this pipe runs as LocalSystem or with the
+    /// rights of an administrator, by its token
+    /// ([`crate::platform::windows::pipe_client_is_privileged`]).
+    pub(super) fn pipe_client_is_privileged(&self) -> ResultType<bool> {
+        let pipe_handle = self.inner.get_ref().as_raw_handle();
+        if pipe_handle.is_null() {
+            hbb_common::bail!("No pipe handle");
+        }
+        crate::platform::windows::pipe_client_is_privileged(HANDLE(pipe_handle))
+    }
+
     pub(super) fn peer_pid(&self) -> Option<u32> {
         let pipe_handle = self.inner.get_ref().as_raw_handle();
         if pipe_handle.is_null() {
