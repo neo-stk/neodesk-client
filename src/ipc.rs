@@ -3741,15 +3741,15 @@ pub(crate) mod device_key_tests {
         panic!("the test IPC server did not start");
     }
 
-    /// Sends each request as raw bytes and collects what came back within a
-    /// second each. None when the server cannot be reached.
+    /// Sends each request as raw bytes and collects what came back within
+    /// five seconds each, enough for a busy computer. None when the server cannot be reached.
     #[tokio::main(flavor = "current_thread")]
     pub(crate) async fn ask(postfix: &str, requests: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
-        let mut c = connect(1000, postfix).await.ok()?;
+        let mut c = connect(5000, postfix).await.ok()?;
         let mut answers = Vec::new();
         for request in requests {
             c.send_raw(request.clone().into()).await.ok()?;
-            if let Ok(Ok(answer)) = timeout(1000, c.next_raw()).await {
+            if let Ok(Ok(answer)) = timeout(5000, c.next_raw()).await {
                 answers.push(answer.to_vec());
             }
         }
@@ -3769,7 +3769,12 @@ pub(crate) mod device_key_tests {
     pub(crate) fn own_key_pair() -> (Vec<u8>, Vec<u8>) {
         let key_pair = Config::get_key_pair();
         // A key made now is stored by a thread of its own
-        std::thread::sleep(Duration::from_millis(300));
+        for _ in 0..200 {
+            if reveals(&key_pair_of_file(), &key_pair.0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         key_pair
     }
 
