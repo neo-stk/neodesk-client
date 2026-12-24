@@ -62,11 +62,15 @@ impl Screenshot {
     }
 
     fn handle_screenshot(&mut self, action: String) -> String {
-        let Some(data) = self.data.take() else {
+        let Some(data) = self.data.clone() else {
             return "No cached screenshot".to_owned();
         };
         match Self::handle_screenshot_(data, action) {
-            Ok(()) => "".to_owned(),
+            Ok(()) => {
+                self.data = None;
+                "".to_owned()
+            }
+            // Kept, so it can be saved somewhere else
             Err(e) => e.to_string(),
         }
     }
@@ -108,7 +112,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn preserves_cached_screenshot_when_reply_is_empty() {
+    fn a_screenshot_stays_until_it_is_saved() {
         let data = b"screenshot data";
         let mut screenshot = Screenshot::default();
         screenshot.set_screenshot(bytes::Bytes::from_static(data));
@@ -119,6 +123,12 @@ mod tests {
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!("neodesk-screenshot-reply-{unique}.png"));
+        // A folder that isn't there: the picture stays for the next try
+        let missing = path.with_extension("missing").join("shot.png");
+        assert_ne!(
+            screenshot.handle_screenshot(format!("0:{}", missing.display())),
+            ""
+        );
         assert_eq!(
             screenshot.handle_screenshot(format!("0:{}", path.display())),
             ""
