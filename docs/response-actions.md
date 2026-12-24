@@ -236,6 +236,9 @@ exactly those:
   empties pf: the rules go back when the service starts, which launchd does
   without waiting for a sign-in. Until then, for the first seconds, nothing
   is isolated.
+  DHCP goes out from root's programs only, as macOS's own DHCP client is
+  one. So an isolated Mac still gets its address renewed, and the DHCP
+  server of its network stays in reach.
 
 What stays open: loopback; DHCP (UDP 67/68, DHCPv6 546/547) and ICMPv6
 neighbour discovery and router advertisements; DNS (UDP and TCP 53) to
