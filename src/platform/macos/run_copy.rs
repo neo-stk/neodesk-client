@@ -478,9 +478,11 @@ fn named(seen: &Seen) -> String {
 }
 
 /// What a copy is called while it is on trial: as [`Seen`] in /Applications,
-/// where an update puts it before.
+/// where an update puts it before. No trial while launchd starts another
+/// program than the copy: a release from before the copy leaves the one of an
+/// update it took back, and that never ran well.
 fn trial_name(copy: &Path) -> Option<String> {
-    Some(named(&(version_of(copy), changed_at(&app_in_applications()))))
+    jobs_start_copy().then(|| named(&(version_of(copy), changed_at(&app_in_applications()))))
 }
 
 /// Why the silent update leaves the service alone now.
