@@ -1,4 +1,4 @@
-//! Saved sign-in at a lock or sign-in screen (L469), wire format 1.
+//! Saved sign-in at a lock or sign-in screen (L469), wire formats 1 and 2.
 //!
 //! The device tells the viewer where its console is: `logon_state` in
 //! PeerInfo.platform_additions at login, and a Misc.plugin_request
@@ -20,6 +20,11 @@
 //! - `not_after`: Unix seconds
 //! - `nonce`: 16 random bytes, base64url without padding
 //!
+//! Format 2 is the same JSON with `v`: 2, sealed to the device's hybrid key
+//! (nd_packet.rs), as Misc.plugin_request `nd.signin2`. The server uses it
+//! once the device named that key in a heartbeat, so nothing here says that
+//! this client opens it.
+//!
 //! The answer is a Misc.plugin_request `nd.signin_result` with
 //! `{"result": ..., "nonce": ...}`. Nothing here logs or keeps the account
 //! name or the password, and both are wiped once typed or refused.
@@ -29,8 +34,10 @@
 // Only Windows types a sign-in so far
 #![cfg_attr(not(windows), allow(dead_code))]
 
+use crate::nd_packet;
 use hbb_common::{
     base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _},
+    hybrid::PrivateKey,
     log,
     sodiumoxide::{
         crypto::{box_, sealedbox, sign},
@@ -40,7 +47,7 @@ use hbb_common::{
 use serde_derive::Deserialize;
 use std::{
     collections::HashMap,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 /// platform_additions key: the sealed sign-in format this client opens
@@ -55,6 +62,8 @@ pub const LOGON_STATE_KEY: &str = "logon_state";
 /// Misc.plugin_request ids
 pub const ID_LOGON_STATE: &str = "nd.logon_state";
 pub const ID_SIGNIN: &str = "nd.signin";
+/// A packet of format 2 (nd_packet.rs), answered like the other
+pub const ID_SIGNIN2: &str = "nd.signin2";
 pub const ID_SIGNIN_RESULT: &str = "nd.signin_result";
 
 /// How long the sign-in screen takes to come up after Ctrl+Alt+Del
@@ -229,28 +238,43 @@ pub struct Refusal {
     pub nonce: String,
 }
 
-/// The X25519 form of the device's key pair
+/// The keys packets for this device are sealed to: the X25519 form of its key
+/// pair for format 1, and its hybrid key for format 2
 pub struct DeviceKeys {
     pk: box_::PublicKey,
     sk: box_::SecretKey,
+    ed25519: [u8; 32],
+    hybrid: Option<Arc<PrivateKey>>,
 }
 
 impl DeviceKeys {
     /// From the device's Ed25519 public key (32 bytes) and secret key (64
     /// bytes), as Config::get_key_pair keeps them. The caller wipes sk.
-    pub fn from_ed25519(pk: &[u8], sk: &[u8]) -> Option<Self> {
+    pub fn from_ed25519(pk: &[u8], sk: &[u8], hybrid: Option<Arc<PrivateKey>>) -> Option<Self> {
         let pk = sign::PublicKey::from_slice(pk)?;
         // sodiumoxide wipes its secret keys when they are dropped
         let sk = sign::SecretKey::from_slice(sk)?;
         Some(Self {
             pk: sign::to_curve25519_pk(&pk).ok()?,
             sk: sign::to_curve25519_sk(&sk).ok()?,
+            ed25519: pk.0,
+            hybrid,
         })
+    }
+
+    fn open(&self, packet: &[u8], format: u64, device_id: &str) -> Option<Vec<u8>> {
+        if format == nd_packet::FORMAT {
+            let hybrid = self.hybrid.as_ref()?;
+            return nd_packet::open(packet, nd_packet::Use::Signin, device_id, &self.ed25519, hybrid);
+        }
+        sealedbox::open(packet, &self.pk, &self.sk).ok()
     }
 }
 
 /// What the request has to name: this device and this connection
 pub struct Expect<'a> {
+    /// The packet's format, by the id of the plugin request it came in
+    pub format: u64,
     pub device_id: &'a str,
     /// The relay session of this connection; None for a direct connection
     pub relay_uuid: Option<&'a str>,
@@ -334,7 +358,7 @@ type Refused = (Outcome, String, &'static str);
 /// Opens and checks a sign-in packet for this device and connection, at
 /// time now (Unix seconds) with the console in state. Checks in this
 /// order and refuses with the first failure: the packet opens, holds JSON
-/// of format 1 for this device and this connection's relay session (else
+/// of its format for this device and this connection's relay session (else
 /// bad_blob), its nonce is new (bad_blob), now is not past not_after
 /// (expired), nobody is signed in or the session is locked
 /// (not_at_lock_screen). A request that gets past the nonce check uses up
@@ -381,7 +405,7 @@ fn check(
     if packet.len() > MAX_PACKET_LEN {
         return unopened("packet too large");
     }
-    let Ok(mut plain) = sealedbox::open(packet, &keys.pk, &keys.sk) else {
+    let Some(mut plain) = keys.open(packet, expect.format, expect.device_id) else {
         return unopened("packet does not open");
     };
     let parsed = serde_json::from_slice::<Wire>(&plain);
@@ -393,8 +417,8 @@ fn check(
     let nonce = wire.nonce.as_deref().filter(valid_nonce).map(str::to_owned);
     let echo = nonce.clone().unwrap_or_default();
     let bad = |why| Err((Outcome::BadBlob, echo.clone(), why));
-    if wire.v != Some(FORMAT) {
-        return bad("not format 1");
+    if wire.v != Some(expect.format) {
+        return bad("another format than the packet's");
     }
     if wire.device_id.as_deref() != Some(expect.device_id) {
         return bad("for another device");
@@ -518,9 +542,14 @@ mod tests {
         sign::keypair_from_seed(&sign::Seed([7u8; 32]))
     }
 
+    fn hybrid_key() -> Arc<PrivateKey> {
+        static KEY: OnceLock<Arc<PrivateKey>> = OnceLock::new();
+        KEY.get_or_init(|| Arc::new(PrivateKey::generate().unwrap())).clone()
+    }
+
     fn keys() -> DeviceKeys {
         let (pk, sk) = device_keys();
-        DeviceKeys::from_ed25519(&pk.0, &sk.0).expect("made-up keys convert")
+        DeviceKeys::from_ed25519(&pk.0, &sk.0, Some(hybrid_key())).expect("made-up keys convert")
     }
 
     fn body() -> serde_json::Value {
@@ -548,6 +577,7 @@ mod tests {
 
     fn expect() -> Expect<'static> {
         Expect {
+            format: FORMAT,
             device_id: DEVICE,
             relay_uuid: Some(SESSION),
         }
@@ -570,6 +600,33 @@ mod tests {
             outcome,
             nonce: nonce.to_owned(),
         }
+    }
+
+    /// Format 2 has the checks of format 1, and neither passes as the other.
+    #[test]
+    fn a_packet_of_format_2_opens_as_one_only() {
+        let seal2 = |v: &serde_json::Value| {
+            let plain = serde_json::to_vec(v).unwrap();
+            nd_packet::tests::seal(&plain, nd_packet::Use::Signin, DEVICE, &device_keys().0 .0, hybrid_key().public_key())
+        };
+        let try_as = |packet: &[u8], format: u64, keys: &DeviceKeys| {
+            let expect = Expect { format, ..expect() };
+            let state = Some(LogonState::Locked);
+            accept(packet, keys, &expect, &mut ConnGate::default(), &mut NonceBook::default(), NOW, state)
+        };
+        let mut second = body();
+        second["v"] = 2.into();
+        let packet = seal2(&second);
+        assert_eq!(try_as(&packet, 2, &keys()).unwrap().password, PASSWORD.as_bytes());
+        assert_eq!(try_as(&packet, 1, &keys()).unwrap_err(), refusal(Outcome::BadBlob, ""));
+        assert_eq!(try_as(&seal_json(&body()), 2, &keys()).unwrap_err(), refusal(Outcome::BadBlob, ""));
+        // The number inside has to be the format's
+        assert_eq!(try_as(&seal2(&body()), 2, &keys()).unwrap_err(), refusal(Outcome::BadBlob, NONCE));
+        assert_eq!(try_as(&seal_json(&second), 1, &keys()).unwrap_err(), refusal(Outcome::BadBlob, NONCE));
+        // A process without the hybrid key
+        let (pk, sk) = device_keys();
+        let without = DeviceKeys::from_ed25519(&pk.0, &sk.0, None).unwrap();
+        assert_eq!(try_as(&packet, 2, &without).unwrap_err(), refusal(Outcome::BadBlob, ""));
     }
 
     #[test]
@@ -695,7 +752,7 @@ mod tests {
         let seed = sign::Seed::from_slice(&hex(&field("ed25519_seed_hex"))).unwrap();
         let (pk, sk) = sign::keypair_from_seed(&seed);
         assert_eq!(pk.0.to_vec(), hex(&field("ed25519_public_hex")));
-        let keys = DeviceKeys::from_ed25519(&pk.0, &sk.0).unwrap();
+        let keys = DeviceKeys::from_ed25519(&pk.0, &sk.0, None).unwrap();
         assert_eq!(keys.pk.0.to_vec(), hex(&field("x25519_public_hex")));
         assert_eq!(keys.sk.0.to_vec(), hex(&field("x25519_secret_hex")));
 
@@ -708,6 +765,7 @@ mod tests {
             &packet,
             &keys,
             &Expect {
+                format: FORMAT,
                 device_id: &text("device_id"),
                 relay_uuid: Some(&session),
             },
@@ -803,6 +861,7 @@ mod tests {
             &packet,
             &keys(),
             &Expect {
+                format: FORMAT,
                 device_id: DEVICE,
                 relay_uuid: None,
             },

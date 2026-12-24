@@ -1,6 +1,6 @@
 # The Windows-only unit tests of privacy mode, its registry recovery, the
-# virtual display and the portable service's pipe, shared memory and file
-# rights. The
+# virtual display, the portable service's pipe, shared memory and file
+# rights, and where the fleet tasks write files. The
 # Tests workflow runs on Linux and can't run them, and the Headless
 # workflow builds far more than they need. This job builds the library's
 # test binary once, without optimisation, and runs only these modules.
@@ -26,6 +26,8 @@ on:
       - "src/server/connection.rs"
       - "src/server/display_service.rs"
       - "libs/scrap/src/dxgi/**"
+      - "src/fleet/place.rs"
+      - "src/fleet/wazuh/win.rs"
       - ".github/workflows/windows-tests.yml"
 
 permissions:
@@ -111,3 +113,4 @@ jobs:
           cargo test --locked --features headless --lib -- --show-output
           "server::clipboard_service::" "privacy_mode::" "reg_display_settings::" "virtual_display_manager::"
           "ipc::portable::" "server::portable_service::" "platform::windows::acl::"
+          "fleet::place::" "fleet::wazuh::win::"
