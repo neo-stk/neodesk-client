@@ -556,15 +556,9 @@ support_build = read(".github/workflows/support-build.yml")
 for needle in ("workflow_dispatch:", "uses: ./.github/workflows/companion-build.yml", "names: support",
                "generation_id:", "config_b64:", "client_commit:", "targets_json:"):
     require(".github/workflows/support-build.yml", support_build, needle)
-# The Windows job runs the std-only tests of these files by path; a renamed
-# file would fail the build there.
-std_only = re.search(r"foreach \(\$file in ([^)]*)\)", flutter_build)
-if not std_only:
-    failures.append(".github/workflows/flutter-build.yml: the std-only test loop is gone")
-else:
-    for relative in re.findall(r"'([^']+)'", std_only.group(1)):
-        if not exists(relative):
-            failures.append(f".github/workflows/flutter-build.yml: tests {relative}, which does not exist")
+# The Windows job runs the tests of the modules that need only the standard
+# library; the script fails on a file that is gone.
+require(".github/workflows/flutter-build.yml", flutter_build, "python scripts/test_standalone.py")
 for relative in ("res/neodesk.desktop", "res/neodesk-link.desktop", "res/neodesk.service",
                  "flutter/windows/runner/Runner.rc", "flutter/macos/Runner/Configs/AppInfo.xcconfig"):
     if "NeoDesk Client" in read(relative):
