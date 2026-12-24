@@ -364,7 +364,8 @@ impl ApplicationHandler<(String, CustomEvent)> for WhiteboardApplication {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if !self.close_requested {
-            for state in self.windows.iter() {
+            // Only the click rings change by themselves
+            for state in self.windows.iter().filter(|state| !state.ripples.is_empty()) {
                 state.window.request_redraw();
             }
         } else {
