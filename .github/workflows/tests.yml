@@ -80,6 +80,10 @@ jobs:
       # 1.6 GB are what the caches of the release builds need of the
       # repository's 10 GB.
 
+      # The Windows build runs them before it compiles anything
+      - name: Modules that test on their own
+        run: python3 scripts/test_standalone.py
+
       # The portable package's file table (libs/portable/generate.py)
       - name: Portable packer
         run: |
@@ -128,6 +132,9 @@ jobs:
       # with the password prompt need a Mac (macos-update-tests.yml)
       - name: macOS update script
         run: python3 res/update/test_macos_update_scripts.py
+
+  licences:
+    uses: ./.github/workflows/licences.yml
 
   bridge:
     uses: ./.github/workflows/bridge.yml

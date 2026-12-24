@@ -780,12 +780,46 @@ def stage_libdrmtap_license(dest_dir):
 FLUTTER_PUB_FLAG = ' --no-pub' if os.environ.get('NEODESK_FLUTTER_LOCKED') == '1' else ''
 
 
+def add_licence_file(app_dir, features):
+    """THIRD-PARTY-LICENSES.txt in the app's folder: the licence of NeoDesk
+    and of everything in the package. The About page opens it. The build
+    workflows look the crates up (licences.yml) and name the folder; a local
+    build without them goes without the file."""
+    crates = os.environ.get('NEODESK_LICENCE_CRATES')
+    if not crates:
+        print('No NEODESK_LICENCE_CRATES: the app comes without its licence texts '
+              '(python3 scripts/licences.py check --out DIR makes them)')
+        return
+    arm = platform.machine().lower() in ('arm64', 'aarch64')
+    arch = 'aarch64' if arm else 'x86_64'
+    vcpkg_arch = 'arm64' if arm else 'x64'
+    if windows:
+        target, triplet, extra = f'{arch}-pc-windows-msvc', f'{vcpkg_arch}-windows-static', 'windows printer'
+        assets = 'data/flutter_assets'
+    elif osx:
+        target, triplet, extra = f'{arch}-apple-darwin', f'{vcpkg_arch}-osx', ''
+        assets = '../Frameworks/App.framework/Resources/flutter_assets'
+    else:
+        target, triplet, extra = f'{arch}-unknown-linux-gnu', f'{vcpkg_arch}-linux', ''
+        extra = 'libdrmtap' if 'drm' in features.split(',') else ''
+        assets = 'data/flutter_assets'
+    command = [sys.executable, os.path.join(REPO_ROOT, 'scripts', 'licences.py'), 'file',
+               '--crates', os.path.join(crates, f'desktop-{target}.json'), '--features', features,
+               '--vcpkg', os.path.join(os.environ['VCPKG_ROOT'], 'installed', triplet),
+               '--notices', os.path.join(app_dir, assets, 'NOTICES.Z'),
+               '--with', 'app'] + extra.split()
+    subprocess.run(command + ['--out', os.path.join(app_dir, 'THIRD-PARTY-LICENSES.txt')], check=True)
+
+
 def build_flutter_deb(version, features):
     if not skip_cargo:
         system2(f'cargo build --locked --features {features} --lib --release')
         ffi_bindgen_function_refactor()
     os.chdir('flutter')
     system2(f'flutter build linux --release{FLUTTER_PUB_FLAG}')
+    # Before the licence file, which reads its licence
+    libdrmtap_so = build_libdrmtap_so() if 'drm' in features.split(',') else None
+    add_licence_file(flutter_build_dir, features)
     system2('mkdir -p tmpdeb/usr/bin/')
     system2('mkdir -p tmpdeb/usr/share/neodesk')
     system2('mkdir -p tmpdeb/usr/share/neodesk/files/systemd/')
@@ -816,12 +850,11 @@ def build_flutter_deb(version, features):
     # --no-drm). The root service dlopens it in-process by absolute path.
     # `features` is the comma-joined string, so split it: a bare substring test would also match any
     # future feature merely containing "drm" (drm-lease, vaapi-drm).
-    ships_so = 'drm' in features.split(',')
-    if ships_so:
+    if libdrmtap_so:
         # Same artifact assertion as the --package path. Under --skip-cargo nothing here rebuilt the
         # binary, so `features` says what was ASKED for while the staged bundle can be anything.
         assert_staged_binary_is_drm()
-        stage_libdrmtap_into_deb(build_libdrmtap_so())
+        stage_libdrmtap_into_deb(libdrmtap_so)
 
     system2('mkdir -p tmpdeb/DEBIAN')
     generate_control_file(version)
@@ -1020,6 +1053,7 @@ def build_flutter_dmg(version, features):
     app = macos_app_name()
     bundle = f'./build/macos/Build/Products/Release/{app}.app'
     system2(f'cp -rf ../target/release/service "{bundle}/Contents/MacOS/"')
+    add_licence_file(f'{bundle}/Contents/Resources', features)
     reseal_macos_bundle(bundle)
     os.chdir("..")
 
@@ -1071,6 +1105,7 @@ def build_flutter_windows(version, features, skip_portable_pack):
     # build files only
     shutil.copy2(os.path.join(_cargo_target, 'release', 'dylib_virtual_display.dll'),
                  flutter_build_dir_2)
+    add_licence_file(flutter_build_dir_2, features)
     if skip_portable_pack:
         return
     os.chdir('libs/portable')

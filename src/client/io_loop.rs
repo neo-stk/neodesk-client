@@ -1830,13 +1830,19 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         Some(file_response::Union::Block(block)) => {
-                            if let Some(job) = fs::get_job(block.id, &mut self.write_jobs) {
-                                if let Err(_err) = job.write(block).await {
-                                    // to-do: add "skip" for writing job
-                                }
+                            let id = block.id;
+                            let mut failed = None;
+                            if let Some(job) = fs::get_job(id, &mut self.write_jobs) {
+                                let written = job.write(block).await;
                                 if job.r#type == fs::JobType::Generic {
+                                    failed = written.err().map(|err| (job.file_num(), err));
                                     self.update_jobs_status();
                                 }
+                            }
+                            // The rest of the transfer would fail the same way
+                            if let Some((file_num, err)) = failed {
+                                self.cancel_transfer_job(id, peer).await;
+                                self.handle_job_status(id, file_num, Some(err.to_string()));
                             }
                         }
                         Some(file_response::Union::Done(d)) => {

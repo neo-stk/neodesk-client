@@ -1,0 +1,140 @@
+{
+  "crates": {
+    "default_net": {
+      "licence": "MIT",
+      "texts": [
+        "texts/default-net.txt"
+      ]
+    },
+    "cidre": {
+      "licence": "MIT",
+      "texts": [
+        "texts/cidre.txt"
+      ]
+    },
+    "cidre-macros": {
+      "licence": "MIT",
+      "texts": [
+        "texts/cidre.txt"
+      ]
+    }
+  },
+  "vcpkg": {
+    "aom": "BSD-2-Clause",
+    "libjpeg-turbo": "BSD-3-Clause AND IJG",
+    "libsodium": "ISC",
+    "opus": "BSD-3-Clause",
+    "libvpx": "BSD-3-Clause",
+    "libyuv": "BSD-3-Clause",
+    "mfx-dispatch": "BSD-3-Clause",
+    "ffmpeg": "see its text",
+    "ffnvcodec": "MIT",
+    "amd-amf": "MIT"
+  },
+  "ffmpeg": {
+    "GNU LESSER GENERAL PUBLIC LICENSE Version 2.1": "LGPL-2.1-or-later",
+    "GNU LESSER GENERAL PUBLIC LICENSE Version 3": "LGPL-3.0-or-later",
+    "GNU GENERAL PUBLIC LICENSE Version 2": "GPL-2.0-or-later",
+    "GNU GENERAL PUBLIC LICENSE Version 3": "GPL-3.0-or-later"
+  },
+  "vcpkg-build-only": [
+    "pkgconf",
+    "vcpkg-cmake",
+    "vcpkg-cmake-config",
+    "vcpkg-cmake-get-vars",
+    "vcpkg-make",
+    "vcpkg-msbuild",
+    "vcpkg-pkgconfig-get-modules",
+    "vcpkg-tool-meson"
+  ],
+  "flutter-without-notice": [
+    "flutter_localizations",
+    "flutter_test",
+    "flutter_web_plugins",
+    "sky_engine",
+    "image_picker_android",
+    "image_picker_ios"
+  ],
+  "with": {
+    "app": [
+      {
+        "name": "IBM Plex Sans and IBM Plex Mono (IBM)",
+        "licence": "OFL-1.1",
+        "texts": [
+          "flutter/assets/fonts/IBMPlex-OFL.txt"
+        ]
+      },
+      {
+        "name": "Funnel Display",
+        "licence": "OFL-1.1",
+        "texts": [
+          "flutter/assets/fonts/FunnelDisplay-OFL.txt"
+        ]
+      },
+      {
+        "name": "Material Symbols (Google)",
+        "licence": "Apache-2.0",
+        "texts": [
+          "flutter/assets/fonts/MaterialSymbols-LICENSE.txt"
+        ]
+      },
+      {
+        "name": "Phosphor Icons",
+        "licence": "MIT",
+        "texts": [
+          "texts/phosphor.txt"
+        ]
+      },
+      {
+        "name": "Twemoji flags",
+        "licence": "CC-BY-4.0",
+        "texts": [
+          "texts/twemoji.txt"
+        ]
+      }
+    ],
+    "libdrmtap": [
+      {
+        "name": "libdrmtap",
+        "licence": "MIT",
+        "texts": [
+          "third_party/libdrmtap/LICENSE"
+        ]
+      }
+    ],
+    "windows": [
+      {
+        "name": "RustDeskTempTopMostWindow (WindowInjection.dll)",
+        "licence": "MIT",
+        "texts": [
+          "texts/topmostwindow.txt"
+        ]
+      },
+      {
+        "name": "usbmmidd_v2, the virtual display driver by Amyuni Technologies",
+        "licence": "its own terms",
+        "texts": [
+          "texts/usbmmidd.txt"
+        ]
+      }
+    ],
+    "printer": []
+  },
+  "by-source-comment": "open, see the owner's decision. Only these three; a new part needs a licence.",
+  "by-source": {
+    "hwcodec": {
+      "line": "hwcodec, by RustDesk, from github.com/rustdesk-org/hwcodec. It contains code under these licences:",
+      "texts": [
+        "texts/hwcodec-sdks.txt"
+      ]
+    },
+    "impersonate_system": {
+      "line": "impersonate_system, from github.com/rustdesk-org/impersonate-system.",
+      "texts": []
+    },
+    "printer": {
+      "line": "RustDesk printer driver and printer adapter (RustDeskPrinterDriver, printer_driver_adapter.dll), by RustDesk, from the releases of github.com/rustdesk/hbb_common, unchanged except for the signature our build adds to the DLL.",
+      "texts": []
+    }
+  }
+}

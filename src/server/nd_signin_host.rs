@@ -36,6 +36,10 @@ pub fn logon_state() -> Option<LogonState> {
 /// The console's state now, in the order of the wire format: prelogin,
 /// locked, logon_ui, desktop
 pub fn logon_state_now() -> Option<LogonState> {
+    // A failed query must not pass for a sign-in screen: a password is typed there
+    #[cfg(windows)]
+    let prelogin = crate::platform::prelogin()?;
+    #[cfg(not(windows))]
     let prelogin = crate::platform::is_prelogin();
     let locked = !prelogin && crate::platform::is_locked();
     #[cfg(windows)]

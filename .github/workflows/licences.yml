@@ -1,0 +1,65 @@
+# The licence texts of the Rust crates in our packages, for every system at
+# once: cargo-about reads the crates, nothing is compiled. A crate without a
+# licence we know fails here, on the pull request that brings it in.
+#
+# The build workflows run it beside the bridge, so no build waits for it, and
+# take the artifact; scripts/licences.py puts the package's file together
+# there (build.py, packaging/headless).
+name: Licence texts
+
+on:
+  workflow_call:
+    inputs:
+      kind:
+        description: "desktop, headless or all"
+        type: string
+        default: all
+      source-ref:
+        description: "The commit the build compiles. Empty is the workflow's own commit."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_ABOUT_VERSION: "0.9.3"
+  CARGO_ABOUT_SHA256: "3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4"
+
+jobs:
+  crates:
+    name: Licences of the crates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.source-ref || github.sha }}
+          submodules: recursive
+
+      # rustup installs the version of rust-toolchain.toml with the first cargo
+      - name: Look up the licences
+        run: |
+          mkdir -p licence-crates
+          echo "Made by scripts/licences.py" > licence-crates/README
+          if [ ! -f scripts/licences.py ]; then
+            echo "::notice::This commit is older than the licence file."
+            exit 0
+          fi
+          name="cargo-about-${CARGO_ABOUT_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o about.tar.gz \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/${CARGO_ABOUT_VERSION}/${name}.tar.gz"
+          echo "${CARGO_ABOUT_SHA256}  about.tar.gz" | sha256sum -c -
+          tar xzf about.tar.gz -C "${RUNNER_TEMP}"
+          export CARGO_ABOUT="${RUNNER_TEMP}/${name}/cargo-about"
+          cargo fetch --locked
+          python3 scripts/licences.py check --kind "${{ inputs.kind }}" --out licence-crates
+
+      - name: Upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: licence-crates-${{ inputs.kind }}
+          path: licence-crates
+          if-no-files-found: error

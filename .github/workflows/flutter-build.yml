@@ -90,6 +90,8 @@ env:
   NEODESK_GENERIC_SUPPORT: "${{ inputs.generic-support && '1' || '' }}"
   NEODESK_RELEASE_VERSION: ${{ inputs.version }}
   NEODESK_COMPANION_VERSION: ${{ inputs.companion-version }}
+  # licences.yml's artifact, for build.py. The Linux container has its own path.
+  NEODESK_LICENCE_CRATES: "${{ github.workspace }}/licence-crates"
   # The app's name: the MSI's product, folder and service, the macOS bundle
   # (<name>.app) and the name the signatures carry.
   APP_DISPLAY_NAME: ${{ (inputs.support-config-b64 != '' || inputs.generic-support) && 'NeoDesk Companion' || 'NeoDesk Desktop' }}
@@ -283,6 +285,14 @@ jobs:
       source-ref: ${{ inputs.source-ref }}
       release-build: ${{ inputs.release-build }}
 
+  # The licence texts for the packages, beside the bridge: no build waits
+  licences:
+    needs: [plan]
+    uses: ./.github/workflows/licences.yml
+    with:
+      kind: desktop
+      source-ref: ${{ inputs.source-ref }}
+
   build-RustDeskTempTopMostWindow:
     needs: [plan]
     if: needs.plan.outputs.topmost != '[]'
@@ -300,7 +310,7 @@ jobs:
 
   build-for-windows-flutter:
     name: ${{ matrix.job.target }}
-    needs: [plan, build-RustDeskTempTopMostWindow, generate-bridge]
+    needs: [plan, build-RustDeskTempTopMostWindow, generate-bridge, licences]
     # Runs when one bridge or TopMostWindow leg failed too: the leg that needs the
     # missing artifact then fails at its download, the other builds go on.
     if: >-
@@ -343,6 +353,12 @@ jobs:
 
       - name: Validate desktop packaging contract
         run: python scripts/validate_desktop_packaging.py
+
+      - name: Fetch the licences of the crates
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: licence-crates-desktop
+          path: licence-crates
 
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -488,15 +504,13 @@ jobs:
       # the user's fonts; the files need only std, so their tests run without
       # building the client.
       - name: Test the install command builders
-        shell: pwsh
+        shell: bash
         run: |
-          foreach ($file in 'src/platform/windows/install_commands.rs', 'src/platform/windows/link_schemes.rs', 'src/onboard/grants.rs', 'src/onboard/device_key.rs', 'src/hbbs_http/pairing_proof.rs', 'src/tray_model.rs', 'src/onboard/install_file.rs', 'src/onboard/companion_policy.rs', 'src/onboard/scam_guard.rs', 'src/platform/marker_font.rs', 'src/platform/macos/renamed_bundle.rs') {
-            $name = [IO.Path]::GetFileNameWithoutExtension($file)
-            rustc --edition 2021 --test $file -o "$env:RUNNER_TEMP\${name}_test.exe"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & "$env:RUNNER_TEMP\${name}_test.exe"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          if [ -f scripts/test_standalone.py ]; then
+            python scripts/test_standalone.py
+          else
+            echo "::notice::This commit is older than the script."
+          fi
 
       # The Rust cache's key names every installed toolchain, and the runner
       # brings a stable of its own that changes with the runner's image. With
@@ -817,7 +831,7 @@ jobs:
   build-for-macOS:
     name: ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
-    needs: [plan, generate-bridge]
+    needs: [plan, generate-bridge, licences]
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.macos != '[]' &&
       needs.generate-bridge.result != 'skipped'
@@ -995,6 +1009,12 @@ jobs:
           # every later run with the same Cargo.lock restored that one entry
           # and built all crates again.
           cache-on-failure: false
+
+      - name: Fetch the licences of the crates
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: licence-crates-desktop
+          path: licence-crates
 
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -1212,7 +1232,7 @@ jobs:
           fi
 
   build-rustdesk-linux:
-    needs: [plan, generate-bridge]
+    needs: [plan, generate-bridge, licences]
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.linux != '[]' &&
       needs.generate-bridge.result != 'skipped'
@@ -1297,6 +1317,13 @@ jobs:
         run: |
           # only build cdylib
           sed -i  "s/\[\"cdylib\", \"staticlib\", \"rlib\"\]/\[\"cdylib\"\]/g" Cargo.toml
+
+      - name: Fetch the licences of the crates
+        if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: licence-crates-desktop
+          path: licence-crates
 
       - name: Restore bridge files
         if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true'
@@ -1550,6 +1577,7 @@ jobs:
             export NEODESK_RELEASE_VERSION="${{ inputs.version }}"
             # The .so built on the runner; build.py checks it comes from the pinned checkout.
             export DRMTAP_PREBUILT_DIR=/workspace/third_party/libdrmtap/build-pkg
+            export NEODESK_LICENCE_CRATES=/workspace/licence-crates
             # build.py names the features, so the library and the packaging agree on drm.
             FEATURES="$(python3 ./build.py --flutter --hwcodec --unix-file-copy-paste --print-features)"
             echo "cargo features: ${FEATURES}"
@@ -1625,7 +1653,8 @@ jobs:
             popd
             export CARGO_INCREMENTAL=0
             export DEB_ARCH=${{ matrix.job.deb_arch }}
-            python3 ./build.py --flutter --skip-cargo
+            # The flags name what the library above was built with
+            python3 ./build.py --flutter --hwcodec --unix-file-copy-paste --skip-cargo
             SO_SHA256="$(cat /workspace/third_party/libdrmtap/build-pkg/libdrmtap.sha256)"
             for name in neodesk*??.deb; do
               python3 scripts/check_drm_package.py "$name" --so-sha256 "${SO_SHA256}"

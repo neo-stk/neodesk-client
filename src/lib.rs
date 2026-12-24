@@ -15,6 +15,7 @@ pub use platform::{
 #[cfg(not(any(target_os = "ios")))]
 /// cbindgen:ignore
 mod server;
+mod auto_login;
 #[cfg(not(any(target_os = "ios")))]
 pub use self::server::*;
 mod client;

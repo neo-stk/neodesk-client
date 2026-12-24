@@ -1,0 +1,31 @@
+# cargo-about's settings, for scripts/licences.py. A crate whose licence is
+# not in this list fails the check. Each one goes with the AGPL-3.0; the
+# first that fits is taken where a crate offers a choice.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "MIT-0",
+    "BSL-1.0",
+    "IJG",
+    "CC0-1.0",
+    "Unlicense",
+    "WTFPL",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CDLA-Permissive-2.0",
+    "MPL-2.0",
+    "GPL-3.0-or-later",
+    "AGPL-3.0-only",
+    "AGPL-3.0-or-later",
+]
+# Only the crate's own folder. licences.py finds what lies deeper, such as
+# the C library inside a -sys crate; reading every source file takes a minute.
+max-depth = 1
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
