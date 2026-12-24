@@ -2274,7 +2274,7 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{start_menu}\\\"
         );
         reg_value_start_menu_shortcuts = "1".to_owned();
     }
-    let install_printer = options.contains("printer");
+    let install_printer = remote_printer::SUPPORTED && options.contains("printer");
     if install_printer {
         reg_value_printer = "1".to_owned();
     }
@@ -4665,7 +4665,12 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
     let (uninstall_printer_cmd, install_printer_cmd) = if is_printer_installed {
         (
             format!("\"{}\" --uninstall-remote-printer", &src_exe),
-            format!("\"{}\" --install-remote-printer", &src_exe),
+            // An older arm64 version may have set it up
+            if remote_printer::SUPPORTED {
+                format!("\"{}\" --install-remote-printer", &src_exe)
+            } else {
+                "".to_owned()
+            },
         )
     } else {
         ("".to_owned(), "".to_owned())
