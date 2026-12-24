@@ -411,6 +411,7 @@ pub fn run_agent() -> i32 {
     let app = if unsafe { libc::geteuid() } == 0 {
         copy
     } else {
+        hide_from_launch_services(&copy);
         Path::new(renamed_bundle::APPLICATIONS).join(copy.file_name().unwrap_or_default())
     };
     let err = Command::new(app.join("Contents/MacOS").join(name)).arg("--server").exec();
@@ -419,6 +420,23 @@ pub fn run_agent() -> i32 {
     // way to /Applications
     std::thread::sleep(Duration::from_secs(10));
     1
+}
+
+/// Takes the copy out of the list of apps macOS opens links and files with: a
+/// program that runs from a bundle puts the bundle there, and this one just
+/// did. The person's app is the one in /Applications. Again in every session,
+/// a little later, so it comes after macOS.
+fn hide_from_launch_services(copy: &Path) {
+    const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+    // The shell ends at once, and what it leaves is no child of the app
+    let started = Command::new("/bin/sh")
+        .args(["-c", "(/bin/sleep 10; \"$0\" -u \"$1\") >/dev/null 2>&1 &", LSREGISTER])
+        .arg(copy)
+        .stdin(Stdio::null())
+        .status();
+    if let Err(err) = started {
+        eprintln!("{}: {err}", copy.display());
+    }
 }
 
 #[cfg(test)]
