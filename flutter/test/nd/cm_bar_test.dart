@@ -678,6 +678,37 @@ void main() {
     expect(find.text('Fernhill IT'), findsOneWidget);
   });
 
+  testWidgets('the window hears where the bar and its panel are',
+      (tester) async {
+    useLanguage('en');
+    final told = <List<Rect>>[];
+    Future<void> show(String name, {Widget? panel}) => pumpScreen(
+        tester,
+        CmBarWindow(
+            onParts: told.add,
+            bar: CmSessionBar(
+                text: cmBarText([name]), onStop: () {}, onExpand: () {}),
+            panel: panel),
+        size: const Size(760, 472));
+    Rect seen(Type part) => tester.getRect(find.byType(part));
+    await show('Mara');
+    expect(told, [
+      [seen(CmSessionBar)]
+    ]);
+    // A longer sentence makes the bar wider
+    await show('Mara Magdalena Jensen');
+    expect(told.last, [seen(CmSessionBar)]);
+    expect(told.last.single.width, greaterThan(told.first.single.width));
+    await show('Mara Magdalena Jensen',
+        panel: CmBarPanel(
+            title: 'Chat', onClose: () {}, child: const SizedBox()));
+    expect(told.last, [seen(CmSessionBar), seen(CmBarPanel)]);
+    expect(told, hasLength(3));
+    // The card comes: nothing is cut any more
+    await tester.pumpWidget(const SizedBox());
+    expect(told.last, isEmpty);
+  });
+
   test('a named caller is no vouched caller (#673)', () {
     // What the connection manager sends for a named caller
     final sent = Client.fromJson(_olga.toJson());

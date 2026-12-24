@@ -481,6 +481,10 @@ class ConnectionManagerState extends State<ConnectionManager>
       final showFiles = hasFileSession || jobs.isNotEmpty;
       final name = people.length == 1 ? people.first : '';
       final content = CmBarWindow(
+        onParts: isLinux
+            ? (parts) => RdPlatformChannel.instance
+                .cutWindow(parts, radius: NdSize.radius)
+            : null,
         bar: ExcludeFocus(
           excluding: guard,
           child: CmSessionBar(

@@ -2,6 +2,8 @@
 
 #include "bump_mouse.h"
 
+#include <math.h>
+
 #include <flutter_linux/flutter_linux.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
@@ -18,6 +20,9 @@ struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
   FlMethodChannel* host_channel;
+  GtkWindow* window;
+  // The parts of the window that are to be seen (cutWindow), or null: all of it
+  cairo_region_t* cut;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -105,12 +110,57 @@ static void on_subwindow_created(FlPluginRegistry* registry) {
 
 GtkWidget *find_gl_area(GtkWidget *widget);
 
+// Without a compositor X11 shows the transparent parts of a window black, so
+// the window is cut to what is to be seen. With one it stays whole, for the
+// shadows and smooth edges. A window that started without one has no
+// transparency (try_set_transparent) and stays cut.
+static void apply_cut(MyApplication* self) {
+  if (self->window == nullptr) return;
+  GtkWidget* window = GTK_WIDGET(self->window);
+  GdkScreen* screen = gtk_widget_get_screen(window);
+  gboolean transparent = gdk_screen_is_composited(screen) &&
+      gtk_widget_get_visual(window) == gdk_screen_get_rgba_visual(screen);
+  gtk_widget_shape_combine_region(window, transparent ? nullptr : self->cut);
+}
+
+// Takes {"radius": r, "parts": [x, y, width, height, ...]}.
+static void set_cut(MyApplication* self, FlValue* args) {
+  g_clear_pointer(&self->cut, cairo_region_destroy);
+  FlValue* parts = fl_value_lookup_string(args, "parts");
+  int radius = fl_value_get_int(fl_value_lookup_string(args, "radius"));
+  size_t count = fl_value_get_length(parts) / 4;
+  if (count > 0) self->cut = cairo_region_create();
+  for (size_t i = 0; i < count; i++) {
+    int n[4];
+    for (int j = 0; j < 4; j++) {
+      n[j] = fl_value_get_int(fl_value_get_list_value(parts, i * 4 + j));
+    }
+    int r = MIN(radius, MIN(n[2], n[3]) / 2);
+    cairo_rectangle_int_t middle = {n[0], n[1] + r, n[2], n[3] - 2 * r};
+    cairo_region_union_rectangle(self->cut, &middle);
+    // The rows of the round corners, at the top and at the bottom
+    for (int row = 0; row < r; row++) {
+      double up = r - row - 0.5;
+      int in = (int)(r - sqrt(r * r - up * up));
+      cairo_rectangle_int_t top = {n[0] + in, n[1] + row, n[2] - 2 * in, 1};
+      cairo_rectangle_int_t bottom = {top.x, n[1] + n[3] - 1 - row, top.width, 1};
+      cairo_region_union_rectangle(self->cut, &top);
+      cairo_region_union_rectangle(self->cut, &bottom);
+    }
+  }
+  apply_cut(self);
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
 
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
+  self->window = window;
+  g_object_add_weak_pointer(G_OBJECT(window), (gpointer*)&self->window);
+  g_signal_connect_object(gtk_window_get_screen(window), "composited-changed",
+                          G_CALLBACK(apply_cut), self, G_CONNECT_SWAPPED);
   gtk_window_set_decorated(window, FALSE);
   // try setting the app's icon, which uses the system cache
   GtkIconTheme* theme = gtk_icon_theme_get_default();
@@ -233,6 +283,7 @@ static gboolean my_application_local_command_line(GApplication* application, gch
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+  g_clear_pointer(&self->cut, cairo_region_destroy);
   g_clear_object(&self->host_channel);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
@@ -304,6 +355,9 @@ void host_channel_call_handler(FlMethodChannel* channel, FlMethodCall* method_ca
     }
 
     fl_value_unref(result_value);
+  } else if (strcmp(fl_method_call_get_name(method_call), "cutWindow") == 0) {
+    set_cut(MY_APPLICATION(user_data), fl_method_call_get_args(method_call));
+    fl_method_call_respond_success(method_call, nullptr, nullptr);
   }
 }
 

@@ -26,6 +26,24 @@ class RdPlatformChannel {
     return result ?? false;
   }
 
+  /// Linux: only [parts] of this window, with round corners, are to be seen,
+  /// or all of it when there are none. The runner does that while no
+  /// compositor shows the transparent rest as such (my_application.cc).
+  Future<void> cutWindow(List<Rect> parts, {required double radius}) {
+    assert(isLinux);
+    return _hostMethodChannel.invokeMethod("cutWindow", {
+      "radius": radius.round(),
+      "parts": [
+        for (final part in parts) ...[
+          part.left.floor(),
+          part.top.floor(),
+          part.right.ceil() - part.left.floor(),
+          part.bottom.ceil() - part.top.floor(),
+        ]
+      ],
+    });
+  }
+
   /// Change the theme of the system window
   Future<void> changeSystemWindowTheme(SystemWindowTheme theme) {
     assert(isMacOS);
