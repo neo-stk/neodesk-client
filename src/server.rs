@@ -1080,6 +1080,8 @@ mod kx_minimum_tests {
     /// `picked`; returns the handshake's result and the close reason the
     /// controller read after it, if any.
     async fn controller_picks(picked: u32) -> (ResultType<()>, Option<String>) {
+        // The handshake reads the device key
+        let _key = crate::ipc::device_key_tests::lock();
         let listener = new_listener("127.0.0.1:0", false).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let controller = tokio::spawn(async move {

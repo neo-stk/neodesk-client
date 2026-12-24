@@ -98,7 +98,11 @@ pub async fn listen<I: Interface>(
                 let password = password.clone();
                 let mut forward = Framed::new(forward, BytesCodec::new());
                 let mut close_port_forward = false;
-                match connect_and_login(&id, &password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward).await {
+                let result = connect_and_login(&id, &password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward).await;
+                if !matches!(result, Ok(Some(_))) {
+                    lc.write().unwrap().forget_refused_password(&interface.get_lch().read().unwrap());
+                }
+                match result {
                     Ok(Some((stream, frames))) => {
                         lc.write().unwrap().take_login(&interface.get_lch().read().unwrap());
                         tokio::spawn(async move {

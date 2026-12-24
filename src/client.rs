@@ -1814,6 +1814,8 @@ pub struct LoginConfigHandler {
     /// it down, its password changed meanwhile (a one-time password changes
     /// after each session): nobody typed a wrong one.
     password_from_last_login: bool,
+    /// The password sent last, also after the other computer turned it down.
+    sent_password: Vec<u8>,
     shared_password: Option<String>, // Store the shared password
     pub enable_trusted_devices: bool,
     pub record_state: bool,
@@ -1841,10 +1843,26 @@ impl LoginConfigHandler {
             port_forward: target,
             hash: Default::default(),
             nd_caller_secret: String::new(),
+            sent_password: Vec::new(),
             direct: None,
             received: false,
             ..self.clone()
         }
+    }
+
+    /// Drops the password the device turned down for `connection`, so the next
+    /// one asks instead of sending it again: after 7 wrong ones in a minute the
+    /// device takes none for a while. A newer password stays: another
+    /// connection may have logged in with it meanwhile.
+    pub fn forget_refused_password(&mut self, connection: &Self) {
+        if !connection.password.is_empty() || connection.sent_password.is_empty() {
+            return;
+        }
+        if self.password == connection.sent_password {
+            self.password.clear();
+        }
+        // Used once, as the first password
+        self.shared_password = None;
     }
 
     /// Takes over what the login of a tunnel's connection found out, so the
@@ -1870,6 +1888,7 @@ impl LoginConfigHandler {
     /// it is `last`, the one this session logged in with before.
     fn note_sent_password(&mut self, password: Vec<u8>, last: &[u8]) {
         self.password_from_last_login = !password.is_empty() && password == last;
+        self.sent_password = password.clone();
         self.password = password;
     }
 
@@ -4826,9 +4845,48 @@ mod nd_caller_secret_tests {
 
         web.note_sent_password(vec![7; 32], &[]);
         session.take_login(&web);
-        let next = session.for_tunnel_connection(("db".to_owned(), 5432));
+        let mut next = session.for_tunnel_connection(("db".to_owned(), 5432));
         assert_eq!(next.password, vec![7; 32]);
         assert_eq!(asks(&next), ("db".to_owned(), 5432, "".to_owned()));
+
+        // Turned down: the one after it asks, and doesn't send it again
+        next.note_sent_password(vec![7; 32], &[7; 32]);
+        next.password.clear();
+        session.forget_refused_password(&next);
+        assert!(session.for_tunnel_connection(("".to_owned(), 80)).password.is_empty());
+    }
+
+    /// The device got a new password. The person types it for one connection
+    /// while an older one is still on its way with the old password: its
+    /// refusal must not take the new one away, nor may a connection that ends
+    /// before it sent any.
+    #[test]
+    fn a_late_refusal_keeps_the_password_typed_meanwhile() {
+        let _config = crate::ipc::device_key_tests::lock();
+        let (old, new) = (vec![1; 32], vec![2; 32]);
+        let mut session = LoginConfigHandler::default();
+        session.id = "tunnel-late-refusal-test".to_owned();
+        session.password = old.clone();
+        session.remember = true;
+        let connection = |session: &LoginConfigHandler| session.for_tunnel_connection(("".to_owned(), 80));
+        let refuse = |connection: &mut LoginConfigHandler| {
+            connection.note_sent_password(old.clone(), &old);
+            connection.password.clear();
+        };
+        let (mut late, mut first, mut ended) = (connection(&session), connection(&session), connection(&session));
+
+        refuse(&mut first);
+        session.forget_refused_password(&first);
+        assert!(session.password.is_empty(), "the old password is sent again");
+        first.note_sent_password(new.clone(), &[]);
+        session.take_login(&first);
+
+        refuse(&mut late);
+        session.forget_refused_password(&late);
+        ended.password.clear();
+        session.forget_refused_password(&ended);
+        assert_eq!(session.password, new);
+        assert!(session.remember);
     }
 
     /// The controller copies the caller secret of signal's relay response
