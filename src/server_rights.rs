@@ -192,9 +192,13 @@ pub fn allow_installed() {
 /// services that take no such tasks, or have none.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn offer(options: &HashMap<String, String>) -> bool {
+    !fixed_by_install() && waits(options)
+}
+
+/// Whether `options` name a server that no administrator allowed.
+fn waits(options: &HashMap<String, String>) -> bool {
     let get = |name: &str| options.get(name).map_or("", String::as_str);
-    !fixed_by_install()
-        && !get(OPTION).is_empty()
+    !get(OPTION).is_empty()
         && !get(OPTION_KEY).trim().is_empty()
         && !is_granted(get(OPTION), get(OPTION_KEY))
 }
@@ -360,12 +364,12 @@ mod tests {
     fn the_page_offers_to_allow_a_server_that_waits() {
         let mut waiting = options(MINE);
         waiting.insert(OPTION.to_owned(), OPEN.to_owned());
-        assert!(offer(&waiting));
+        assert!(waits(&waiting));
         waiting.insert(OPTION.to_owned(), "MINE".to_owned());
-        assert!(!offer(&waiting));
+        assert!(!waits(&waiting));
         // No server, or a service that doesn't know the question
-        assert!(!offer(&options(NONE)));
-        assert!(!offer(&options(MINE)));
+        assert!(!waits(&options(NONE)));
+        assert!(!waits(&options(MINE)));
     }
 
     #[test]
