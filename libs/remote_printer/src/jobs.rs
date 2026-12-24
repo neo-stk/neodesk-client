@@ -192,12 +192,14 @@ impl Queue {
     /// The jobs in it; an error once the printer is deleted, also when a new
     /// one has its name: this queue is still the old one's.
     pub fn jobs(&self) -> ResultType<Vec<Job>> {
-        let mut info = PRINTER_INFO_6 { dwStatus: 0 };
+        // Windows asks for more room than a PRINTER_INFO_6 takes
+        let mut buffer = [0u64; 32];
         let mut needed = 0;
-        let size = std::mem::size_of::<PRINTER_INFO_6>() as u32;
-        if unsafe { GetPrinterW(self.printer, 6, &mut info as *mut _ as _, size, &mut needed) } == FALSE {
+        let size = std::mem::size_of_val(&buffer) as u32;
+        if unsafe { GetPrinterW(self.printer, 6, buffer.as_mut_ptr() as _, size, &mut needed) } == FALSE {
             bail!("the printer is gone: {}", io::Error::last_os_error());
         }
+        let info = unsafe { &*(buffer.as_ptr() as *const PRINTER_INFO_6) };
         if info.dwStatus & PRINTER_STATUS_PENDING_DELETION != 0 {
             bail!("the printer was deleted");
         }
