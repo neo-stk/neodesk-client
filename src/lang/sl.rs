@@ -75,6 +75,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-password-changed-title", "Geslo se je spremenilo"),
         ("nd-password-changed-text", "Geslo na drugem računalniku se je spremenilo, medtem ko je bila povezava prekinjena. Vnesite novo geslo, da se znova povežete."),
         ("nd-remote-paused", "Drugi računalnik je začasno ustavljen in trenutno ne sprejema povezav. Prosite osebo za njim, naj v NeoDesku izbere »Sprejemaj povezave«."),
+        ("nd-tunnel-too-many-connections", "Trenutno je iz vašega omrežja preveč povezav. Počakajte trenutek in poskusite znova."),
         ("Do you want to enter again?", "Želite znova vnesti?"),
         ("Connection Error", "Napaka pri povezavi"),
         ("nd-report-abuse", "Prijavi zlorabo"),

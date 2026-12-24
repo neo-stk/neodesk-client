@@ -75,6 +75,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-password-changed-title", "Pasahitza aldatu da"),
         ("nd-password-changed-text", "Beste ordenagailuko pasahitza aldatu egin da konexioa etenda zegoen bitartean. Idatzi pasahitz berria berriro konektatzeko."),
         ("nd-remote-paused", "Beste ordenagailua pausatuta dago eta ez du konexiorik onartzen orain. Eskatu bertan dagoen pertsonari NeoDesk-en «Onartu konexioak» aukeratzeko."),
+        ("nd-tunnel-too-many-connections", "Zure saretik konexio gehiegi daude une honetan. Itxaron une bat eta saiatu berriro."),
         ("Do you want to enter again?", "Berriro sartu nahi zara?"),
         ("Connection Error", "Konexio errorea"),
         ("nd-report-abuse", "Salatu gehiegikeria"),

@@ -75,6 +75,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-password-changed-title", "Kata sandi berubah"),
         ("nd-password-changed-text", "Kata sandi di komputer lain berubah saat koneksi terputus. Masukkan kata sandi baru untuk terhubung lagi."),
         ("nd-remote-paused", "Komputer lain sedang dijeda dan tidak menerima koneksi saat ini. Minta orang di komputer itu memilih \"Terima koneksi\" di NeoDesk."),
+        ("nd-tunnel-too-many-connections", "Terlalu banyak koneksi dari jaringan Anda saat ini. Tunggu sebentar lalu coba lagi."),
         ("Do you want to enter again?", "Apakah kamu ingin mencoba lagi?"),
         ("Connection Error", "Kesalahan koneksi"),
         ("nd-report-abuse", "Laporkan penyalahgunaan"),

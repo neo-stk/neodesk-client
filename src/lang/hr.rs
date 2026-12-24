@@ -75,6 +75,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-password-changed-title", "Lozinka je promijenjena"),
         ("nd-password-changed-text", "Lozinka na drugom računalu promijenila se dok je veza bila prekinuta. Unesite novu lozinku za ponovno povezivanje."),
         ("nd-remote-paused", "Drugo računalo je pauzirano i trenutno ne prihvaća veze. Zamolite osobu za njim da u NeoDesku odabere „Prihvaćaj veze”."),
+        ("nd-tunnel-too-many-connections", "Trenutačno je previše veza s vaše mreže. Pričekajte trenutak i pokušajte ponovno."),
         ("Do you want to enter again?", "Želite li ponovo unijeti lozinku?"),
         ("Connection Error", "Greška u spajanju"),
         ("nd-report-abuse", "Prijavi zlouporabu"),
