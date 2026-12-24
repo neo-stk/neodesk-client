@@ -3698,6 +3698,18 @@ pub async fn test_ipv6() -> Option<tokio::task::JoinHandle<()>> {
     }))
 }
 
+/// RustDesk from 1.5 on opens the way with numbered probes and goes on only
+/// once one of its own came back as an answer. Apps before it, and ours, send
+/// empty packets.
+fn punch_probe_answer(packet: &[u8]) -> Option<[u8; 12]> {
+    let mut answer: [u8; 12] = packet.try_into().ok()?;
+    if !answer.starts_with(b"RDP?") {
+        return None;
+    }
+    answer[3] = b'!';
+    Some(answer)
+}
+
 pub async fn punch_udp(
     socket: Arc<UdpSocket>,
     listen: bool,
@@ -3711,6 +3723,10 @@ pub async fn punch_udp(
     let mut last_send_time = Instant::now();
     let tm = Instant::now();
     let mut data = [0u8; 1500];
+    if !listen {
+        // The server's answers to the question for the port are no word from the peer
+        while socket.try_recv(&mut data).is_ok() {}
+    }
 
     loop {
         tokio::select! {
@@ -3733,11 +3749,20 @@ pub async fn punch_udp(
                 }
             }
             res = socket.recv(&mut data) => match res {
-                Err(e) => bail!("UDP punch failed, {packets_sent} packets sent: {e}"),
+                Err(e) => {
+                    // "Nobody listens on this port", as before the peer's end is open:
+                    // a lost packet like any other
+                    log::trace!("UDP punch, {packets_sent} packets sent: {e}");
+                    hbb_common::sleep(0.01).await;
+                }
                 Ok(n) => {
                     // log::debug!("UDP punch succeeded after sending {} packets after {:?}", packets_sent, tm.elapsed());
+                    let answer = punch_probe_answer(&data[..n]);
+                    if let Some(answer) = answer {
+                        socket.send(&answer).await.ok();
+                    }
                     if listen {
-                        if n == 0 {
+                        if n == 0 || answer.is_some() {
                             continue;
                         }
                         return Ok(Some(bytes::BytesMut::from(&data[..n])));
@@ -3869,6 +3894,32 @@ pub fn is_valid_untrusted_peer_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RustDesk sends nothing but probes until one is answered, and what comes
+    /// after them is the connection's first packet.
+    #[tokio::test]
+    async fn a_listener_answers_rustdesks_probes_and_waits_for_the_first_packet() {
+        let ours = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let theirs = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        ours.connect(theirs.local_addr().unwrap()).await.unwrap();
+        theirs.connect(ours.local_addr().unwrap()).await.unwrap();
+        let listener = tokio::spawn(punch_udp(ours, true));
+        theirs.send(b"RDP?12345678").await.unwrap();
+        let mut buf = [0u8; 64];
+        let answer = async {
+            loop {
+                match theirs.recv(&mut buf).await.unwrap() {
+                    0 => continue,
+                    n => return buf[..n].to_vec(),
+                }
+            }
+        };
+        let answer = tokio::time::timeout(Duration::from_secs(5), answer).await.expect("no answer");
+        assert_eq!(answer, b"RDP!12345678");
+        theirs.send(b"the connection's first packet").await.unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(5), listener).await.unwrap().unwrap().unwrap();
+        assert_eq!(&first.unwrap()[..], b"the connection's first packet");
+    }
 
     #[test]
     fn a_relay_session_id_has_only_letters_digits_and_dashes() {

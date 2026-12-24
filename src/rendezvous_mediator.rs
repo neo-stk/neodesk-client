@@ -1375,8 +1375,11 @@ async fn udp_nat_listen(
             is_kcp: true,
             ..meta
         };
-        crate::server::create_tcp_connection(server, stream.1, peer_addr_v4, true, meta).await?;
-        Ok(())
+        let (kcp, stream) = stream;
+        let ended = crate::server::create_tcp_connection(server, stream, peer_addr_v4, true, meta).await;
+        // The connection's stream is closed; its last bytes may still be on their way
+        kcp.finish().await;
+        ended
     };
     func.await.map_err(|e: anyhow::Error| {
         anyhow::anyhow!(
