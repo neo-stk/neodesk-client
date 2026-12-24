@@ -161,8 +161,10 @@ pub(super) fn create_font_face() -> ResultType<Face<'static>> {
         families: &[fontdb::Family::Monospace, fontdb::Family::SansSerif],
         ..fontdb::Query::default()
     };
-    let Some(font_id) = font_db.query(&query) else {
-        bail!("No monospace or sans-serif font found!");
+    // On Linux the query knows only one font for each of the two families, and
+    // that one is often not installed
+    let Some(font_id) = font_db.query(&query).or_else(|| any_upright_font(&font_db)) else {
+        bail!("No font found!");
     };
     let Some((font_source, face_index)) = font_db.face_source(font_id) else {
         bail!("No face found for font!");
@@ -177,4 +179,22 @@ pub(super) fn create_font_face() -> ResultType<Face<'static>> {
     });
     let face = Face::parse(font_data, face_index)?;
     Ok(face)
+}
+
+/// An installed upright font that has the letters, a monospaced one first.
+fn any_upright_font(font_db: &fontdb::Database) -> Option<fontdb::ID> {
+    let mut fonts: Vec<_> = font_db
+        .faces()
+        .filter(|face| face.style == fontdb::Style::Normal)
+        .collect();
+    let regular = fontdb::Weight::NORMAL.0;
+    fonts.sort_by_key(|face| (!face.monospaced, face.weight.0.abs_diff(regular)));
+    fonts.into_iter().map(|face| face.id).find(|id| {
+        let has_letters = |data: &[u8], index| {
+            Face::parse(data, index).map_or(false, |face| {
+                "Aa0".chars().all(|letter| face.glyph_index(letter).is_some())
+            })
+        };
+        font_db.with_face_data(*id, has_letters) == Some(true)
+    })
 }
