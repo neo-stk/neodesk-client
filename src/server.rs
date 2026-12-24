@@ -266,7 +266,7 @@ pub async fn create_tcp_connection(
         );
         tell_refused(
             &mut stream,
-            crate::onboard::companion_policy::UNENCRYPTED_REFUSED_REASON.to_owned(),
+            crate::kx_minimum::UNENCRYPTED_REFUSED_REASON.to_owned(),
         )
         .await;
         bail!("unencrypted connection refused");

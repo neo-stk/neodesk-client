@@ -135,8 +135,6 @@ pub fn unencrypted_refused(
     !secured && (companion || support_session || installed)
 }
 
-pub use crate::kx_minimum::UNENCRYPTED_REFUSED_REASON;
-
 /// What the organization's policy does to session approval on the full
 /// desktop client (not the Companion), whose own settings (password, approve
 /// mode) stay as the person set them.

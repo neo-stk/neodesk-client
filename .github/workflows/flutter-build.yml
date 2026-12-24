@@ -488,15 +488,13 @@ jobs:
       # the user's fonts; the files need only std, so their tests run without
       # building the client.
       - name: Test the install command builders
-        shell: pwsh
+        shell: bash
         run: |
-          foreach ($file in 'src/platform/windows/install_commands.rs', 'src/platform/windows/link_schemes.rs', 'src/onboard/grants.rs', 'src/onboard/device_key.rs', 'src/hbbs_http/pairing_proof.rs', 'src/tray_model.rs', 'src/onboard/install_file.rs', 'src/onboard/companion_policy.rs', 'src/onboard/scam_guard.rs', 'src/platform/marker_font.rs', 'src/platform/macos/renamed_bundle.rs') {
-            $name = [IO.Path]::GetFileNameWithoutExtension($file)
-            rustc --edition 2021 --test $file -o "$env:RUNNER_TEMP\${name}_test.exe"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & "$env:RUNNER_TEMP\${name}_test.exe"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          if [ -f scripts/test_standalone.py ]; then
+            python scripts/test_standalone.py
+          else
+            echo "::notice::This commit is older than the script."
+          fi
 
       # The Rust cache's key names every installed toolchain, and the runner
       # brings a stable of its own that changes with the runner's image. With
