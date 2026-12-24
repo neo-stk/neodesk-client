@@ -609,6 +609,17 @@ pub enum Data {
     /// The private config snapshot between root and its session host.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     SyncServiceConfig(Option<Box<(Config, Config2)>>),
+    /// A permanent password the console set, passed from the root process at
+    /// the login window (which writes only the file) to the service, so the
+    /// service applies it and a later session host gets it: the stored hash
+    /// and the salt (neo-stk/neodesk#472).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    DevicePasswordFromRoot(Box<(String, String)>),
+    /// The service's answer to [`Data::DevicePasswordFromRoot`], so the root
+    /// process knows the service took it and doesn't keep retrying; true when a
+    /// root peer's password was applied (neo-stk/neodesk#472).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    DevicePasswordTaken(bool),
     /// The device token, for the root service to fetch its own resource policy.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     ResourcePolicyToken(ResourcePolicyToken),
@@ -975,6 +986,7 @@ pub async fn start(postfix: &str) -> ResultType<()> {
                                                 | Data::KeepAuditRecords(_)
                                                 | Data::RootChannelAsk(_)
                                                 | Data::NdResponseRelease(None)
+                                                | Data::DevicePasswordFromRoot(_)
                                         ) {
                                             handle_service_sync(data, &mut stream, &peer).await;
                                         } else if command::is_command(&data, stream.peer_uid()) {
@@ -2444,7 +2456,9 @@ pub async fn sealed_call(
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn is_service_sync_postfix(postfix: &str) -> bool {
     #[cfg(test)]
-    if postfix == ipc_lock::TEST_SERVICE_POSTFIX || postfix == ipc_lock::TEST_SESSION_HOST_POSTFIX
+    if postfix == ipc_lock::TEST_SERVICE_POSTFIX
+        || postfix == ipc_lock::TEST_SESSION_HOST_POSTFIX
+        || postfix == ipc_lock::TEST_ROOT_POSTFIX
     {
         return true;
     }
@@ -2563,6 +2577,22 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
         }
         Data::RootChannelAsk(work) if peer.is_service_peer() => {
             Data::RootChannelStatus(crate::root_channel::status_for_app(work))
+        }
+        Data::DevicePasswordFromRoot(boxed) => {
+            // Only root itself, by the socket's peer credentials, may set the
+            // device password this way: the login-window process writes only
+            // the file, so it passes the change here. A person's process must
+            // not get a new way to set the password (#472).
+            let taken = if peer.is_root() {
+                let _chk = CheckIfRestart::new();
+                let (storage, salt) = *boxed;
+                let _ = Config::set_permanent_password_storage_for_sync(&storage, &salt);
+                true
+            } else {
+                peer.refused("a device password set at the login window");
+                false
+            };
+            Data::DevicePasswordTaken(taken)
         }
         _ => return,
     };
@@ -2777,6 +2807,23 @@ async fn set_data_async(data: &Data) -> ResultType<()> {
     let mut c = connect(1000, "").await?;
     c.send(data).await?;
     Ok(())
+}
+
+/// Passes a device password the console set to the root service, from the
+/// root process at the login window, so the service applies it to its own
+/// config and a later session host gets it (neo-stk/neodesk#472).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::main(flavor = "current_thread")]
+pub async fn send_device_password_to_service(storage: String, salt: String) -> ResultType<()> {
+    let mut conn = connect_service(1000).await?;
+    conn.send(&Data::DevicePasswordFromRoot(Box::new((storage, salt))))
+        .await?;
+    // A send succeeds once the bytes are in the socket, even if the service
+    // ends before reading, so wait for its answer to count the try as done.
+    match conn.next_timeout(2000).await? {
+        Some(Data::DevicePasswordTaken(_)) => Ok(()),
+        _ => bail!("the service did not answer the device password"),
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -4102,6 +4149,71 @@ pub(crate) mod device_key_tests {
             Some(Data::ResourcePolicyTokenTaken(false))
         ));
         crate::hbbs_http::enrollment::clear_token();
+    }
+
+    // A console password the login-window root process applied reaches the
+    // service through the real handler, and only from a root peer, so a later
+    // session host gets it and a person's process can't set it (#472).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_service_takes_a_device_password_only_from_a_root_peer() {
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        // A key pair, so the service has a config to hand to a session host.
+        let _ = Config::get_key_pair();
+        let password = |pw: &str| {
+            assert!(Config::set_permanent_password(pw));
+            Config::get_local_permanent_password_storage_and_salt()
+        };
+        let msg = |p: &(String, String)| {
+            request(&Data::DevicePasswordFromRoot(Box::new((p.0.clone(), p.1.clone()))))
+        };
+
+        // The console's new password, and the one the service holds now. The
+        // stored form is encrypted with a nonce, so compare against the current
+        // value, not a re-made one.
+        let new = password("console-new-password");
+        let before = password("service-old-password");
+        assert_ne!(before, new);
+
+        // From a person's process (a session host), the service refuses it and
+        // answers so, and the password it holds doesn't change.
+        start_test_listener(ipc_lock::TEST_SESSION_HOST_POSTFIX);
+        let refused = ask(ipc_lock::TEST_SESSION_HOST_POSTFIX, &[msg(&new)])
+            .expect("the test IPC server answers");
+        assert!(matches!(
+            answer_of(refused.first()),
+            Some(Data::DevicePasswordTaken(false))
+        ));
+        assert_eq!(
+            Config::get_local_permanent_password_storage_and_salt(),
+            before,
+            "a person's process can't set the device password"
+        );
+
+        // From the root process the service takes it, answers so, and hands it
+        // to the next session host through SyncServiceConfig.
+        start_test_listener(ipc_lock::TEST_ROOT_POSTFIX);
+        let taken =
+            ask(ipc_lock::TEST_ROOT_POSTFIX, &[msg(&new)]).expect("the test IPC server answers");
+        assert!(matches!(
+            answer_of(taken.first()),
+            Some(Data::DevicePasswordTaken(true))
+        ));
+        assert_eq!(
+            Config::get_local_permanent_password_storage_and_salt(),
+            new,
+            "the service applied the root process's password"
+        );
+        let answers = ask(
+            ipc_lock::TEST_SESSION_HOST_POSTFIX,
+            &[request(&Data::SyncServiceConfig(None))],
+        )
+        .expect("the test IPC server answers");
+        assert!(
+            matches!(answer_of(answers.first()), Some(Data::SyncServiceConfig(Some(_)))),
+            "the service hands the password to a session host"
+        );
     }
 
     // The four trusted-device cases through the real service handler
