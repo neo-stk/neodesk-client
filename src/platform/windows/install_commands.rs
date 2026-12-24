@@ -782,7 +782,8 @@ pub struct InstallSteps<'a> {
     pub sleep: &'a str,
 }
 
-/// The exe installer's script.
+/// The exe installer's script. The printer is set up before `after_install`
+/// starts the service, which would open the one of the version before.
 pub fn install_script(s: &InstallSteps) -> String {
     format!(
         "
@@ -815,9 +816,9 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
 {dels}
 {marker_font}
 {import_config}
+{install_remote_printer}
 {after_install}
 {mark_exe_install}
-{install_remote_printer}
 {sleep}
 {replaced_check}
     ",
@@ -1154,13 +1155,14 @@ if exist "C:\Program Files\NeoDesk Desktop\drivers" rd "C:\Program Files\NeoDesk
             marker_font: "",
             import_config: "",
             after_install: "AFTER-INSTALL",
-            install_remote_printer: "",
+            install_remote_printer: "SET-UP-PRINTER",
             sleep: "",
         });
         let at = |part: &str| script.find(part).unwrap_or_else(|| panic!("{part} missing"));
         assert!(at("UNINSTALL-OLD") < at("XCOPY-PROGRAM"));
         assert!(at("XCOPY-PROGRAM") < at("fc /b"), "the version after the copy");
-        assert!(at("fc /b") < at("AFTER-INSTALL"));
+        assert!(at("fc /b") < at("SET-UP-PRINTER"));
+        assert!(at("SET-UP-PRINTER") < at("AFTER-INSTALL"), "the service opens the new printer");
         // The entry may come back only once all of it is there, and not from
         // the moment something takes it away (app_entry.rs)
         let mark = r#"reg add "HKEY_CLASSES_ROOT\.neodesk desktop" /f /v EXEINSTALL /t REG_SZ /d "1""#;

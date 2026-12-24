@@ -9,7 +9,7 @@ use winapi::{
     shared::{minwindef::FALSE, sddl::ConvertStringSecurityDescriptorToSecurityDescriptorW},
     um::{
         winbase::LocalFree,
-        winnt::{PSECURITY_DESCRIPTOR, WRITE_DAC},
+        winnt::{HANDLE, PSECURITY_DESCRIPTOR, WRITE_DAC},
         winspool::{ClosePrinter, SetPrinterW, PRINTER_ACCESS_ADMINISTER, PRINTER_INFO_3},
     },
 };
@@ -53,12 +53,15 @@ pub fn let_print(app_name: &str, person: Option<&str>) -> ResultType<()> {
         Ok(printer) => printer,
         Err(err) => bail!("the printer can't be opened: {err}"),
     };
-    let mut info = PRINTER_INFO_3 { pSecurityDescriptor: rights.0 };
-    let done = unsafe { SetPrinterW(printer, 3, &mut info as *mut _ as _, 0) };
-    let err = io::Error::last_os_error();
+    let done = set_rights(printer, &rights);
     unsafe { ClosePrinter(printer) };
-    if done == FALSE {
-        bail!("the printer's rights can't be changed: {err}");
+    done
+}
+
+pub(crate) fn set_rights(printer: HANDLE, rights: &Rights) -> ResultType<()> {
+    let mut info = PRINTER_INFO_3 { pSecurityDescriptor: rights.0 };
+    if unsafe { SetPrinterW(printer, 3, &mut info as *mut _ as _, 0) } == FALSE {
+        bail!("the printer's rights can't be changed: {}", io::Error::last_os_error());
     }
     Ok(())
 }

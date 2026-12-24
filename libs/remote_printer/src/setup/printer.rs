@@ -74,7 +74,7 @@ pub fn add_printer(name: &PCWSTR, driver: &PCWSTR, port: &PCWSTR) -> ResultType<
         pPrintProcessor: w!("WinPrint").as_ptr() as _,
         pDatatype: w!("RAW").as_ptr() as _,
         pParameters: null_mut(),
-        pSecurityDescriptor: rights.0,
+        pSecurityDescriptor: null_mut(),
         // A printed job stays until we took it (jobs.rs)
         Attributes: PRINTER_ATTRIBUTE_LOCAL | PRINTER_ATTRIBUTE_KEEPPRINTEDJOBS,
         Priority: 0,
@@ -97,8 +97,12 @@ pub fn add_printer(name: &PCWSTR, driver: &PCWSTR, port: &PCWSTR) -> ResultType<
                 io::Error::last_os_error()
             ))
         }
+        // Not through pSecurityDescriptor above: a printer added with these
+        // rights in it was open to everybody on Server 2022
+        let closed = crate::access::set_rights(h_printer, &rights);
+        ClosePrinter(h_printer);
+        closed
     }
-    Ok(())
 }
 
 pub fn delete_printer(name: &PCWSTR) -> ResultType<()> {

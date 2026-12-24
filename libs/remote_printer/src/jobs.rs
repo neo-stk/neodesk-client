@@ -27,10 +27,11 @@ use winapi::{
         winnt::HANDLE,
         winspool::{
             ClosePrinter, EnumJobsW, FindClosePrinterChangeNotification,
-            FindFirstPrinterChangeNotification, FindNextPrinterChangeNotification, OpenPrinterW,
+            FindFirstPrinterChangeNotification, FindNextPrinterChangeNotification, GetPrinterW, OpenPrinterW,
             ReadPrinter, SetJobW, JOB_CONTROL_DELETE, JOB_INFO_2W, JOB_STATUS_DELETED,
             JOB_STATUS_DELETING, JOB_STATUS_PRINTED, JOB_STATUS_SPOOLING,
             PRINTER_ACCESS_ADMINISTER, PRINTER_ACCESS_USE, PRINTER_CHANGE_JOB, PRINTER_DEFAULTSW,
+            PRINTER_INFO_6, PRINTER_STATUS_PENDING_DELETION,
         },
     },
 };
@@ -188,7 +189,18 @@ impl Queue {
         }
     }
 
+    /// The jobs in it; an error once the printer is deleted, also when a new
+    /// one has its name: this queue is still the old one's.
     pub fn jobs(&self) -> ResultType<Vec<Job>> {
+        let mut info = PRINTER_INFO_6 { dwStatus: 0 };
+        let mut needed = 0;
+        let size = std::mem::size_of::<PRINTER_INFO_6>() as u32;
+        if unsafe { GetPrinterW(self.printer, 6, &mut info as *mut _ as _, size, &mut needed) } == FALSE {
+            bail!("the printer is gone: {}", io::Error::last_os_error());
+        }
+        if info.dwStatus & PRINTER_STATUS_PENDING_DELETION != 0 {
+            bail!("the printer was deleted");
+        }
         let mut jobs = Vec::new();
         let printer = self.printer;
         common_enum(

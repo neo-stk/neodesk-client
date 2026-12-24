@@ -3,6 +3,7 @@
 #include <Windows.h>
 #include <winspool.h>
 #include <setupapi.h>
+#include <sddl.h>
 #include <memory>
 #include <string>
 #include <functional>
@@ -13,6 +14,7 @@
 
 #pragma comment(lib, "setupapi.lib")
 #pragma comment(lib, "winspool.lib")
+#pragma comment(lib, "advapi32.lib")
 
 namespace RemotePrinter
 {
@@ -26,6 +28,7 @@ namespace RemotePrinter
     LPCWCH PRINTER_DRIVER_NAMES[] = {
         L"Microsoft Print To PDF", L"Microsoft Software Printer Driver", L"Microsoft XPS Class Driver"};
     LPCWCH PRINTER_PORT = L"nul:";
+    LPCWCH CLOSED_PRINTER = L"D:P(A;;0xF000C;;;SY)(A;OIIO;0xF0030;;;SY)(A;;0xF0004;;;BA)(A;OIIO;0xF0030;;;BA)(A;OIIO;0xF0030;;;CO)";
     // The driver of versions up to 1.6.1. Its port had the printer's name.
     LPCWCH OLD_PRINTER_DRIVER_NAME = L"RustDesk v4 Printer Driver";
     LPCWCH RD_DEFAULT_APP_NAME = L"RustDesk";
@@ -378,7 +381,24 @@ namespace RemotePrinter
         // A printed job stays until the service took it
         printerInfo.Attributes = PRINTER_ATTRIBUTE_LOCAL | PRINTER_ATTRIBUTE_KEEPPRINTEDJOBS;
         HANDLE hPrinter = AddPrinterW(NULL, 2, (LPBYTE)&printerInfo);
-        return hPrinter == NULL ? FALSE : TRUE;
+        if (hPrinter == NULL)
+        {
+            return FALSE;
+        }
+        // Nobody may print until the service lets somebody (NOBODY in
+        // libs/remote_printer/src/access.rs)
+        PRINTER_INFO_3 rights = {0};
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(CLOSED_PRINTER, SDDL_REVISION_1, &rights.pSecurityDescriptor, NULL) == FALSE ||
+            SetPrinterW(hPrinter, 3, (LPBYTE)&rights, 0) == FALSE)
+        {
+            WcaLog(LOGMSG_STANDARD, "Failed to close the printer, error (%d)\n", GetLastError());
+        }
+        if (rights.pSecurityDescriptor != NULL)
+        {
+            LocalFree(rights.pSecurityDescriptor);
+        }
+        ClosePrinter(hPrinter);
+        return TRUE;
     }
 
     VOID deletePrinter(LPCWSTR name)
