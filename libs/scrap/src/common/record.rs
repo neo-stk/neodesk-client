@@ -12,7 +12,7 @@ use std::{
     fs::{File, OpenOptions},
     io,
     ops::{Deref, DerefMut},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::Sender,
     time::Instant,
 };
@@ -36,6 +36,16 @@ fn sanitize_filename_component(value: &str) -> String {
         .collect()
 }
 
+/// A new recording's file, and what is held open so its path stays the same
+/// while it is written.
+pub struct RecordFile {
+    pub file: File,
+    pub held: Vec<File>,
+}
+
+/// Makes a recording's file with this name in this folder, and the folder.
+pub type OpenRecordFile = fn(&Path, &str) -> io::Result<RecordFile>;
+
 #[derive(Debug, Clone)]
 pub struct RecorderContext {
     pub server: bool,
@@ -44,6 +54,18 @@ pub struct RecorderContext {
     pub display_idx: usize,
     pub camera: bool,
     pub tx: Option<Sender<RecordState>>,
+    /// How the file is made, when not plainly by its path.
+    pub open: Option<OpenRecordFile>,
+}
+
+impl RecorderContext {
+    fn open(&self, filename: &str) -> io::Result<Option<RecordFile>> {
+        let Some(open) = self.open else {
+            return Ok(None);
+        };
+        let name = Path::new(filename).file_name().unwrap_or_default();
+        open(Path::new(&self.dir), &name.to_string_lossy()).map(Some)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -56,7 +78,7 @@ pub struct RecorderContext2 {
 
 impl RecorderContext2 {
     pub fn set_filename(&mut self, ctx: &RecorderContext) -> ResultType<()> {
-        if !PathBuf::from(&ctx.dir).exists() {
+        if ctx.open.is_none() && !PathBuf::from(&ctx.dir).exists() {
             std::fs::create_dir_all(&ctx.dir)?;
         }
         let file = if ctx.server { "incoming" } else { "outgoing" }.to_string()
@@ -289,6 +311,7 @@ impl Recorder {
 struct WebmRecorder {
     vt: VideoTrack,
     webm: Option<Segment<Writer<File>>>,
+    _held: Vec<File>,
     ctx: RecorderContext,
     ctx2: RecorderContext2,
     key: bool,
@@ -298,15 +321,20 @@ struct WebmRecorder {
 
 impl RecorderApi for WebmRecorder {
     fn new(ctx: RecorderContext, ctx2: RecorderContext2) -> ResultType<Self> {
-        let out = match {
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&ctx2.filename)
-        } {
-            Ok(file) => file,
-            Err(ref e) if e.kind() == io::ErrorKind::AlreadyExists => File::create(&ctx2.filename)?,
-            Err(e) => return Err(e.into()),
+        let (out, held) = match ctx.open(&ctx2.filename)? {
+            Some(RecordFile { file, held }) => (file, held),
+            None => match {
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&ctx2.filename)
+            } {
+                Ok(file) => (file, Vec::new()),
+                Err(ref e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    (File::create(&ctx2.filename)?, Vec::new())
+                }
+                Err(e) => return Err(e.into()),
+            },
         };
         let mut webm = match mux::Segment::new(mux::Writer::new(out)) {
             Some(v) => v,
@@ -334,6 +362,7 @@ impl RecorderApi for WebmRecorder {
         Ok(WebmRecorder {
             vt,
             webm: Some(webm),
+            _held: held,
             ctx,
             ctx2,
             key: false,
@@ -375,6 +404,8 @@ impl Drop for WebmRecorder {
 #[cfg(feature = "hwcodec")]
 struct HwRecorder {
     muxer: Option<Muxer>,
+    /// The muxer opens the file once more, by its path
+    file: Option<RecordFile>,
     ctx: RecorderContext,
     ctx2: RecorderContext2,
     written: bool,
@@ -385,6 +416,7 @@ struct HwRecorder {
 #[cfg(feature = "hwcodec")]
 impl RecorderApi for HwRecorder {
     fn new(ctx: RecorderContext, ctx2: RecorderContext2) -> ResultType<Self> {
+        let file = ctx.open(&ctx2.filename)?;
         let muxer = Muxer::new(MuxContext {
             filename: ctx2.filename.clone(),
             width: ctx2.width,
@@ -395,6 +427,7 @@ impl RecorderApi for HwRecorder {
         .map_err(|_| anyhow!("Failed to create hardware muxer"))?;
         Ok(HwRecorder {
             muxer: Some(muxer),
+            file,
             ctx,
             ctx2,
             written: false,
@@ -431,6 +464,8 @@ impl Drop for HwRecorder {
         if !self.written || self.start.elapsed().as_secs() < MIN_SECS {
             // The process cannot access the file because it is being used by another process
             self.muxer = None;
+            // Its own handle too; the folders stay held until it is gone
+            let _held = self.file.take().map(|file| file.held);
             std::fs::remove_file(&self.ctx2.filename).ok();
             state = RecordState::RemoveFile;
         }

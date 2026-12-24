@@ -1736,6 +1736,7 @@ impl VideoHandler {
                 display_idx,
                 camera,
                 tx: None,
+                open: None,
             })
             .map_or(Default::default(), |r| Arc::new(Mutex::new(Some(r))));
         } else {
