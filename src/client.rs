@@ -98,6 +98,8 @@ pub mod headless_peer;
 pub mod helper;
 pub mod io_loop;
 mod login_method;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub mod print_pace;
 pub mod screenshot;
 pub mod skipped_files;
 

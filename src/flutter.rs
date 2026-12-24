@@ -1105,10 +1105,15 @@ impl InvokeUiSession for FlutterHandler {
         self.push_event("record_status", &[("start", &start.to_string())], &[]);
     }
 
-    fn printer_request(&self, id: i32, path: String) {
+    fn printer_request(&self, id: i32, path: String, too_many: bool) {
         self.push_event(
             "printer_request",
-            &[("id", json!(id)), ("path", json!(path))],
+            &[
+                ("id", json!(id)),
+                ("path", json!(path)),
+                ("too_many", json!(too_many)),
+                ("most", json!(crate::client::print_pace::MOST)),
+            ],
             &[],
         );
     }

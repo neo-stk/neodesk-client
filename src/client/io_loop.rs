@@ -2219,7 +2219,13 @@ impl<T: InvokeUiSession> Remote<T> {
                                 );
                                 #[cfg(not(feature = "flutter"))]
                                 let allow_auto_print = false;
-                                if allow_auto_print {
+                                let too_many = self
+                                    .handler
+                                    .print_pace
+                                    .lock()
+                                    .unwrap()
+                                    .too_many(std::time::Instant::now());
+                                if allow_auto_print && !too_many {
                                     let printer_name = if action == "" {
                                         "".to_string()
                                     } else {
@@ -2229,7 +2235,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                     };
                                     self.handler.printer_response(id, _s.path, printer_name);
                                 } else {
-                                    self.handler.printer_request(id, _s.path);
+                                    self.handler.printer_request(
+                                        id,
+                                        _s.path,
+                                        allow_auto_print,
+                                    );
                                 }
                             }
                         }
