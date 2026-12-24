@@ -282,6 +282,15 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
                   installed: () => bind.mainIsInstalledDaemon(prompt: false),
                   install: () => bind.mainIsInstalledDaemon(prompt: true),
                 ),
+              if (isMacOS && bind.mainIsInstalled())
+                CompanionServiceNotice(
+                  text: translate('nd-companion-manage'),
+                  action: translate('nd-allow'),
+                  installed: () =>
+                      bind.mainGetCommonSync(key: 'nd-mac-unmanaged') != 'true',
+                  install: () => bind.mainIsInstalledDaemon(prompt: true),
+                  poll: const Duration(seconds: 5),
+                ),
             ],
           ),
           messages: (_) => _chat.page(

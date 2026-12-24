@@ -619,6 +619,14 @@ pub enum Data {
     /// (neodeskapp/neodesk#837).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     ResourcePolicyTokenTaken(bool),
+    /// The session host asks the root service how its channel to the server
+    /// is, and with true to ask the server for work now (root_channel.rs).
+    /// It carries no work.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    RootChannelAsk(bool),
+    /// The root service's answer to [`Data::RootChannelAsk`].
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    RootChannelStatus(crate::root_channel::Status),
     /// An event of the device audit file from the session host to the root
     /// service, on the audit channel of its own (device_audit.rs).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -959,6 +967,7 @@ pub async fn start(postfix: &str) -> ResultType<()> {
                                                 )
                                                 | Data::ResourcePolicyToken(_)
                                                 | Data::KeepAuditRecords(_)
+                                                | Data::RootChannelAsk(_)
                                         ) {
                                             handle_service_sync(data, &mut stream, &peer).await;
                                         } else if command::is_command(&data, stream.peer_uid()) {
@@ -2530,6 +2539,9 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
         }
         Data::KeepAuditRecords(ask) if peer.is_service_peer() => {
             Data::KeptAuditRecords(crate::server::kept_records::answer(ask))
+        }
+        Data::RootChannelAsk(work) if peer.is_service_peer() => {
+            Data::RootChannelStatus(crate::root_channel::status_for_app(work))
         }
         _ => return,
     };

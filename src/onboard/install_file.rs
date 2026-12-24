@@ -219,6 +219,28 @@ pub fn offer_request(text: &str) -> Option<InstallFile> {
     })
 }
 
+/// The server in the arguments of `--install-service` (`server=...`,
+/// `key=...`, `api=...`), which an administrator's script on a Mac lets
+/// manage the computer. None when there are no arguments; Err when they
+/// name no server with its key.
+pub fn from_arguments(args: &[String]) -> Option<Result<InstallFile, &'static str>> {
+    if args.is_empty() {
+        return None;
+    }
+    let known = |arg: &String| {
+        arg.split_once('=').map_or(false, |(key, value)| {
+            matches!(key, "server" | "key" | "api" | "console") && !value.chars().any(char::is_control)
+        })
+    };
+    if !args.iter().all(known) {
+        return Some(Err("Use --install-service server=<host> key=<key> api=<https address>"));
+    }
+    Some(
+        offer_request(&format!("companion=Y\n{}\n", args.join("\n")))
+            .ok_or("Name the server and its key: server=<host> key=<key>"),
+    )
+}
+
 /// The install-time file an install of this program writes. A Companion
 /// build (the generic one or an embedded build of the console) writes its
 /// own server and key with companion=Y (`own`, what Install in its window
@@ -369,6 +391,27 @@ mod tests {
     use super::*;
 
     const MSI_FILE: &str = "\u{feff}receiver=Y\r\nserver=support.example.com:21116\r\nkey=a2V5PQ==\r\napi=https://support.example.com\r\ntoken=tok-123\r\ngroup=12\r\n";
+
+    #[test]
+    fn a_service_install_takes_its_server_from_the_arguments() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(from_arguments(&[]), None);
+        let file = from_arguments(&args(&["server=desk.lan", "key=a2V5", "api=http://desk.lan:21121"]))
+            .unwrap()
+            .unwrap();
+        assert!(file.companion);
+        assert_eq!((file.server.as_str(), file.key.as_str()), ("desk.lan", "a2V5"));
+        assert_eq!(file.api, "http://desk.lan:21121");
+        for wrong in [
+            &["server=desk.lan"][..],
+            &["key=a2V5"],
+            &["desk.lan"],
+            &["server=desk.lan", "key=a2V5", "token=x"],
+            &["server=desk.lan\nkey=b3RoZXI=", "key=a2V5"],
+        ] {
+            assert!(from_arguments(&args(wrong)).unwrap().is_err(), "{wrong:?}");
+        }
+    }
 
     #[test]
     fn the_file_of_the_msi_reads_with_every_value() {

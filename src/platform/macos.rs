@@ -5,6 +5,8 @@
 pub mod app_link;
 mod bundle_layout;
 pub mod job_names;
+mod managed_file;
+pub mod peer_code;
 mod renamed_bundle;
 mod run_copy;
 pub mod service_copy;
@@ -304,7 +306,85 @@ pub fn is_installed_daemon(prompt: bool) -> bool {
         // are not this app's: the install writes them for this bundle
         return renamed_bundle::plists_start(&[daemon_body.as_str(), agent_body.as_str()], &own_bundle);
     }
-    install_daemon(false)
+    install_daemon(false, None)
+}
+
+/// The install-time file of the installed Companion, when only root can
+/// change it (managed_file.rs).
+pub fn companion_install_file_text() -> Option<String> {
+    if !is_installed()
+        || !(crate::common::is_generic_support_client()
+            || crate::common::has_embedded_support_config())
+    {
+        return None;
+    }
+    let path = managed_file::path(&crate::get_app_name());
+    match managed_file::read(&path) {
+        Ok(text) => text,
+        Err(why) => {
+            log::warn!("Ignored {}: {why}", path.display());
+            None
+        }
+    }
+}
+
+/// The part of this program's path that someone other than root can change;
+/// None when there is none. The service runs from a copy that root alone can
+/// change (service_copy.rs).
+pub fn program_changeable() -> Option<String> {
+    let changeable = std::env::current_exe()
+        .and_then(|exe| managed_file::writable_by_others(&exe, std::path::Path::new("/")));
+    match changeable {
+        Ok(None) => None,
+        Ok(Some(part)) => Some(part.display().to_string()),
+        Err(err) => Some(format!("this program ({err})")),
+    }
+}
+
+/// The file with the key the service signs its requests with.
+pub fn service_key_path() -> std::path::PathBuf {
+    managed_file::key_path(&crate::get_app_name())
+}
+
+pub use managed_file::is_private_to_root;
+
+/// The model, the serial number and the macOS version of this Mac.
+pub fn model_serial_system() -> (String, String, String) {
+    lazy_static::lazy_static! {
+        static ref FACTS: (String, String, String) = {
+            let run = |program: &str, args: &[&str]| {
+                std::process::Command::new(program)
+                    .args(args)
+                    .output()
+                    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+                    .unwrap_or_default()
+            };
+            let registry = run("/usr/sbin/ioreg", &["-rd1", "-c", "IOPlatformExpertDevice"]);
+            let serial = registry
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("\"IOPlatformSerialNumber\" = "))
+                .map(|value| value.trim_matches('"').to_owned())
+                .unwrap_or_default();
+            (
+                run("/usr/sbin/sysctl", &["-n", "hw.model"]),
+                serial,
+                format!("macOS {}", run("/usr/bin/sw_vers", &["-productVersion"])),
+            )
+        };
+    }
+    FACTS.clone()
+}
+
+/// Whether the Companion's service runs while no administrator has let the
+/// Companion's server manage this Mac yet: the app offers it.
+pub fn waits_for_manager() -> bool {
+    let Some(wanted) = crate::onboard::mac_managed_file(false) else {
+        return false;
+    };
+    let same = crate::onboard::companion::install_file().map_or(false, |file| {
+        file.companion && file.server == wanted.server && file.key == wanted.key
+    });
+    !same && is_installed_daemon(false)
 }
 
 /// Stops the launchd job `target` and waits, up to 30 seconds, until launchd
@@ -335,7 +415,11 @@ fn stop_launchd_job(target: &str) {
 /// asks for an administrator's password unless this runs as root. `wait`
 /// runs it here and answers whether the service runs and the jobs start
 /// this app; otherwise it runs in the background and the answer is false.
-fn install_daemon(wait: bool) -> bool {
+///
+/// The administrator also lets the Companion's server manage the computer:
+/// `given`, or the one the app is set up for (onboard mac_managed_file).
+/// The password prompt names that server.
+fn install_daemon(wait: bool, given: Option<crate::onboard::install_file::InstallFile>) -> bool {
     let daemon = format!("{}_service.plist", crate::get_full_name());
     let agent = format!("{}_server.plist", crate::get_full_name());
     let agent_plist_file = format!("/Library/LaunchAgents/{}", agent);
@@ -361,6 +445,14 @@ fn install_daemon(wait: bool) -> bool {
     } else {
         cleanup
     };
+    let managed = given.or_else(|| crate::onboard::mac_managed_file(is_root()));
+    let cleanup = match &managed {
+        Some(file) => format!(
+            "{cleanup}{}",
+            managed_file::write_commands(&crate::get_app_name(), &file.render())
+        ),
+        None => cleanup,
+    };
     // The person's settings folder, which the script copies to root's
     let prefs_dir = hbb_common::config::Config::file()
         .parent()
@@ -373,7 +465,17 @@ fn install_daemon(wait: bool) -> bool {
     let Some(install_script_body) = install_script
         .contents_utf8()
         .map(|s| correct_app_name_for(s, own))
-        .map(|s| with_admin_prompt(&s, "nd-mac-prompt-install"))
+        .map(|s| match &managed {
+            Some(file) => with_admin_prompt_of(
+                &s,
+                "nd-mac-prompt-manage",
+                &[
+                    crate::get_app_name().as_str(),
+                    crate::onboard::mac_managed_hosts(file).unwrap_or_default().as_str(),
+                ],
+            ),
+            None => with_admin_prompt(&s, "nd-mac-prompt-install"),
+        })
     else {
         return false;
     };
@@ -441,6 +543,12 @@ fn install_daemon(wait: bool) -> bool {
             }
         }
     };
+    let job = move || {
+        let done = job();
+        // This process, too, is now the Companion of that server
+        crate::onboard::companion::load_install_file();
+        done
+    };
     if wait {
         // launchd also says that a service runs which ends again and again
         return job() && is_installed_daemon(false) && run_copy::runs_for(std::time::Duration::from_secs(10));
@@ -453,12 +561,13 @@ fn install_daemon(wait: bool) -> bool {
 /// and the LaunchAgent) and waits for it. Run as root, as an MDM's script
 /// does, macOS asks for no password; otherwise it asks for an
 /// administrator's. True when the jobs start this app afterwards and the
-/// service runs.
-pub fn install_service_and_wait() -> bool {
-    if is_installed_daemon(false) && run_copy::jobs_start_copy() && run_copy::service_is_steady() {
+/// service runs. `managed` is the server root names on the command line to
+/// manage the computer.
+pub fn install_service_and_wait(managed: Option<crate::onboard::install_file::InstallFile>) -> bool {
+    if managed.is_none() && is_installed_daemon(false) && run_copy::jobs_start_copy() && run_copy::service_is_steady() {
         return true;
     }
-    install_daemon(true)
+    install_daemon(true, managed)
 }
 
 enum UpdateSource {
@@ -563,8 +672,11 @@ const ADMIN_PROMPT_PLACEHOLDER: &str = "\"ND_ADMIN_PROMPT\"";
 /// `script` with the text macOS shows above its password field, in the
 /// app's language, in place of the placeholder.
 fn with_admin_prompt(script: &str, key: &str) -> String {
-    let app_name = crate::get_app_name();
-    let mut text = crate::lang::translate_with(key, &[app_name.as_str()]);
+    with_admin_prompt_of(script, key, &[crate::get_app_name().as_str()])
+}
+
+fn with_admin_prompt_of(script: &str, key: &str, values: &[&str]) -> String {
+    let mut text = crate::lang::translate_with(key, values);
     // An administrator who makes root run this app has to know when it is
     // somebody else's build, or a changed one
     if key != "nd-mac-prompt-uninstall" && !run_copy::signed_by_neodesk() {
@@ -675,6 +787,12 @@ pub fn uninstall_service(show_new_window: bool, sync: bool) -> bool {
     let Some(script_body) = script_file
         .contents_utf8()
         .map(correct_app_name)
+        .map(|s| {
+            s.replace(
+                "\"ND_REMOVE_MANAGED_FILE\"",
+                &applescript_string(&managed_file::remove_command(&crate::get_app_name())),
+            )
+        })
         .map(|s| with_admin_prompt(&s, "nd-mac-prompt-uninstall"))
     else {
         return false;
@@ -1242,6 +1360,7 @@ pub fn start_os_service() {
     // Silent auto-update — runs as root via LaunchDaemon, no osascript dialog needed
     crate::updater::start_auto_update_macos();
     crate::hbbs_http::resource_policy::start_root_service();
+    crate::root_channel::start_root_service();
     crate::device_audit::stop_on_sigterm();
     crate::device_audit::start(true);
     crate::device_audit::service_started();
@@ -2483,6 +2602,38 @@ pub fn unlock_settings_as_admin(pid: u32) -> ResultType<bool> {
         .arg(script)
         .status()?;
     Ok(status.success())
+}
+
+/// The Allow button of the Server page: `--allow-server` as root, from root's
+/// copy of the app, for the server the administrator's prompt names.
+pub fn allow_server_as_admin() -> ResultType<bool> {
+    let shown = crate::server_rights::Shown::of(&crate::ui_interface::options());
+    let Some((shown, hosts)) = shown.and_then(|shown| shown.hosts().map(|hosts| (shown, hosts))) else {
+        bail!("The server's address or key is missing, or its address isn't a plain one");
+    };
+    let app = crate::get_app_name();
+    let program = service_copy::bundle(std::path::Path::new(service_copy::LIBRARY), &app)
+        .join("Contents/MacOS")
+        .join(&app);
+    let word = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+    let command = format!("{} --allow-server {}", word(&program.to_string_lossy()), word(&shown.to_text()));
+    let translate = |name: &str| crate::lang::translate(name.to_owned());
+    let mut prompt = format!(
+        "{} {}: {}",
+        translate("nd-server-rights-ask").replacen("{}", &hosts, 1),
+        translate("nd-set-key"),
+        shown.key
+    );
+    // Only for the words: the command asks the server itself again
+    if !shown.confirmed() {
+        prompt = format!("{prompt}. {}", translate("nd-server-rights-unsure"));
+    }
+    let script = format!(
+        "do shell script {} with prompt {} with administrator privileges",
+        applescript_string(&command),
+        applescript_string(&prompt)
+    );
+    Ok(std::process::Command::new("osascript").arg("-e").arg(script).status()?.success())
 }
 
 pub fn elevate(args: Vec<&str>, prompt: &str) -> ResultType<bool> {

@@ -400,6 +400,9 @@ async fn start_hbbs_sync_async() {
                     continue;
                 }
                 last_sent = Some(Instant::now());
+                // What the background service can do goes into the identity
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                crate::root_channel::refresh().await;
                 let mut v = Value::default();
                 v["id"] = json!(id);
                 v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
@@ -681,6 +684,12 @@ async fn start_hbbs_sync_async() {
                         if secure_response {
                             crate::response::on_sealed_answer(sealed_only.get("response_state"));
                         }
+                        // The background service has work: it asks the
+                        // server itself (root_channel.rs)
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        if sealed_only.remove(crate::root_channel::CHECK_FIELD) == Some(Value::Bool(true)) {
+                            crate::root_channel::ask_now().await;
+                        }
                         if let Some(commands) = sealed_only.remove("telemetry_commands") {
                             if let Ok(commands) = serde_json::from_value::<Vec<Value>>(commands) {
                                 telemetry_results.extend(telemetry::process_commands_at(
@@ -778,6 +787,7 @@ async fn sleep_until(at: Option<std::time::Instant>) {
 #[cfg(not(target_os = "ios"))]
 const SEALED_ONLY: &[&str] = &[
     "telemetry_commands",
+    "root_check",
     "connection_mode_command",
     "strategy",
     "modified_at",

@@ -1781,6 +1781,7 @@ fn sealed_call(
         method: method.to_uppercase(),
         path,
         authorization,
+        root: false,
     })
 }
 
@@ -3232,6 +3233,12 @@ pub fn load_custom_client() {
     // config, whose settings win (onboard/companion.rs). A quick support
     // process started from the Companion's folder is not the Companion.
     #[cfg(windows)]
+    if !crate::onboard::is_quick_support() {
+        crate::onboard::companion::load_install_file();
+    }
+    // The installed Companion on a Mac: the file only root writes
+    // (platform/macos/managed_file.rs)
+    #[cfg(target_os = "macos")]
     if !crate::onboard::is_quick_support() {
         crate::onboard::companion::load_install_file();
     }

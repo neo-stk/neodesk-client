@@ -11,9 +11,14 @@ use hbb_common::{
 };
 use serde_json::{json, Value};
 
+use crate::telemetry::ROOT_CHANNEL;
+
 const SERVER_KEY: &str = "neodesk telemetry2 key";
 const REQUEST: &str = "neodesk telemetry2 request";
 const REQUEST_SIGNED: &str = "neodesk telemetry2 request signed";
+/// The same for a request of the root service (root_channel.rs)
+const ROOT_REQUEST: &str = "neodesk telemetry2 root request";
+const ROOT_REQUEST_SIGNED: &str = "neodesk telemetry2 root request signed";
 const ANSWER: &str = "neodesk telemetry2 answer";
 const ANSWER_SIGNED: &str = "neodesk telemetry2 answer signed";
 
@@ -29,6 +34,9 @@ pub struct Call {
     pub path: String,
     /// The value of the Authorization header, empty without one
     pub authorization: String,
+    /// Whether the background service of a Mac asks as root, in a channel of
+    /// its own, and not the app
+    pub root: bool,
 }
 
 impl Call {
@@ -37,6 +45,24 @@ impl Call {
             method: "POST".to_owned(),
             path: "/api/heartbeat".to_owned(),
             authorization: String::new(),
+            root: false,
+        }
+    }
+
+    /// A request of the root service (docs/root-channel.md)
+    pub fn root() -> Self {
+        Self {
+            root: true,
+            ..Self::heartbeat()
+        }
+    }
+
+    /// The labels of the request's key and of its signature
+    fn labels(&self) -> (&'static str, &'static str) {
+        if self.root {
+            (ROOT_REQUEST, ROOT_REQUEST_SIGNED)
+        } else {
+            (REQUEST, REQUEST_SIGNED)
         }
     }
 }
@@ -93,10 +119,11 @@ pub fn seal(
         &kem,
         reply.key.public_key(),
     ];
-    let sealed = secretbox::seal(payload, &NONCE, &secret.key(REQUEST, &parts).map_err(failed)?);
+    let (label, signed_label) = call.labels();
+    let sealed = secretbox::seal(payload, &NONCE, &secret.key(label, &parts).map_err(failed)?);
     parts.push(&sealed);
-    let signature = sign::sign_detached(&hybrid::frame(REQUEST_SIGNED, &parts), device_key);
-    let envelope = json!({
+    let signature = sign::sign_detached(&hybrid::frame(signed_label, &parts), device_key);
+    let mut envelope = json!({
         "version": 2,
         "device_id": device_id,
         "sequence": sequence,
@@ -106,6 +133,9 @@ pub fn seal(
         "ciphertext": STANDARD.encode(&sealed),
         "signature": STANDARD.encode(signature.as_ref()),
     });
+    if call.root {
+        envelope["channel"] = json!(ROOT_CHANNEL);
+    }
     Ok((envelope, reply))
 }
 
@@ -190,6 +220,29 @@ pub(crate) mod tests {
         hybrid::PrivateKey::from_stored(&stored).unwrap()
     }
 
+    /// An answer the way the server seals it, to the response key `to`.
+    pub fn seal_answer(
+        plain: &[u8],
+        device_id: &str,
+        server_key: &[u8; 32],
+        to: &[u8],
+        server: &sign::SecretKey,
+    ) -> Value {
+        let (kem, secret) = hybrid::encapsulate(to).unwrap();
+        let sequence = 7u64.to_le_bytes();
+        let mut parts: Vec<&[u8]> = vec![device_id.as_bytes(), &sequence, server_key, &kem, to];
+        let sealed = secretbox::seal(plain, &NONCE, &secret.key(ANSWER, &parts).unwrap());
+        parts.push(&sealed);
+        let signature = sign::sign_detached(&hybrid::frame(ANSWER_SIGNED, &parts), server);
+        json!({
+            "version": 2, "device_id": device_id, "sequence": 7,
+            "server_key_id": hex::encode(server_key),
+            "kem_ciphertext": STANDARD.encode(&kem),
+            "ciphertext": STANDARD.encode(&sealed),
+            "signature": STANDARD.encode(signature.as_ref()),
+        })
+    }
+
     /// Opens a request the way the server does, for the call it came as.
     fn open_request(
         e: &Value,
@@ -213,10 +266,11 @@ pub(crate) mod tests {
             &kem,
             &response,
         ];
-        let key = server.decapsulate(&kem).unwrap().key(REQUEST, &parts).unwrap();
+        let (label, signed_label) = call.labels();
+        let key = server.decapsulate(&kem).unwrap().key(label, &parts).unwrap();
         parts.push(&sealed);
         let signature = sign::Signature::from_bytes(&bytes(&e["signature"])).unwrap();
-        if !sign::verify_detached(&signature, &hybrid::frame(REQUEST_SIGNED, &parts), device) {
+        if !sign::verify_detached(&signature, &hybrid::frame(signed_label, &parts), device) {
             return None;
         }
         secretbox::open(&sealed, &NONCE, &key).ok()
@@ -237,6 +291,7 @@ pub(crate) mod tests {
                 method: text("method"),
                 path: text("path"),
                 authorization: text("authorization"),
+                root: false,
             };
             let theirs = &message["body"]["neodesk_envelope"];
             assert_eq!(open_request(theirs, &call, &device, &server).unwrap(), plain.as_bytes());
@@ -253,6 +308,8 @@ pub(crate) mod tests {
                 Call { method: "DELETE".into(), ..call.clone() },
                 Call { path: format!("{}&x=1", call.path), ..call.clone() },
                 Call { authorization: "Bearer other".into(), ..call.clone() },
+                // The app's request is none of the root service's
+                Call { root: true, ..call.clone() },
             ] {
                 assert_eq!(open_request(&ours, &other, &device, &server), None, "{other:?}");
             }

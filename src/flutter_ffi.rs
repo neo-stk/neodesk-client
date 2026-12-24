@@ -2847,15 +2847,18 @@ pub fn main_get_common(key: String) -> String {
     // rights (server_rights.rs)
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if key == "nd-server-offer" {
-        return crate::server_rights::offer(&crate::ui_interface::options()).to_string();
+        // The Mac Companion has its own offer, which also lets the server
+        // manage the Mac (macos::waits_for_manager)
+        let own = cfg!(target_os = "macos") && crate::onboard::is_companion_package();
+        return (!own && crate::server_rights::offer(&crate::ui_interface::options())).to_string();
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     if key == "nd-server-allow-command" {
         return crate::server_rights::command();
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if key == "nd-server-allow" {
-        return match crate::platform::windows::allow_server_as_admin() {
+        return match crate::platform::allow_server_as_admin() {
             Ok(allowed) => allowed.to_string(),
             Err(err) => {
                 log::warn!("The server was not allowed: {err}");
@@ -2919,6 +2922,13 @@ pub fn main_get_common(key: String) -> String {
         };
         #[cfg(not(target_os = "linux"))]
         return String::new();
+    } else if key == "nd-mac-unmanaged" {
+        // The Companion's service runs, and no administrator has let its
+        // server manage this Mac
+        #[cfg(target_os = "macos")]
+        return crate::platform::macos::waits_for_manager().to_string();
+        #[cfg(not(target_os = "macos"))]
+        return false.to_string();
     } else if key == "nd-installed-standing" {
         #[cfg(target_os = "windows")]
         return crate::platform::windows::installed_standing_json();

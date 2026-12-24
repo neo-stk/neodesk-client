@@ -12,7 +12,8 @@ pub(super) fn fields(installed_companion: bool, elevated: bool, system: &str) ->
 }
 
 /// A process with full rights runs administrator tasks on every system.
-/// A Companion on a Mac runs as the signed-in user, so it reports none.
+/// A Companion on a Mac runs as the signed-in user; there it counts whether
+/// its background service takes them (root_channel.rs).
 pub(super) fn can_run_admin(elevated: bool, _system: &str) -> bool {
     elevated
 }

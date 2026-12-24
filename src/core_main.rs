@@ -544,11 +544,24 @@ pub fn core_main() -> Option<CoreMainAction> {
         } else if args[0] == "--install-service" {
             log::info!("start --install-service");
             // macOS: installs the LaunchDaemon and waits for it, without a
-            // password prompt when run as root (an MDM's script)
+            // password prompt when run as root (an MDM's script). Root also
+            // names the server that may manage this Mac:
+            // server=... key=... api=...
             #[cfg(target_os = "macos")]
-            if !crate::platform::macos::install_service_and_wait() {
-                log::error!("The background service was not installed");
-                std::process::exit(1);
+            {
+                let managed = match crate::onboard::install_file::from_arguments(&args[1..]) {
+                    None => None,
+                    Some(_) if !is_root() => cli_refuse(CLI_NEEDS_ADMIN),
+                    Some(Err(why)) => cli_refuse(why),
+                    Some(Ok(file)) => match crate::onboard::mac_managed_plain(file) {
+                        Ok(file) => Some(file),
+                        Err(why) => cli_refuse(why),
+                    },
+                };
+                if !crate::platform::macos::install_service_and_wait(managed) {
+                    log::error!("The background service was not installed");
+                    std::process::exit(1);
+                }
             }
             #[cfg(not(target_os = "macos"))]
             crate::platform::install_service();
@@ -636,6 +649,13 @@ pub fn core_main() -> Option<CoreMainAction> {
                 if !(crate::platform::is_installed() && is_root()) {
                     cli_refuse(CLI_NEEDS_ADMIN);
                 }
+                // The Server page of a Mac names the server its prompt showed
+                #[cfg(target_os = "macos")]
+                let shown = match args.get(1) {
+                    Some(text) => crate::server_rights::Shown::from_text(text),
+                    None => crate::server_rights::Shown::of(&crate::ipc::get_options()),
+                };
+                #[cfg(not(target_os = "macos"))]
                 let shown = crate::server_rights::Shown::of(&crate::ipc::get_options());
                 let Some((shown, hosts)) = shown.and_then(|shown| shown.hosts().map(|hosts| (shown, hosts))) else {
                     cli_refuse("This computer has no server to allow, or its address or key isn't a plain one. Check the server's address and key first.");

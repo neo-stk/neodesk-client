@@ -18,6 +18,7 @@ class CompanionServiceNotice extends StatefulWidget {
     required this.install,
     this.poll = const Duration(seconds: 2),
     this.pollFor = const Duration(minutes: 3),
+    this.recheck = const Duration(seconds: 5),
   });
 
   final String text;
@@ -36,6 +37,10 @@ class CompanionServiceNotice extends StatefulWidget {
   final Duration poll;
   final Duration pollFor;
 
+  /// How often the notice looks on its own: a computer that joins its
+  /// server while the window is open needs it only then.
+  final Duration recheck;
+
   @override
   State<CompanionServiceNotice> createState() => _CompanionServiceNoticeState();
 }
@@ -43,9 +48,20 @@ class CompanionServiceNotice extends StatefulWidget {
 class _CompanionServiceNoticeState extends State<CompanionServiceNotice> {
   late bool _installed = widget.installed();
   Timer? _timer;
+  late final Timer _watch;
+
+  @override
+  void initState() {
+    super.initState();
+    _watch = Timer.periodic(widget.recheck, (_) {
+      final now = widget.installed();
+      if (now != _installed && mounted) setState(() => _installed = now);
+    });
+  }
 
   @override
   void dispose() {
+    _watch.cancel();
     _timer?.cancel();
     super.dispose();
   }

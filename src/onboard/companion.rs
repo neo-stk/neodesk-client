@@ -60,7 +60,6 @@ static INSERTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Reads the install-time file in the app's folder, when the app may take
 /// it, and applies it. Runs once at the start of every process, right after
 /// the signed config, whose settings win.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn load_install_file() {
     // NeoDesk Headless on Windows has its own file, which --enroll writes
     #[cfg(windows)]
@@ -71,7 +70,9 @@ pub fn load_install_file() {
     };
     #[cfg(target_os = "linux")]
     let text = crate::headless::install_file_text();
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    let text = crate::platform::macos::companion_install_file_text();
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let text: Option<String> = None;
     let Some(text) = text else {
         return;
@@ -83,7 +84,6 @@ pub fn load_install_file() {
 
 /// Makes this process the Companion of the file's server. A value the
 /// signed config fixes stays as the signed config has it.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn apply_install_file(file: &InstallFile) {
     let mut fixed = config::OVERWRITE_SETTINGS.write().unwrap();
     let before: Vec<String> = fixed.keys().cloned().collect();

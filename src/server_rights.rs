@@ -184,8 +184,13 @@ impl Shown {
         let get = |name: &str| options.get(name).map_or("", |v| v.trim()).to_owned();
         let id_server = crate::common::get_custom_rendezvous_server(get(OPTION_CUSTOM_RENDEZVOUS_SERVER));
         let api = crate::common::get_api_server(get(OPTION_API_SERVER), get(OPTION_CUSTOM_RENDEZVOUS_SERVER));
-        let shown = Self { key: get(OPTION_KEY), id_server, api };
-        (!shown.key.is_empty() && !shown.id_server.is_empty()).then_some(shown)
+        Self::named(&id_server, &api, &get(OPTION_KEY))
+    }
+
+    /// The server with these addresses and this key, None when one is missing.
+    pub fn named(id_server: &str, api: &str, key: &str) -> Option<Self> {
+        let [key, id_server, api] = [key, id_server, api].map(|value| value.trim().to_owned());
+        (!key.is_empty() && !id_server.is_empty()).then_some(Self { key, id_server, api })
     }
 
     /// The hosts the app really connects to, in ASCII: the API server's, and
@@ -231,12 +236,16 @@ impl Shown {
     pub fn to_text(&self) -> String {
         serde_json::to_string(self).unwrap_or_default()
     }
+
+    pub fn from_text(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
+    }
 }
 
 /// An administrator allows the server they were shown ([`Shown::to_text`]).
 /// False when it isn't the one that is set by now, or can't be shown.
 pub fn allow(shown: &str) -> bool {
-    let Ok(shown) = serde_json::from_str::<Shown>(shown) else {
+    let Some(shown) = Shown::from_text(shown) else {
         return false;
     };
     if !may_allow(&shown, &Config::get_options()) {
@@ -275,9 +284,9 @@ pub fn offer(options: &HashMap<String, String>) -> bool {
     installed() && !fixed_by_install() && waits(options)
 }
 
-/// The command that allows the server, for the Server page of the systems
-/// where the page has no button for it.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// The command that allows the server, for the Server page of Linux, which has
+/// no button for it.
+#[cfg(target_os = "linux")]
 pub fn command() -> String {
     let exe = std::env::current_exe().unwrap_or_default();
     // The packages link the program into /usr/bin
@@ -306,7 +315,7 @@ fn waits(options: &HashMap<String, String>) -> bool {
 /// An address as the address parser of the HTTP client reads it. A name before
 /// an @ and a backslash make an address look like another one, so there is none
 /// for these.
-fn real_host(address: &str) -> Option<url::Url> {
+pub(crate) fn real_host(address: &str) -> Option<url::Url> {
     let url = url::Url::parse(address).ok()?;
     if address.contains(['\\', '@']) || !matches!(url.scheme(), "https" | "http" | "wss" | "ws") {
         return None;
@@ -322,7 +331,7 @@ fn is_key(text: &str) -> bool {
 }
 
 /// The end of a name says whose it is, so a long one is cut at its start.
-fn with_port(url: &url::Url) -> String {
+pub(crate) fn with_port(url: &url::Url) -> String {
     let host = url.host_str().unwrap_or_default();
     let cut = host.len().saturating_sub(SHOWN_NAME);
     let host = match host.get(cut..) {
