@@ -18,7 +18,9 @@ import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart'
         consolePasswordEndedLine,
         kOptionNdConsolePassword,
         kOptionNdUnattendedAccess,
-        unattendedOffLine;
+        kOptionNdWazuhNotice,
+        unattendedOffLine,
+        wazuhNoticeLine;
 import 'package:flutter_hbb/desktop/pages/home/home_widgets.dart';
 import 'package:flutter_hbb/desktop/pages/nd_chat_page.dart';
 import 'package:flutter_hbb/desktop/widgets/update_check.dart';
@@ -145,6 +147,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
             permanentSet:
                 bind.mainGetCommonSync(key: 'permanent-password-set') ==
                     'true');
+        final wazuhLine =
+            wazuhNoticeLine(bind.mainGetOptionSync(key: kOptionNdWazuhNotice));
         final notices = <Widget>[
           if (unattendedLine != null)
             Text(unattendedLine,
@@ -162,6 +166,19 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                   onPressed: () async {
                     await bind.mainSetOption(
                         key: kOptionNdConsolePassword, value: '');
+                    setState(() {});
+                  }),
+            ),
+          if (wazuhLine != null)
+            NdNotice(
+              key: const ValueKey('nd-home-wazuh-notice'),
+              text: wazuhLine,
+              action: NdIconButton(
+                  icon: NdIcons.close,
+                  tooltip: translate('Close'),
+                  onPressed: () async {
+                    await bind.mainSetOption(
+                        key: kOptionNdWazuhNotice, value: '');
                     setState(() {});
                   }),
             ),

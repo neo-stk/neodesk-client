@@ -144,6 +144,7 @@ pub fn device_capabilities() -> Vec<&'static str> {
     if crate::fleet::wazuh::capable() {
         capabilities.push(crate::fleet::wazuh::CAPABILITY);
         capabilities.push(crate::fleet::wazuh::ACTIONS_CAPABILITY);
+        capabilities.push(crate::fleet::wazuh::TAKE_OVER_CAPABILITY);
     }
     // The device response actions it carries out (response/mod.rs)
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

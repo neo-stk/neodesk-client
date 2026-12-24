@@ -9,7 +9,8 @@ both.
 
 A client that knows this job lists `wazuh_agent_v1` in the `capabilities`
 of its device identity (register, sysinfo and the verified heartbeat), and
-`wazuh_agent_v2` when it takes remove, manage and upgrade (below). A client
+`wazuh_agent_v2` when it takes remove, manage and upgrade (below). `wazuh_agent_v3`
+says that it takes over an agent of a former server (`take_over`). A client
 on Linux that runs as root (NeoDesk Headless, or the root service) and a
 client on Windows that runs as the SYSTEM service list both; macOS lists
 nothing and answers the job with `unsupported_os` until the Companion's
@@ -75,7 +76,7 @@ device signed; a heartbeat without one gets no commands. Instead of
 | `packages[].size` | Optional, bytes. The download stops above it, and above 200 MiB in any case. |
 | `labels` | Exactly the three keys shown. Values up to 256 characters, no control characters and none of `<>&"'`; `neodesk.url` is empty or `https://`. |
 | `audit_file` | Whether the block reads the device audit file (part E). |
-| `take_over` | Optional, `false` when missing. Not sent: taking over an agent NeoDesk doesn't manage is the action `manage` (below). A client parses it and ignores it. |
+| `take_over` | Optional, `false` when missing; in `ensure`, `manage` and `remove`. `true`: the agent that is there is one another NeoDesk server managed, the one the device was on before (below, "An agent of a former server"). Only for a client that lists `wazuh_agent_v3`. |
 | `sca_policy` | Optional, in `ensure` and `manage`: the configuration-check (SCA) policy the server generated for this installation, `{"name", "sha256", "content"}` (below, "The policy file"). Only while the connection's switch "Check the NeoDesk client's settings with Wazuh" is on; a job without it removes a policy the device has. |
 | `enrolment` | Only in `ensure`, only in the sealed answer. `agent_id` is `[0-9]{3,9}`, `agent_name` `[A-Za-z0-9_.-]{1,128}`, `key` 64 hex digits. An `ensure` without it is refused (`enrolment_missing`). |
 
@@ -234,6 +235,42 @@ manages and keeps its block and keys.
 5. Answers `ok`, `changes: ["upgraded", "service"]`, with the report and
    its new `version`.
 
+### An agent of a former server
+
+A device that moves to another NeoDesk server keeps the agent the former
+one installed or adopted, and its record names a connection the new server
+doesn't have. The new server sees that in the device's report: `managed`,
+with a `key_fp` that none of its connections registered or adopted. It goes
+by the fingerprint, because agent ids repeat from one Wazuh to the next.
+Its job then says `take_over: true`. It sends that only to a client that
+lists `wazuh_agent_v3` and answers `client_too_old` before anything is
+registered for another one.
+
+The client takes the record of another connection for the job's own only
+when the job says so, the record is a finished one, and `client.keys` holds
+the agent id and a key of the fingerprint it names. Without `take_over`, or
+when one of these doesn't hold, everything is refused as above. An agent
+without NeoDesk's record is never taken over.
+
+- `ensure` installs over an agent the former server installed: its block
+  and its key are replaced, and the agent connects to the new manager. An
+  older agent is upgraded on the way, a newer one refused as above. One the
+  former server had only adopted is refused with `agent_not_managed`,
+  nothing changed: its own configuration names its manager.
+- `manage` needs the agent linked to the device in the new server's Wazuh,
+  as always: both servers use the same Wazuh. The record changes to the new
+  connection, the key and the managers stay.
+- `remove` uninstalls an agent the former server installed. From an adopted
+  one it takes NeoDesk's block and the record and leaves the agent
+  running; the report then says `installed: true, managed: false`. The
+  server deletes nothing in its own Wazuh for either: the same id is
+  another computer's agent there.
+- There is no `upgrade`: an agent newer than the manager it still reports to
+  couldn't connect any more.
+
+A take-over that fails puts the former server's configuration and key back
+like any other `ensure`, and the record stays.
+
 ## NeoDesk's own state
 
 Whether NeoDesk manages the agent is NeoDesk's record, not something read
@@ -295,7 +332,8 @@ copy after hashing).
    than the job, or the agent's `client.keys` holds another agent id or a
    key with another fingerprint than the record: code
    `agent_managed_elsewhere`, nothing changed. A connection pointed at
-   another manager is such a case. `take_over` changes none of this. An
+   another manager is such a case, unless the job takes the agent over
+   (`take_over`, "An agent of a former server"). An
    installed agent whose version can't be read is refused with
    `version_unreadable` before anything is installed, so no install can
    downgrade it.

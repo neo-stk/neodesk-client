@@ -36,6 +36,15 @@ use agent::{Agent, Deadline, Keys};
 pub const CAPABILITY: &str = "wazuh_agent_v1";
 /// The capability of the actions remove, manage and upgrade.
 pub const ACTIONS_CAPABILITY: &str = "wazuh_agent_v2";
+/// The capability of taking over an agent a former NeoDesk server of this
+/// computer managed (`take_over`).
+pub const TAKE_OVER_CAPABILITY: &str = "wazuh_agent_v3";
+/// The option that tells the window what became of a former server's agent:
+/// [`TAKEN_OVER`] or [`TAKEN_AWAY`] until the person closes the notice.
+/// Nothing goes by it but the texts.
+pub const NOTICE_OPTION: &str = "nd-wazuh-notice";
+const TAKEN_OVER: &str = "taken-over";
+const TAKEN_AWAY: &str = "removed";
 
 /// Whether the job runs on Windows (as the SYSTEM service). Proven
 /// against a manager by the harness part win-wazuh (W70).
@@ -270,12 +279,44 @@ pub fn managed_servers() -> Vec<text::Server> {
         .unwrap_or_default()
 }
 
+/// NeoDesk's record of the agent that is here when it is a former
+/// server's and the job takes it over: the job says so, the record is of
+/// another connection, and `client.keys` still holds the agent and the key
+/// it names. The server says so only for an agent none of its own
+/// connections registered or adopted, which this computer can't know: a
+/// server can have several connections.
+fn former<'a>(state: Option<&'a Managed>, keys: Option<&Keys>, job: &Job) -> Option<&'a Managed> {
+    state.filter(|m| {
+        job.take_over && m.connection != job.connection && keys.map_or(false, |k| m.matches(k))
+    })
+}
+
+/// A former server's agent that someone else had installed: its own
+/// configuration names its manager, so no install goes over it.
+fn adopted() -> Outcome {
+    (
+        "error",
+        "agent_not_managed",
+        "Someone installed the Wazuh agent here without NeoDesk, and a former server only managed it. NeoDesk left it as it is."
+            .to_owned(),
+    )
+}
+
 /// Whether ensure may change the agent that is here, by NeoDesk's own
 /// state: only an agent whose install NeoDesk finished for this
 /// connection, this manager and this registration, still with the agent
-/// id and key NeoDesk wrote. There is no take-over yet (W74): the job's
-/// `take_over` changes nothing.
-fn ownership(state: Option<&Managed>, keys: &Keys, want: &Managed) -> Result<(), Outcome> {
+/// id and key NeoDesk wrote, or one a former server installed that the
+/// job takes over ([`former`]).
+fn ownership(
+    state: Option<&Managed>,
+    keys: &Keys,
+    want: &Managed,
+    job: &Job,
+    installed_by_neodesk: impl FnOnce() -> Result<bool, Outcome>,
+) -> Result<(), Outcome> {
+    if former(state, Some(keys), job).is_some() {
+        return if installed_by_neodesk()? { Ok(()) } else { Err(adopted()) };
+    }
     match state.filter(|m| m.installed) {
         None => Err((
             "error",
@@ -311,6 +352,15 @@ fn record_named<'a>(state: Option<&'a Managed>, job: &Job) -> Result<&'a Managed
         return Err(elsewhere());
     }
     Ok(record)
+}
+
+/// [`record_named`] for a removal that finds no agent, or only parts of one:
+/// the record of a former server's agent the job takes over counts too.
+fn record_left<'a>(state: Option<&'a Managed>, job: &Job) -> Result<&'a Managed, Outcome> {
+    match state {
+        Some(m) if job.take_over && m.installed && m.agent_id == job.agent_id => Ok(m),
+        _ => record_named(state, job),
+    }
 }
 
 fn elsewhere() -> Outcome {
@@ -371,7 +421,10 @@ fn snapshot_of(report: Value) -> Value {
 
 /// What ensure changed, in the order it happened.
 #[derive(Default)]
-struct Changes(Vec<&'static str>);
+struct Changes(Vec<&'static str>, TookOver);
+
+/// Whether the job took over a former server's agent.
+type TookOver = bool;
 
 impl Changes {
     fn add(&mut self, what: &'static str) {
@@ -410,6 +463,17 @@ pub fn execute(run_id: i64, job: &Job, timeout: Duration, elevated: bool) -> (St
         },
     };
     let report = report_within(Deadline::after(deadline.left().max(Duration::from_secs(1))));
+    if changes.1 && status == "ok" {
+        log::info!("wazuh agent job {run_id}: the agent of this computer's former server was taken over");
+        // Nothing changed for the person when a former server's agent that
+        // someone else installed only lost NeoDesk's part
+        let notice = match job.action {
+            Action::Remove if changes.0.contains(&"removed") => TAKEN_AWAY,
+            Action::Remove => "",
+            _ => TAKEN_OVER,
+        };
+        hbb_common::config::Config::set_option(NOTICE_OPTION.to_owned(), notice.to_owned());
+    }
     log::info!(
         "wazuh agent job {run_id}: {status} {code} changes={:?}",
         changes.0
@@ -605,9 +669,12 @@ fn ensure_at(
             Ok(keys) => keys,
             Err(err) => return folder_failed(&err, "client.keys"),
         };
-        if let Err(refused) = ownership(state.as_ref(), &keys, &next) {
+        if let Err(refused) =
+            ownership(state.as_ref(), &keys, &next, job, || block_names_manager(&agent))
+        {
             return refused;
         }
+        changes.1 = former(state.as_ref(), Some(&keys), job).is_some();
         match installed_version_of(&agent, manager.version) {
             Ok(version) => installed_version = Some(version),
             Err(refused) => return refused,
@@ -1033,11 +1100,20 @@ fn manage_at(
         Ok(staging) => staging,
         Err(err) => return folder_failed(&err, "the staging folder in the agent's folder"),
     };
+    // An agent a former server installed has its manager in NeoDesk's block:
+    // it stays there
+    let taken = former(state.as_ref(), Some(&keys), job).cloned();
+    changes.1 = taken.is_some();
+    let in_block = match taken.as_ref().map(|_| block_names_manager(&agent)) {
+        None => None,
+        Some(Err(outcome)) => return outcome,
+        Some(Ok(names)) => taken.as_ref().and_then(|m| m.servers.first()).filter(|_| names),
+    };
     let block = text::Block {
-        address: manager.address.clone(),
-        port: manager.port,
-        protocol: manager.protocol.clone(),
-        server: false,
+        address: in_block.map_or(&manager.address, |s| &s.address).clone(),
+        port: in_block.map_or(manager.port, |s| s.port),
+        protocol: in_block.map_or(manager.protocol.as_str(), |s| s.protocol()).to_owned(),
+        server: in_block.is_some(),
         labels: job.labels.clone(),
         audit_file: job.audit_file.then(audit_file_path),
         policy: policy_path(paths, job.policy.as_ref()),
@@ -1116,12 +1192,13 @@ fn manage_at(
 }
 
 /// The servers NeoDesk's record keeps for an agent it already manages
-/// through this connection with this key; None for an adoption.
+/// through this connection with this key, or managed for a former server;
+/// None for an adoption.
 fn kept_servers(state: Option<&Managed>, job: &Job, key_fp: &str) -> Option<Vec<text::Server>> {
     state
         .filter(|m| {
             m.installed
-                && m.connection == job.connection
+                && (m.connection == job.connection || job.take_over)
                 && m.agent_id == job.agent_id
                 && m.key_fp == key_fp
         })
@@ -1187,6 +1264,9 @@ fn manage_record(state: Option<&Managed>, keys: &Keys, job: &Job) -> Result<Stri
             "The agent here has no valid key in client.keys.".to_owned(),
         ));
     };
+    if former(state, Some(keys), job).is_some() {
+        return Ok(key_fp);
+    }
     if let Some(m) = state.filter(|m| m.installed) {
         if m.connection != job.connection || m.agent_id != job.agent_id || m.key_fp != key_fp {
             return Err((
@@ -1217,6 +1297,69 @@ fn remove(
         store,
         &agent::uninstall,
     )
+}
+
+/// Whether NeoDesk's block in the agent's configuration names its manager.
+fn block_names_manager(agent: &Agent) -> Result<bool, Outcome> {
+    match agent.conf() {
+        Ok(Some(conf)) => Ok(text::block_names_manager(&String::from_utf8_lossy(&conf))),
+        Ok(None) => Ok(false),
+        Err(err) => Err(folder_failed(&err, "ossec.conf")),
+    }
+}
+
+/// Takes NeoDesk's block and record away from an agent a former server only
+/// managed, and leaves the agent running with its own configuration. None
+/// for an agent NeoDesk installed, which remove uninstalls.
+fn release_adopted(
+    paths: &agent::Paths,
+    record: &Managed,
+    changes: &mut Changes,
+    store: &dyn StateStore,
+) -> Result<Option<Outcome>, Outcome> {
+    let agent = open_agent(paths, elsewhere())?;
+    if block_names_manager(&agent)? {
+        return Ok(None);
+    }
+    let failed = |why: String| -> Outcome { ("error", "config_failed", why) };
+    let Some((conf, id)) = agent.conf_read().map_err(|err| folder_failed(&err, "ossec.conf"))? else {
+        return Err(failed("The agent has no ossec.conf.".to_owned()));
+    };
+    let conf = String::from_utf8(conf)
+        .map_err(|_| failed("The agent's configuration is not UTF-8 text.".to_owned()))?;
+    let next = text::without_block(&conf, |found| match found {
+        None => Ok(()),
+        Some(found) if text::single_element(found) && agent::block_digest(found) == record.block => Ok(()),
+        Some(_) => Err(text::Invalid("block_changed")),
+    })
+    .map_err(|_| -> Outcome {
+        (
+            "error",
+            "block_changed",
+            "NeoDesk's block in ossec.conf is not the one NeoDesk wrote. NeoDesk left the file as it is.".to_owned(),
+        )
+    })?;
+    let staging = agent
+        .staging()
+        .map_err(|err| folder_failed(&err, "the staging folder in the agent's folder"))?;
+    if agent
+        .write_conf(&staging, next.as_bytes(), Some(id))
+        .map_err(|err| folder_failed(&err, "ossec.conf"))?
+        .is_some()
+    {
+        changes.add("config");
+    }
+    store
+        .write(None)
+        .map_err(|why| failed(format!("NeoDesk's own state can't be removed ({why}).")))?;
+    Ok(Some((
+        "ok",
+        "",
+        format!(
+            "NeoDesk no longer manages the Wazuh agent here (agent {}). Someone else installed it, so it stays.",
+            record.agent_id
+        ),
+    )))
 }
 
 /// What uninstalls the agent: agent::uninstall; the tests count calls.
@@ -1261,7 +1404,7 @@ fn remove_at(
     if !agent::present(paths, deadline) {
         // Gone already: only the record goes, and only when it is this
         // job's
-        return match record_named(state.as_ref(), job) {
+        return match record_left(state.as_ref(), job) {
             Ok(_) => gone(store),
             Err(refused) => refused,
         };
@@ -1275,10 +1418,18 @@ fn remove_at(
             Ok(None) => None,
             Err(err) => return folder_failed(&err, "the agent's folder"),
         };
-        if let Err(refused) = record_for(state.as_ref(), keys.as_ref(), job) {
+        if let Some(record) = former(state.as_ref(), keys.as_ref(), job).filter(|m| m.agent_id == job.agent_id) {
+            changes.1 = true;
+            // A former server only managed it: NeoDesk's part goes, the
+            // agent stays
+            match release_adopted(paths, record, changes, store) {
+                Ok(None) => {}
+                Ok(Some(outcome)) | Err(outcome) => return outcome,
+            }
+        } else if let Err(refused) = record_for(state.as_ref(), keys.as_ref(), job) {
             return refused;
         }
-    } else if let Err(refused) = record_named(state.as_ref(), job) {
+    } else if let Err(refused) = record_left(state.as_ref(), job) {
         // The agent's program is gone (a remove that stopped half way, after
         // the package took client.keys): the record alone says what is left
         // is NeoDesk's
@@ -1873,9 +2024,10 @@ mod tests {
     fn only_an_agent_of_neodesks_own_finished_install_is_changed() {
         let mine = managed("conn-1", "017", &fp('a'));
         let here = keys("017", &fp('a'));
-        assert!(ownership(Some(&mine), &here, &mine).is_ok());
+        let job = job::parse(&ensure_job()).unwrap();
+        assert!(ownership(Some(&mine), &here, &mine, &job, || Ok(true)).is_ok());
         let code = |state: Option<&Managed>, k: &Keys, want: &Managed| {
-            ownership(state, k, want).unwrap_err().1
+            ownership(state, k, want, &job, || Ok(true)).unwrap_err().1
         };
         assert_eq!(code(None, &here, &mine), "agent_not_managed");
         // A record without a finished install proves nothing
@@ -2651,6 +2803,123 @@ mod tests {
         assert_eq!(now.policy, new);
         assert!(paths.dir.join("etc").join(&new).exists());
         assert!(!paths.dir.join("etc").join(&old).exists());
+    }
+
+    /// Whose agent a take-over covers: one a former server installed. Not one
+    /// without NeoDesk's record, one with another key than the record, or one
+    /// the former server only managed; and nothing without the job's word.
+    #[test]
+    fn an_install_goes_over_a_former_servers_agent_only() {
+        let theirs = managed("conn-1", "017", &fp('a'));
+        let want = managed("conn-2", "003", &fp('b'));
+        let here = keys("017", &fp('a'));
+        let mut job = ensure_job();
+        job["connection"] = json!("conn-2");
+        let told = |take_over: bool| {
+            let mut job = job.clone();
+            job["take_over"] = json!(take_over);
+            job::parse(&job).unwrap()
+        };
+        let code = |state: Option<&Managed>, k: &Keys, take_over: bool, installed: bool| {
+            ownership(state, k, &want, &told(take_over), || Ok(installed)).map_err(|err| err.1)
+        };
+        assert_eq!(code(Some(&theirs), &here, true, true), Ok(()));
+        assert_eq!(code(Some(&theirs), &here, false, true), Err("agent_managed_elsewhere"));
+        assert_eq!(code(Some(&theirs), &here, true, false), Err("agent_not_managed"));
+        assert_eq!(code(None, &here, true, true), Err("agent_not_managed"));
+        assert_eq!(code(Some(&theirs), &keys("017", &fp('c')), true, true), Err("agent_managed_elsewhere"));
+        // Another registration of the connection that manages it already
+        let mine = managed("conn-2", "017", &fp('a'));
+        assert_eq!(code(Some(&mine), &here, true, true), Err("agent_managed_elsewhere"));
+    }
+
+    /// A former server's agent with the new server's connection: manage takes
+    /// the record over and keeps the managers and where they stand, remove
+    /// takes NeoDesk's part away from an agent someone else installed and
+    /// uninstalls one NeoDesk installed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_server_takes_a_former_servers_agent() {
+        let no_install =
+            |_: &job::Package,
+             _: &job::Manager,
+             _: bool,
+             _: Deadline|
+             -> Result<agent::Installed, Outcome> { panic!("manage installs nothing") };
+        let deadline = Deadline::after(Duration::from_secs(60));
+        let policy = "policy:\n  id: neodesk_client\n";
+        let of_new = |mut job: Job| {
+            job.connection = "conn-2".to_owned();
+            job.take_over = true;
+            job
+        };
+        let uninstalls = std::cell::Cell::new(0);
+        for installed_by_neodesk in [false, true] {
+            let (_fake, paths) = fake_adoptable();
+            let before = read(&paths, "ossec.conf");
+            let store = MemoryState {
+                state: RefCell::new(None),
+                fail_writes: false,
+            };
+            let connects = std::cell::Cell::new(0);
+            let system = no_system(&connects, &no_install);
+            let managed = |job: &Job| {
+                let mut changes = Changes::default();
+                let (status, code, why) = manage_at(&paths, job, deadline, &mut changes, &store, &system);
+                assert_eq!((status, code), ("ok", ""), "{why}");
+                changes.1
+            };
+            assert!(!managed(&manage_job(policy)));
+            if installed_by_neodesk {
+                // As ensure leaves it: the manager stands in NeoDesk's block
+                let conf = String::from_utf8(read(&paths, "ossec.conf")).unwrap();
+                let block = text::Block { server: true, ..block() };
+                let (next, text) = text::with_block(&conf, &block, |_| Ok(()), 1 << 20).unwrap();
+                std::fs::write(paths.dir.join("etc/ossec.conf"), next.unwrap()).unwrap();
+                let mut state = store.state.borrow_mut();
+                state.as_mut().unwrap().block = agent::block_digest(&text);
+            }
+            let theirs = store.state.borrow().clone().unwrap();
+
+            // Without the server's word nothing is taken
+            let mut changes = Changes::default();
+            let mut untold = of_new(manage_job(policy));
+            untold.take_over = false;
+            let refused = manage_at(&paths, &untold, deadline, &mut changes, &store, &system);
+            assert_eq!(refused.1, "agent_managed_elsewhere");
+            let remove_untold = job::parse(&json!({"v": 1, "action": "remove", "connection": "conn-2", "agent_id": "016"})).unwrap();
+            let uninstall = |paths: &agent::Paths, _: Duration| -> Result<(), agent::Failed> {
+                uninstalls.set(uninstalls.get() + 1);
+                std::fs::remove_dir_all(&paths.dir).unwrap();
+                Ok(())
+            };
+            let refused = remove_at(&paths, &remove_untold, deadline, &mut changes, &store, &uninstall);
+            assert_eq!(refused.1, "agent_not_managed");
+            assert_eq!(*store.state.borrow(), Some(theirs.clone()));
+
+            assert!(managed(&of_new(manage_job(policy))));
+            let mine = store.state.borrow().clone().unwrap();
+            assert_eq!((mine.connection.as_str(), &mine.key_fp), ("conn-2", &theirs.key_fp));
+            assert_eq!(mine.servers, theirs.servers);
+            let conf = String::from_utf8(read(&paths, "ossec.conf")).unwrap();
+            assert_eq!(text::block_names_manager(&conf), installed_by_neodesk);
+
+            // Back to the first server, which removes it
+            let mut remove = remove_untold;
+            remove.connection = "conn-1".to_owned();
+            remove.take_over = true;
+            let mut changes = Changes::default();
+            let (status, code, why) = remove_at(&paths, &remove, deadline, &mut changes, &store, &uninstall);
+            assert_eq!((status, code), ("ok", ""), "{why}");
+            assert!(changes.1);
+            assert_eq!(*store.state.borrow(), None);
+            if installed_by_neodesk {
+                assert_eq!(uninstalls.get(), 1);
+            } else {
+                assert_eq!(uninstalls.get(), 0, "an agent someone else installed was uninstalled");
+                assert_eq!(read(&paths, "ossec.conf"), before, "the configuration isn't as it was");
+            }
+        }
     }
 
     /// upgrade counts only when the installer brought the package's

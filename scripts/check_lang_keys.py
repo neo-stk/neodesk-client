@@ -100,6 +100,7 @@ NOT_TEXT = {
     "nd-sealed-server": "kx_minimum.rs SERVER_OPTION, the server whose sealed answer the device keeps",
     "nd-unattended-access": "kOptionNdUnattendedAccess / onboard/unattended_off.rs OPTION, the server's decision about unattended access",
     "nd-console-password": "kOptionNdConsolePassword / nd_device_password.rs OPTION, how it stands with the password the server's console set",
+    "nd-wazuh-notice": "kOptionNdWazuhNotice / src/fleet/wazuh/mod.rs NOTICE_OPTION, what became of a former server's Wazuh agent",
     "nd-fleet-resources": "src/fleet/resources.rs STATE_OPTION",
     "nd-fleet-runs": "src/fleet/mod.rs LEDGER_OPTION",
     "nd-update-notice-closed": "desktop_home_page.dart local option",

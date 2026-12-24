@@ -840,6 +840,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Zkusit jiný kód"),
         ("nd-join-leave-title", "Připojit k jinému serveru?"),
         ("nd-join-leave", "Opustit server {} a připojit se k serveru {}? Tento počítač už nebude dostupný přes původní server."),
+        ("nd-wazuh-removed", "Váš server NeoDesk odstranil agenta Wazuh, kterého na tomto počítači spravoval váš předchozí server."),
+        ("nd-wazuh-taken-over", "Agenta Wazuh na tomto počítači teď spravuje váš server NeoDesk. Dříve ho spravoval váš předchozí server."),
         ("nd-join-leave-password", "Heslo, které pro tento počítač nastavil starý server, bude odstraněno. Pokud nový server žádné nenastaví, nastavte si vlastní v Nastavení, Zabezpečení."),
         ("nd-console-password-ended", "Heslo, které pro tento počítač nastavil váš předchozí server, bylo odstraněno. Vlastní heslo můžete nastavit v Nastavení, Zabezpečení."),
         ("nd-join", "Připojit"),

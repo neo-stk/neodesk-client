@@ -904,6 +904,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Mēģināt citu kodu"),
         ("nd-join-leave-title", "Pievienoties citam serverim?"),
         ("nd-join-leave", "Atstāt serveri {} un pievienoties serverim {}? Šis dators vairs nebūs sasniedzams caur veco serveri."),
+        ("nd-wazuh-removed", "Jūsu NeoDesk serveris noņēma Wazuh aģentu, ko šajā datorā pārvaldīja jūsu iepriekšējais serveris."),
+        ("nd-wazuh-taken-over", "Šī datora Wazuh aģentu tagad pārvalda jūsu NeoDesk serveris. Iepriekš to pārvaldīja jūsu iepriekšējais serveris."),
         ("nd-join-leave-password", "Parole, ko šim datoram iestatīja vecais serveris, tiks noņemta. Ja jaunais serveris nevienu neiestatīs, iestatiet savu sadaļā Iestatījumi, Drošība."),
         ("nd-console-password-ended", "Parole, ko šim datoram iestatīja jūsu iepriekšējais serveris, ir noņemta. Savu varat iestatīt sadaļā Iestatījumi, Drošība."),
         ("nd-join", "Pievienoties"),
