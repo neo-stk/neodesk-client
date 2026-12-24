@@ -225,7 +225,6 @@ pub(crate) fn start_root_service() {
 async fn service_loop() {
     #[cfg(target_os = "macos")]
     resource_control::macos::restore();
-    crate::server_rights::settle();
     loop {
         let base = api_base();
         let device_id = Config::get_id();

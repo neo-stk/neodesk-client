@@ -1196,6 +1196,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-key", "키"),
         ("nd-server-rights-open", "서버에서 아직 이 컴퓨터를 관리할 수 없습니다. 관리자가 허용해야 합니다."),
         ("nd-server-rights-ask", "{}에서 이 컴퓨터를 관리하고 소프트웨어를 설치하도록 허용할까요?"),
+        ("nd-server-rights-unsure", "서버가 이 키가 자신의 키임을 증명하지 못했습니다. 아는 키인 경우에만 허용하세요."),
         ("nd-set-device-token", "컴퓨터 토큰"),
         ("nd-set-not-set", "설정되지 않음"),
         ("nd-set-same-as-server", "서버 주소와 같음"),

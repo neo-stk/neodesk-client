@@ -199,7 +199,7 @@ mod imp {
                     Some(found) if is(&found, libc::S_IFLNK) => {
                         if careful && !(found.st_uid == administrator() && administrators_only(&dir)?) {
                             return Err(refused(format!(
-                                "{} on the way is a link that not only an administrator can make",
+                                "{} on the way is a link that not only an administrator can make. Name the folder it leads to",
                                 name.to_string_lossy()
                             )));
                         }
@@ -342,9 +342,15 @@ mod imp {
                 let folder = hold(&so_far)?;
                 let above = held.last().ok_or_else(|| refused("the path is not absolute"))?;
                 if reparse_tag(&folder)?.map_or(false, |tag| tag & NAME_SURROGATE != 0) {
-                    if !(link_of_administrators(&folder)? && only_administrators_fill(above)?) {
+                    if !link_of_administrators(&folder)? {
                         return Err(refused(format!(
-                            "{} is a link that not only an administrator can make",
+                            "{} is a link that not only an administrator can change. Name the folder it leads to",
+                            so_far.display()
+                        )));
+                    }
+                    if !only_administrators_fill(above)? {
+                        return Err(refused(format!(
+                            "{} is a link in a folder where everybody can make one. Name the folder it leads to",
                             so_far.display()
                         )));
                     }

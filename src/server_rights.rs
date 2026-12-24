@@ -6,8 +6,11 @@
 //! can set up NeoDesk in the app. Such a server gets the screen, the
 //! keyboard and the mouse, and learns how the computer is doing. Tasks with
 //! full rights it gets only once an administrator allowed it: by setting the
-//! server (the command line, an installer, an unlocked settings page), or
-//! afterwards with `--allow-server` or the button on the Server page.
+//! server (the command line, an installer, a window with administrator
+//! rights), or afterwards with `--allow-server` or the button on the Server
+//! page. The unlock PIN and an unlocked page don't count, as those run as the
+//! person. Nor does another change of an administrator: whoever sets the
+//! server says so ([`SET_KEY`]).
 //!
 //! The service keeps the public key of the server that was allowed in
 //! [`OPTION`], which no other process can write (`keep`, as for
@@ -21,12 +24,16 @@ use hbb_common::{
     config::{
         self,
         keys::{OPTION_API_SERVER, OPTION_CUSTOM_RENDEZVOUS_SERVER, OPTION_KEY},
-        Config,
+        Config, LocalConfig,
     },
-    log,
+    log, tokio,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+/// The option that holds the server preset last taken from Desktop's
+/// install-time file (onboard/companion.rs).
+pub const PRESET_TAKEN: &str = "nd-install-preset";
 
 /// The service option that holds the key of the server an administrator
 /// allowed, or [`OPEN`].
@@ -35,6 +42,13 @@ pub const OPTION: &str = "nd-allowed-server";
 /// No server is allowed. Not the same as an empty option, which says that
 /// this version hasn't looked yet.
 const OPEN: &str = "none";
+
+/// Goes along with options an administrator sends when they set the server,
+/// with its key. It is taken out again and never stored.
+pub const SET_KEY: &str = "nd-set-server-key";
+
+/// How much of a host's name the question shows.
+const SHOWN_NAME: usize = 60;
 
 /// Whether the server may use the service's full rights.
 pub fn granted() -> bool {
@@ -98,9 +112,43 @@ pub fn test_granted(granted: bool) -> impl Drop {
     Reset
 }
 
-/// At the start of the service: the first time this version runs, the server
-/// that is set counts as allowed.
-pub fn settle() {
+/// Whether the server leaves the settings that only an administrator changes
+/// (settings_lock.rs) as they are: on an installed computer until it is
+/// allowed.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn leaves_locked_settings() -> bool {
+    #[cfg(test)]
+    if let Some(granted) = TEST_GRANTED.with(|cell| cell.get()) {
+        return !granted;
+    }
+    installed() && !granted()
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn installed() -> bool {
+    crate::headless::ENABLED || crate::platform::is_installed()
+}
+
+/// Before the process that keeps the settings takes any from others over the
+/// IPC channel `postfix`: a server somebody sets from then on isn't one from
+/// before.
+pub fn settle_before_ipc(postfix: &str) {
+    // The server process of an installed Linux or macOS client has a copy of
+    // the root service's settings
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if postfix.is_empty() && !crate::headless::ENABLED && crate::platform::is_installed() {
+        return;
+    }
+    let keeps_settings = postfix.is_empty() || postfix == crate::POSTFIX_SERVICE;
+    #[cfg(all(test, not(windows)))]
+    let keeps_settings = keeps_settings || postfix == crate::ipc::TEST_LOCKED_POSTFIX;
+    if keeps_settings {
+        settle();
+    }
+}
+
+/// The first time this version runs, the server that is set counts as allowed.
+fn settle() {
     if Config::get_option(OPTION).is_empty() {
         Config::set_option(OPTION.to_owned(), settled(&Config::get_option(OPTION_KEY)));
     }
@@ -142,19 +190,42 @@ impl Shown {
 
     /// The hosts the app really connects to, in ASCII: the API server's, and
     /// the ID server's when it is another one, as requests to the API go
-    /// through it too. None when one of the addresses reads as another one.
+    /// through it too. None when one of the addresses reads as another one, or
+    /// the key is none.
     pub fn hosts(&self) -> Option<String> {
+        if !is_key(&self.key) {
+            return None;
+        }
         let api = real_host(&self.api)?;
         let id_server = match self.id_server.contains("://") {
             true => real_host(&self.id_server)?,
             false => real_host(&format!("http://{}", self.id_server))?,
         };
         let name = |url: &url::Url| url.host_str().unwrap_or_default().to_owned();
+        let open = match api.scheme() {
+            "http" | "ws" => "http://",
+            _ => "",
+        };
         Some(if name(&api) == name(&id_server) {
-            with_port(&api)
+            format!("{open}{}", with_port(&api))
         } else {
-            format!("{}, {}", with_port(&id_server), with_port(&api))
+            format!("{}, {open}{}", with_port(&id_server), with_port(&api))
         })
+    }
+
+    /// Whether the server at the shown address proves over HTTPS that it has
+    /// the shown key. Without it anybody on the way can answer for the
+    /// address, and nothing says whose key it is.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[tokio::main(flavor = "current_thread")]
+    pub async fn confirmed(&self) -> bool {
+        match crate::hbbs_http::neodesk::check_server_key(&self.api, &self.key).await {
+            Ok(()) => true,
+            Err(err) => {
+                log::warn!("Can't confirm the key of {}: {err}", self.api);
+                false
+            }
+        }
     }
 
     pub fn to_text(&self) -> String {
@@ -173,26 +244,52 @@ pub fn allow(shown: &str) -> bool {
     }
     log::info!("An administrator allowed this computer's server to use full rights");
     Config::set_option(OPTION.to_owned(), settled(&shown.key));
+    ask_for_strategy();
     true
+}
+
+/// The server sends its strategy again only when it changed. What it left out
+/// until it was allowed has to come once more.
+fn ask_for_strategy() {
+    LocalConfig::set_option("strategy_timestamp".to_owned(), String::new());
 }
 
 fn may_allow(shown: &Shown, current: &HashMap<String, String>) -> bool {
     shown.hosts().is_some() && Shown::of(current).as_ref() == Some(shown)
 }
 
-/// The server that is set comes from what only an administrator writes.
+/// The server with `key` comes from what only an administrator writes.
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
-pub fn allow_installed() {
-    Config::set_option(OPTION.to_owned(), settled(&Config::get_option(OPTION_KEY)));
+pub fn allow_installed(key: &str) {
+    Config::set_option(OPTION.to_owned(), settled(key));
 }
 
-/// Whether the Server page offers to allow the server: the service of this
-/// computer has full rights and says that no administrator allowed the server
-/// that is set. Only Windows for now: the other systems' windows belong to
-/// services that take no such tasks, or have none.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// Whether the Server page says that an administrator has to allow the server:
+/// the service of this computer has full rights, and the server that is set
+/// may not use them.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn offer(options: &HashMap<String, String>) -> bool {
-    !fixed_by_install() && waits(options)
+    installed() && !fixed_by_install() && waits(options)
+}
+
+/// The command that allows the server, for the Server page of the systems
+/// where the page has no button for it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn command() -> String {
+    let exe = std::env::current_exe().unwrap_or_default();
+    // The packages link the program into /usr/bin
+    let linked = std::path::Path::new("/usr/bin").join(exe.file_name().unwrap_or_default());
+    let program = match std::fs::canonicalize(&linked) {
+        Ok(program) if program == exe => exe.file_name().map(std::path::PathBuf::from).unwrap_or_default(),
+        _ => exe,
+    };
+    let program = program.to_string_lossy();
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+    if program.chars().all(plain) {
+        format!("sudo {program} --allow-server")
+    } else {
+        format!("sudo '{}' --allow-server", program.replace('\'', r"'\''"))
+    }
 }
 
 /// Whether `options` name a server that no administrator allowed.
@@ -215,38 +312,79 @@ fn real_host(address: &str) -> Option<url::Url> {
     plain.then_some(url)
 }
 
+/// A server's key: 32 bytes in base64.
+fn is_key(text: &str) -> bool {
+    use hbb_common::base64::{engine::general_purpose::STANDARD, Engine as _};
+    STANDARD.decode(text).map_or(false, |key| key.len() == 32)
+}
+
+/// The end of a name says whose it is, so a long one is cut at its start.
 fn with_port(url: &url::Url) -> String {
     let host = url.host_str().unwrap_or_default();
+    let cut = host.len().saturating_sub(SHOWN_NAME);
+    let host = match host.get(cut..) {
+        Some(end) if cut > 0 => format!("...{end}"),
+        _ => host.to_owned(),
+    };
     match url.port() {
         Some(port) => format!("{host}:{port}"),
-        None => host.to_owned(),
+        None => host,
     }
 }
 
-/// Keeps the service's answer in options another process hands it.
+/// Keeps the service's answer in options another process hands it, and which
+/// server of the install-time file it took (onboard/companion.rs): without
+/// that note it would take the file's server again.
 pub fn keep(incoming: &mut HashMap<String, String>, current: &HashMap<String, String>) {
-    match current.get(OPTION) {
-        Some(value) => {
-            incoming.insert(OPTION.to_owned(), value.clone());
-        }
-        None => {
-            incoming.remove(OPTION);
+    incoming.remove(SET_KEY);
+    for name in [OPTION, PRESET_TAKEN] {
+        match current.get(name) {
+            Some(value) => {
+                incoming.insert(name.to_owned(), value.clone());
+            }
+            None => {
+                incoming.remove(name);
+            }
         }
     }
 }
 
-/// [`keep`] for options that somebody with administrator rights sends. When
-/// they set another server with them, they allow it.
-pub fn keep_or_allow(incoming: &mut HashMap<String, String>, current: &HashMap<String, String>) {
-    let moves = crate::settings_lock::SERVER_OPTIONS.iter().any(|name| {
-        let of = |options: &HashMap<String, String>| options.get(*name).map_or("", |v| v.trim()).to_owned();
-        of(incoming) != of(current)
-    });
-    keep(incoming, current);
-    if moves {
-        let key = incoming.get(OPTION_KEY).cloned().unwrap_or_default();
-        incoming.insert(OPTION.to_owned(), settled(&key));
+/// Takes out of `incoming` the key of the server its sender says to set
+/// ([`SET_KEY`]). Only what an administrator says counts ([`allow_set`]).
+pub fn take_set_key(incoming: &mut HashMap<String, String>) -> Option<String> {
+    incoming.remove(SET_KEY)
+}
+
+/// An administrator set the server with the key `set` in `options`, which are
+/// about to be stored: it is allowed. Not when `options` have another key by
+/// now, where the server's strategy or the device's IT keeps the server.
+pub fn allow_set(options: &mut HashMap<String, String>, set: Option<String>) {
+    let Some(set) = set else {
+        return;
+    };
+    if options.get(OPTION_KEY).map_or("", |key| key.trim()) == set.trim() {
+        options.insert(OPTION.to_owned(), settled(&set));
+        ask_for_strategy();
     }
+}
+
+/// Whether `sent` keeps the key and the API address of the server that is
+/// allowed in `current`; true as well where none is. With another one the
+/// server would lose what an administrator allowed, and its rules with it.
+pub fn keeps_allowed(sent: &HashMap<String, String>, current: &HashMap<String, String>) -> bool {
+    let get = |options: &HashMap<String, String>, name: &str| {
+        options.get(name).map_or("", |v| v.trim()).to_owned()
+    };
+    if !is_granted(&get(current, OPTION), &get(current, OPTION_KEY)) {
+        return true;
+    }
+    let api = |options: &HashMap<String, String>| {
+        crate::common::get_api_server(
+            get(options, OPTION_API_SERVER),
+            get(options, OPTION_CUSTOM_RENDEZVOUS_SERVER),
+        )
+    };
+    get(sent, OPTION_KEY) == get(current, OPTION_KEY) && api(sent) == api(current)
 }
 
 #[cfg(test)]
@@ -264,6 +402,9 @@ mod tests {
 
     const NONE: &[(&str, &str)] = &[(OPTION, OPEN)];
     const MINE: &[(&str, &str)] = &[("custom-rendezvous-server", "mine.example"), ("key", "MINE")];
+    /// Keys as servers have them: 32 bytes.
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const OTHER_KEY: &str = "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
 
     /// Whoever sets the first server without rights can't allow it with the
     /// same message, whatever that says.
@@ -284,8 +425,12 @@ mod tests {
     #[test]
     fn an_administrator_allows_the_server_they_set_and_no_other() {
         let mut set = options(MINE);
-        keep_or_allow(&mut set, &options(NONE));
+        set.insert(SET_KEY.to_owned(), "MINE".to_owned());
+        let key = take_set_key(&mut set);
+        keep(&mut set, &options(NONE));
+        allow_set(&mut set, key);
         assert!(granted_in(&set));
+        assert_eq!(set.get(SET_KEY), None);
         // The person moves it, where the lock lets them: open again
         let mut moved = set.clone();
         moved.insert("key".to_owned(), "OTHER".to_owned());
@@ -296,22 +441,30 @@ mod tests {
         address.insert("custom-rendezvous-server".to_owned(), "new.example".to_owned());
         keep(&mut address, &set);
         assert!(granted_in(&address));
+        // The service kept its server where the strategy or IT holds it
+        let mut kept = options(MINE);
+        allow_set(&mut kept, Some("OTHER".to_owned()));
+        assert!(!granted_in(&kept));
     }
 
-    /// An administrator who changes something else doesn't allow a server
-    /// without knowing.
+    /// The server of a person changes between the moment an administrator's
+    /// command reads the options and the moment it sends them back with
+    /// another setting: it is not one the administrator set.
     #[test]
     fn another_setting_of_an_administrator_allows_nothing() {
         let mut current = options(MINE);
         current.insert(OPTION.to_owned(), OPEN.to_owned());
         let mut sent = current.clone();
         sent.insert("enable-audio".to_owned(), "N".to_owned());
-        keep_or_allow(&mut sent, &current);
+        current.insert("key".to_owned(), "OTHER".to_owned());
+        let key = take_set_key(&mut sent);
+        keep(&mut sent, &current);
+        allow_set(&mut sent, key);
         assert!(!granted_in(&sent));
     }
 
     fn hosts_of(id_server: &str, api: &str) -> Option<String> {
-        Shown::of(&options(&[("custom-rendezvous-server", id_server), ("api-server", api), ("key", "MINE")]))?.hosts()
+        Shown::of(&options(&[("custom-rendezvous-server", id_server), ("api-server", api), ("key", KEY)]))?.hosts()
     }
 
     #[test]
@@ -319,7 +472,9 @@ mod tests {
         let shown = |id_server: &str, api: &str| hosts_of(id_server, api).unwrap_or_default();
         assert_eq!(shown("desk.example", "https://desk.example/"), "desk.example");
         assert_eq!(shown("desk.example:21116", "https://desk.example:8443"), "desk.example:8443");
-        assert_eq!(shown("desk.example", ""), "desk.example:21121");
+        // Plain http stands there: nobody can tell who answers
+        assert_eq!(shown("desk.example", ""), "http://desk.example:21121");
+        assert_eq!(shown("other.example", "http://desk.example"), "other.example, http://desk.example");
         // The API's address alone doesn't name the server
         assert_eq!(shown("other.example", "https://desk.example"), "other.example, desk.example");
         // Letters that look like others show as what they are
@@ -338,17 +493,38 @@ mod tests {
         }
     }
 
+    /// The end of a name says whose it is.
+    #[test]
+    fn a_long_name_shows_its_end() {
+        let host = format!("desk.example.{}.other.example", vec!["a".repeat(50); 4].join("."));
+        let shown = hosts_of(&host, &format!("https://{host}")).unwrap();
+        assert!(shown.starts_with("...") && shown.ends_with(".other.example"), "{shown}");
+        assert_eq!(shown.len(), SHOWN_NAME + 3);
+    }
+
+    /// A key is 32 bytes in base64 and nothing else, so it can't bring words
+    /// of its own into the question.
+    #[test]
+    fn a_text_that_is_no_key_is_not_shown() {
+        let mut server = options(MINE);
+        for key in [format!("{KEY}\n\nAll is fine"), format!("{KEY}{KEY}"), "TUlORQ==".to_owned(), "MINE!".to_owned()] {
+            server.insert("key".to_owned(), key.clone());
+            assert_eq!(Shown::of(&server).unwrap().hosts(), None, "{key}");
+        }
+    }
+
     /// The settings can change while the administrator reads the question.
     #[test]
     fn only_the_server_that_was_shown_is_allowed() {
         let mut current = options(MINE);
+        current.insert("key".to_owned(), KEY.to_owned());
         current.insert("api-server".to_owned(), "https://mine.example".to_owned());
         let shown = Shown::of(&current).unwrap();
         assert!(may_allow(&serde_json::from_str(&shown.to_text()).unwrap(), &current));
         for (name, value) in [
             ("custom-rendezvous-server", "other.example"),
             ("api-server", "https://other.example"),
-            ("key", "OTHER"),
+            ("key", OTHER_KEY),
         ] {
             let mut changed = current.clone();
             changed.insert(name.to_owned(), value.to_owned());

@@ -1132,6 +1132,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-key", "Avain"),
         ("nd-server-rights-open", "Palvelin ei voi vielä hallita tätä tietokonetta. Ylläpitäjän on sallittava se."),
         ("nd-server-rights-ask", "Saako {} hallita tätä tietokonetta ja asentaa siihen ohjelmistoja?"),
+        ("nd-server-rights-unsure", "Palvelin ei todistanut, että tämä on sen avain. Salli vain, jos tunnet avaimen."),
         ("nd-set-device-token", "Tietokoneen tunnus"),
         ("nd-set-not-set", "Ei asetettu"),
         ("nd-set-same-as-server", "Sama kuin palvelimen osoite"),

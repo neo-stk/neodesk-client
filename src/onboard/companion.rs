@@ -148,9 +148,7 @@ fn fixes_server(file: &InstallFile, headless: bool) -> bool {
     file.companion || headless
 }
 
-/// The option that holds the server preset last taken from Desktop's
-/// install-time file ([`preset_changes`]).
-const PRESET_TAKEN: &str = "nd-install-preset";
+use crate::server_rights::PRESET_TAKEN;
 
 /// The options Desktop's install-time file presets, with the stamp
 /// [`PRESET_TAKEN`] keeps: the ID server, the key and the API address, the
@@ -216,7 +214,7 @@ pub fn apply_server_preset_of(file: &InstallFile) -> bool {
     }
     Config::set_option(PRESET_TAKEN.to_owned(), stamp);
     // Only an administrator writes that file
-    crate::server_rights::allow_installed();
+    crate::server_rights::allow_installed(&file.key);
     log::info!(
         "The install-time file set the server to {}",
         file.server.trim()

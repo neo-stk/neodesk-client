@@ -93,7 +93,9 @@ pub const LOCKED_OPTIONS: &[&str] = &[
 /// to everyone, and so is a change that keeps the computer on the server
 /// it has (another port, a new key, a join to the same console): the rule
 /// of the Server page and of `--join` (onboard/join_rights.rs). Moving the
-/// computer to another server needs the rights of Unlock.
+/// computer to another server needs the rights of Unlock, and so does another
+/// key or API address once an administrator allowed the server full rights
+/// (server_rights.rs).
 pub const SERVER_OPTIONS: &[&str] = &[
     "custom-rendezvous-server",
     "relay-server",
@@ -148,7 +150,8 @@ pub fn keep_locked_options(
 /// Whether the server options in `sent` keep the computer on the server it
 /// has in `current`: it has none yet (the first setup), or the ID server
 /// stays on the same host and the relay and API servers, where set, are on
-/// that host as well.
+/// that host as well. A server that is allowed full rights keeps its key and
+/// API address too.
 pub fn server_change_is_open(
     sent: &HashMap<String, String>,
     current: &HashMap<String, String>,
@@ -164,7 +167,7 @@ pub fn server_change_is_open(
         return true;
     }
     let host = host_of(&current_server);
-    if host_of(&get(sent, "custom-rendezvous-server")) != host {
+    if host_of(&get(sent, "custom-rendezvous-server")) != host || !crate::server_rights::keeps_allowed(sent, current) {
         return false;
     }
     ["relay-server", "api-server"].iter().all(|key| {
@@ -377,6 +380,38 @@ mod tests {
         let wanted = sent.clone();
         assert!(keep_locked_options(&mut sent, &current).is_empty());
         assert_eq!(sent, wanted);
+    }
+
+    /// Without an administrator nobody takes from an allowed server what it
+    /// may do here: its key and API address stay, and with them its rules.
+    #[test]
+    fn an_allowed_server_keeps_its_key_and_api_address() {
+        let mut current = options(&[
+            ("custom-rendezvous-server", "desk.example.com"),
+            ("api-server", "https://desk.example.com"),
+            ("key", "K"),
+            (crate::server_rights::OPTION, "K"),
+        ]);
+        for (key, value) in [
+            ("key", "K2"),
+            ("api-server", "http://desk.example.com"),
+            ("api-server", "https://desk.example.com:8443"),
+        ] {
+            let mut sent = current.clone();
+            sent.insert(key.into(), value.into());
+            keep_locked_options(&mut sent, &current);
+            assert_eq!(sent, current, "{key} {value}");
+        }
+        // The same address, and what isn't part of it, stays open
+        let mut sent = current.clone();
+        sent.insert("api-server".into(), "https://desk.example.com/".into());
+        sent.insert("relay-server".into(), "desk.example.com:21117".into());
+        assert!(keep_locked_options(&mut sent, &current).is_empty());
+        // And all of it until the server is allowed
+        current.insert(crate::server_rights::OPTION.into(), "none".into());
+        let mut sent = current.clone();
+        sent.insert("key".into(), "K2".into());
+        assert!(keep_locked_options(&mut sent, &current).is_empty());
     }
 
     #[test]

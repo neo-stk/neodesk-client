@@ -1132,6 +1132,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-key", "Crae"),
         ("nd-server-rights-open", "Su serbidore non podet galu gestire custu computer. Un'amministradore lu depet permìtere."),
         ("nd-server-rights-ask", "Permìtere a {} de gestire custu computer e de bi installare programas?"),
+        ("nd-server-rights-unsure", "Su serbidore no at dimustradu chi custa est sa crae sua. Permite·lu petzi si connosches sa crae."),
         ("nd-set-device-token", "Getone de s'elaboradore"),
         ("nd-set-not-set", "No impostadu"),
         ("nd-set-same-as-server", "Su matessi de s'indiritzu de su serbidore"),

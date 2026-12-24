@@ -185,6 +185,7 @@ where
         Change::Options(changes) => {
             let mut options = ask_options(conn).await?;
             put(&mut options, changes);
+            say_set(&mut options, changes);
             conn.send(&Data::Options(Some(options))).await?;
             match conn.next_timeout(3000).await? {
                 Some(Data::Options(None)) => {}
@@ -264,6 +265,14 @@ fn put(options: &mut HashMap<String, String>, changes: &[(String, String)]) {
     }
 }
 
+/// Says so in `options` when `changes` set the server
+/// (server_rights::SET_KEY).
+fn say_set(options: &mut HashMap<String, String>, changes: &[(String, String)]) {
+    if let Some((_, key)) = changes.iter().find(|(name, _)| name == config::keys::OPTION_KEY) {
+        options.insert(crate::server_rights::SET_KEY.to_owned(), key.clone());
+    }
+}
+
 /// Whether `options` have `changes`: the service keeps what the server or
 /// this build sets. A cleared option may show its default.
 fn has(options: &HashMap<String, String>, changes: &[(String, String)]) -> ResultType<()> {
@@ -284,6 +293,7 @@ fn write(change: &Change) -> ResultType<()> {
         Change::Options(changes) => {
             let mut options = Config::get_options();
             put(&mut options, changes);
+            say_set(&mut options, changes);
             take_options(options);
             return has(&Config::get_options(), changes);
         }
@@ -314,9 +324,10 @@ fn write(change: &Change) -> ResultType<()> {
 fn take_options(mut options: HashMap<String, String>) {
     let current = Config::get_options();
     crate::hbbs_http::sync::keep_server_managed(&mut options, &current);
+    let set_key = crate::server_rights::take_set_key(&mut options);
     keep_service_owned(&mut options, &current);
     // Only root and administrators get here
-    crate::server_rights::keep_or_allow(&mut options, &current);
+    crate::server_rights::allow_set(&mut options, set_key);
     Config::set_options_from_other_process(options);
 }
 

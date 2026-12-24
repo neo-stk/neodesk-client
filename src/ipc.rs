@@ -15,6 +15,8 @@ mod ipc_lock;
 #[path = "ipc/unix_peer.rs"]
 mod unix_peer;
 use ipc_lock::Peer;
+#[cfg(test)]
+pub(crate) use ipc_lock::TEST_LOCKED_POSTFIX;
 pub use ipc_lock::{is_unlock_pin_set, unlock_process, unlock_with_pin};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use ipc_lock::response_release;
@@ -884,6 +886,7 @@ fn legacy_hot_measured() -> bool {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn start(postfix: &str) -> ResultType<()> {
+    crate::server_rights::settle_before_ipc(postfix);
     let mut incoming = new_listener(postfix).await?;
     loop {
         if let Some(result) = incoming.next().await {
@@ -1481,7 +1484,7 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
             }
             // The server an administrator was shown and allowed
             Some(shown) if name == crate::server_rights::OPTION => {
-                let taken = peer.may_change_locked() && crate::server_rights::allow(&shown);
+                let taken = peer.may_override_response() && crate::server_rights::allow(&shown);
                 if !taken {
                     peer.refused("to allow the server to use full rights");
                 }
@@ -1629,9 +1632,10 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                 // What the server's strategy manages stays the server's (A267)
                 crate::hbbs_http::sync::keep_server_managed(&mut value, &Config::get_options());
                 // What only the service writes stays the service's
+                let set_key = crate::server_rights::take_set_key(&mut value);
                 keep_service_owned(&mut value, &Config::get_options());
-                if peer.may_change_locked() {
-                    crate::server_rights::keep_or_allow(&mut value, &Config::get_options());
+                if peer.may_override_response() {
+                    crate::server_rights::allow_set(&mut value, set_key);
                 }
                 Config::set_options_from_other_process(value);
                 allow_err!(stream.send(&Data::Options(None)).await);
@@ -1660,7 +1664,6 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
             // The whole config, but not what only the service writes: the
             // server's sealed decisions (#1017)
             keep_service_owned(&mut config2.options, &Config::get_options());
-            crate::server_rights::keep_or_allow(&mut config2.options, &Config::get_options());
             let _chk = CheckIfRestart::new();
             Config::set_from_other_process(config);
             Config2::set_from_other_process(config2);
@@ -2935,6 +2938,8 @@ pub async fn set_options(value: HashMap<String, String>) -> ResultType<()> {
         // do not put below before connect, because we need to check should_exit
         c.next_timeout(1000).await.ok();
     }
+    let mut value = value;
+    crate::server_rights::take_set_key(&mut value);
     Config::set_options_from_other_process(value);
     Ok(())
 }
@@ -4562,6 +4567,55 @@ pub(crate) mod device_key_tests {
             Config::get_option("custom-rendezvous-server"),
             "evil.example"
         );
+        Config::set_unlock_pin("");
+    }
+
+    /// Whoever knows the unlock PIN, or finds a page unlocked, may set the
+    /// server, but not allow it full rights (server_rights.rs). And a server
+    /// that somebody sets as soon as the service listens isn't one from before
+    /// this version.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_unlocked_process_sets_a_server_but_does_not_allow_it() {
+        use crate::server_rights::{OPTION, SET_KEY};
+        const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        let postfix = ipc_lock::TEST_LOCKED_POSTFIX;
+        ipc_lock::forget_unlocked();
+        let mut options = Config::get_options();
+        for name in [OPTION, "key", "custom-rendezvous-server", "api-server"] {
+            options.remove(name);
+        }
+        Config::set_options(options.clone());
+        Config::set_unlock_pin("2468");
+        start_test_listener(postfix);
+
+        options.insert("custom-rendezvous-server".to_owned(), "desk.example.com".to_owned());
+        options.insert("key".to_owned(), KEY.to_owned());
+        options.insert(SET_KEY.to_owned(), KEY.to_owned());
+        options.insert(OPTION.to_owned(), KEY.to_owned());
+        let shown = crate::server_rights::Shown::of(&options).unwrap();
+        let answers = ask(
+            postfix,
+            &[
+                request(&Data::SettingsLock(SettingsLock::Pin("2468".to_owned()))),
+                request(&Data::Options(Some(options))),
+                request(&Data::Config((OPTION.to_owned(), Some(shown.to_text())))),
+            ],
+        )
+        .expect("the test IPC server answers");
+        assert!(matches!(
+            answer_of(answers.first()),
+            Some(Data::SettingsLock(SettingsLock::Answer(true)))
+        ));
+        assert_eq!(Config::get_option("key"), KEY, "the page's server was not taken");
+        assert!(matches!(
+            answer_of(answers.get(2)),
+            Some(Data::Config((_, Some(value)))) if value == "N"
+        ));
+        assert_eq!(Config::get_option(OPTION), "none");
+        assert_eq!(Config::get_option(SET_KEY), "");
         Config::set_unlock_pin("");
     }
 

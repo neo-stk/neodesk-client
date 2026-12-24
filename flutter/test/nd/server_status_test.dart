@@ -122,6 +122,26 @@ void main() {
     expect(find.text('Allow'), findsNothing);
   });
 
+  testWidgets('without a button the page names the command', (tester) async {
+    await pumpScreen(
+      tester,
+      const ServerSummary(
+        connected: true,
+        server: 'desk.example',
+        relay: '',
+        api: 'https://desk.example',
+        keyText: 'KEY',
+        allowCommand: 'sudo neodesk --allow-server',
+        actions: [],
+      ),
+      size: const Size(800, 400),
+    );
+    expect(find.textContaining('An administrator has to allow it'),
+        findsOneWidget);
+    expect(find.text('sudo neodesk --allow-server'), findsOneWidget);
+    expect(find.text('Allow'), findsNothing);
+  });
+
   test('the page draws again once the server is allowed', () {
     const waiting =
         ServerReading(options: {}, connected: true, waits: true);

@@ -632,6 +632,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-key", "Key"),
         ("nd-server-rights-open", "The server can't manage this computer yet. An administrator has to allow it."),
         ("nd-server-rights-ask", "Allow {} to manage this computer and install software on it?"),
+        ("nd-server-rights-unsure", "The server didn't prove that this is its key. Only allow it if you know the key."),
         ("nd-set-device-token", "Computer token"),
         ("nd-set-not-set", "Not set"),
         ("nd-set-same-as-server", "Same as the server address"),

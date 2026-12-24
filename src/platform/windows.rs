@@ -5207,17 +5207,22 @@ pub fn message_box(text: &str, copy_to_clipboard: bool) {
 }
 
 /// Asks the administrator whether the server at `hosts` may use the service's
-/// full rights. No is the default answer.
-pub fn ask_to_allow_server(hosts: &str, key: &str) -> bool {
+/// full rights. No is the default answer. `confirmed`: the server proved that
+/// it has the key.
+pub fn ask_to_allow_server(hosts: &str, key: &str, confirmed: bool) -> bool {
     let translate = |name: &str| crate::lang::translate(name.to_owned());
-    let text = format!(
+    let mut text = format!(
         "{}\n\n{}: {key}",
         translate("nd-server-rights-ask").replacen("{}", hosts, 1),
         translate("nd-set-key")
     );
+    if !confirmed {
+        text = format!("{text}\n\n{}", translate("nd-server-rights-unsure"));
+    }
     let text = wide_string(&text);
     let caption = wide_string(&crate::own_name::output_box_caption());
-    let kind = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND;
+    let icon = if confirmed { MB_ICONQUESTION } else { MB_ICONWARNING };
+    let kind = MB_YESNO | icon | MB_DEFBUTTON2 | MB_SETFOREGROUND;
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), kind) == IDYES }
 }
 

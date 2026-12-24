@@ -7,7 +7,10 @@ import 'package:flutter/material.dart';
 /// the addresses and key, and whether the service is connected to it.
 class ServerReading {
   const ServerReading(
-      {required this.options, required this.connected, this.waits = false});
+      {required this.options,
+      required this.connected,
+      this.waits = false,
+      this.allowCommand = ''});
   final Map<String, dynamic> options;
   final bool connected;
 
@@ -15,11 +18,15 @@ class ServerReading {
   /// (src/server_rights.rs).
   final bool waits;
 
+  /// The command they do it with, where the page has no button for it.
+  final String allowCommand;
+
   /// Whether [other] shows the same, so the page needs no new frame.
   bool sameAs(ServerReading? other) =>
       other != null &&
       other.connected == connected &&
       other.waits == waits &&
+      other.allowCommand == allowCommand &&
       mapEquals(other.options, options);
 }
 

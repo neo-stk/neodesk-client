@@ -1132,6 +1132,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-key", "Khóa"),
         ("nd-server-rights-open", "Máy chủ chưa thể quản lý máy tính này. Quản trị viên phải cho phép."),
         ("nd-server-rights-ask", "Cho phép {} quản lý máy tính này và cài đặt phần mềm trên đó?"),
+        ("nd-server-rights-unsure", "Máy chủ chưa chứng minh đây là khóa của nó. Chỉ cho phép nếu bạn biết khóa này."),
         ("nd-set-device-token", "Token máy tính"),
         ("nd-set-not-set", "Chưa đặt"),
         ("nd-set-same-as-server", "Giống địa chỉ máy chủ"),

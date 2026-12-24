@@ -1504,10 +1504,14 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
           jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
       connected = connectedOf(status);
     } catch (_) {}
-    final waits = isWindows &&
-        await bind.mainGetCommon(key: 'nd-server-offer') == 'true';
+    final waits = await bind.mainGetCommon(key: 'nd-server-offer') == 'true';
     return ServerReading(
-        options: options, connected: connected, waits: waits);
+        options: options,
+        connected: connected,
+        waits: waits,
+        allowCommand: waits && !isWindows
+            ? await bind.mainGetCommon(key: 'nd-server-allow-command')
+            : '');
   }
 
   Widget _serverSummary(bool hideServer, int saved) {
@@ -1524,7 +1528,8 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
               relay: config.relayServer,
               api: config.apiServer,
               keyText: config.key,
-              onAllow: reading.waits
+              allowCommand: reading.allowCommand,
+              onAllow: reading.waits && isWindows
                   ? () => bind.mainGetCommon(key: 'nd-server-allow')
                   : null,
               actions: hideServer

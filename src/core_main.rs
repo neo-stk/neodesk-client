@@ -638,19 +638,24 @@ pub fn core_main() -> Option<CoreMainAction> {
                 }
                 let shown = crate::server_rights::Shown::of(&crate::ipc::get_options());
                 let Some((shown, hosts)) = shown.and_then(|shown| shown.hosts().map(|hosts| (shown, hosts))) else {
-                    cli_refuse("This computer has no server to allow, or its address isn't a plain one. Check the server's address and key first.");
+                    cli_refuse("This computer has no server to allow, or its address or key isn't a plain one. Check the server's address and key first.");
                 };
+                let confirmed = shown.confirmed();
+                println!("Server: {hosts}\nKey: {}", shown.key);
+                if !confirmed {
+                    println!("NeoDesk couldn't confirm over HTTPS that this server has this key.");
+                }
                 // The Server page starts this elevated: the administrator
                 // sees here which server it is, in a window that nobody
                 // without rights can answer
                 #[cfg(windows)]
                 if args.get(1).map(String::as_str) == Some("--ask")
-                    && !crate::platform::windows::ask_to_allow_server(&hosts, &shown.key)
+                    && !crate::platform::windows::ask_to_allow_server(&hosts, &shown.key, confirmed)
                 {
                     std::process::exit(1);
                 }
                 match crate::ipc::command::hand_over(crate::ipc::command::Change::AllowServer(shown.to_text())) {
-                    Ok(_) => println!("Allowed: {hosts} with the key {} may run tasks with full rights on this computer.", shown.key),
+                    Ok(_) => println!("Allowed. This server may run tasks with full rights on this computer."),
                     Err(err) => cli_refuse(&err.to_string()),
                 }
             }
