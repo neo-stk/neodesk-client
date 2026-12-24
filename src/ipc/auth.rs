@@ -811,8 +811,25 @@ where
         stream.peer_uid(),
         unsafe { libc::geteuid() },
         crate::platform::is_installed(),
-        || ensure_peer_executable_matches_current_by_pid_opt(stream.peer_pid(), postfix).is_ok(),
+        || super::unix_peer::counts_as_this_app(peer_program(stream.peer_pid(), postfix), postfix),
     )
+}
+
+/// What can be told about the program of a peer of this account.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn peer_program(peer_pid: Option<u32>, postfix: &str) -> super::unix_peer::PeerProgram {
+    use super::unix_peer::PeerProgram;
+    #[cfg(target_os = "linux")]
+    if let Some(pid) = peer_pid {
+        if matches!(fs::read_link(format!("/proc/{pid}/exe")), Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied)
+        {
+            return PeerProgram::Hidden;
+        }
+    }
+    match ensure_peer_executable_matches_current_by_pid_opt(peer_pid, postfix) {
+        Ok(()) => PeerProgram::Same,
+        Err(_) => PeerProgram::Other,
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -824,7 +841,7 @@ fn account_listener_admits(stream: &Connection, postfix: &str, installed: bool) 
         peer_uid,
         server_uid,
         installed,
-        || ensure_peer_executable_matches_current_by_pid_opt(peer_pid, postfix).is_ok(),
+        || super::unix_peer::counts_as_this_app(peer_program(peer_pid, postfix), postfix),
     );
     if !admitted {
         static LOG_THROTTLE: OnceLock<Mutex<UnauthorizedIpcLogThrottle>> = OnceLock::new();
@@ -1247,6 +1264,19 @@ mod tests {
                 .ok()
         }
 
+        /// The same, but it hides its program as the person's server process
+        /// does (`ipc::protect_session_host`).
+        fn hidden_client(path: &str) -> Option<std::process::Child> {
+            std::process::Command::new("python3")
+                .args([
+                    "-c",
+                    "import ctypes,socket,sys,time\nassert ctypes.CDLL(None).prctl(4,0,0,0,0)==0\ns=socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\ntime.sleep(20)",
+                    path,
+                ])
+                .spawn()
+                .ok()
+        }
+
         fn listener(name: &str) -> (String, parity_tokio_ipc::Incoming) {
             let path = std::env::temp_dir()
                 .join(format!("nd-{name}-{}", std::process::id()))
@@ -1291,6 +1321,29 @@ mod tests {
             let other = Connection::new(incoming.next().await.unwrap().unwrap());
             assert!(!account_listener_admits(&other, "_cm", true));
             assert!(account_listener_admits(&other, "_cm", false));
+            child.kill().ok();
+            child.wait().ok();
+            std::fs::remove_file(&path).ok();
+        }
+
+        /// The person's server process, which hides its program, reaches the
+        /// session window; the main socket stays closed to a hidden one.
+        #[tokio::test]
+        async fn a_hidden_program_is_admitted_on_the_accounts_other_sockets_only() {
+            if unsafe { libc::geteuid() } == 0 {
+                eprintln!("skipped: nothing is hidden from root");
+                return;
+            }
+            let (path, mut incoming) = listener("cm-hidden");
+            let Some(mut child) = hidden_client(&path) else {
+                eprintln!("skipped: no python3");
+                return;
+            };
+            let hidden = Connection::new(incoming.next().await.unwrap().unwrap());
+            for postfix in ["_cm", "_pa", "_whiteboard"] {
+                assert!(account_listener_admits(&hidden, postfix, true), "{postfix}");
+            }
+            assert!(!authorize_unix_main_ipc_connection_as(&hidden, true));
             child.kill().ok();
             child.wait().ok();
             std::fs::remove_file(&path).ok();
