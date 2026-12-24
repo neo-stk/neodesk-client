@@ -59,6 +59,14 @@ pub fn starter(library: &Path, app: &str) -> PathBuf {
     library.join(app).join("service")
 }
 
+/// The service the starter at `starter` starts, and no other program.
+pub fn service_of_starter(starter: &Path) -> Option<PathBuf> {
+    let folder = starter.parent()?;
+    let mut app = folder.file_name()?.to_owned();
+    app.push(".app");
+    Some(folder.join("Applications").join(app).join("Contents/MacOS/service"))
+}
+
 /// Makes the service of the copy the [`starter`].
 pub fn place_starter(library: &Path, app: &str, run: Run) -> Result<(), String> {
     let place = starter(library, app);
@@ -256,6 +264,7 @@ pub fn code_hash(said: &str) -> Option<&str> {
 /// Whether a framework is one version of itself and nothing else. The app
 /// loads a fixed path in it (`Versions/A/...`), and codesign looks at the
 /// version `Current` leads to, so with a second one they can be two programs.
+/// With another name the app finds none.
 pub fn one_version(framework: &Path) -> Result<(), String> {
     let name = framework.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let odd = |what: &str| format!("{name} {what}");
@@ -275,6 +284,9 @@ pub fn one_version(framework: &Path) -> Result<(), String> {
     // Neither follows a link
     if !version.file_type().map_or(false, |kind| kind.is_dir()) {
         return Err(odd("has a version that is no folder"));
+    }
+    if version.file_name() != "A" {
+        return Err(odd("has another version than the app loads"));
     }
     if fs::read_link(versions.join("Current")).ok().as_deref() != Some(Path::new(&version.file_name())) {
         return Err(odd("doesn't use the version it has"));
@@ -383,10 +395,18 @@ fn private_folder(path: &Path) -> Result<(), String> {
 
 /// The new copy and the one before change places in one step, and that puts the
 /// one before where it is kept. So a power cut leaves one of them there, and
-/// nothing can fail after the new one is live.
+/// nothing can fail after the new one is live. The one in the place of a copy
+/// on trial goes instead: the one before that is the one to go back to.
 fn swap_in(library: &Path, app: &str, new: &Path, trial: Option<&str>) -> Result<(), String> {
     let (live, old) = (bundle(library, app), before(library, app));
     let say = |err: std::io::Error| format!("{}: {err}", live.display());
+    remove(&refused_note(library, app))?;
+    if on_trial(library, app).is_some() && old.is_dir() && live.is_dir() {
+        return trial
+            .map_or_else(|| fs::remove_file(trial_note(library, app)), |name| write_trial(library, app, name))
+            .and_then(|_| exchange(new, &live))
+            .map_err(say);
+    }
     // The note first: without the copy it speaks of it means nothing
     end_trial(library, app)?;
     remove(&old)?;
@@ -432,6 +452,25 @@ pub fn renew_trial(library: &Path, app: &str) -> Result<(), String> {
         Some(name) => write_trial(library, app, &name).map_err(|err| format!("the trial: {err}")),
         None => Ok(()),
     }
+}
+
+/// Why no other version should be put in now.
+#[derive(Debug, PartialEq)]
+pub enum Hold {
+    /// The one that runs is on trial
+    Trial,
+    /// The last one didn't last, within the time given
+    Refused,
+}
+
+pub fn hold(library: &Path, app: &str, wait: std::time::Duration) -> Option<Hold> {
+    if on_trial(library, app).is_some() {
+        return Some(Hold::Trial);
+    }
+    let refused = fs::metadata(refused_note(library, app)).and_then(|found| found.modified()).ok()?;
+    // A clock that was set back says nothing
+    let recent = refused.elapsed().map_or(true, |age| age < wait);
+    recent.then_some(Hold::Refused)
 }
 
 /// The copy stays.
@@ -496,15 +535,16 @@ fn remove(path: &Path) -> Result<(), String> {
 }
 
 /// Shell commands of an update that rolls back: the copy it replaced comes
-/// back. Without one the update was the first to make a copy, and the
-/// launchd files that come back don't start it.
+/// back, and nothing is on trial any more. Without one the update was the first
+/// to make a copy, and the launchd files that come back don't start it.
 pub fn restore_commands(app: &str) -> String {
     let library = Path::new(LIBRARY);
     let (live, old) = (quoted(&bundle(library, app)), quoted(&before(library, app)));
     let failed = quoted(&folder(library, app).join(".new.failed"));
     format!(
         "if [ -d {old} ]; then /bin/rm -rf {failed}; {{ [ ! -e {live} ] || /bin/mv {live} {failed}; }} && \
-         /bin/mv {old} {live} && /bin/rm -rf {failed}; fi"
+         /bin/mv {old} {live} && /bin/rm -rf {failed} {trial}; fi",
+        trial = quoted(&trial_note(library, app)),
     )
 }
 
@@ -513,7 +553,8 @@ pub fn restore_commands(app: &str) -> String {
 /// version can't vouch for itself:
 ///
 /// - A copy that was started three times and isn't through its trial goes, and
-///   the one before comes back. So does one that hangs for ten minutes.
+///   the one before comes back. So does one that hangs for ten minutes, and one
+///   whose starts can't be counted, as on a full disk.
 /// - A power cut while the one before came back left none there: it comes back
 ///   now.
 ///
@@ -539,9 +580,11 @@ if [ ! -e "$live" ] && [ -d "$before" ]; then
 elif [ -f "$trial" ]; then
     read -r tried < "$trial"
     runs=$(/usr/libexec/PlistBuddy -c 'Print :NDVersion' "$live/Contents/Info.plist" 2>/dev/null)
-    if [ ! -d "$before" ] || [ "$runs" != "${tried% *}" ]; then
+    if [ ! -d "$before" ]; then
         rm -f "$trial"
-    elif echo >> "$trial"; [ "$(wc -l < "$trial")" -gt 4 ]; then
+    elif [ -n "$runs" ] && [ "$runs" != "${tried% *}" ]; then
+        rm -f "$trial"
+    elif ! echo >> "$trial" || [ "$(wc -l < "$trial")" -gt 4 ]; then
         back
     else
         (
@@ -635,9 +678,17 @@ fn plain_pattern(text: &str) -> String {
         .collect()
 }
 
-/// Shell commands of an update that is through.
+/// Shell commands of an update before it begins and when it is through: a copy
+/// of before that nothing needs goes. A copy on trial needs it.
 pub fn settle_commands(app: &str) -> String {
-    format!("/bin/rm -rf {}", quoted(&before(Path::new(LIBRARY), app)))
+    let library = Path::new(LIBRARY);
+    format!("[ -f {} ] || /bin/rm -rf {}", quoted(&trial_note(library, app)), quoted(&before(library, app)))
+}
+
+/// Shell words that say whether the copy an update put in is still there: it
+/// can have ended so often meanwhile that the one before is back ([`START`]).
+pub fn stays_commands(app: &str) -> String {
+    format!("[ ! -e {} ]", quoted(&refused_note(Path::new(LIBRARY), app)))
 }
 
 /// Shell commands that remove the copy.
@@ -971,6 +1022,9 @@ mod tests {
         fs::remove_dir(versions.join("A")).unwrap();
         symlink("B", versions.join("A")).unwrap();
         refused("exactly one version");
+        // The app would find nothing in the place it loads
+        fs::remove_file(versions.join("A")).unwrap();
+        refused("another version than the app loads");
         make();
         fs::remove_file(versions.join("Current")).unwrap();
         symlink("../Versions/A", versions.join("Current")).unwrap();
@@ -1126,6 +1180,82 @@ mod tests {
         fs::write(&note, "1.6.2 17\n").unwrap();
         fs::remove_file(bundle(&place.library(), APP).join("Contents/Info.plist")).unwrap();
         assert_eq!(launchd.start(1), ["1.6.2"]);
+    }
+
+    #[test]
+    fn an_update_during_a_trial_keeps_the_version_that_ran_well() {
+        let place = Place::new("during");
+        let launchd = Launchd::new(&place, "20");
+        let here = |commands: String| commands.replace(LIBRARY, &place.library().to_string_lossy());
+        let shell = |commands: String| Command::new("sh").args(["-c", &here(commands)]).status().unwrap().success();
+        take_it(&place, &launchd.version("1.6.1", ""), &|_| Ok(())).unwrap();
+        try_it(&place, &launchd.version("1.6.2", ""), "1.6.2 17").unwrap();
+        launchd.start(2);
+        // What an update does before it begins and when it is through
+        assert!(shell(settle_commands(APP)));
+        try_it(&place, &launchd.version("1.6.3", ""), "1.6.3 18").unwrap();
+        assert!(shell(settle_commands(APP)));
+        assert_eq!(place.left(), [".NeoDesk Companion.before", ".trial", "NeoDesk Companion.app"]);
+        assert!(shell(stays_commands(APP)));
+        // The new one has its own three starts
+        assert_eq!(launchd.start(4), ["1.6.3", "1.6.3", "1.6.3", "1.6.1"]);
+        assert_eq!(launchd.refused().as_deref(), Some("1.6.3 18"));
+        assert!(!shell(stays_commands(APP)));
+        // The next one is another matter
+        try_it(&place, &launchd.version("1.6.4", ""), "1.6.4 19").unwrap();
+        assert!(shell(stays_commands(APP)));
+        // An update that rolls back leaves nothing on trial
+        assert!(shell(restore_commands(APP)));
+        assert_eq!(place.left(), ["NeoDesk Companion.app"]);
+        assert_eq!(launchd.start(5), ["1.6.1"; 5]);
+        // Without a trial an update throws away what an earlier one left
+        take_it(&place, &launchd.version("1.6.5", ""), &|_| Ok(())).unwrap();
+        assert!(shell(settle_commands(APP)));
+        assert_eq!(place.left(), ["NeoDesk Companion.app"]);
+    }
+
+    #[test]
+    fn the_silent_update_waits_for_a_trial_and_after_a_version_that_did_not_last() {
+        let place = Place::new("hold");
+        let day = std::time::Duration::from_secs(86400);
+        let hold = |wait| hold(&place.library(), APP, wait);
+        take_it(&place, &place.app("first.app", "1"), &|_| Ok(())).unwrap();
+        assert_eq!(hold(day), None);
+        try_it(&place, &place.app("second.app", "2"), "2 17").unwrap();
+        assert_eq!(hold(day), Some(Hold::Trial));
+        fs::rename(trial_note(&place.library(), APP), refused_note(&place.library(), APP)).unwrap();
+        assert_eq!(hold(day), Some(Hold::Refused));
+        assert_eq!(hold(std::time::Duration::ZERO), None);
+    }
+
+    #[test]
+    fn a_trial_nobody_can_count_or_read_ends_with_the_version_before() {
+        let place = Place::new("count");
+        let launchd = Launchd::new(&place, "20");
+        take_it(&place, &launchd.version("1.6.1", ""), &|_| Ok(())).unwrap();
+        // The version can't be read for once: the trial goes on
+        try_it(&place, &launchd.version("1.6.2", ""), "1.6.2 17").unwrap();
+        let info = bundle(&place.library(), APP).join("Contents/Info.plist");
+        fs::rename(&info, info.with_extension("away")).unwrap();
+        assert_eq!(launchd.start(1), ["1.6.2"]);
+        fs::rename(info.with_extension("away"), &info).unwrap();
+        assert_eq!(launchd.start(3), ["1.6.2", "1.6.2", "1.6.1"]);
+        // The disk is full: the note can't grow
+        try_it(&place, &launchd.version("1.6.3", ""), "1.6.3 18").unwrap();
+        let script = launchd.script.replace("echo >>", "false >>");
+        assert_ne!(script, launchd.script);
+        assert_eq!(Launchd { place: &place, script }.start(1), ["1.6.1"]);
+        assert_eq!(launchd.refused().as_deref(), Some("1.6.3 18"));
+    }
+
+    #[test]
+    fn the_starter_starts_only_the_service_next_to_it() {
+        let library = Path::new(LIBRARY);
+        assert_eq!(
+            service_of_starter(&starter(library, APP)),
+            Some(bundle(library, APP).join("Contents/MacOS/service"))
+        );
+        assert_eq!(service_of_starter(Path::new("service")), None);
     }
 
     #[test]

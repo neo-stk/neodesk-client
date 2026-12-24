@@ -63,11 +63,15 @@
   set check_agent to "agent_info=$(launchctl print \"gui/$uid/$agent_label\" 2>/dev/null || launchctl print \"user/$uid/$agent_label\" 2>/dev/null || launchctl print \"system/$agent_label\" 2>/dev/null || true); printf '%s\n' \"$agent_info\" | grep -E '^[[:space:]]*state = running[[:space:]]*$' >/dev/null && [ -S \"/tmp/neodesk-$uid/ipc\" ] && /usr/sbin/lsof -a -U -- \"/tmp/neodesk-$uid/ipc\" >/dev/null"
   set wait_for_service to "service_ready=0; for _ in $(/usr/bin/seq 1 " & readiness_attempts & "); do if " & check_service & "; then service_ready=1; break; fi; sleep 1; done; [ \"$service_ready\" -eq 1 ];"
   set wait_for_agent to "agent_ready=0; for _ in $(/usr/bin/seq 1 " & readiness_attempts & "); do if " & check_agent & "; then agent_ready=1; break; fi; sleep 1; done; [ \"$agent_ready\" -eq 1 ];"
-  set verify_readiness to check_service & " || exit 1;" & check_agent & " || exit 1;"
+  -- A service that ended again and again made room for the one before
+  -- (service_copy.rs)
+  set copy_stays to "[ ! -e " & quoted form of "/Library/Application Support/RustDesk/Applications/.refused" & " ]"
+  set verify_readiness to check_service & " || exit 1;" & check_agent & " || exit 1;" & copy_stays & " || exit 1;"
   set restore_service to "launchctl load -w " & daemon_plist_q & " || rollback_status=1;"
   set restore_agent to "if [ -n \"$uid\" ]; then launchctl bootstrap gui/$uid " & quoted form of agent_plist & " 2>/dev/null || launchctl bootstrap user/$uid " & quoted form of agent_plist & " 2>/dev/null || launchctl load -w " & quoted form of agent_plist & " || rollback_status=1; else launchctl load -w " & quoted form of agent_plist & " || rollback_status=1; fi;"
   set rollback_update to "status=$?; trap - EXIT; set +e; cleanup_status=0; if [ \"${transaction_started:-0}\" -eq 1 ] && [ \"${transaction_committed:-0}\" -ne 1 ]; then rollback_status=0;" & unload_agent & unload_service & rollback_bundle & rollback_plists & "{ " & restore_copy & "; } || rollback_status=1;" & restore_service & restore_agent & "if [ \"$rollback_status\" -ne 0 ]; then status=1; fi; fi; if [ \"${rollback_status:-0}\" -eq 0 ]; then " & cleanup_verified & "fi; if [ \"$cleanup_status\" -ne 0 ] && [ \"${transaction_committed:-0}\" -ne 1 ]; then status=1; elif [ \"$cleanup_status\" -ne 0 ]; then echo 'UPDATE_CLEANUP_FAILED_AFTER_COMMIT'; fi; exit \"$status\";"
-  -- A copy an earlier update left is not the one to go back to
+  -- A copy an earlier update left is not the one to go back to, except while
+  -- the one that runs is on trial
   set forget_earlier_copy to "{ " & settle_copy & "; } || true;"
   set commit_update to "transaction_committed=1; { " & settle_copy & "; } || true; if ! rm -rf \"$old_bundle\"; then echo 'UPDATE_CLEANUP_FAILED_AFTER_COMMIT'; fi;"
 

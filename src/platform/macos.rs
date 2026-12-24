@@ -48,7 +48,7 @@ use std::{
     process::{Command, Stdio},
     sync::Mutex,
 };
-pub use run_copy::{needs_install as service_needs_install, run_agent, run_starter};
+pub use run_copy::{holds_updates, needs_install as service_needs_install, run_agent, run_starter};
 pub use update_temp::try_remove_temp_update_dir;
 use verified_dmg::{
     copy_and_verify_dmg_file, extract_dmg_inner, verified_dmg_path, verify_stored_dmg,
@@ -551,7 +551,10 @@ fn install_daemon(wait: bool, given: Option<crate::onboard::install_file::Instal
     };
     if wait {
         // launchd also says that a service runs which ends again and again
-        return job() && is_installed_daemon(false) && run_copy::runs_for(std::time::Duration::from_secs(10));
+        return job()
+            && is_installed_daemon(false)
+            && run_copy::runs_for(std::time::Duration::from_secs(10))
+            && !run_copy::went_back();
     }
     std::thread::spawn(job);
     false
@@ -1766,6 +1769,10 @@ fn update_as_root(package_path: &str, tar_gz: bool, expected_version: Option<&st
     let agent_plist = job_names::agent_plist(&stem);
     let daemon_plist = job_names::daemon_plist(&stem);
 
+    // The version before it would be lost, and that is the one that ran well
+    if run_copy::holds_updates() == Some(service_copy::Hold::Trial) {
+        bail!("[root-update] The version that runs is new here and on trial for some minutes, deferring update.");
+    }
     log::info!("[root-update] Starting silent root update from {}", dmg_path);
     // Check sessions before extracting to avoid unnecessary work
     if !crate::updater::has_no_active_conns_ipc() {
@@ -2350,6 +2357,11 @@ if ! daemon_snapshot_stable || ! agent_snapshot_stable; then
     echo "[root-update] CRITICAL: daemon or agent stopped before commit, restoring" >> "{tmp_dir}/rustdesk_root_update.log"
     exit 1
 fi
+# A service that ended again and again made room for the one before
+if ! {copy_stays}; then
+    echo "[root-update] CRITICAL: the new service did not last, restoring" >> "{tmp_dir}/rustdesk_root_update.log"
+    exit 1
+fi
 # Only remove backup after BOTH daemon AND agent confirmed running
 rollback_done=1
 bundle_swapped=0
@@ -2379,6 +2391,7 @@ rm -rf "{tmp_dir}"
         agent_plist_bak = agent_plist_bak,
         restore_copy = service_copy::restore_commands(&app_name),
         settle_copy = service_copy::settle_commands(&app_name),
+        copy_stays = service_copy::stays_commands(&app_name),
     );
 
     {
