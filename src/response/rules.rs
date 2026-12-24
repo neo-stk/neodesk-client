@@ -6,7 +6,7 @@
 //! - Linux, nftables: the table `inet neodesk_isolation`. Its base chains
 //!   come before other tables' at the same hooks and a drop there is final,
 //!   so no rule another product adds lets traffic past it.
-//! - macOS: the pf anchor `com.apple/neodesk.isolation`.
+//! - macOS: the pf anchor `com.apple/000.neodesk.isolation`.
 //! - Windows: Windows Firewall rules whose names start with
 //!   `NeoDesk-isolation-`.
 //!
@@ -49,7 +49,11 @@ impl Plan {
 }
 
 pub const NFT_TABLE: &str = "neodesk_isolation";
-pub const PF_ANCHOR: &str = "com.apple/neodesk.isolation";
+/// pf calls the anchors below `com.apple/` from its main rules in the order
+/// of their names, so this one comes before macOS's own (`200.AirDrop`).
+pub const PF_ANCHOR: &str = "com.apple/000.neodesk.isolation";
+/// The line of pf's main rules that calls them.
+pub const PF_PARENT: &str = "anchor \"com.apple/*\"";
 pub const WIN_PREFIX: &str = "NeoDesk-isolation-";
 
 const ICMPV6_ND: [&str; 5] = [
@@ -113,28 +117,72 @@ pub fn nftables_removal() -> String {
 }
 
 /// The pf rules of NeoDesk's anchor. Every rule is `quick`, so nothing in
-/// the main ruleset after the anchor lets traffic through again.
+/// the main ruleset after the anchor lets traffic through again. `flags
+/// any` takes in the connections to the allowed servers that were open
+/// before pf saw them. DHCP is root's alone (configd): on a Mac every program
+/// can use its ports.
 pub fn pf(plan: &Plan) -> String {
     let mut out = String::new();
     out.push_str("pass quick on lo0 all\n");
-    out.push_str("pass out quick inet proto udp from any port 68 to any port 67\n");
-    out.push_str("pass in quick inet proto udp from any port 67 to any port 68\n");
-    out.push_str("pass out quick inet6 proto udp from any port 546 to any port 547\n");
-    out.push_str("pass in quick inet6 proto udp from any port 547 to any port 546\n");
+    out.push_str("pass out quick inet proto udp from any port 68 to any port 67 user root\n");
+    out.push_str("pass in quick inet proto udp from any port 67 to any port 68 user root\n");
+    out.push_str("pass out quick inet6 proto udp from any port 546 to any port 547 user root\n");
+    out.push_str("pass in quick inet6 proto udp from any port 547 to any port 546 user root\n");
     out.push_str(
         "pass quick inet6 proto icmp6 icmp6-type { routersol, routeradv, neighbrsol, neighbradv, redir }\n",
     );
     for t in plan.all_targets() {
         let family = if t.addr.is_ipv4() { "inet" } else { "inet6" };
         out.push_str(&format!(
-            "pass out quick {family} proto {} to {} port {} keep state\n",
+            "pass out quick {family} proto {} to {} port {} {}keep state\n",
             proto(t.tcp),
             t.addr,
-            t.port
+            t.port,
+            if t.tcp { "flags any " } else { "" }
         ));
     }
     out.push_str("block drop quick all\n");
     out
+}
+
+/// Whether pf lists the rules of `plan` in NeoDesk's anchor. It writes them in
+/// its own words and one of them as several, so the way to each server and the
+/// end count.
+pub fn pf_has(plan: &Plan, there: &[String]) -> Result<(), String> {
+    if there.last().map_or(true, |rule| !rule.starts_with("block drop quick all")) {
+        return Err("The rule that stops all other traffic isn't in the packet filter.".to_owned());
+    }
+    let ways = |tcp: bool, addr: IpAddr| {
+        let (proto, to) = (format!(" proto {} ", proto(tcp)), format!(" to {addr} port "));
+        there.iter().filter(|rule| rule.starts_with("pass out quick") && rule.contains(&proto) && rule.contains(&to)).count()
+    };
+    let targets = plan.all_targets();
+    for target in &targets {
+        let wanted = targets.iter().filter(|other| (other.addr, other.tcp) == (target.addr, target.tcp)).count();
+        if ways(target.tcp, target.addr) < wanted {
+            return Err(format!("The rule for {} isn't in the packet filter.", target.addr));
+        }
+    }
+    Ok(())
+}
+
+/// Whether pf's main rules (`pfctl -s rules`) reach NeoDesk's anchor before
+/// anything else decides: the call of `com.apple/*` is there, and no rule or
+/// other anchor comes before it. Err says what is in the way.
+pub fn pf_reaches_anchor(main: &str) -> Result<(), &'static str> {
+    for line in main.lines().map(str::trim) {
+        if line.starts_with(PF_PARENT) {
+            return Ok(());
+        }
+        // Normalisation and other kinds of anchors decide nothing here
+        let decides = ["pass", "block", "match", "anchor"]
+            .iter()
+            .any(|word| line.split_whitespace().next() == Some(word));
+        if decides {
+            return Err("Another product's packet filter rules come before NeoDesk's.");
+        }
+    }
+    Err("The packet filter's rules don't call the system's anchors.")
 }
 
 /// One Windows Firewall rule NeoDesk adds; all of them block.
@@ -560,21 +608,60 @@ table inet neodesk_isolation {
     fn the_pf_anchor_for_an_allow_list() {
         let expected = "\
 pass quick on lo0 all
-pass out quick inet proto udp from any port 68 to any port 67
-pass in quick inet proto udp from any port 67 to any port 68
-pass out quick inet6 proto udp from any port 546 to any port 547
-pass in quick inet6 proto udp from any port 547 to any port 546
+pass out quick inet proto udp from any port 68 to any port 67 user root
+pass in quick inet proto udp from any port 67 to any port 68 user root
+pass out quick inet6 proto udp from any port 546 to any port 547 user root
+pass in quick inet6 proto udp from any port 547 to any port 546 user root
 pass quick inet6 proto icmp6 icmp6-type { routersol, routeradv, neighbrsol, neighbradv, redir }
-pass out quick inet proto tcp to 192.0.2.10 port 443 keep state
+pass out quick inet proto tcp to 192.0.2.10 port 443 flags any keep state
 pass out quick inet proto udp to 192.0.2.10 port 21116 keep state
-pass out quick inet proto tcp to 192.0.2.10 port 21116 keep state
+pass out quick inet proto tcp to 192.0.2.10 port 21116 flags any keep state
 pass out quick inet proto udp to 192.0.2.53 port 53 keep state
-pass out quick inet proto tcp to 192.0.2.53 port 53 keep state
-pass out quick inet proto tcp to 198.51.100.20 port 21117 keep state
-pass out quick inet6 proto tcp to 2001:db8::10 port 443 keep state
+pass out quick inet proto tcp to 192.0.2.53 port 53 flags any keep state
+pass out quick inet proto tcp to 198.51.100.20 port 21117 flags any keep state
+pass out quick inet6 proto tcp to 2001:db8::10 port 443 flags any keep state
 block drop quick all
 ";
         assert_eq!(pf(&plan()), expected);
+    }
+
+    #[test]
+    fn pf_has_every_way_out_and_the_end() {
+        let target = |addr: &str, port, tcp| Target { addr: addr.parse().unwrap(), port, tcp };
+        let plan = Plan {
+            targets: [target("192.0.2.10", 443, true), target("192.0.2.10", 21116, true), target("2001:db8::10", 443, true)].into(),
+            ..Default::default()
+        };
+        // As pfctl prints them
+        let whole = [
+            "pass quick on lo0 all flags S/SA keep state",
+            "pass out quick inet proto tcp from any to 192.0.2.10 port = 443 flags any keep state",
+            "pass out quick inet proto tcp from any to 192.0.2.10 port = 21116 flags any keep state",
+            "pass out quick inet6 proto tcp from any to 2001:db8::10 port = 443 flags any keep state",
+            "block drop quick all",
+        ]
+        .map(str::to_owned);
+        assert_eq!(pf_has(&plan, &whole), Ok(()));
+        for gone in 1..whole.len() {
+            let mut less = whole.to_vec();
+            less.remove(gone);
+            assert!(pf_has(&plan, &less).is_err(), "{}", whole[gone]);
+        }
+        assert!(pf_has(&plan, &[]).is_err());
+    }
+
+    #[test]
+    fn pf_counts_only_when_nothing_comes_before_the_anchor() {
+        // macOS 15 as shipped
+        let system = "scrub-anchor \"com.apple/*\" all fragment reassemble\nanchor \"com.apple/*\" all\n";
+        assert_eq!(pf_reaches_anchor(system), Ok(()));
+        let after = format!("{system}pass quick all flags S/SA keep state\n");
+        assert_eq!(pf_reaches_anchor(&after), Ok(()));
+        for before in ["pass quick proto tcp all\n", "anchor \"vpn\" all\n", "block drop all\n"] {
+            assert!(pf_reaches_anchor(&format!("{before}{system}")).is_err(), "{before}");
+        }
+        assert!(pf_reaches_anchor("").is_err());
+        assert!(pf_reaches_anchor("anchor \"other/*\" all\n").is_err());
     }
 
     /// The Windows rules for the sample list, one per line, as

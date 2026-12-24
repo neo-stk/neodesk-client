@@ -974,6 +974,7 @@ pub async fn start(postfix: &str) -> ResultType<()> {
                                                 | Data::ResourcePolicyToken(_)
                                                 | Data::KeepAuditRecords(_)
                                                 | Data::RootChannelAsk(_)
+                                                | Data::NdResponseRelease(None)
                                         ) {
                                             handle_service_sync(data, &mut stream, &peer).await;
                                         } else if command::is_command(&data, stream.peer_uid()) {
@@ -2498,6 +2499,10 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
             if peer.is_service_peer() {
                 // The person's process never says whom an administrator allowed
                 crate::server_rights::keep(&mut config2.options, &Config::get_options());
+                // Nor where an isolated computer may still connect to
+                if crate::response::servers_locked() && stream.peer_uid() != Some(0) {
+                    crate::settings_lock::keep_servers(&mut config2.options, &Config::get_options());
+                }
                 // The service keeps its own trusted devices, like every process;
                 // only the floor crosses, and the service raises it itself for an
                 // older app that changed the password without raising it (#1298).
@@ -2547,6 +2552,14 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
         }
         Data::KeepAuditRecords(ask) if peer.is_service_peer() => {
             Data::KeptAuditRecords(crate::server::kept_records::answer(ask))
+        }
+        // An administrator's process alone, never the person's app: the
+        // service of a Mac owns the isolation
+        Data::NdResponseRelease(None)
+            if stream.peer_uid() == Some(0) && crate::response::in_service() =>
+        {
+            let released = crate::response::release_local("release command");
+            Data::NdResponseRelease(Some(if released { "released" } else { "none" }.to_owned()))
         }
         Data::RootChannelAsk(work) if peer.is_service_peer() => {
             Data::RootChannelStatus(crate::root_channel::status_for_app(work))

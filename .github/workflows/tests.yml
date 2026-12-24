@@ -97,7 +97,7 @@ jobs:
       # macOS only in the app, but std only: its tests run anywhere
       - name: macOS launchd jobs and the copy that runs as root
         run: |
-          for file in job_names service_copy renamed_bundle bundle_layout peer_code managed_file; do
+          for file in job_names service_copy renamed_bundle bundle_layout peer_code managed_file console_lock; do
             rustc --edition 2021 --test "src/platform/macos/$file.rs" -o "$RUNNER_TEMP/$file"
             "$RUNNER_TEMP/$file"
           done

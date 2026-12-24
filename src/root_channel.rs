@@ -75,6 +75,9 @@ const KEY_REFUSED: &str = "the server doesn't take this service's key";
 const POLL: Duration = Duration::from_secs(300);
 /// The time between two requests at least.
 const GAP: Duration = Duration::from_secs(5);
+/// How often it asks while it isolates the computer: the end of the
+/// isolation must not wait for the person's app.
+const POLL_ISOLATED: Duration = Duration::from_secs(60);
 /// Before the next request after one that failed.
 const RETRY: Duration = Duration::from_secs(60);
 /// The service no longer counts as working when it couldn't fetch work for
@@ -104,6 +107,9 @@ const STATUS_WITHOUT_SERVICE: Duration = Duration::from_secs(120);
 pub struct Status {
     pub ready: bool,
     pub capabilities: Vec<String>,
+    /// The note of the isolation in force (response/mod.rs), else empty
+    #[serde(default)]
+    pub note: String,
 }
 
 lazy_static::lazy_static! {
@@ -248,6 +254,9 @@ fn settle_server(key: &str) -> std::io::Result<()> {
     }
     if !before.is_empty() {
         log::info!("root channel: this computer is no longer with the server it was with");
+        // An administrator moved it: its isolation ends, and its revisions
+        // say nothing about the new server's
+        crate::response::forget_former_server();
     }
     #[cfg(target_os = "macos")]
     match std::fs::remove_file(crate::platform::macos::service_key_path()) {
@@ -586,6 +595,8 @@ pub(crate) fn start_root_service() {
         return;
     }
     let started = std::thread::Builder::new().name("root-channel".to_owned()).spawn(|| {
+        // An isolation in force goes back before anything else
+        crate::response::start_in_service();
         let mut paired = wait_for_server();
         #[cfg(target_os = "macos")]
         let (path, trusted) =
@@ -620,14 +631,27 @@ pub(crate) fn start_root_service() {
 
 /// How often the service looks whether a server may manage this computer.
 const LOOK: Duration = Duration::from_secs(10);
+/// How long the install-time file has to be gone before the lasting response
+/// state goes too.
+const GONE_FOR: Duration = Duration::from_secs(60);
 
 /// Waits until a server may manage this computer. A device management system
 /// can bring the install-time file after the service has started.
 fn wait_for_server() -> Paired {
     let mut said = String::new();
+    let mut without = Duration::ZERO;
     loop {
         let paired = paired_now();
+        // A new file may be on its way. Without one an administrator took the
+        // Mac away from its server, and nobody could end its isolation
+        if paired.is_none() && without < GONE_FOR {
+            without += LOOK;
+            if without >= GONE_FOR {
+                crate::response::forget_former_server();
+            }
+        }
         if paired.is_some() {
+            without = Duration::ZERO;
             // Its server is fixed in this process from now on
             crate::onboard::companion::load_install_file();
         }
@@ -672,7 +696,11 @@ async fn service_loop(paired: Paired, key: ServiceKey) {
         keep(&mut waiting, crate::response::take_results());
         let since = last.map_or(POLL, |at| at.elapsed());
         let now = asked || (!waiting.is_empty() && failed.is_empty());
-        if since < GAP || !(now || since >= wait) {
+        if since < GAP {
+            continue;
+        }
+        // Asked last: it says once that the state changed
+        if !(now || since >= wait || crate::response::sealed_heartbeat_due(Some(since))) {
             continue;
         }
         asked = false;
@@ -695,7 +723,8 @@ async fn service_loop(paired: Paired, key: ServiceKey) {
                 if let Some(why) = left_now(&paired) {
                     end_for_another_server(why);
                 }
-                wait = POLL;
+                crate::response::on_sealed_answer(work.response_state.as_ref());
+                wait = if crate::response::isolated() { POLL_ISOLATED } else { POLL };
                 failed.clear();
                 CONTACT.lock().unwrap().answered();
                 if LocalConfig::get_option(ANSWERED_OPTION) != paired.key_text {
@@ -750,6 +779,7 @@ pub(crate) fn status_for_app(asked: bool) -> Status {
     Status {
         ready,
         capabilities: if ready { capabilities_of_service() } else { Vec::new() },
+        note: crate::response::note(),
     }
 }
 
@@ -759,6 +789,7 @@ fn capabilities_of_service() -> Vec<String> {
         out.push(crate::fleet::wazuh::CAPABILITY.to_owned());
         out.push(crate::fleet::wazuh::ACTIONS_CAPABILITY.to_owned());
     }
+    out.extend(crate::response::capabilities().into_iter().map(str::to_owned));
     out
 }
 
@@ -795,6 +826,7 @@ async fn talk(work: bool) {
     }
     .await;
     HEARD.lock().unwrap().hear(status, Instant::now());
+    crate::response::note_from_service(&listed().note);
 }
 
 /// What the app lists for the service: empty where none takes work.
@@ -1034,7 +1066,7 @@ mod tests {
         assert!(!contact.ready(later(100_900)));
 
         let mut heard = Heard { tried: None, status: None };
-        let ready = Status { ready: true, capabilities: vec![CAPABILITY.to_owned()] };
+        let ready = Status { ready: true, capabilities: vec![CAPABILITY.to_owned()], ..Default::default() };
         heard.hear(Some(ready.clone()), start);
         heard.hear(None, later(119));
         assert_eq!(heard.status.as_ref().map(|(_, status)| status), Some(&ready));

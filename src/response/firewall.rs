@@ -18,6 +18,16 @@ use super::wire::{code, AllowList, Port};
 /// Runs `program` with `args`, `input` on its standard input. Ok is its
 /// standard output; Err a short text with its exit and error output.
 fn run(program: &str, args: &[&str], input: Option<&str>) -> Result<String, String> {
+    run_with(program, args, input, false)
+}
+
+/// [`run`], with the error output after the standard one.
+#[cfg(target_os = "macos")]
+fn run_all(program: &str, args: &[&str], input: Option<&str>) -> Result<String, String> {
+    run_with(program, args, input, true)
+}
+
+fn run_with(program: &str, args: &[&str], input: Option<&str>, both: bool) -> Result<String, String> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -37,7 +47,12 @@ fn run(program: &str, args: &[&str], input: Option<&str>) -> Result<String, Stri
     }
     let out = child.wait_with_output().map_err(|err| format!("{program}: {err}"))?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        if both {
+            text.push('\n');
+            text.push_str(&String::from_utf8_lossy(&out.stderr));
+        }
+        Ok(text)
     } else {
         let err = String::from_utf8_lossy(&out.stderr);
         Err(format!(
@@ -90,9 +105,34 @@ pub fn available() -> bool {
     let tool = nftables_works();
     #[cfg(windows)]
     let tool = true;
-    #[cfg(not(any(target_os = "linux", windows)))]
+    // Only the background service of a Mac isolates; it owns the state
+    #[cfg(target_os = "macos")]
+    let tool = super::in_service() && pfctl(&["-s", "info"], None).is_ok();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     let tool = false;
     tool
+}
+
+/// pfctl's answer, with what it says on its error output: it prints its
+/// notes and the token of `-E` there.
+#[cfg(target_os = "macos")]
+fn pfctl(args: &[&str], input: Option<&str>) -> Result<String, String> {
+    run_all("/sbin/pfctl", args, input)
+}
+
+/// NeoDesk's reference on pf's enable, kept over a restart of the service:
+/// `/var/run` is root's and a restart of the Mac empties it, as it does pf.
+#[cfg(target_os = "macos")]
+const PF_TOKEN: &str = "/var/run/neodesk-isolation.token";
+
+/// The token `pfctl -E` prints ("Token : 1234567").
+#[cfg(any(target_os = "macos", test))]
+pub fn pf_token_in(out: &str) -> Option<String> {
+    out.lines()
+        .find_map(|l| l.trim().strip_prefix("Token : "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_owned)
 }
 
 /// The folder of the boot script, root's alone. Not `/var/lib/neodesk`: on
@@ -353,8 +393,6 @@ pub fn system_resolvers() -> BTreeSet<IpAddr> {
 /// The firewall of this computer.
 #[derive(Default)]
 pub struct System {
-    #[cfg(target_os = "macos")]
-    pf_token: Option<String>,
     /// The boot script that couldn't be written; tried again at every
     /// check while the rules are in force.
     #[cfg(target_os = "linux")]
@@ -434,7 +472,9 @@ impl Enforcer for System {
             .map_or(false, |nft| run(&nft, &["list", "table", "inet", rules::NFT_TABLE], None).is_ok());
         #[cfg(windows)]
         let present = windows_rule_names().map_or(false, |names| !names.is_empty());
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(target_os = "macos")]
+        let present = pf_rules().map_or(false, |rules| !rules.is_empty());
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let present = false;
         present
     }
@@ -498,30 +538,73 @@ impl System {
     #[cfg(target_os = "macos")]
     fn isolate_platform(&mut self, plan: &Plan) -> Result<(), FwError> {
         let failed = |err: String| (code::FAILED, err);
-        run("/sbin/pfctl", &["-a", rules::PF_ANCHOR, "-f", "-"], Some(&rules::pf(plan))).map_err(failed)?;
-        if self.pf_token.is_none() {
+        pf_main_rules()?;
+        let first = !pf_rules().map_or(false, |rules| !rules.is_empty());
+        // One transaction: the new rules replace the old ones, or nothing
+        // changes
+        pfctl(&["-a", rules::PF_ANCHOR, "-f", "-"], Some(&rules::pf(plan))).map_err(failed)?;
+        if std::fs::symlink_metadata(PF_TOKEN).is_err() {
             // pf with a reference of NeoDesk's own: the rules of the
             // system and of other programs stay as they are
-            let out = run("/sbin/pfctl", &["-E"], None).map_err(failed)?;
-            self.pf_token = out
-                .lines()
-                .find_map(|l| l.trim().strip_prefix("Token : ").map(|t| t.trim().to_owned()));
+            let out = pfctl(&["-E"], None).map_err(|err| self.pf_undo(first, err))?;
+            let token = pf_token_in(&out)
+                .ok_or_else(|| self.pf_undo(first, "pfctl named no token for its enable.".to_owned()))?;
+            super::write_private(std::path::Path::new(PF_TOKEN), token.as_bytes())
+                .map_err(|err| self.pf_undo(first, format!("{PF_TOKEN}: {err}")))?;
         }
+        // A connection pf followed before goes on past the rules, also after a
+        // time in which other rules came first. The allowed ones come back
+        pfctl(&["-F", "states"], None).map_err(|err| self.pf_undo(first, err))?;
+        self.check_platform(plan).map_err(|(c, err)| (c, self.pf_undo(first, err).1))
+    }
+
+    /// A first isolation that failed goes again whole.
+    #[cfg(target_os = "macos")]
+    fn pf_undo(&mut self, first: bool, err: String) -> FwError {
+        if first {
+            if let Err(left) = self.release_platform() {
+                log::error!("response: the failed isolation was not removed: {left}");
+            }
+        }
+        (code::FAILED, err)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_platform(&mut self, plan: &Plan) -> Result<(), FwError> {
+        let failed = |err: String| (code::FAILED, err);
+        let info = pfctl(&["-s", "info"], None).map_err(failed)?;
+        if !info.lines().any(|l| l.trim_start().starts_with("Status: Enabled")) {
+            // Another program switched pf off for all: a new reference
+            let _ = std::fs::remove_file(PF_TOKEN);
+            return Err((code::FAILED, "The packet filter is switched off.".to_owned()));
+        }
+        pf_main_rules()?;
+        let there = pf_rules().map_err(failed)?;
+        rules::pf_has(plan, &there).map_err(|why| (code::FAILED, why))?;
         Ok(())
     }
 
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     fn check_platform(&mut self, _plan: &Plan) -> Result<(), FwError> {
         Ok(())
     }
 
     #[cfg(target_os = "macos")]
     fn release_platform(&mut self) -> Result<(), String> {
-        run("/sbin/pfctl", &["-a", rules::PF_ANCHOR, "-F", "all"], None)?;
-        if let Some(token) = self.pf_token.take() {
-            run("/sbin/pfctl", &["-X", &token], None)?;
+        pfctl(&["-a", rules::PF_ANCHOR, "-F", "rules"], None)?;
+        if let Ok(token) = std::fs::read_to_string(PF_TOKEN) {
+            // pf goes off again when nobody else holds a reference. One that
+            // is gone already (pf switched off by hand) holds nothing up
+            if let Err(err) = pfctl(&["-X", token.trim()], None) {
+                log::warn!("response: pf's enable reference stays: {err}");
+            }
+            std::fs::remove_file(PF_TOKEN).map_err(|err| format!("{PF_TOKEN}: {err}"))?;
         }
-        Ok(())
+        match pf_rules() {
+            Ok(left) if left.is_empty() => Ok(()),
+            Ok(left) => Err(format!("{} rules are still in the packet filter.", left.len())),
+            Err(err) => Err(err),
+        }
     }
 
     #[cfg(windows)]
@@ -620,6 +703,27 @@ impl System {
     fn release_platform(&mut self) -> Result<(), String> {
         Ok(())
     }
+}
+
+/// The rules in NeoDesk's anchor, as pf lists them.
+#[cfg(target_os = "macos")]
+fn pf_rules() -> Result<Vec<String>, String> {
+    let out = run("/sbin/pfctl", &["-a", rules::PF_ANCHOR, "-s", "rules"], None)?;
+    Ok(out.lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect())
+}
+
+/// Err when pf's main rules don't bring traffic to NeoDesk's anchor first.
+/// Empty main rules (nothing loaded them since the start) are loaded from
+/// the system's own file.
+#[cfg(target_os = "macos")]
+fn pf_main_rules() -> Result<(), FwError> {
+    let main = || run("/sbin/pfctl", &["-s", "rules"], None).map_err(|err| (code::FAILED, err));
+    let mut text = main()?;
+    if text.trim().is_empty() {
+        pfctl(&["-f", "/etc/pf.conf"], None).map_err(|err| (code::FAILED, err))?;
+        text = main()?;
+    }
+    rules::pf_reaches_anchor(&text).map_err(|why| (code::FIREWALL_UNAVAILABLE, why.to_owned()))
 }
 
 /// The names of NeoDesk's isolation rules in a listing of rule names.

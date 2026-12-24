@@ -362,6 +362,16 @@ pub(crate) async fn serve(request: SettingsLock, stream: &mut Connection, peer: 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[tokio::main(flavor = "current_thread")]
 pub async fn response_release() -> ResultType<String> {
+    // The service of a Mac an organization manages owns the isolation
+    #[cfg(target_os = "macos")]
+    if crate::onboard::is_installed_companion() {
+        let mut conn = crate::ipc::connect_service(1000).await?;
+        conn.send(&Data::NdResponseRelease(None)).await?;
+        return match conn.next_timeout(15000).await? {
+            Some(Data::NdResponseRelease(Some(answer))) => Ok(answer),
+            _ => bail!("no answer to the release"),
+        };
+    }
     let mut conn = connect(1000, "").await?;
     conn.send(&Data::NdResponseRelease(None)).await?;
     match conn.next_timeout(15000).await? {

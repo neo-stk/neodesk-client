@@ -98,15 +98,17 @@ pub(crate) fn end_sessions_with(sessions: &dyn Sessions, wait: Duration, step: D
 }
 
 /// Whether this build and its rights lock the screen: the Windows service
-/// (LocalSystem in the signed-in person's session) and root on Linux.
+/// (LocalSystem in the signed-in person's session), root on Linux and the
+/// background service of a Mac.
 pub fn can_lock() -> bool {
-    cfg!(any(windows, target_os = "linux")) && crate::fleet::host_is_elevated()
+    (cfg!(any(windows, target_os = "linux")) || super::in_service())
+        && crate::fleet::host_is_elevated()
 }
 
 /// Locks the signed-in person's session.
 pub fn lock_screen() -> Outcome {
     if !can_lock() {
-        return Outcome::refused(if cfg!(any(windows, target_os = "linux")) {
+        return Outcome::refused(if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
             code::NOT_ELEVATED
         } else {
             code::UNSUPPORTED_OS
@@ -257,16 +259,42 @@ fn lock_platform() -> Outcome {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+/// The session at the screen: one someone switched away from is behind the
+/// login window already.
+#[cfg(target_os = "macos")]
+fn lock_platform() -> Outcome {
+    use crate::platform::macos as mac;
+    if mac::is_prelogin() || mac::get_active_userid().is_empty() {
+        return lock_result(0, 0);
+    }
+    if !mac::is_locked() {
+        if let Err(err) = mac::lock_console_session() {
+            hbb_common::log::warn!("response: the lock could not be started: {err}");
+        }
+    }
+    let start = Instant::now();
+    while !mac::is_locked() {
+        if start.elapsed() >= Duration::from_secs(8) {
+            return lock_result(1, 0);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    lock_result(1, 1)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn lock_platform() -> Outcome {
     Outcome::refused(code::UNSUPPORTED_OS)
 }
 
 /// Whether this build shows the message window: the Windows service,
 /// which shows it in the signed-in person's session, and a Linux desktop
-/// with zenity or kdialog (linux_message.rs). Not NeoDesk Headless,
-/// which has nobody at the screen.
+/// with zenity or kdialog (linux_message.rs), and the app in a signed-in
+/// person's session on a Mac. Not NeoDesk Headless, which has nobody at the
+/// screen.
 pub fn can_message() -> bool {
+    #[cfg(target_os = "macos")]
+    return !super::in_service();
     #[cfg(windows)]
     return crate::fleet::host_is_elevated();
     #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -347,7 +375,73 @@ fn show_platform(args: &MessageArgs, it_name: &str, shown: impl FnOnce()) -> Pre
     super::linux_message::show(args, it_name, shown)
 }
 
-#[cfg(not(any(windows, all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))))]
+/// The system's own alert, which any process of the session can show: plain
+/// text, on top, one button with the system's OK, no close box.
+#[cfg(target_os = "macos")]
+fn show_platform(args: &MessageArgs, it_name: &str, shown: impl FnOnce()) -> Pressed {
+    use core_foundation::{
+        base::{CFOptionFlags, TCFType},
+        string::{CFString, CFStringRef},
+        url::CFURLRef,
+    };
+    extern "C" {
+        fn CFUserNotificationDisplayAlert(
+            timeout: f64,
+            flags: CFOptionFlags,
+            icon: CFURLRef,
+            sound: CFURLRef,
+            localization: CFURLRef,
+            header: CFStringRef,
+            message: CFStringRef,
+            default_button: CFStringRef,
+            alternate_button: CFStringRef,
+            other_button: CFStringRef,
+            response: *mut CFOptionFlags,
+        ) -> i32;
+    }
+    const NOTE_LEVEL: CFOptionFlags = 1;
+    const RESPONSE_MASK: CFOptionFlags = 3;
+    const DEFAULT_BUTTON: CFOptionFlags = 0;
+    const TIMED_OUT: CFOptionFlags = 3;
+    // The app at the login window runs as root: nobody is signed in there
+    if crate::fleet::host_is_elevated() {
+        return Pressed::NoUser;
+    }
+    let header = CFString::new(&window_title(it_name));
+    let message = CFString::new(&message_body(&args.title, &args.text));
+    shown();
+    let mut response: CFOptionFlags = 0;
+    let none: *const std::ffi::c_void = std::ptr::null();
+    let error = unsafe {
+        CFUserNotificationDisplayAlert(
+            args.wait_seconds as f64,
+            NOTE_LEVEL,
+            none as _,
+            none as _,
+            none as _,
+            header.as_concrete_TypeRef(),
+            message.as_concrete_TypeRef(),
+            none as _,
+            none as _,
+            none as _,
+            &mut response,
+        )
+    };
+    if error != 0 {
+        return Pressed::Failed(format!("The window could not be shown (error {error})."));
+    }
+    match response & RESPONSE_MASK {
+        DEFAULT_BUTTON => Pressed::Ok,
+        TIMED_OUT => Pressed::TimedOut,
+        other => Pressed::Failed(format!("The window closed without OK ({other}).")),
+    }
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+)))]
 fn show_platform(_args: &MessageArgs, _it_name: &str, _shown: impl FnOnce()) -> Pressed {
     Pressed::Failed("This platform doesn't show the message window.".to_owned())
 }

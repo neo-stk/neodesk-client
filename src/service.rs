@@ -31,6 +31,10 @@ fn main() {
     if let Some(code) = librustdesk::resource_screens(&args[1..]) {
         std::process::exit(code);
     }
+    // The screen lock, which the root service starts there too
+    if args.get(1).map(String::as_str) == Some(librustdesk::platform::macos::LOCK_SESSION_ARG) {
+        std::process::exit(librustdesk::platform::macos::lock_session_helper());
+    }
     crate::common::init_crypto();
     crate::common::load_custom_client();
     if args.len() > 1 && args[1] == "--write-plists" {
