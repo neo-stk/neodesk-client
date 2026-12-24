@@ -967,7 +967,7 @@ impl Client {
             {
                 if let Some(rendezvous_message::Union::RelayResponse(rs)) = msg_in.union {
                     if !rs.refuse_reason.is_empty() {
-                        bail!(rs.refuse_reason);
+                        bail!(punch_hole_refusal(&rs.refuse_reason).to_owned());
                     }
                     response = rs;
                     succeed = true;
@@ -4328,7 +4328,10 @@ pub trait Interface: Send + Clone + 'static + Sized {
         let mut relay_hint_type = "relay-hint";
         // force relay
         let errno = errno::errno().0;
-        log::error!("Connection closed: {err}({errno})");
+        // Log the words, not the text key, so a refusal reason reads plainly
+        // on the command line and in the log (translate passes other text
+        // through unchanged).
+        log::error!("Connection closed: {}({errno})", crate::lang::translate(err.clone()));
         if direct == Some(true)
             && ((cfg!(windows) && (errno == 10054 || err.contains("10054")))
                 || (!cfg!(windows) && (errno == 104 || err.contains("104")))
@@ -4578,13 +4581,27 @@ const PAUSED_TARGET_REFUSAL: &str = "The computer doesn't accept connections rig
 /// can't help, its person has to accept connections again.
 const PAUSED_TARGET_TEXT: &str = "nd-remote-paused";
 
-/// The text of a punch-hole refusal the server named in other_failure: the
-/// app's own words for a paused computer, the server's text otherwise.
+/// What the NeoDesk server sends when the initiator's own address already
+/// holds as many tunnel connections as the relay allows (signal
+/// refuseAddressBusy). The exact text has to match the server's.
+const ADDRESS_BUSY_REFUSAL: &str =
+    "Too many connections from your network right now, please try again in a moment";
+
+/// The text key the box shows when the address is at its connection limit.
+/// The app keeps reconnecting on its own as it does for any closed
+/// connection, at the same pace, and gets in once a place is free; the box
+/// shows this text meanwhile so the person knows why it is waiting.
+const ADDRESS_BUSY_TEXT: &str = "nd-tunnel-too-many-connections";
+
+/// The app's own words for a refusal the server named in a punch-hole's
+/// other_failure or a relay's refuse_reason: a known marker becomes a text
+/// key the box translates, any other text is shown as the server sent it (an
+/// older server, or a reason this app doesn't know yet).
 pub fn punch_hole_refusal(other_failure: &str) -> &str {
-    if other_failure == PAUSED_TARGET_REFUSAL {
-        PAUSED_TARGET_TEXT
-    } else {
-        other_failure
+    match other_failure {
+        PAUSED_TARGET_REFUSAL => PAUSED_TARGET_TEXT,
+        ADDRESS_BUSY_REFUSAL => ADDRESS_BUSY_TEXT,
+        other => other,
     }
 }
 
@@ -4665,6 +4682,18 @@ mod retry_tests {
         assert_eq!(text, "nd-remote-paused");
         assert!(!check_if_retry("error", "Connection Error", text, true));
         assert_eq!(punch_hole_refusal("Not authorized"), "Not authorized");
+    }
+
+    /// An address at its connection limit is named in the app's words, and
+    /// the app keeps reconnecting as it does for any closed connection, so a
+    /// session gets back in once a place is free (neodeskapp/neodesk#1290).
+    #[test]
+    fn an_address_at_its_limit_is_named_and_retried() {
+        let text = punch_hole_refusal(
+            "Too many connections from your network right now, please try again in a moment",
+        );
+        assert_eq!(text, "nd-tunnel-too-many-connections");
+        assert!(check_if_retry("error", "Connection Error", text, true));
     }
 
     #[test]

@@ -75,6 +75,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-password-changed-title", "رمز عبور تغییر کرد"),
         ("nd-password-changed-text", "رمز عبور رایانه طرف مقابل هنگام قطع بودن اتصال تغییر کرد. برای اتصال دوباره، رمز عبور جدید را وارد کنید."),
         ("nd-remote-paused", "رایانه طرف مقابل متوقف شده و در حال حاضر اتصالی نمی‌پذیرد. از فردی که پشت آن است بخواهید در NeoDesk گزینه «پذیرش اتصال» را انتخاب کند."),
+        ("nd-tunnel-too-many-connections", "در حال حاضر اتصال‌های زیادی از شبکه شما برقرار است. کمی صبر کنید و دوباره تلاش کنید."),
         ("Do you want to enter again?", "آیا می‌خواهید مجدداً وارد شوید؟"),
         ("Connection Error", "خطا در اتصال"),
         ("nd-report-abuse", "گزارش سوءاستفاده"),

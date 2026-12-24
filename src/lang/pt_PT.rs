@@ -75,6 +75,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-password-changed-title", "A palavra-passe mudou"),
         ("nd-password-changed-text", "A palavra-passe do outro computador mudou enquanto a ligação estava em baixo. Introduza a nova palavra-passe para voltar a ligar."),
         ("nd-remote-paused", "O outro computador está em pausa e não aceita ligações neste momento. Peça à pessoa que o está a usar para escolher «Aceitar ligações» no NeoDesk."),
+        ("nd-tunnel-too-many-connections", "Há demasiadas ligações a partir da sua rede neste momento. Aguarde um momento e tente novamente."),
         ("nd-approval-password-only", "O outro computador só aceita uma palavra-passe. Ninguém pode aprovar a sessão nele."),
         ("nd-blocked-ips", "Endereços IP bloqueados"),
         ("nd-desc:nd-blocked-ips", "Estes endereços não se podem ligar, mesmo que sejam permitidos."),

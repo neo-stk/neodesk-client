@@ -75,6 +75,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-password-changed-title", "Salasana vaihtui"),
         ("nd-password-changed-text", "Toisen tietokoneen salasana vaihtui, kun yhteys oli poikki. Anna uusi salasana, niin yhteys muodostetaan uudelleen."),
         ("nd-remote-paused", "Toinen tietokone on tauolla eikä hyväksy yhteyksiä juuri nyt. Pyydä sen käyttäjää valitsemaan NeoDeskissä Ota yhteyksiä vastaan."),
+        ("nd-tunnel-too-many-connections", "Verkostasi on juuri nyt liian monta yhteyttä. Odota hetki ja yritä uudelleen."),
         ("Do you want to enter again?", "Haluatko yrittää uudelleen?"),
         ("Connection Error", "Yhteysvirhe"),
         ("nd-report-abuse", "Ilmoita väärinkäytöstä"),

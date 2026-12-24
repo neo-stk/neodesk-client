@@ -75,6 +75,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-password-changed-title", ""),
         ("nd-password-changed-text", ""),
         ("nd-remote-paused", ""),
+        ("nd-tunnel-too-many-connections", "Too many connections from your network right now. Please wait a moment and try again."),
         ("Do you want to enter again?", ""),
         ("Connection Error", ""),
         ("nd-report-abuse", ""),

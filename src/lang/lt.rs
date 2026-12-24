@@ -75,6 +75,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-password-changed-title", "Slaptažodis pasikeitė"),
         ("nd-password-changed-text", "Kol ryšys buvo nutrūkęs, kito kompiuterio slaptažodis pasikeitė. Įveskite naują slaptažodį, kad vėl prisijungtumėte."),
         ("nd-remote-paused", "Kitas kompiuteris pristabdytas ir šiuo metu nepriima ryšių. Paprašykite prie jo esančio žmogaus NeoDesk pasirinkti „Priimti ryšius“."),
+        ("nd-tunnel-too-many-connections", "Šiuo metu iš jūsų tinklo per daug prisijungimų. Palaukite akimirką ir bandykite dar kartą."),
         ("Do you want to enter again?", "Ar norite įeiti dar kartą?"),
         ("Connection Error", "Ryšio klaida"),
         ("nd-report-abuse", "Pranešti apie piktnaudžiavimą"),
