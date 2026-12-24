@@ -2047,17 +2047,26 @@ async fn start_one_port_forward<T: InvokeUiSession>(
     key: &str,
     token: &str,
 ) {
+    let connection = || {
+        let state = handler
+            .lc
+            .read()
+            .unwrap()
+            .for_tunnel_connection((remote_host.clone(), remote_port));
+        Session {
+            lc: Arc::new(RwLock::new(state)),
+            ..handler.clone()
+        }
+    };
     if let Err(err) = crate::port_forward::listen(
         handler.get_id(),
         handler.password.clone(),
         port,
-        handler.clone(),
+        connection,
         receiver,
         key,
         token,
         handler.lc.clone(),
-        remote_host,
-        remote_port,
     )
     .await
     {
