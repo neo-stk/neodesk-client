@@ -3748,6 +3748,7 @@ dependencies = [
  "protobuf",
  "protobuf-codegen",
  "rand 0.8.6",
+ "rcgen",
  "regex",
  "rustls-native-certs",
  "rustls-pki-types",
@@ -3777,8 +3778,8 @@ dependencies = [
  "whoami",
  "winapi 0.3.9",
  "x11 2.21.0",
- "zstd",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]

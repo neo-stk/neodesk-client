@@ -71,6 +71,7 @@ use hbb_common::{
         },
         time::{interval, Duration, Instant},
     },
+    websocket::{check_ws, is_ws_endpoint},
     AddrMangle, ResultType, Stream,
 };
 pub use helper::*;
@@ -958,8 +959,11 @@ impl Client {
         ipv4: bool,
     ) -> ResultType<Stream> {
         crate::common::check_relay_uuid(&uuid)?;
+        // The proxy's address family does not constrain the relay target.
+        let relay_server = check_port(relay_server, RELAY_PORT);
+        let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
         let mut conn = connect_tcp(
-            ipv4_to_ipv6(check_port(relay_server, RELAY_PORT), ipv4),
+            ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy),
             CONNECT_TIMEOUT,
         )
         .await
@@ -3610,8 +3614,6 @@ lazy_static::lazy_static! {
     };
 }
 
-/// Handle login error.
-/// Return true if the password is wrong, return false if there's an actual error.
 /// Whether [`handle_login_error`] asks the person for something or lets them
 /// wait, and the connection stays.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3620,6 +3622,8 @@ pub fn login_error_asks(err: &str) -> bool {
         || LOGIN_ERROR_MAP.get(err).map_or(false, |msgbox| msgbox.try_again)
 }
 
+/// Handle login error.
+/// Return true if the password is wrong, return false if there's an actual error.
 pub fn handle_login_error(
     lc: Arc<RwLock<LoginConfigHandler>>,
     err: &str,
