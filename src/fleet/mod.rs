@@ -12,7 +12,7 @@
 mod compliance;
 mod host;
 mod identity;
-mod place;
+pub(crate) mod place;
 mod process;
 mod resources;
 mod run;

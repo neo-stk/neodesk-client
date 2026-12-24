@@ -1060,6 +1060,12 @@ fn get_recorder(
             display_idx,
             camera,
             tx,
+            // The service writes with full rights, and not where a person
+            // leads it
+            #[cfg(windows)]
+            open: root.then_some(crate::fleet::place::record_file as _),
+            #[cfg(not(windows))]
+            open: None,
         })
         .map_or(Default::default(), |r| Arc::new(Mutex::new(Some(r))))
     } else {

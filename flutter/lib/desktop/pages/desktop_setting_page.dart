@@ -723,6 +723,19 @@ class _GeneralState extends State<_General> {
     return AudioInput(builder: builder, isCm: false, isVoiceCall: false);
   }
 
+  bool _recordingLocked = !isWeb && bind.mainIsInstalled();
+
+  /// Changing it on an installed app needs the rights of Unlock, which are
+  /// asked for with the first change.
+  Future<void> _setRecordIncoming(String key, bool value) async {
+    if (!_recordingLocked) return mainSetBoolOption(key, value);
+    await unlockSettings(() async {
+      _recordingLocked = false;
+      await mainSetBoolOption(key, value);
+      if (mounted) setState(() {});
+    });
+  }
+
   Widget record(BuildContext context) {
     final showRootDir = isWindows && bind.mainIsInstalled();
     return futureBuilder(future: () async {
@@ -788,7 +801,8 @@ class _GeneralState extends State<_General> {
               isServer: false),
         if (!bind.isOutgoingOnly())
           _OptionCheckBox(context, 'Automatically record incoming sessions',
-              kOptionAllowAutoRecordIncoming),
+              kOptionAllowAutoRecordIncoming,
+              optSetter: _setRecordIncoming),
         if (showRootDir && !bind.isOutgoingOnly())
           folder('nd-set-recordings-incoming', root_dir, root_dir_exists),
         if (!(showRootDir && bind.isIncomingOnly()))

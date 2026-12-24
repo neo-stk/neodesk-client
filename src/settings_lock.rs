@@ -57,6 +57,9 @@ pub const LOCKED_OPTIONS: &[&str] = &[
     "allow-websocket",
     "disable-udp",
     "allow-insecure-tls-fallback",
+    // Advanced: Recording, where the service writes
+    "allow-auto-record-incoming",
+    "windows-service-video-save-directory",
     // On no page: what an administrator, the MSI or the server sets
     "allow-logon-screen-password",
     "allow-deep-link-password",
@@ -290,6 +293,7 @@ mod tests {
         ]);
         let mut sent = options(&[
             ("enable-keyboard", "Y"),
+            ("windows-service-video-save-directory", "D:\\other"),
             ("whitelist", "0.0.0.0/0"),
             ("theme", "light"),
             ("enable-check-update", "N"),
@@ -304,10 +308,10 @@ mod tests {
             sent.get("enable-check-update").map(String::as_str),
             Some("N")
         );
-        for key in ["enable-keyboard", "approve-mode", "whitelist"] {
+        for key in ["enable-keyboard", "approve-mode", "whitelist", "windows-service-video-save-directory"] {
             assert!(kept.contains(&key.to_owned()), "{key} not named: {kept:?}");
         }
-        assert_eq!(kept.len(), 3, "{kept:?}");
+        assert_eq!(kept.len(), 4, "{kept:?}");
     }
 
     #[test]
