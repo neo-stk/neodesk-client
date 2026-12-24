@@ -86,6 +86,17 @@ jobs:
             vcpkg-windows-2022-x64-windows-static-${{ env.VCPKG_COMMIT_ID }}-
 
       - name: Setup vcpkg
+        id: setup-vcpkg
+        # It clones vcpkg and downloads its binary without a retry of its own
+        continue-on-error: true
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Retry vcpkg setup
+        if: steps.setup-vcpkg.outcome == 'failure'
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
         with:
           vcpkgDirectory: C:\vcpkg

@@ -1099,6 +1099,26 @@ pub fn run_as_person(arg: Vec<&str>, session: Option<u32>) -> ResultType<Option<
     }
 }
 
+/// Starts this program with a window for the person signed in to this
+/// computer, on their desktop and with their rights, also from the service's
+/// server process. Err when nobody is signed in: then nothing starts.
+pub fn run_window_as_person(args: Vec<&str>) -> ResultType<()> {
+    if !is_root() {
+        crate::run_me(args)?;
+        return Ok(());
+    }
+    let Some(session) = get_current_process_session_id().and_then(person_session_for) else {
+        bail!("nobody is signed in");
+    };
+    run_exe_in_session(
+        std::env::current_exe()?.to_str().unwrap_or(""),
+        args,
+        session,
+        true,
+    )
+    .map(|_| ())
+}
+
 /// The active sessions and who is signed in to each.
 fn active_session_users() -> Vec<(u32, String)> {
     get_available_sessions(false)
@@ -1169,7 +1189,7 @@ pub fn run_exe_in_session(
     show: bool,
 ) -> ResultType<Option<std::process::Child>> {
     use std::os::windows::ffi::OsStrExt;
-    let cmd = format!("\"{}\" {}", exe, arg.join(" "),);
+    let cmd = super::command_line::command_line(exe, &arg);
     let wstr: Vec<u16> = std::ffi::OsStr::new(&cmd)
         .encode_wide()
         .chain(Some(0).into_iter())
@@ -3419,6 +3439,12 @@ pub fn is_elevated(process_id: Option<DWORD>) -> ResultType<bool> {
             )
         }
         let _token = RAIIHandle(token);
+        token_is_elevated(token)
+    }
+}
+
+fn token_is_elevated(token: HANDLE) -> ResultType<bool> {
+    unsafe {
         let mut token_elevation: TOKEN_ELEVATION = mem::zeroed();
         let mut size: DWORD = 0;
         if GetTokenInformation(
@@ -3517,13 +3543,16 @@ pub fn is_process_running_as_system(process_id: DWORD) -> ResultType<bool> {
     }
 }
 
-/// Whether the client of the named pipe `pipe` (this process's end of it)
-/// runs as LocalSystem, read from the client's own token by impersonating
-/// it. Unlike opening the client's process, this works when this process
-/// isn't elevated: the Identification level, which needs no privilege, is
-/// enough to read the token. An error when the client allows no
+/// Reads the token of the client of the named pipe `pipe` (this process's
+/// end of it) by impersonating it. Unlike opening the client's process, this
+/// works when this process isn't elevated, and it is the client itself, not
+/// whoever has its process ID now: the Identification level, which needs no
+/// privilege, is enough to read the token. An error when the client allows no
 /// impersonation (anonymous) or the token can't be read.
-pub fn pipe_client_is_local_system(pipe: WinHANDLE) -> ResultType<bool> {
+fn with_pipe_client_token<T>(
+    pipe: WinHANDLE,
+    read: impl FnOnce(WinHANDLE) -> ResultType<T>,
+) -> ResultType<T> {
     use windows::Win32::{
         Security::RevertToSelf,
         System::{
@@ -3541,15 +3570,31 @@ pub fn pipe_client_is_local_system(pipe: WinHANDLE) -> ResultType<bool> {
             std::process::abort();
         }
         opened.map_err(|e| anyhow!("Failed to open the pipe client's token: {}", e))?;
-        let result = (|| -> ResultType<bool> {
-            let buffer = read_token_user_buffer(token, "the pipe client")?;
-            let token_user: TOKEN_USER =
-                std::ptr::read_unaligned(buffer.as_ptr() as *const TOKEN_USER);
-            Ok(IsWellKnownSid(token_user.User.Sid, WinLocalSystemSid).as_bool())
-        })();
+        let result = read(token);
         let _ = WinCloseHandle(token);
         result
     }
+}
+
+fn token_is_local_system(token: WinHANDLE) -> ResultType<bool> {
+    unsafe {
+        let buffer = read_token_user_buffer(token, "the pipe client")?;
+        let token_user: TOKEN_USER = std::ptr::read_unaligned(buffer.as_ptr() as *const TOKEN_USER);
+        Ok(IsWellKnownSid(token_user.User.Sid, WinLocalSystemSid).as_bool())
+    }
+}
+
+/// Whether the client of the named pipe `pipe` runs as LocalSystem.
+pub fn pipe_client_is_local_system(pipe: WinHANDLE) -> ResultType<bool> {
+    with_pipe_client_token(pipe, token_is_local_system)
+}
+
+/// Whether the client of the named pipe `pipe` runs as LocalSystem or with
+/// the rights of an administrator.
+pub fn pipe_client_is_privileged(pipe: WinHANDLE) -> ResultType<bool> {
+    with_pipe_client_token(pipe, |token| {
+        Ok(token_is_local_system(token)? || token_is_administrator(token.0 as HANDLE))
+    })
 }
 
 pub fn get_process_executable_path(process_id: DWORD) -> ResultType<PathBuf> {
@@ -3926,27 +3971,16 @@ pub fn is_user_token_admin(user_token: HANDLE) -> ResultType<bool> {
     }
 }
 
-/// Whether the process `pid` runs with the rights of an administrator: an
+/// Whether a program with this token has the rights of an administrator: an
 /// elevated token in which the Administrators group is enabled. A token
 /// that `runas /trustlevel` or another restriction made keeps its
 /// elevation but has the group for deny only (neodeskapp/neodesk#439).
-pub fn is_process_administrator(pid: DWORD) -> bool {
-    use hbb_common::platform::windows::RAIIHandle;
+fn token_is_administrator(token: HANDLE) -> bool {
     use winapi::um::winnt::{SE_GROUP_ENABLED, SE_GROUP_USE_FOR_DENY_ONLY};
-    if !is_elevated(Some(pid)).unwrap_or(false) {
+    if !token_is_elevated(token).unwrap_or(false) {
         return false;
     }
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        if handle == NULL {
-            return false;
-        }
-        let _handle = RAIIHandle(handle);
-        let mut token: HANDLE = mem::zeroed();
-        if OpenProcessToken(handle, TOKEN_QUERY, &mut token) == FALSE {
-            return false;
-        }
-        let _token = RAIIHandle(token);
         let mut size: DWORD = 0;
         GetTokenInformation(token, TokenGroups, std::ptr::null_mut(), 0, &mut size);
         if size == 0 {
@@ -5045,7 +5079,22 @@ fn get_import_config(exe: &str) -> String {
         &crate::get_app_name(),
         exe,
         config_path.to_str().unwrap_or(""),
+        is_administrators_account(),
     )
+}
+
+/// Whether the account this process runs as is an administrator's, also
+/// while it runs without those rights.
+fn is_administrators_account() -> bool {
+    use hbb_common::platform::windows::RAIIHandle;
+    unsafe {
+        let mut token: HANDLE = mem::zeroed();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == FALSE {
+            return false;
+        }
+        let _token = RAIIHandle(token);
+        is_user_token_admin(token).unwrap_or(false)
+    }
 }
 
 fn get_create_service(exe: &str) -> String {
@@ -5078,7 +5127,8 @@ fn run_after_run_cmds(silent: bool) {
     // (the service was just removed) the tray comes from here. A paused
     // client keeps its tray: it says Paused and offers Accept connections.
     if !is_self_service_running() {
-        allow_err!(std::process::Command::new(&exe).arg("--tray").spawn());
+        // As the person also when LocalSystem installs, as an update does
+        allow_err!(run_exe_in_cur_session(&exe, vec!["--tray"], false));
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
 }
@@ -5189,6 +5239,33 @@ pub fn message_box(text: &str, copy_to_clipboard: bool) {
         .chain(std::iter::once(0))
         .collect::<Vec<u16>>();
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_OK) };
+}
+
+/// Asks the administrator whether the server at `hosts` may use the service's
+/// full rights. No is the default answer. `confirmed`: the server proved that
+/// it has the key.
+pub fn ask_to_allow_server(hosts: &str, key: &str, confirmed: bool) -> bool {
+    let translate = |name: &str| crate::lang::translate(name.to_owned());
+    let mut text = format!(
+        "{}\n\n{}: {key}",
+        translate("nd-server-rights-ask").replacen("{}", hosts, 1),
+        translate("nd-set-key")
+    );
+    if !confirmed {
+        text = format!("{text}\n\n{}", translate("nd-server-rights-unsure"));
+    }
+    let text = wide_string(&text);
+    let caption = wide_string(&crate::own_name::output_box_caption());
+    let icon = if confirmed { MB_ICONQUESTION } else { MB_ICONWARNING };
+    let kind = MB_YESNO | icon | MB_DEFBUTTON2 | MB_SETFOREGROUND;
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), kind) == IDYES }
+}
+
+/// The Allow button of the Server page: `--allow-server --ask` as an
+/// administrator.
+pub fn allow_server_as_admin() -> ResultType<bool> {
+    let exe = std::env::current_exe()?;
+    Ok(installer_shell::run_elevated_and_wait(&exe, "--allow-server --ask", true, None)? == 0)
 }
 
 pub fn alloc_console() {

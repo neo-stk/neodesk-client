@@ -50,7 +50,7 @@ pub(super) fn can_run_admin_tasks() -> bool {
     if crate::common::serves_sign_in_screen() {
         return false;
     }
-    super::identity::can_run_admin(is_elevated(), std::env::consts::OS)
+    super::identity::can_run_admin(is_elevated(), std::env::consts::OS) && crate::server_rights::granted()
 }
 
 /// `value` in single quotes for PowerShell

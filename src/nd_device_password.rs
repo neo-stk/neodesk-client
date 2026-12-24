@@ -222,6 +222,17 @@ fn save(taken: &Taken) {
     }
 }
 
+/// Whether the server may set the password. On this computer that needs
+/// administrator rights, so the server needs an administrator's word too
+/// (server_rights.rs).
+fn may_set(withheld: bool) -> Result<(), &'static str> {
+    if withheld {
+        Err("not_elevated")
+    } else {
+        Ok(())
+    }
+}
+
 fn refusal_of_store() -> &'static str {
     if Config::is_disable_change_permanent_password() {
         "locked"
@@ -298,7 +309,9 @@ pub fn handle_push(push: &Value) {
     let stored = match p.op.as_str() {
         "set" => {
             let h1 = h1_of(&p).unwrap_or_default();
-            store(&h1, &p.salt).map(|()| current_fingerprint())
+            may_set(crate::server_rights::withheld())
+                .and_then(|()| store(&h1, &p.salt))
+                .map(|()| current_fingerprint())
         }
         _ => {
             // Only the console's own password goes; one set at the device

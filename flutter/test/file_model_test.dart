@@ -20,8 +20,12 @@ class _FakeFFI implements FFI {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+// The controller holds its session weakly, so the tests keep it
+final _held = <_FakeFFI>[];
+
 FileController _createController(FileFetcher fileFetcher) {
   final ffi = _FakeFFI();
+  _held.add(ffi);
   return FileController(
     isLocal: false,
     getSessionID: () => _sessionId,

@@ -57,6 +57,14 @@ impl Place {
     }
 }
 
+/// A recording's new file, for the recorder of the Windows service
+/// (server/video_service.rs). The recorder opens the file a second time by
+/// its path, so the folders on it stay held as long as the recording runs.
+#[cfg(windows)]
+pub fn record_file(folder: &Path, name: &str) -> io::Result<scrap::record::RecordFile> {
+    imp::Folder::open(folder, true)?.create_shared(name)
+}
+
 impl Drop for Place {
     fn drop(&mut self) {
         // Nothing is held when the file was put in place
@@ -199,7 +207,7 @@ mod imp {
                     Some(found) if is(&found, libc::S_IFLNK) => {
                         if careful && !(found.st_uid == administrator() && administrators_only(&dir)?) {
                             return Err(refused(format!(
-                                "{} on the way is a link that not only an administrator can make",
+                                "{} on the way is a link that not only an administrator can make. Name the folder it leads to",
                                 name.to_string_lossy()
                             )));
                         }
@@ -342,9 +350,15 @@ mod imp {
                 let folder = hold(&so_far)?;
                 let above = held.last().ok_or_else(|| refused("the path is not absolute"))?;
                 if reparse_tag(&folder)?.map_or(false, |tag| tag & NAME_SURROGATE != 0) {
-                    if !(link_of_administrators(&folder)? && only_administrators_fill(above)?) {
+                    if !link_of_administrators(&folder)? {
                         return Err(refused(format!(
-                            "{} is a link that not only an administrator can make",
+                            "{} is a link that not only an administrator can change. Name the folder it leads to",
+                            so_far.display()
+                        )));
+                    }
+                    if !only_administrators_fill(above)? {
+                        return Err(refused(format!(
+                            "{} is a link in a folder where everybody can make one. Name the folder it leads to",
                             so_far.display()
                         )));
                     }
@@ -371,6 +385,26 @@ mod imp {
                 }
             }
             Ok(file)
+        }
+
+        /// The same for a file that others may write too, but not delete or
+        /// rename, with the folders that are held.
+        pub fn create_shared(self, name: &str) -> io::Result<scrap::record::RecordFile> {
+            let path = self.path.join(name);
+            let file = std::fs::OpenOptions::new()
+                .access_mode(GENERIC_WRITE | FILE_READ_ATTRIBUTES)
+                .create_new(true)
+                .write(true)
+                .share_mode(FILE_SHARE_READ_WRITE)
+                .open(&path)?;
+            if let Some(folder) = self.held.last() {
+                if let Err(err) = lies_in(&file, folder) {
+                    drop(file);
+                    std::fs::remove_file(&path).ok();
+                    return Err(err);
+                }
+            }
+            Ok(scrap::record::RecordFile { file, held: self.held })
         }
 
         /// While `file` is open the folder isn't empty, so its path leads to
@@ -617,6 +651,28 @@ mod tests {
         assert!(become_junction(&share, &protected).is_err());
         place.put().unwrap();
         assert_eq!(fs::read_to_string(share.join("app.conf")).unwrap(), "task");
+        assert!(names(&protected).is_empty());
+    }
+
+    /// The recorder opens its file twice, and nobody takes the path from
+    /// under it meanwhile.
+    #[cfg(windows)]
+    #[test]
+    fn a_recordings_path_stays_the_same_while_it_runs() {
+        let tree = Tree::new("recording");
+        let (share, protected) = (tree.0.join("share"), tree.0.join("protected"));
+        fs::create_dir_all(&protected).unwrap();
+        let path = share.join("a.webm");
+        let recording = record_file(&share, "a.webm").unwrap();
+        fs::OpenOptions::new().write(true).truncate(true).open(&path).unwrap().write_all(b"video").unwrap();
+        assert!(fs::remove_file(&path).is_err());
+        assert!(fs::rename(&share, tree.0.join("other")).is_err());
+        assert!(become_junction(&share, &protected).is_err());
+        drop(recording);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "video");
+        // A person's link leads the service nowhere
+        link(&protected, &tree.0.join("link"));
+        assert!(record_file(&tree.0.join("link"), "a.webm").is_err());
         assert!(names(&protected).is_empty());
     }
 

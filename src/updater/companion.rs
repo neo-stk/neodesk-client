@@ -510,8 +510,10 @@ fn package_for_hint(
     {
         bail!("the signed manifest is not the Companion rollout target");
     }
+    // Back to an older version only on the word of a server an administrator
+    // chose
     let allowed = if hint.rollback {
-        managed && format != "msi" && current.is_some_and(|v| new < v)
+        crate::server_rights::granted() && managed && format != "msi" && current.is_some_and(|v| new < v)
     } else {
         current.map_or(true, |v| new > v)
     };

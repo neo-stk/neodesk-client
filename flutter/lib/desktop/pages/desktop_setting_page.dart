@@ -723,6 +723,19 @@ class _GeneralState extends State<_General> {
     return AudioInput(builder: builder, isCm: false, isVoiceCall: false);
   }
 
+  bool _recordingLocked = !isWeb && bind.mainIsInstalled();
+
+  /// Changing it on an installed app needs the rights of Unlock, which are
+  /// asked for with the first change.
+  Future<void> _setRecordIncoming(String key, bool value) async {
+    if (!_recordingLocked) return mainSetBoolOption(key, value);
+    await unlockSettings(() async {
+      _recordingLocked = false;
+      await mainSetBoolOption(key, value);
+      if (mounted) setState(() {});
+    });
+  }
+
   Widget record(BuildContext context) {
     final showRootDir = isWindows && bind.mainIsInstalled();
     return futureBuilder(future: () async {
@@ -788,7 +801,8 @@ class _GeneralState extends State<_General> {
               isServer: false),
         if (!bind.isOutgoingOnly())
           _OptionCheckBox(context, 'Automatically record incoming sessions',
-              kOptionAllowAutoRecordIncoming),
+              kOptionAllowAutoRecordIncoming,
+              optSetter: _setRecordIncoming),
         if (showRootDir && !bind.isOutgoingOnly())
           folder('nd-set-recordings-incoming', root_dir, root_dir_exists),
         if (!(showRootDir && bind.isIncomingOnly()))
@@ -1504,7 +1518,14 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
           jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
       connected = connectedOf(status);
     } catch (_) {}
-    return ServerReading(options: options, connected: connected);
+    final waits = await bind.mainGetCommon(key: 'nd-server-offer') == 'true';
+    return ServerReading(
+        options: options,
+        connected: connected,
+        waits: waits,
+        allowCommand: waits && !isWindows
+            ? await bind.mainGetCommon(key: 'nd-server-allow-command')
+            : '');
   }
 
   Widget _serverSummary(bool hideServer, int saved) {
@@ -1521,6 +1542,11 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
               relay: config.relayServer,
               api: config.apiServer,
               keyText: config.key,
+              allowCommand: reading.allowCommand,
+              staffAsk: options[kOptionNdOrgApproval] == 'waits',
+              onAllow: reading.waits && isWindows
+                  ? () => bind.mainGetCommon(key: 'nd-server-allow')
+                  : null,
               actions: hideServer
                   ? const []
                   : serverSummaryActions(

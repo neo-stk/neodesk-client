@@ -523,6 +523,32 @@ pub async fn telemetry_server_key() -> ResultType<Option<SealingKey>> {
     Ok(Some(key))
 }
 
+/// Checks that the server at `api` has the key `server_key`: it answers over
+/// HTTPS, with a certificate that is valid for its name, with something signed
+/// by it. For an administrator who is asked to allow the server
+/// (server_rights.rs).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub async fn check_server_key(api: &str, server_key: &str) -> ResultType<()> {
+    let mut nonce = [0u8; 32];
+    randombytes_into(&mut nonce);
+    let url = format!("{api}/api/telemetry/key?nonce={}", URL_SAFE_NO_PAD.encode(nonce));
+    let answer = super::create_http_client_async_with_url_strict(&url)
+        .await?
+        .get(&url)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let signing_key = STANDARD
+        .decode(server_key)
+        .ok()
+        .and_then(|bytes| sign::PublicKey::from_slice(&bytes))
+        .ok_or_else(|| anyhow!("invalid NeoDesk server key"))?;
+    read_key_answer(&serde_json::from_str(&answer)?, &nonce, &signing_key, true).map(|_| ())
+}
+
 /// The key in the server's answer to a request with `nonce`, with its
 /// signatures checked against the server key of the settings.
 ///
@@ -1553,6 +1579,7 @@ mod tests {
 
     #[test]
     fn a_forgotten_telemetry_key_is_gone() {
+        let _lock = crate::ipc::device_key_tests::lock();
         let cached = || TELEMETRY_SERVER_KEY.lock().unwrap().is_some();
         let cache = || {
             *TELEMETRY_SERVER_KEY.lock().unwrap() = Some(TelemetryServerKey {

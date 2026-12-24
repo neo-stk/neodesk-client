@@ -13,6 +13,9 @@ class _FakeFFI implements FFI {
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
+// The model holds its session weakly, so the test keeps it
+final _ffi = _FakeFFI();
+
 QualityMonitorData _data() => QualityMonitorData()
   ..speedBps = 12500000
   ..fps = [30]
@@ -57,7 +60,7 @@ void main() {
   });
 
   test('the model reads the numbers the Rust side sends', () {
-    final model = QualityMonitorModel(WeakReference(_FakeFFI()));
+    final model = QualityMonitorModel(WeakReference(_ffi));
     model.updateQualityStatus({
       'speed_bps': '12500000',
       'fps': '',
