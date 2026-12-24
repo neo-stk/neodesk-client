@@ -404,7 +404,7 @@ impl InvokeUiSession for SciterHandler {
         self.call("updateRecordStatus", &make_args!(start));
     }
 
-    fn printer_request(&self, id: i32, path: String) {
+    fn printer_request(&self, id: i32, path: String, _too_many: bool) {
         self.call("printerRequest", &make_args!(id, path));
     }
 

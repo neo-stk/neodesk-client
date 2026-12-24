@@ -20,6 +20,7 @@ import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_hbb/models/group_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
+import 'package:flutter_hbb/models/print_jobs.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/user_model.dart';
@@ -469,7 +470,11 @@ class FfiModel with ChangeNotifier {
           parent.target?.recordingModel.updateStatus(evt['start'] == 'true');
         }
       } else if (name == "printer_request") {
-        _handlePrinterRequest(evt, sessionId, peerId);
+        _printJobs.add(PrintJob(
+            id: evt['id'],
+            path: evt['path'],
+            tooMany: evt['too_many'],
+            most: evt['most']));
       } else if (name == 'screenshot') {
         _handleScreenshot(evt, sessionId, peerId);
       } else if (name == 'exit_relative_mouse_mode') {
@@ -552,12 +557,11 @@ class FfiModel with ChangeNotifier {
     }
   }
 
-  _handlePrinterRequest(
-      Map<String, dynamic> evt, SessionID sessionId, String peerId) {
-    final id = evt['id'];
-    final path = evt['path'];
-    final dialogManager = parent.target!.dialogManager;
-    dialogManager.show((setState, close, context) {
+  late final _printJobs = PrintJobs(_askAboutPrintJob);
+
+  Future<bool> _askAboutPrintJob(PrintJob job) async {
+    final answered = await parent.target!.dialogManager
+        .show<bool>((setState, close, context) {
       PrinterOptions printerOptions = PrinterOptions.load();
       final saveSettings = mainGetLocalBoolOptionSync(kKeyPrinterSave).obs;
       final dontShowAgain = false.obs;
@@ -578,8 +582,12 @@ class FfiModel with ChangeNotifier {
         final printerName = defaultOrSelectedGroupValue.isEmpty
             ? ''
             : selectedPrinterName.value;
-        bind.sessionPrinterResponse(
-            sessionId: sessionId, id: id, path: path, printerName: printerName);
+        respond(PrintJob job) => bind.sessionPrinterResponse(
+            sessionId: sessionId,
+            id: job.id,
+            path: job.path,
+            printerName: printerName);
+        respond(job);
         if (saveSettings.value || dontShowAgain.value) {
           bind.mainSetLocalOption(key: kKeyPrinterSelected, value: printerName);
           bind.mainSetLocalOption(
@@ -588,8 +596,9 @@ class FfiModel with ChangeNotifier {
         }
         if (dontShowAgain.value) {
           mainSetLocalBoolOption(kKeyPrinterAllowAutoPrint, true);
+          _printJobs.take(job.most).forEach(respond);
         }
-        close();
+        close(true);
       }
 
       onCancel() {
@@ -597,8 +606,14 @@ class FfiModel with ChangeNotifier {
           bind.mainSetLocalOption(
               key: kKeyPrinterIncomingJobAction,
               value: kValuePrinterIncomingJobDismiss);
+          _printJobs.refuseAll();
         }
-        close();
+        close(true);
+      }
+
+      onRefuseAll() {
+        _printJobs.refuseAll();
+        onCancel();
       }
 
       final printerItemHeight = 30.0;
@@ -607,6 +622,10 @@ class FfiModel with ChangeNotifier {
       final content = Column(
         children: [
           Text(translate('print-incoming-job-confirm-tip')),
+          if (job.tooMany)
+            Text(translate('nd-print-too-many')
+                    .replaceFirst('{}', '${job.most}'))
+                .marginOnly(top: 8),
           Row(
             children: [
               Obx(() => Radio<String>(
@@ -693,22 +712,38 @@ class FfiModel with ChangeNotifier {
                   }),
             ],
           ),
-          Row(
-            children: [
-              Obx(() => Checkbox(
-                  value: dontShowAgain.value,
-                  onChanged: (value) {
-                    if (value != null) {
-                      dontShowAgain.value = value;
-                    }
-                  })),
-              GestureDetector(
-                  child: Text(translate('dont-show-again-tip')),
-                  onTap: () {
-                    dontShowAgain.value = !dontShowAgain.value;
-                  }),
-            ],
-          ),
+          if (!job.tooMany)
+            Row(
+              children: [
+                Obx(() => Checkbox(
+                    value: dontShowAgain.value,
+                    onChanged: (value) {
+                      if (value != null) {
+                        dontShowAgain.value = value;
+                      }
+                    })),
+                GestureDetector(
+                    child: Text(translate('dont-show-again-tip')),
+                    onTap: () {
+                      dontShowAgain.value = !dontShowAgain.value;
+                    }),
+              ],
+            ),
+          // Keeps its place while nothing waits, so the buttons stay where
+          // they are when the next job comes
+          Obx(() => Visibility(
+                visible: _printJobs.waiting.value > 0,
+                maintainSize: true,
+                maintainAnimation: true,
+                maintainState: true,
+                child: Row(children: [
+                  Expanded(
+                      child: Text(translate('nd-print-waiting').replaceFirst(
+                          '{}', '${_printJobs.waiting.value}'))),
+                  dialogButton('nd-print-refuse-all',
+                      onPressed: onRefuseAll, isOutline: true),
+                ]),
+              )).marginOnly(top: 8),
         ],
       );
       return CustomAlertDialog(
@@ -722,6 +757,7 @@ class FfiModel with ChangeNotifier {
         onCancel: onCancel,
       );
     });
+    return answered ?? false;
   }
 
   _handleUseTextureRender(
