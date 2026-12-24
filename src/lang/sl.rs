@@ -1281,6 +1281,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Sprejemaj povezave"),
         ("nd-devices-no-service", "Storitev NeoDesk se na tem računalniku ne izvaja, zato seznama računalnikov ni mogoče naložiti. Zaženite storitev in kliknite Ponovi."),
         ("nd-devices-envelope-rejected", "Strežnik ni sprejel podpisane zahteve tega računalnika za seznam računalnikov. Še vedno ste prijavljeni. Čez trenutek kliknite Ponovi."),
+        ("nd-devices-key-refused", "NeoDesk ni mogel preveriti ključa strežnika, zato seznama računalnikov ni mogoče naložiti. Vprašajte skrbnika, ali je ključ v nastavitvah še pravilen."),
+        ("nd-devices-server-busy", "Strežnik prejema preveč zahtev. Počakajte minuto in kliknite Ponovi."),
         ("nd-chat-title", "Klepet s podporo"),
         ("nd-chat-open", "Klepet s podporo"),
         ("nd-chat-new", "Novo: {}"),

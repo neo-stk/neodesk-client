@@ -1345,6 +1345,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Akcepti konektojn"),
         ("nd-devices-no-service", "La servo de NeoDesk ne funkcias sur ĉi tiu komputilo, do la listo de komputiloj ne povas ŝargiĝi. Startigu la servon, poste alklaku Reprovi."),
         ("nd-devices-envelope-rejected", "La servilo ne akceptis la subskribitan peton de ĉi tiu komputilo pri la listo de komputiloj. Vi restas ensalutinta. Alklaku Reprovi post momento."),
+        ("nd-devices-key-refused", "NeoDesk ne povis kontroli la ŝlosilon de la servilo, do la listo de komputiloj ne povas ŝargiĝi. Demandu vian administranton, ĉu la ŝlosilo en la agordoj ankoraŭ ĝustas."),
+        ("nd-devices-server-busy", "La servilo ricevas tro da petoj. Atendu unu minuton, poste alklaku Reprovi."),
         ("nd-chat-title", "Babili kun subteno"),
         ("nd-chat-open", "Babili kun subteno"),
         ("nd-chat-new", "{} novaj"),

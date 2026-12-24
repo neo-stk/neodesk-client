@@ -1281,6 +1281,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Onartu konexioak"),
         ("nd-devices-no-service", "NeoDesk zerbitzua ez dago martxan ordenagailu honetan, eta ezin da ordenagailuen zerrenda kargatu. Hasi zerbitzua eta sakatu Saiatu berriro."),
         ("nd-devices-envelope-rejected", "Zerbitzariak ez du onartu ordenagailu honek sinatutako eskaera, ordenagailuen zerrenda eskatzen zuena. Saioa hasita duzu oraindik. Sakatu Saiatu berriro une batean."),
+        ("nd-devices-key-refused", "NeoDesk-ek ezin izan du zerbitzariaren gakoa egiaztatu, eta ezin da ordenagailuen zerrenda kargatu. Galdetu administratzaileari ezarpenetako gakoa oraindik zuzena den."),
+        ("nd-devices-server-busy", "Zerbitzariak eskaera gehiegi jasotzen ari da. Itxaron minutu bat eta sakatu Saiatu berriro."),
         ("nd-chat-title", "Txateatu laguntzarekin"),
         ("nd-chat-open", "Txateatu laguntzarekin"),
         ("nd-chat-new", "{} berri"),

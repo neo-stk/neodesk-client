@@ -1281,6 +1281,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Ota yhteyksiä vastaan"),
         ("nd-devices-no-service", "NeoDesk-palvelu ei ole käynnissä tällä tietokoneella, joten tietokoneiden luetteloa ei voi ladata. Käynnistä palvelu ja napsauta sitten Yritä uudelleen."),
         ("nd-devices-envelope-rejected", "Palvelin ei hyväksynyt tämän tietokoneen allekirjoitettua pyyntöä tietokoneiden luettelosta. Olet yhä kirjautuneena sisään. Napsauta hetken kuluttua Yritä uudelleen."),
+        ("nd-devices-key-refused", "NeoDesk ei voinut vahvistaa palvelimen avainta, joten tietokoneiden luetteloa ei voi ladata. Kysy ylläpitäjältäsi, onko asetuksissa oleva avain yhä oikea."),
+        ("nd-devices-server-busy", "Palvelin saa liikaa pyyntöjä. Odota minuutti ja napsauta sitten Yritä uudelleen."),
         ("nd-chat-title", "Keskustele tuen kanssa"),
         ("nd-chat-open", "Keskustele tuen kanssa"),
         ("nd-chat-new", "{} uutta"),

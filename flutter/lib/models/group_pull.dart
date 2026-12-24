@@ -11,6 +11,18 @@ const kSecureEnvelopeRejected = 'secure_envelope_rejected';
 /// (src/hbbs_http/sealed_calls.rs).
 const kServiceUnavailable = 'neodesk_service_unavailable';
 
+/// The server's key can't be verified, so no request goes to it
+/// (src/hbbs_http/sealed_calls.rs).
+const kKeyRefused = 'neodesk_key_refused';
+
+/// The server, or something in front of it, takes no more requests just now.
+const kServerBusy = 'neodesk_server_busy';
+
+/// The error of an answer with [statusCode], null when it is up to the body.
+/// A 429 comes with many texts, or with none from a proxy.
+String? groupPullStatusError(int statusCode) =>
+    statusCode == 429 ? kServerBusy : null;
+
 /// Whether an answer with [statusCode] and the error [error] means the
 /// account token is no longer valid, so the person is signed out. A refused
 /// envelope keeps a fresh sign-in.
@@ -25,6 +37,10 @@ String? groupPullErrorText(String error) {
       return tr('nd-devices-no-service');
     case kSecureEnvelopeRejected:
       return tr('nd-devices-envelope-rejected');
+    case kKeyRefused:
+      return tr('nd-devices-key-refused');
+    case kServerBusy:
+      return tr('nd-devices-server-busy');
   }
   return null;
 }

@@ -856,6 +856,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Accept connections"),
         ("nd-devices-no-service", "The NeoDesk service isn't running on this computer, so the list of computers can't load. Start the service, then click Retry."),
         ("nd-devices-envelope-rejected", "The server didn't take this computer's signed request for the list of computers. You're still signed in. Click Retry in a moment."),
+        ("nd-devices-key-refused", "NeoDesk couldn't verify the server's key, so the list of computers can't load. Ask your admin whether the key in Settings is still right."),
+        ("nd-devices-server-busy", "The server is getting too many requests. Wait a minute, then click Retry."),
         ("nd-chat-title", "Chat with support"),
         ("nd-chat-open", "Chat with support"),
         ("nd-chat-new", "{} new"),

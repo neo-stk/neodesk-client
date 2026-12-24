@@ -1281,6 +1281,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Kapcsolatok fogadása"),
         ("nd-devices-no-service", "A NeoDesk szolgáltatás nem fut ezen a számítógépen, ezért a számítógépek listája nem tölthető be. Indítsa el a szolgáltatást, majd kattintson az Újra gombra."),
         ("nd-devices-envelope-rejected", "A kiszolgáló nem fogadta el a számítógép aláírt kérését a számítógépek listájára. Továbbra is be van jelentkezve. Kattintson egy kicsit később az Újra gombra."),
+        ("nd-devices-key-refused", "A NeoDesk nem tudta ellenőrizni a kiszolgáló kulcsát, ezért a számítógépek listája nem tölthető be. Kérdezze meg a rendszergazdát, hogy a beállításokban lévő kulcs még helyes-e."),
+        ("nd-devices-server-busy", "A kiszolgáló túl sok kérést kap. Várjon egy percet, majd kattintson az Újra gombra."),
         ("nd-chat-title", "Csevegés az ügyfélszolgálattal"),
         ("nd-chat-open", "Csevegés az ügyfélszolgálattal"),
         ("nd-chat-new", "{} új"),

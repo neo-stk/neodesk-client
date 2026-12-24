@@ -1345,6 +1345,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Acceptă conexiuni"),
         ("nd-devices-no-service", "Serviciul NeoDesk nu rulează pe acest computer, așa că lista de computere nu se poate încărca. Pornește serviciul, apoi dă clic pe Reîncearcă."),
         ("nd-devices-envelope-rejected", "Serverul nu a acceptat cererea semnată a acestui computer pentru lista de computere. Ești încă autentificat. Dă clic pe Reîncearcă peste puțin timp."),
+        ("nd-devices-key-refused", "NeoDesk nu a putut verifica cheia serverului, așa că lista de computere nu se poate încărca. Întreabă-l pe administratorul tău dacă cheia din setări mai este corectă."),
+        ("nd-devices-server-busy", "Serverul primește prea multe cereri. Așteaptă un minut, apoi dă clic pe Reîncearcă."),
         ("nd-chat-title", "Chat cu asistența"),
         ("nd-chat-open", "Chat cu asistența"),
         ("nd-chat-new", "Noi: {}"),

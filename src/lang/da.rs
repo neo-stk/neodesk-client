@@ -1345,6 +1345,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Tag imod forbindelser"),
         ("nd-devices-no-service", "NeoDesk-tjenesten kører ikke på denne computer, så listen over computere kan ikke indlæses. Start tjenesten, og klik så på Prøv igen."),
         ("nd-devices-envelope-rejected", "Serveren tog ikke imod denne computers signerede anmodning om listen over computere. Du er stadig logget ind. Klik på Prøv igen om lidt."),
+        ("nd-devices-key-refused", "NeoDesk kunne ikke bekræfte serverens nøgle, så listen over computere kan ikke indlæses. Spørg din administrator, om nøglen i indstillingerne stadig er den rigtige."),
+        ("nd-devices-server-busy", "Serveren får for mange anmodninger. Vent et minut, og klik så på Prøv igen."),
         ("nd-chat-title", "Chat med support"),
         ("nd-chat-open", "Chat med support"),
         ("nd-chat-new", "Nye: {}"),

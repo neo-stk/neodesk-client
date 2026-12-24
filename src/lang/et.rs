@@ -1281,6 +1281,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Võta ühendusi vastu"),
         ("nd-devices-no-service", "NeoDeski teenus selles arvutis ei tööta, seega arvutite loendit ei saa laadida. Käivita teenus ja klõpsa siis Proovi uuesti."),
         ("nd-devices-envelope-rejected", "Server ei võtnud vastu selle arvuti allkirjastatud päringut arvutite loendi saamiseks. Oled endiselt sisse logitud. Klõpsa hetke pärast Proovi uuesti."),
+        ("nd-devices-key-refused", "NeoDesk ei saanud serveri võtit kontrollida, seega arvutite loendit ei saa laadida. Küsi administraatorilt, kas seadetes olev võti on endiselt õige."),
+        ("nd-devices-server-busy", "Server saab liiga palju päringuid. Oota minut ja klõpsa siis Proovi uuesti."),
         ("nd-chat-title", "Vestlus toega"),
         ("nd-chat-open", "Vestlus toega"),
         ("nd-chat-new", "{} uut"),

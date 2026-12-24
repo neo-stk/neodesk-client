@@ -1281,6 +1281,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Prano lidhje"),
         ("nd-devices-no-service", "Shërbimi i NeoDesk nuk po funksionon në këtë kompjuter, prandaj lista e kompjuterëve nuk mund të ngarkohet. Nisni shërbimin, pastaj klikoni Riprovo."),
         ("nd-devices-envelope-rejected", "Serveri nuk e pranoi kërkesën e nënshkruar të këtij kompjuteri për listën e kompjuterëve. Jeni ende brenda. Klikoni Riprovo pas pak."),
+        ("nd-devices-key-refused", "NeoDesk nuk mundi ta verifikojë çelësin e serverit, prandaj lista e kompjuterëve nuk mund të ngarkohet. Pyesni administratorin tuaj nëse çelësi te cilësimet është ende i saktë."),
+        ("nd-devices-server-busy", "Serveri po merr shumë kërkesa. Prisni një minutë, pastaj klikoni Riprovo."),
         ("nd-chat-title", "Bisedë me ekipin e mbështetjes"),
         ("nd-chat-open", "Bisedë me ekipin e mbështetjes"),
         ("nd-chat-new", "{} të reja"),

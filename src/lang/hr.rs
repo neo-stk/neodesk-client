@@ -1281,6 +1281,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-accept", "Prihvaćaj veze"),
         ("nd-devices-no-service", "NeoDesk servis nije pokrenut na ovom računalu pa se popis računala ne može učitati. Pokrenite servis, zatim kliknite Ponovi."),
         ("nd-devices-envelope-rejected", "Poslužitelj nije prihvatio potpisani zahtjev ovog računala za popis računala. I dalje ste prijavljeni. Za trenutak kliknite Ponovi."),
+        ("nd-devices-key-refused", "NeoDesk nije mogao provjeriti ključ poslužitelja pa se popis računala ne može učitati. Pitajte administratora je li ključ u postavkama još ispravan."),
+        ("nd-devices-server-busy", "Poslužitelj prima previše zahtjeva. Pričekajte minutu, zatim kliknite Ponovi."),
         ("nd-chat-title", "Chat s podrškom"),
         ("nd-chat-open", "Chat s podrškom"),
         ("nd-chat-new", "Novo: {}"),
