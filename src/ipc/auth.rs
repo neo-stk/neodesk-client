@@ -152,7 +152,11 @@ fn macos_service_ipc_allows_gui_and_service_binaries(
     // The service, and the app at the login window, run from root's copy of the app, the person's
     // app from /Applications (platform/macos/service_copy.rs)
     if !executable_paths_match(peer_dir, current_dir)
-        && !crate::platform::macos::service_copy::both_installed(peer_dir, current_dir, &crate::get_app_name())
+        && !crate::platform::macos::service_copy::both_installed(
+            peer_dir,
+            current_dir,
+            &crate::platform::macos::app_link::installed_bundles(&crate::get_app_name()),
+        )
     {
         return false;
     }

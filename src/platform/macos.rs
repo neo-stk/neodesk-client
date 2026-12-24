@@ -2,6 +2,7 @@
 // https://github.com/servo/core-foundation-rs
 // https://github.com/rust-windowing/winit
 
+pub mod app_link;
 mod bundle_layout;
 pub mod job_names;
 mod renamed_bundle;
@@ -45,7 +46,7 @@ use std::{
     process::{Command, Stdio},
     sync::Mutex,
 };
-pub use run_copy::{needs_install as service_needs_install, run_agent};
+pub use run_copy::{needs_install as service_needs_install, run_agent, run_starter};
 pub use update_temp::try_remove_temp_update_dir;
 use verified_dmg::{
     copy_and_verify_dmg_file, extract_dmg_inner, verified_dmg_path, verify_stored_dmg,
@@ -410,13 +411,18 @@ fn install_daemon(wait: bool) -> bool {
                     log::info!("launch server");
                     // An agent of the old bundle still loaded under the same
                     // label goes first. Run as root (--install-service), the
-                    // agent goes to the signed-in person's session; at the
-                    // login window launchd loads it at the next sign-in.
+                    // agent goes to the signed-in person's session; launchd
+                    // loads it at the next sign-in when nobody is there.
                     let uid = unsafe { hbb_common::libc::getuid() };
                     let label = agent.trim_end_matches(".plist").to_owned();
                     if uid == 0 {
                         let console = get_active_userid();
-                        if !console.is_empty() && console != "0" {
+                        if console.is_empty() || console == "0" {
+                            // The app at the login window runs as root, still
+                            // the one before
+                            let commands = service_copy::login_window_commands(&crate::get_app_name(), &agent_plist_file);
+                            std::process::Command::new("/bin/sh").args(["-c", &commands]).status().ok();
+                        } else {
                             stop_launchd_job(&format!("gui/{console}/{label}"));
                             std::process::Command::new("launchctl")
                                 .args(&["bootstrap", &format!("gui/{console}"), &agent_plist_file])
@@ -436,7 +442,8 @@ fn install_daemon(wait: bool) -> bool {
         }
     };
     if wait {
-        return job() && is_installed_daemon(false);
+        // launchd also says that a service runs which ends again and again
+        return job() && is_installed_daemon(false) && run_copy::runs_for(std::time::Duration::from_secs(10));
     }
     std::thread::spawn(job);
     false
@@ -445,9 +452,10 @@ fn install_daemon(wait: bool) -> bool {
 /// `--install-service`: installs the background service (the LaunchDaemon
 /// and the LaunchAgent) and waits for it. Run as root, as an MDM's script
 /// does, macOS asks for no password; otherwise it asks for an
-/// administrator's. True when the jobs start this app afterwards.
+/// administrator's. True when the jobs start this app afterwards and the
+/// service runs.
 pub fn install_service_and_wait() -> bool {
-    if is_installed_daemon(false) && run_copy::jobs_start_copy() {
+    if is_installed_daemon(false) && run_copy::jobs_start_copy() && run_copy::service_is_steady() {
         return true;
     }
     install_daemon(true)
@@ -1789,14 +1797,14 @@ bootout_agents() {{
             # legacy root `launchctl load` is issued from the system context.
             # Remove every applicable registration before killing the process
             # so KeepAlive cannot immediately respawn it.
-            launchctl unload -w -S LoginWindow "{agent_plist}" 2>/dev/null || true
+            launchctl unload -S LoginWindow "{agent_plist}" 2>/dev/null || true
             stopping_loginwindow_asid=$(loginwindow_asid || true)
             if [ -n "$stopping_loginwindow_asid" ]; then
                 launchctl bootout login/"$stopping_loginwindow_asid"/{agent_label} 2>/dev/null || true
             fi
             launchctl bootout user/0/{agent_label} 2>/dev/null || true
             launchctl bootout system/{agent_label} 2>/dev/null || true
-            launchctl unload -w "{agent_plist}" 2>/dev/null || true
+            launchctl unload "{agent_plist}" 2>/dev/null || true
         fi
     done
 }}
@@ -2012,7 +2020,7 @@ stop_daemon() {{
     # Command status is advisory. daemon_stopped verifies that both the
     # captured process generation and launchd registration are gone.
     launchctl bootout system/{daemon_label} 2>/dev/null || \
-        launchctl unload -w "{daemon_plist}" 2>/dev/null || true
+        launchctl unload "{daemon_plist}" 2>/dev/null || true
     for _ in $(/usr/bin/seq 1 30); do
         if daemon_stopped; then
             sleep 2

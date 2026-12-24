@@ -93,6 +93,7 @@ fn watch(list: List, since: u64, stop: Arc<AtomicBool>) {
     let own = crate::get_app_name();
     let mut ended: BTreeMap<(i32, u64), Instant> = BTreeMap::new();
     while !stop.load(Ordering::Relaxed) {
+        let installed = crate::platform::macos::app_link::installed_bundles(&own);
         for pid in pids() {
             let Some((uid, start)) = info(pid) else {
                 continue;
@@ -103,7 +104,7 @@ fn watch(list: List, since: u64, stop: Arc<AtomicBool>) {
             let path = path(pid);
             // NeoDesk itself stays: the app the person runs, and the copy
             // that runs as root
-            if crate::platform::macos::service_copy::is_of_installed(std::path::Path::new(&path), &own) {
+            if crate::platform::macos::service_copy::is_of_installed(std::path::Path::new(&path), &installed) {
                 continue;
             }
             let Some(app) = programs::macos_app(&path) else {

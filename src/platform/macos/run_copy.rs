@@ -15,9 +15,10 @@ use hbb_common::{
 use std::{
     collections::HashMap,
     ffi::OsStr,
-    os::unix::process::CommandExt,
+    os::unix::{net::UnixStream, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -36,6 +37,14 @@ const PATIENCE: Duration = Duration::from_secs(24 * 3600);
 const AGAIN: Duration = Duration::from_secs(3600);
 /// And one that didn't start after this long.
 const AGAIN_AFTER_START: Duration = Duration::from_secs(24 * 3600);
+/// A version that was taken in is on trial until it has run this long
+/// (service_copy::START).
+const PROVEN: Duration = Duration::from_secs(300);
+/// The one before is kept this long, since an update that brought this one may
+/// still go back to it.
+const SETTLED: Duration = Duration::from_secs(900);
+/// A service that has run for this long doesn't end again and again.
+const STEADY: Duration = Duration::from_secs(60);
 /// The longest a system tool may take, for a folder nobody vouches for.
 const TOOL_LIMIT: Duration = Duration::from_secs(600);
 
@@ -64,21 +73,82 @@ fn runs_from_copy() -> bool {
 /// from before it start the app in /Applications.
 pub fn jobs_start_copy() -> bool {
     let stem = job_stem();
+    let app = crate::get_app_name();
     copy_of_app().join("Contents/MacOS/service").is_file()
+        && service_copy::starter(library(), &app).is_file()
         && [job_names::daemon_plist(&stem), job_names::agent_plist(&stem)].iter().all(|plist| {
             std::fs::read_to_string(plist)
-                .map_or(false, |plist| service_copy::starts_copy(&plist, &crate::get_app_name()))
+                .map_or(false, |plist| service_copy::starts_copy(&plist, &app))
         })
 }
 
 /// Whether an administrator has to install the service again: launchd still
-/// starts the app in /Applications, and the service has had the time to
-/// change that by itself.
+/// starts the app in /Applications, or the service doesn't run or ends again and
+/// again, and it has had the time to change that by itself.
 pub fn needs_install() -> bool {
     lazy_static::lazy_static! {
         static ref STARTED: Instant = Instant::now();
     }
-    STARTED.elapsed() > Duration::from_secs(90) && !jobs_start_copy()
+    STARTED.elapsed() > Duration::from_secs(90) && (!jobs_start_copy() || is_down())
+}
+
+/// Whether the service has not run steadily for some minutes. The home page
+/// asks all the time, so a thread of its own looks, now and then.
+fn is_down() -> bool {
+    struct Seen {
+        looked: Option<Instant>,
+        steady: Instant,
+    }
+    lazy_static::lazy_static! {
+        static ref SEEN: Mutex<Seen> = Mutex::new(Seen { looked: None, steady: Instant::now() });
+    }
+    let mut seen = SEEN.lock().unwrap_or_else(|err| err.into_inner());
+    if seen.looked.map_or(true, |looked| looked.elapsed() > Duration::from_secs(15)) {
+        seen.looked = Some(Instant::now());
+        std::thread::spawn(|| {
+            if service_age().map_or(false, |age| age >= STEADY) {
+                SEEN.lock().unwrap_or_else(|err| err.into_inner()).steady = Instant::now();
+            }
+        });
+    }
+    seen.steady.elapsed() > 4 * STEADY
+}
+
+/// How long the service has run, None when it doesn't.
+fn service_age() -> Option<Duration> {
+    let output = Command::new("/bin/ps").args(["-axo", "uid=,etime=,args="]).stdin(Stdio::null()).output().ok()?;
+    service_copy::service_age(
+        &String::from_utf8_lossy(&output.stdout),
+        &copy_of_app().join("Contents/MacOS/service"),
+    )
+}
+
+/// Waits until the service has run for `steady`. False when it ends meanwhile,
+/// or isn't there for a while.
+pub fn runs_for(steady: Duration) -> bool {
+    let begin = Instant::now();
+    let mut last = Duration::ZERO;
+    let mut ended = 0;
+    let mut missing = 0;
+    while begin.elapsed() < steady + Duration::from_secs(30) && ended < 2 && missing < 10 {
+        match service_age() {
+            Some(age) if age >= steady => return true,
+            Some(age) => {
+                if age < last {
+                    ended += 1;
+                }
+                (last, missing) = (age, 0);
+            }
+            None => missing += 1,
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    false
+}
+
+/// As `--install-service` asks before it leaves everything as it is.
+pub fn service_is_steady() -> bool {
+    runs_for(STEADY)
 }
 
 /// The team that signed this running program, as the kernel knows it. None
@@ -164,6 +234,9 @@ pub fn check_programs(app: &Path) -> Result<(), String> {
     let resources = std::fs::read_to_string(contents.join("_CodeSignature/CodeResources"))
         .map_err(|err| format!("its signature can't be read: {err}"))?;
     for (name, sealed) in service_copy::sealed_code(&resources)? {
+        if name.ends_with(".framework") {
+            service_copy::one_version(&contents.join(&name))?;
+        }
         let sealed = STANDARD.decode(&sealed).map(hex::encode).map_err(|err| format!("{name}: {err}"))?;
         let said = Command::new("/usr/bin/codesign")
             .args(["-d", "--verbose=4"])
@@ -218,20 +291,26 @@ fn check_copy(copy: &Path) -> Result<(), String> {
 
 /// Makes the app this program lies in the copy that runs as root. The
 /// install and the updates call it through `--write-plists`, after they
-/// checked the app; nothing to do for the copy itself.
+/// checked the app; the copy itself only sees that its starter is there.
 pub fn place_own() -> ResultType<()> {
     if !is_root() {
         bail!("only root can place the copy that runs as root");
     }
     let exe = std::env::current_exe()?;
+    let app = crate::get_app_name();
     if is_in_copy(&exe) {
+        if !service_copy::starter(library(), &app).is_file() {
+            service_copy::place_starter(library(), &app, &run_tool).map_err(|err| anyhow!("the starter: {err}"))?;
+        }
         return Ok(());
     }
     let Some(own) = service_copy::bundle_of_program(&exe) else {
         bail!("{} is in no app", exe.display());
     };
-    service_copy::take(library(), &crate::get_app_name(), &own, &check_copy, &run_tool)
+    service_copy::take(library(), &app, &own, &check_copy, &|_| None, &run_tool)
         .map_err(|err| anyhow!("the copy that runs as root: {err}"))?;
+    // This program is that service, and it runs
+    service_copy::place_starter(library(), &app, &run_tool).map_err(|err| anyhow!("the starter: {err}"))?;
     log::info!("The copy that runs as root is the one of {}", own.display());
     Ok(())
 }
@@ -252,8 +331,9 @@ pub fn watch() {
     }
     let started = std::thread::Builder::new().name("run-copy".to_owned()).spawn(|| {
         if runs_from_copy() {
-            if renew_plists() {
-                start_anew(&named(&(version_of(&copy_of_app()), changed_at(&app_in_applications()))));
+            // A copy on trial stays with the launchd files that know the way back
+            if on_trial().is_none() && renew_plists() {
+                start_anew();
             } else {
                 look_at_applications();
             }
@@ -298,7 +378,7 @@ fn move_into_copy() {
         return;
     }
     log::info!("The service moves to the copy that runs as root");
-    start_anew("");
+    start_anew();
 }
 
 fn update_runs() -> bool {
@@ -317,11 +397,17 @@ fn look_at_applications() {
     let mut waits: Option<Instant> = None;
     let mut gone = service_copy::Gone::default();
     let mut first = true;
+    let mut proven = false;
     let mut settled = false;
     let begin = Instant::now();
     loop {
-        // An update that brought this version may still go back to the one before
-        if !settled && begin.elapsed() > Duration::from_secs(900) {
+        if !proven && begin.elapsed() > PROVEN && answers() {
+            proven = true;
+            if on_trial().is_some() && passes_trial() {
+                return;
+            }
+        }
+        if proven && !settled && begin.elapsed() > SETTLED {
             settled = true;
             if let Err(err) = service_copy::settle(library(), &name) {
                 log::warn!("The copy of before stays: {err}");
@@ -352,7 +438,8 @@ fn look_at_applications() {
             let version = version_of(&app);
             let seen = (version.clone(), changed_at(&app));
             refused.retain(|_, until| *until > Instant::now());
-            if service_copy::newer(&version, &own) && !refused.contains_key(&seen) {
+            // While this version is on trial, the one before is the one to keep
+            if service_copy::newer(&version, &own) && !refused.contains_key(&seen) && on_trial().is_none() {
                 let since = *waits.get_or_insert_with(Instant::now);
                 // At its start the service takes it at once, so a Mac that
                 // always has a session gets it too
@@ -360,7 +447,7 @@ fn look_at_applications() {
                     log::info!("Version {version} lies in /Applications, the service runs {own}");
                     match take_in(&app, &own) {
                         Ok(()) => {
-                            start_anew(&named(&seen));
+                            start_anew();
                             return;
                         }
                         Err(err) => {
@@ -394,15 +481,50 @@ fn named(seen: &Seen) -> String {
     format!("{} {}", seen.0, seen.1)
 }
 
-/// The version that didn't start, after which the one before came back
-/// (service_copy::start_commands), and until when it waits.
+fn on_trial() -> Option<String> {
+    service_copy::on_trial(library(), &crate::get_app_name())
+}
+
+/// The copy on trial has run long enough: it is the starter from now on. It
+/// brings its own launchd files when they are others: then it starts once more,
+/// still on trial, and this is true.
+fn passes_trial() -> bool {
+    let name = crate::get_app_name();
+    if let Err(err) = service_copy::place_starter(library(), &name, &run_tool) {
+        log::warn!("The starter stays the one before: {err}");
+    }
+    if renew_plists() {
+        if let Err(err) = service_copy::renew_trial(library(), &name) {
+            log::warn!("{err}");
+        }
+        start_anew();
+        return true;
+    }
+    match service_copy::end_trial(library(), &name) {
+        Ok(()) => log::info!("Version {} runs well and stays", version_of(&copy_of_app())),
+        Err(err) => log::warn!("The trial goes on: {err}"),
+    }
+    false
+}
+
+fn socket() -> String {
+    format!("/tmp/{}-service/ipc_service", job_stem())
+}
+
+/// Whether the service takes connections.
+fn answers() -> bool {
+    UnixStream::connect(socket()).is_ok()
+}
+
+/// The version that didn't last its trial, after which the one before came back
+/// (service_copy::START), and until when it waits.
 fn did_not_start() -> Option<(Seen, Instant)> {
     let note = service_copy::refused_note(library(), &crate::get_app_name());
     let age = std::fs::metadata(&note).and_then(|found| found.modified()).ok()?.elapsed().unwrap_or_default();
     let left = AGAIN_AFTER_START.checked_sub(age)?;
     let text = std::fs::read_to_string(&note).ok()?;
     let (version, at) = text.trim().split_once(' ')?;
-    log::warn!("Version {version} did not start, the one before runs again");
+    log::warn!("Version {version} did not run well, the one before runs again");
     Some(((version.to_owned(), at.parse().ok()?), Instant::now() + left))
 }
 
@@ -422,26 +544,27 @@ fn take_in(app: &Path, own: &str) -> ResultType<()> {
         }
         Ok(())
     };
-    if !jobs_start_copy() {
+    // Their start script is what looks after the new version
+    if !super::plists_are_own() {
         write_plists()?;
     }
-    service_copy::take(library(), &crate::get_app_name(), app, &accept, &run_tool).map_err(|err| anyhow!(err))
+    let trial = |copy: &Path| Some(named(&(version_of(copy), changed_at(app))));
+    service_copy::take(library(), &crate::get_app_name(), app, &accept, &trial, &run_tool).map_err(|err| anyhow!(err))
 }
 
-/// Has launchd read the file of the service again and start it, and brings the
-/// copy before back when it doesn't stay up. `version`: what was taken in. The
-/// sessions of the signed-in people run in a process of their own and go on.
-fn start_anew(version: &str) {
+/// Has launchd read the file of the service again and start it. The sessions of
+/// the signed-in people run in a process of their own and go on.
+fn start_anew() {
     let stem = job_stem();
     let (daemon, daemon_plist, agent_plist) =
         (job_names::daemon_label(&stem), job_names::daemon_plist(&stem), job_names::agent_plist(&stem));
     let jobs = service_copy::Jobs {
         daemon: &daemon,
         daemon_plist: &daemon_plist,
-        socket: &format!("/tmp/{stem}-service/ipc_service"),
+        socket: &socket(),
         agent_plist: &agent_plist,
     };
-    detached(&service_copy::start_commands(&crate::get_app_name(), &jobs, version));
+    detached(&service_copy::start_commands(&crate::get_app_name(), &jobs));
 }
 
 /// Removes the service, its launchd files and the copy. The settings stay.
@@ -473,6 +596,14 @@ fn detached(commands: &str) {
     if let Err(err) = started {
         log::error!("The service could not start anew: {err}");
     }
+}
+
+/// `service --start <service>`, which launchd starts: becomes the shell script
+/// that starts the service in the copy (service_copy::START).
+pub fn run_starter(service: &str) -> i32 {
+    let err = Command::new("/bin/sh").args(["-c", service_copy::START, service]).exec();
+    eprintln!("/bin/sh: {err}");
+    1
 }
 
 /// `service --agent`, which launchd starts in each session: becomes the

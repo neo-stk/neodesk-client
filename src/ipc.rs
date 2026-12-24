@@ -2068,7 +2068,11 @@ pub(crate) fn is_same_installed_program(one: &std::path::Path, other: &std::path
     #[cfg(target_os = "macos")]
     if let (Some(one_dir), Some(other_dir)) = (one.parent(), other.parent()) {
         if one.file_name() == other.file_name()
-            && crate::platform::macos::service_copy::both_installed(one_dir, other_dir, &crate::get_app_name())
+            && crate::platform::macos::service_copy::both_installed(
+                one_dir,
+                other_dir,
+                &crate::platform::macos::app_link::installed_bundles(&crate::get_app_name()),
+            )
         {
             return true;
         }

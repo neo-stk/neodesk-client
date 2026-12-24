@@ -43,6 +43,31 @@ pub fn before(library: &Path, app: &str) -> PathBuf {
     folder(library, app).join(format!(".{app}.before"))
 }
 
+/// The program launchd starts, which starts the service in the copy ([`START`]).
+/// It is a copy of a `service` that has run well on this Mac before, so a new
+/// version doesn't have to look after itself. Signed as the app, so macOS shows
+/// it as part of it under Login Items, where a shell script is just "sh". Its
+/// path has no "/Applications/" in it: readers of the launchd file take the
+/// first one for the app's (renamed_bundle::plist_bundle).
+pub fn starter(library: &Path, app: &str) -> PathBuf {
+    library.join(app).join("service")
+}
+
+/// Makes the service of the copy the [`starter`].
+pub fn place_starter(library: &Path, app: &str, run: Run) -> Result<(), String> {
+    let place = starter(library, app);
+    let staged = place.with_file_name(".service.new");
+    let say = |err: std::io::Error| format!("{}: {err}", place.display());
+    remove(&staged)?;
+    fs::copy(bundle(library, app).join("Contents/MacOS/service"), &staged).map_err(say)?;
+    let (path, arg) = (staged.as_os_str(), OsStr::new);
+    run("/usr/sbin/chown", &[arg("root:wheel"), path])?;
+    run("/bin/chmod", &[arg("-N"), path])?;
+    run("/bin/chmod", &[arg("755"), path])?;
+    fs::File::open(&staged).and_then(|file| file.sync_all()).map_err(say)?;
+    fs::rename(&staged, &place).map_err(say)
+}
+
 /// The bundle a program lies in: `<bundle>/Contents/MacOS/<program>`.
 pub fn bundle_of_program(program: &Path) -> Option<PathBuf> {
     let macos = program.parent()?;
@@ -54,22 +79,40 @@ pub fn bundle_of_program(program: &Path) -> Option<PathBuf> {
         .then(|| bundle.to_owned())
 }
 
-/// Whether `one` and `other` are folders of programs of the installed app:
-/// the one in /Applications, or the copy's.
-pub fn both_installed(one: &Path, other: &Path, app: &str) -> bool {
-    let installed = |dir: &Path| installed_bundles(app).iter().any(|bundle| bundle.join("Contents/MacOS") == dir);
+/// Whether `one` and `other` are folders of programs of the installed app
+/// (`bundles`, app_link::installed_bundles).
+pub fn both_installed(one: &Path, other: &Path, bundles: &[PathBuf]) -> bool {
+    let installed = |dir: &Path| bundles.iter().any(|bundle| bundle.join("Contents/MacOS") == dir);
     installed(one) && installed(other)
 }
 
-/// The installed app: the one in /Applications, which the signed-in person
-/// runs, and the copy.
-fn installed_bundles(app: &str) -> [PathBuf; 2] {
-    [Path::new("/Applications").join(format!("{app}.app")), bundle(Path::new(LIBRARY), app)]
+/// Whether a program is one of the installed app's.
+pub fn is_of_installed(program: &Path, bundles: &[PathBuf]) -> bool {
+    bundles.iter().any(|bundle| program.starts_with(bundle))
 }
 
-/// Whether a program is one of the installed app's.
-pub fn is_of_installed(program: &Path, app: &str) -> bool {
-    installed_bundles(app).iter().any(|bundle| program.starts_with(bundle))
+/// The group that can change /Applications.
+const ADMIN: u32 = 80;
+
+/// Where the link `listed` leads. None when it is no link, or when somebody
+/// else than its owner and the administrators can change what lies there: they
+/// could put another program in the app's place.
+pub fn leads_to(listed: &Path, open: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let link = fs::symlink_metadata(listed).ok().filter(|found| found.file_type().is_symlink())?;
+    let target = fs::canonicalize(listed).ok()?;
+    let safe = target.ancestors().all(|part| {
+        fs::symlink_metadata(part).map_or(false, |found| {
+            keeps_others_out(found.uid(), found.gid(), found.mode(), link.uid()) && !open(part)
+        })
+    });
+    safe.then_some(target)
+}
+
+/// Whether nobody but `owner`, root and the administrators can change a folder.
+/// They can change /Applications as well.
+fn keeps_others_out(uid: u32, gid: u32, mode: u32, owner: u32) -> bool {
+    (uid == 0 || uid == owner) && mode & 0o002 == 0 && (mode & 0o020 == 0 || gid == ADMIN)
 }
 
 /// Whether a launchd plist starts the copy.
@@ -190,6 +233,48 @@ pub fn code_hash(said: &str) -> Option<&str> {
     value("CDHash=").filter(|hash| hash.len() == 40)
 }
 
+/// Whether a framework is one version of itself and nothing else. The app
+/// loads a fixed path in it (`Versions/A/...`), and codesign looks at the
+/// version `Current` leads to, so with a second one they can be two programs.
+pub fn one_version(framework: &Path) -> Result<(), String> {
+    let name = framework.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let odd = |what: &str| format!("{name} {what}");
+    let list = |dir: &Path| -> Result<Vec<fs::DirEntry>, String> {
+        fs::read_dir(dir).and_then(|found| found.collect()).map_err(|err| format!("{}: {err}", dir.display()))
+    };
+    let versions = framework.join("Versions");
+    let mut real = Vec::new();
+    for entry in list(&versions)? {
+        if entry.file_name() != "Current" {
+            real.push(entry);
+        }
+    }
+    let [version] = real.as_slice() else {
+        return Err(odd("doesn't have exactly one version"));
+    };
+    // Neither follows a link
+    if !version.file_type().map_or(false, |kind| kind.is_dir()) {
+        return Err(odd("has a version that is no folder"));
+    }
+    if fs::read_link(versions.join("Current")).ok().as_deref() != Some(Path::new(&version.file_name())) {
+        return Err(odd("doesn't use the version it has"));
+    }
+    for entry in list(framework)? {
+        let part = entry.file_name();
+        if part != "Versions"
+            && fs::read_link(entry.path()).ok() != Some(Path::new("Versions/Current").join(&part))
+        {
+            return Err(odd("has something beside its version"));
+        }
+    }
+    // Its own signature would be the only one that names those
+    let inside = fs::read_to_string(version.path().join("_CodeSignature/CodeResources")).unwrap_or_default();
+    if inside.contains("<key>cdhash</key>") {
+        return Err(odd("has programs of its own"));
+    }
+    Ok(())
+}
+
 /// Shell words that end the shell unless the `service` in the app of the shell
 /// variable `app` is the one its signature holds ([`sealed_code`]). For
 /// scripts that start it as root: it checks the rest of the app itself.
@@ -207,11 +292,15 @@ pub fn service_check(app: &str) -> String {
 /// one before, when `accept` takes it. `accept` looks at the copy, which
 /// nobody but root can change any more. When anything fails, the copy of
 /// before stays.
+///
+/// With a name from `trial` the new copy is on trial: [`START`] brings the one
+/// before back when it doesn't last, until [`end_trial`].
 pub fn take(
     library: &Path,
     app: &str,
     source: &Path,
     accept: &dyn Fn(&Path) -> Result<(), String>,
+    trial: &dyn Fn(&Path) -> Option<String>,
     run: Run,
 ) -> Result<(), String> {
     let dir = prepare_folder(library, app, run)?;
@@ -221,7 +310,9 @@ pub fn take(
     let copy = staging.join(format!("{app}.app"));
     let result = copy_as_root(source, &copy, run)
         .and_then(|_| accept(&copy))
-        .and_then(|_| swap_in(library, app, &copy));
+        // A power cut later must not find files that never got to the disk
+        .and_then(|_| run("/bin/sync", &[]))
+        .and_then(|_| swap_in(library, app, &copy, trial(&copy).as_deref()));
     remove(&staging)?;
     result
 }
@@ -270,17 +361,62 @@ fn private_folder(path: &Path) -> Result<(), String> {
         .map_err(|err| format!("{}: {err}", path.display()))
 }
 
-/// The new copy and the one before change places in one step, so a power cut
-/// leaves one of them there: launchd starts nothing else.
-fn swap_in(library: &Path, app: &str, new: &Path) -> Result<(), String> {
+/// The new copy and the one before change places in one step, and that puts the
+/// one before where it is kept. So a power cut leaves one of them there, and
+/// nothing can fail after the new one is live.
+fn swap_in(library: &Path, app: &str, new: &Path, trial: Option<&str>) -> Result<(), String> {
     let (live, old) = (bundle(library, app), before(library, app));
     let say = |err: std::io::Error| format!("{}: {err}", live.display());
+    // The note first: without the copy it speaks of it means nothing
+    end_trial(library, app)?;
     remove(&old)?;
     if fs::symlink_metadata(&live).is_err() {
         return fs::rename(new, &live).map_err(say);
     }
-    exchange(new, &live).map_err(say)?;
-    fs::rename(new, &old).map_err(say)
+    fs::rename(new, &old).map_err(say)?;
+    let done = trial.map_or(Ok(()), |name| write_trial(library, app, name)).and_then(|_| exchange(&old, &live));
+    if done.is_err() {
+        // Not live, so this is the new one
+        end_trial(library, app).ok();
+        remove(&old).ok();
+    }
+    done.map_err(say)
+}
+
+/// The note about a copy on trial: its name, as the service names what it
+/// took in ("<version> <time>"), and a line for each start since.
+pub fn trial_note(library: &Path, app: &str) -> PathBuf {
+    folder(library, app).join(".trial")
+}
+
+fn write_trial(library: &Path, app: &str, name: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let note = trial_note(library, app);
+    let staged = folder(library, app).join(format!(".new.trial.{}", std::process::id()));
+    let mut file = fs::File::create(&staged)?;
+    file.write_all(format!("{name}\n").as_bytes())?;
+    file.sync_all()?;
+    fs::rename(&staged, &note)?;
+    fs::File::open(folder(library, app))?.sync_all()
+}
+
+/// The name of the copy on trial.
+pub fn on_trial(library: &Path, app: &str) -> Option<String> {
+    let note = fs::read_to_string(trial_note(library, app)).ok()?;
+    note.lines().next().filter(|name| !name.is_empty()).map(str::to_owned)
+}
+
+/// The starts of a copy on trial count from the beginning.
+pub fn renew_trial(library: &Path, app: &str) -> Result<(), String> {
+    match on_trial(library, app) {
+        Some(name) => write_trial(library, app, &name).map_err(|err| format!("the trial: {err}")),
+        None => Ok(()),
+    }
+}
+
+/// The copy stays.
+pub fn end_trial(library: &Path, app: &str) -> Result<(), String> {
+    remove(&trial_note(library, app))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -352,6 +488,53 @@ pub fn restore_commands(app: &str) -> String {
     )
 }
 
+/// The shell script the [`starter`] becomes, which starts the service: its first
+/// argument, in the copy. It is what looks after a copy on trial, since the new
+/// version can't vouch for itself:
+///
+/// - A copy that was started three times and isn't through its trial goes, and
+///   the one before comes back. So does one that hangs for ten minutes.
+/// - A power cut while the one before came back left none there: it comes back
+///   now.
+///
+/// The one before then finds the name in the note of [`refused_note`].
+pub const START: &str = r#"live="${0%/Contents/MacOS/service}"
+folder="${live%/*}"
+name="${live##*/}"
+name="${name%.app}"
+before="$folder/.$name.before"
+trial="$folder/.trial"
+back() {
+    rm -rf "$folder/.new.failed"
+    [ ! -e "$live" ] || mv "$live" "$folder/.new.failed" || return 1
+    mv "$before" "$live" || return 1
+    [ ! -e "$trial" ] || mv "$trial" "$folder/.refused"
+    rm -rf "$folder/.new.failed"
+    pattern=$(printf '%s' "$name" | sed 's/[^A-Za-z0-9 _-]/\\&/g')
+    pkill -u 0 -f "/Contents/MacOS/$pattern --server\$"
+}
+if [ ! -e "$live" ] && [ -d "$before" ]; then
+    back
+elif [ -f "$trial" ]; then
+    read -r tried < "$trial"
+    runs=$(/usr/libexec/PlistBuddy -c 'Print :NDVersion' "$live/Contents/Info.plist" 2>/dev/null)
+    if [ ! -d "$before" ] || [ "$runs" != "${tried% *}" ]; then
+        rm -f "$trial"
+    elif echo >> "$trial"; [ "$(wc -l < "$trial")" -gt 4 ]; then
+        back
+    else
+        (
+            sleep 600
+            if [ -f "$trial" ] && ps -o args= -p $$ | grep -qF "$0"; then
+                printf '\n\n\n\n' >> "$trial"
+                kill -9 $$
+            fi
+        ) > /dev/null 2>&1 &
+    fi
+fi
+cd "$live/Contents/MacOS" && exec "$0"
+"#;
+
 /// The jobs and the socket of the service ([`super::job_names`]).
 pub struct Jobs<'a> {
     pub daemon: &'a str,
@@ -360,19 +543,17 @@ pub struct Jobs<'a> {
     pub agent_plist: &'a str,
 }
 
-/// The file that names the version which didn't start ([`start_commands`]).
+/// The file that names the version which didn't last its trial ([`START`]).
 pub fn refused_note(library: &Path, app: &str) -> PathBuf {
     folder(library, app).join(".refused")
 }
 
-/// Shell commands that start the service anew after its copy changed. When it
-/// doesn't come up and stay up, the copy before comes back and `version`, as
-/// the service names what it took in, goes into the note. At the login window
-/// the app runs as root from the copy too, so it starts anew as well.
-pub fn start_commands(app: &str, jobs: &Jobs, version: &str) -> String {
+/// Shell commands that start the service anew after its copy or its launchd
+/// file changed. When a copy on trial doesn't come up and stay up, its trial is
+/// over, and the next start brings the one before back ([`START`]).
+pub fn start_commands(app: &str, jobs: &Jobs) -> String {
     let Jobs { daemon, daemon_plist, socket, agent_plist } = jobs;
-    let library = Path::new(LIBRARY);
-    let (daemon_plist, agent_plist, socket) = (shell(daemon_plist), shell(agent_plist), shell(socket));
+    let (daemon_plist, socket) = (shell(daemon_plist), shell(socket));
     format!(
         "start() {{ launchctl bootout system/{daemon} 2>/dev/null || true; \
          for _ in $(/usr/bin/seq 1 30); do launchctl print system/{daemon} >/dev/null 2>&1 || break; sleep 1; done; \
@@ -383,19 +564,43 @@ pub fn start_commands(app: &str, jobs: &Jobs, version: &str) -> String {
          printf '%s\\n' \"$info\" | awk '/^[[:space:]]*pid = / {{print $3; exit}}'; }}; \
          stays() {{ for _ in $(/usr/bin/seq 1 60); do one=$(runs) && [ -n \"$one\" ] && sleep 10 && \
          [ \"$(runs)\" = \"$one\" ] && return 0; sleep 1; done; return 1; }}; \
-         start; if ! stays && [ -d {before} ]; then {restore}; printf '%s\\n' {version} > {note}; start; fi; \
-         if pgrep -u 0 -f {window} >/dev/null 2>&1; then \
+         start; if ! stays && [ -f {trial} ]; then printf '\\n\\n\\n\\n' >> {trial}; start; fi; {window}",
+        trial = quoted(&trial_note(Path::new(LIBRARY), app)),
+        window = login_window_commands(app, agent_plist),
+    )
+}
+
+/// Shell commands that start the app at the login window anew, when it runs
+/// there: as root, from the copy.
+pub fn login_window_commands(app: &str, agent_plist: &str) -> String {
+    format!(
+        "if pgrep -u 0 -f {window} >/dev/null 2>&1; then \
          asid=$(launchctl print user/0 2>/dev/null | awk '/^[[:space:]]*asid = [0-9]+[[:space:]]*$/ {{print $3; exit}}'); \
          launchctl unload -S LoginWindow {agent_plist} 2>/dev/null || true; \
          [ -z \"$asid\" ] || launchctl bootout login/\"$asid\" {agent_plist} 2>/dev/null || true; \
          pkill -u 0 -f {window} 2>/dev/null || true; sleep 2; \
          launchctl load -w -S LoginWindow {agent_plist} 2>/dev/null || true; fi",
-        before = quoted(&before(library, app)),
-        restore = restore_commands(app),
-        version = shell(version),
-        note = quoted(&refused_note(library, app)),
+        agent_plist = shell(agent_plist),
         window = shell(&format!("/Contents/MacOS/{} --server$", plain_pattern(app))),
     )
+}
+
+/// How long root's process of the service at `service` has run, from
+/// `ps -axo uid=,etime=,args=`. The person's app can read that too.
+pub fn service_age(processes: &str, service: &Path) -> Option<std::time::Duration> {
+    let service = service.to_string_lossy();
+    processes.lines().find_map(|line| {
+        let (uid, rest) = line.trim_start().split_once(' ')?;
+        let (age, args) = rest.trim_start().split_once(' ')?;
+        (uid == "0" && args.trim() == service).then(|| elapsed(age)).flatten()
+    })
+}
+
+/// The time ps names as [[days-]hours:]minutes:seconds.
+fn elapsed(text: &str) -> Option<std::time::Duration> {
+    let (days, clock) = text.split_once('-').unwrap_or(("0", text));
+    let clock = clock.split(':').try_fold(0u64, |sum, part| Some(sum * 60 + part.parse::<u64>().ok()?))?;
+    Some(std::time::Duration::from_secs(days.parse::<u64>().ok()? * 86400 + clock))
 }
 
 /// `text` as a pattern of pgrep that matches only itself.
@@ -417,8 +622,9 @@ pub fn settle_commands(app: &str) -> String {
 pub fn remove_commands(app: &str) -> String {
     let library = Path::new(LIBRARY);
     format!(
-        "/bin/rm -rf {}; /bin/rmdir {} 2>/dev/null || true",
+        "/bin/rm -rf {} {}; /bin/rmdir {} 2>/dev/null || true",
         quoted(&folder(library, app)),
+        quoted(&starter(library, app)),
         quoted(&library.join(app))
     )
 }
@@ -521,7 +727,14 @@ mod tests {
 
     fn take_it(place: &Place, source: &Path, accept: &dyn Fn(&Path) -> Result<(), String>) -> Result<(), String> {
         let log = RefCell::new(Vec::new());
-        take(&place.library(), APP, source, accept, &|tool, args| stand_in(&log, tool, args))
+        take(&place.library(), APP, source, accept, &|_| None, &|tool, args| stand_in(&log, tool, args))
+    }
+
+    /// As the service takes in a version: on trial.
+    fn try_it(place: &Place, source: &Path, name: &str) -> Result<(), String> {
+        let log = RefCell::new(Vec::new());
+        let trial = |_: &Path| Some(name.to_owned());
+        take(&place.library(), APP, source, &|_| Ok(()), &trial, &|tool, args| stand_in(&log, tool, args))
     }
 
     #[test]
@@ -559,7 +772,7 @@ mod tests {
             Ok(())
         };
         let source = place.app("app.app", "1");
-        take(&place.library(), APP, &source, &accept, &|tool, args| stand_in(&log, tool, args)).unwrap();
+        take(&place.library(), APP, &source, &accept, &|_| None, &|tool, args| stand_in(&log, tool, args)).unwrap();
         let log = log.into_inner();
         let at = |part: &str| log.iter().position(|line| line.contains(part)).unwrap_or_else(|| panic!("{part}: {log:#?}"));
         assert!(at("ditto --noacl") < at("chmod -RN"));
@@ -607,6 +820,8 @@ mod tests {
         shell(&here(restore_commands(APP)));
         assert_eq!(place.runs().as_deref(), Some("3"));
         assert_eq!(place.left(), ["NeoDesk Companion.app"]);
+        place_starter(&place.library(), APP, &|_, _| Ok(())).unwrap();
+        assert_eq!(fs::read_to_string(starter(&place.library(), APP)).unwrap(), "3");
         shell(&here(remove_commands(APP)));
         assert!(!place.library().join(APP).exists());
     }
@@ -615,19 +830,54 @@ mod tests {
     fn only_the_two_folders_of_the_app_count_as_installed() {
         let apps = Path::new("/Applications/NeoDesk Companion.app/Contents/MacOS");
         let copy = bundle(Path::new(LIBRARY), APP).join("Contents/MacOS");
-        assert!(both_installed(apps, &copy, APP));
-        assert!(both_installed(&copy, apps, APP));
+        let bundles = [PathBuf::from("/Applications/NeoDesk Companion.app"), bundle(Path::new(LIBRARY), APP)];
+        assert!(both_installed(apps, &copy, &bundles));
+        assert!(both_installed(&copy, apps, &bundles));
         for other in [
             "/Applications/NeoDesk Desktop.app/Contents/MacOS",
             "/Users/ana/Applications/NeoDesk Companion.app/Contents/MacOS",
             "/Library/Application Support/NeoDesk Desktop/Applications/NeoDesk Companion.app/Contents/MacOS",
         ] {
-            assert!(!both_installed(Path::new(other), &copy, APP), "{other}");
+            assert!(!both_installed(Path::new(other), &copy, &bundles), "{other}");
         }
-        assert!(is_of_installed(&apps.join(APP), APP) && is_of_installed(&copy.join("service"), APP));
-        assert!(!is_of_installed(Path::new("/Applications/NeoDesk Companion.app.x/Contents/MacOS/x"), APP));
+        assert!(is_of_installed(&apps.join(APP), &bundles) && is_of_installed(&copy.join("service"), &bundles));
+        assert!(!is_of_installed(Path::new("/Applications/NeoDesk Companion.app.x/Contents/MacOS/x"), &bundles));
         assert_eq!(bundle_of_program(&copy.join("service")), Some(bundle(Path::new(LIBRARY), APP)));
         assert_eq!(bundle_of_program(Path::new("/usr/local/bin/service")), None);
+    }
+
+    #[test]
+    fn only_the_links_owner_and_administrators_may_change_what_it_leads_to() {
+        let (root, me, other, staff) = (0, 501, 502, 20);
+        for (uid, gid, mode, safe) in [
+            (root, root, 0o755, true),
+            (me, staff, 0o755, true),
+            (root, ADMIN, 0o775, true),
+            (me, staff, 0o775, false),
+            (me, ADMIN, 0o777, false),
+            // Whoever owns a folder can put something else in it
+            (other, staff, 0o755, false),
+        ] {
+            assert_eq!(keeps_others_out(uid, gid, mode, me), safe, "{uid}:{gid} {mode:o}");
+        }
+    }
+
+    #[test]
+    fn a_link_leads_to_an_app_only_when_nobody_else_can_change_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let place = Place::new("linked");
+        // Everything above the test's folder counts too, so it stands for the disk
+        let (app, link) = (place.app("disk/app.app", "1"), place.0.join("listed.app"));
+        symlink(&app, &link).unwrap();
+        let app = fs::canonicalize(&app).unwrap();
+        let above = app.ancestors().skip(1).any(|part| {
+            fs::metadata(part).map_or(true, |found| found.permissions().mode() & 0o022 != 0)
+        });
+        // /tmp is open to everybody
+        assert_eq!(leads_to(&link, &|_| false).is_some(), !above);
+        assert_eq!(leads_to(&link, &|_| true), None);
+        assert_eq!(leads_to(&app, &|_| false), None);
+        assert_eq!(leads_to(Path::new("/nd-no-such-app.app"), &|_| false), None);
     }
 
     #[test]
@@ -670,49 +920,232 @@ mod tests {
         assert_eq!(code_hash("x: code object is not signed at all"), None);
     }
 
-    /// The commands after a new copy, with stand-ins for launchd: a version
-    /// that doesn't stay up makes room for the one before.
     #[test]
-    fn a_version_that_does_not_stay_up_goes_back() {
-        let run = |case: &str, starts: &str, version: &str| {
+    fn a_framework_has_one_version_and_uses_it() {
+        let place = Place::new("framework");
+        let framework = place.0.join("A.framework");
+        let versions = framework.join("Versions");
+        let make = || {
+            fs::remove_dir_all(&framework).ok();
+            fs::create_dir_all(versions.join("A/_CodeSignature")).unwrap();
+            fs::write(versions.join("A/A"), "new").unwrap();
+            symlink("A", versions.join("Current")).unwrap();
+            symlink("Versions/Current/A", framework.join("A")).unwrap();
+            assert_eq!(one_version(&framework), Ok(()));
+        };
+        let refused = |why: &str| assert!(one_version(&framework).unwrap_err().contains(why), "{why}");
+        // The app loads Versions/A, and codesign looks at Current
+        make();
+        fs::rename(versions.join("A"), versions.join("B")).unwrap();
+        fs::remove_file(versions.join("Current")).unwrap();
+        symlink("B", versions.join("Current")).unwrap();
+        fs::create_dir(versions.join("A")).unwrap();
+        refused("exactly one version");
+        fs::remove_dir(versions.join("A")).unwrap();
+        symlink("B", versions.join("A")).unwrap();
+        refused("exactly one version");
+        make();
+        fs::remove_file(versions.join("Current")).unwrap();
+        symlink("../Versions/A", versions.join("Current")).unwrap();
+        refused("doesn't use the version");
+        make();
+        fs::remove_file(framework.join("A")).unwrap();
+        fs::write(framework.join("A"), "old").unwrap();
+        refused("beside its version");
+        make();
+        fs::write(versions.join("A/_CodeSignature/CodeResources"), "<key>cdhash</key>").unwrap();
+        refused("programs of its own");
+        make();
+        fs::remove_dir_all(versions.join("A")).unwrap();
+        symlink("/tmp", versions.join("A")).unwrap();
+        refused("no folder");
+    }
+
+    /// launchd with the real start script: it starts the service again when it
+    /// ends. The service writes down that it ran, and ends.
+    struct Launchd<'a> {
+        place: &'a Place,
+        script: String,
+    }
+
+    impl<'a> Launchd<'a> {
+        /// `patience`: the seconds a copy on trial may hang.
+        fn new(place: &'a Place, patience: &str) -> Self {
+            let tools = place.0.join("tools");
+            fs::create_dir_all(&tools).unwrap();
+            // The version of an app here is the text of its Info.plist
+            fs::write(tools.join("buddy"), "#!/bin/sh\ncat \"$3\"\n").unwrap();
+            fs::write(tools.join("pkill"), format!("#!/bin/sh\necho \"$*\" >> {}\n", quoted(&place.0.join("ended")))).unwrap();
+            for tool in ["buddy", "pkill"] {
+                assert!(Command::new("chmod").arg("755").arg(tools.join(tool)).status().unwrap().success());
+            }
+            let script = START
+                .replace("/usr/libexec/PlistBuddy", &quoted(&tools.join("buddy")))
+                .replace("sleep 600", &format!("sleep {patience}"));
+            Self { place, script }
+        }
+
+        fn version(&self, version: &str, does: &str) -> PathBuf {
+            let ran = quoted(&self.place.0.join("ran"));
+            let app = self.place.app(&format!("{version}.app"), &format!("#!/bin/sh\necho {version} >> {ran}\n{does}\n"));
+            fs::write(app.join("Contents/Info.plist"), version).unwrap();
+            assert!(Command::new("chmod").arg("755").arg(app.join("Contents/MacOS/service")).status().unwrap().success());
+            app
+        }
+
+        /// Starts the service `times` times, and says which versions ran.
+        fn start(&self, times: usize) -> Vec<String> {
+            let ran = self.place.0.join("ran");
+            fs::remove_file(&ran).ok();
+            let path = format!("{}:{}", self.place.0.join("tools").display(), std::env::var("PATH").unwrap());
+            for _ in 0..times {
+                Command::new("/bin/sh")
+                    .args(["-c", &self.script])
+                    .arg(bundle(&self.place.library(), APP).join("Contents/MacOS/service"))
+                    .env("PATH", &path)
+                    .status()
+                    .unwrap();
+            }
+            fs::read_to_string(ran).unwrap_or_default().lines().map(str::to_owned).collect()
+        }
+
+        fn refused(&self) -> Option<String> {
+            fs::read_to_string(refused_note(&self.place.library(), APP)).ok().map(|text| text.trim().to_owned())
+        }
+    }
+
+    #[test]
+    fn a_version_that_ends_again_and_again_goes_back() {
+        let place = Place::new("loops");
+        let launchd = Launchd::new(&place, "20");
+        take_it(&place, &launchd.version("1.6.1", ""), &|_| Ok(())).unwrap();
+        assert_eq!(launchd.start(5), ["1.6.1"; 5]);
+        assert_eq!(launchd.refused(), None);
+        try_it(&place, &launchd.version("1.6.2", ""), "1.6.2 17").unwrap();
+        assert_eq!(launchd.start(5), ["1.6.2", "1.6.2", "1.6.2", "1.6.1", "1.6.1"]);
+        assert_eq!(launchd.refused().as_deref(), Some("1.6.2 17"));
+        assert_eq!(place.left(), [".refused", "NeoDesk Companion.app"]);
+        // The app at the login window runs from the copy too
+        assert_eq!(fs::read_to_string(place.0.join("ended")).unwrap(), "-u 0 -f /Contents/MacOS/NeoDesk Companion --server$\n");
+    }
+
+    #[test]
+    fn a_version_that_passed_its_trial_stays() {
+        let place = Place::new("passes");
+        let launchd = Launchd::new(&place, "20");
+        take_it(&place, &launchd.version("1.6.1", ""), &|_| Ok(())).unwrap();
+        try_it(&place, &launchd.version("1.6.2", ""), "1.6.2 17").unwrap();
+        assert_eq!(on_trial(&place.library(), APP).as_deref(), Some("1.6.2 17"));
+        launchd.start(3);
+        // Its own launchd files make it start once more: the count begins anew
+        renew_trial(&place.library(), APP).unwrap();
+        assert_eq!(launchd.start(3), ["1.6.2"; 3]);
+        end_trial(&place.library(), APP).unwrap();
+        assert_eq!(launchd.start(5), ["1.6.2"; 5]);
+        assert_eq!(launchd.refused(), None);
+    }
+
+    #[test]
+    fn a_version_that_hangs_goes_back() {
+        let place = Place::new("hangs");
+        let launchd = Launchd::new(&place, "0.3");
+        take_it(&place, &launchd.version("1.6.1", ""), &|_| Ok(())).unwrap();
+        try_it(&place, &launchd.version("1.6.2", "while :; do sleep 1; done"), "1.6.2 17").unwrap();
+        let begin = std::time::Instant::now();
+        assert_eq!(launchd.start(2), ["1.6.2", "1.6.1"]);
+        assert!(begin.elapsed().as_secs() < 30);
+        assert_eq!(launchd.refused().as_deref(), Some("1.6.2 17"));
+    }
+
+    #[test]
+    fn a_power_cut_leaves_a_copy_that_starts() {
+        let place = Place::new("cut");
+        let launchd = Launchd::new(&place, "20");
+        let (live, old) = (bundle(&place.library(), APP), before(&place.library(), APP));
+        take_it(&place, &launchd.version("1.6.1", ""), &|_| Ok(())).unwrap();
+        try_it(&place, &launchd.version("1.6.2", ""), "1.6.2 17").unwrap();
+        // While the one before came back, between its two steps
+        fs::remove_dir_all(&live).unwrap();
+        assert_eq!(launchd.start(1), ["1.6.1"]);
+        assert_eq!(launchd.refused().as_deref(), Some("1.6.2 17"));
+        // While the new one was put in: the note is there, and it isn't live
+        fs::remove_file(refused_note(&place.library(), APP)).unwrap();
+        try_it(&place, &launchd.version("1.6.3", ""), "1.6.3 18").unwrap();
+        exchange(&live, &old).unwrap();
+        assert_eq!(launchd.start(5), ["1.6.1"; 5]);
+        assert_eq!(launchd.refused(), None);
+        assert_eq!(on_trial(&place.library(), APP), None);
+    }
+
+    #[test]
+    fn a_version_that_cannot_be_put_in_leaves_the_one_before() {
+        let place = Place::new("full");
+        take_it(&place, &place.app("first.app", "1"), &|_| Ok(())).unwrap();
+        // The note about the trial can't be written
+        let note = folder(&place.library(), APP).join(format!(".new.trial.{}", std::process::id()));
+        fs::create_dir(&note).unwrap();
+        assert!(try_it(&place, &place.app("second.app", "2"), "2 17").is_err());
+        assert_eq!(place.runs().as_deref(), Some("1"));
+        settle(&place.library(), APP).unwrap();
+        assert_eq!(place.left(), ["NeoDesk Companion.app"]);
+    }
+
+    /// The commands after a new copy, with stand-ins for launchd.
+    #[test]
+    fn a_version_that_does_not_come_up_is_through_with_its_trial() {
+        let run = |case: &str, starts: &str| {
             let place = Place::new(case);
             take_it(&place, &place.app("first.app", "1"), &|_| Ok(())).unwrap();
-            take_it(&place, &place.app("second.app", "2"), &|_| Ok(())).unwrap();
+            try_it(&place, &place.app("second.app", "2"), "2 17").unwrap();
             let socket = place.0.join("socket");
             let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
             let socket = socket.to_string_lossy();
             let jobs = Jobs { daemon: "job", daemon_plist: "/d.plist", socket: &*socket, agent_plist: "/a.plist" };
-            let commands = start_commands(APP, &jobs, version)
+            let commands = start_commands(APP, &jobs)
                 .replace("/usr/sbin/lsof", "true")
                 .replace(LIBRARY, &place.library().to_string_lossy());
-            // launchd starts what lies in the copy; the window's process is there
-            let live = quoted(&bundle(&place.library(), APP).join("Contents/MacOS/service"));
             let calls = place.0.join("calls");
             let stand_ins = format!(
                 "up=0; again() {{ printf x >> {pids}; }}; again; launchctl() {{ echo \"$*\" >> {calls}; case \"$1 $2\" in \
                  'bootout system/job') up=0;; 'bootstrap system') up=1; again;; \
                  'print system/job') [ $up = 1 ] && {{ {starts}; }} && echo '  state = running' && echo \"  pid = $(wc -c < {pids} | tr -d ' ')\";; \
                  'print user/0') echo '  asid = 7';; esac; }}; \
-                 sleep() {{ :; }}; pgrep() {{ echo \"pgrep $*\" >> {calls}; }}; pkill() {{ echo \"pkill $*\" >> {calls}; }}; live() {{ cat {live}; }}; ",
+                 sleep() {{ :; }}; pgrep() {{ echo \"pgrep $*\" >> {calls}; }}; pkill() {{ echo \"pkill $*\" >> {calls}; }}; ",
                 calls = quoted(&calls),
                 pids = quoted(&place.0.join("pids")),
             );
             assert!(Command::new("sh").args(["-c", &format!("{stand_ins}{commands}")]).status().unwrap().success());
-            let note = fs::read_to_string(refused_note(&place.library(), APP)).ok();
-            (place.runs().unwrap(), note, fs::read_to_string(calls).unwrap())
+            let calls = fs::read_to_string(calls).unwrap();
+            let lines = fs::read_to_string(trial_note(&place.library(), APP)).unwrap().lines().count();
+            (lines, calls.matches("bootstrap system /d.plist").count(), calls)
         };
-        let (runs, note, calls) = run("stays", "true", "1.6.2 17");
-        assert_eq!((runs.as_str(), note), ("2", None));
+        let (lines, starts, calls) = run("stays", "true");
+        assert_eq!((lines, starts), (1, 1));
         // The window at the sign-in screen starts anew from the new copy
         assert!(calls.contains("pkill -u 0 -f /Contents/MacOS/NeoDesk Companion --server$"), "{calls}");
         assert!(calls.contains("bootout login/7 /a.plist"), "{calls}");
         assert!(calls.trim_end().ends_with("load -w -S LoginWindow /a.plist"), "{calls}");
+        // Its next start is one too many
+        for (case, does) in [("fails", "false"), ("ends", "again")] {
+            let (lines, starts, _) = run(case, does);
+            assert_eq!((lines, starts), (5, 2), "{case}");
+        }
+    }
 
-        let (runs, note, _) = run("fails", "[ \"$(live)\" = 1 ]", "1.6.2 17");
-        assert_eq!((runs.as_str(), note.as_deref()), ("1", Some("1.6.2 17\n")));
-        // launchd starts it again and again: it never stays
-        let (runs, _, _) = run("loops", "[ \"$(live)\" = 1 ] || again", "1.6.2 17");
-        assert_eq!(runs, "1");
+    #[test]
+    fn the_age_of_the_service_is_that_of_roots_own_process() {
+        let service = Path::new("/Library/Application Support/NeoDesk Desktop/Applications/NeoDesk Desktop.app/Contents/MacOS/service");
+        let age = |uid: &str, time: &str, more: &str| {
+            let list = format!("    0       12:00 /sbin/launchd\n  {uid} {time} {}{more}\n", service.display());
+            service_age(&list, service).map(|age| age.as_secs())
+        };
+        assert_eq!(age("0", "      00:07", ""), Some(7));
+        assert_eq!(age("0", "   01:02:03", ""), Some(3723));
+        assert_eq!(age("0", "2-00:01:00", ""), Some(172860));
+        // Somebody else's, or the one that becomes the app
+        assert_eq!(age("501", "00:07", ""), None);
+        assert_eq!(age("0", "00:07", " --agent"), None);
+        assert_eq!(service_age("", service), None);
     }
 
     #[test]

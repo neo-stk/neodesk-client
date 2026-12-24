@@ -255,7 +255,14 @@ class MacosUpdateScriptTests(unittest.TestCase):
                 + ('mv() { case "$1" in *.new.*) return 1;; esac; /bin/mv "$@"; }; '
                    if scenario == "rename_failed" else "")
                 +
-                "sleep() { /bin/sleep 0.05; }; launchctl() { echo 'state = running'; }; "
+                "sleep() { /bin/sleep 0.05; }; "
+                # The service is gone after bootout, until it is loaded again.
+                # "unload -w" would keep it off after a power cut.
+                f"down={shlex.quote(str(root / 'service-down'))}; "
+                'launchctl() { case "$1 $2" in "unload -w") echo "unload -w" >> "$down.for-good";; '
+                '"bootout system/"*) touch "$down";; "load -w") rm -f "$down";; '
+                '"print system/"*) [ ! -e "$down" ] || return 1;; esac; '
+                "echo 'state = running'; }; "
             )
             result = subprocess.run(
                 ["/bin/sh", "-c", prefix + command],
@@ -313,6 +320,7 @@ class MacosUpdateScriptTests(unittest.TestCase):
                         started_from.read_text().strip(),
                         str(verified / (APP_NAME + ".app") / "Contents/MacOS/service"),
                     )
+            self.assertFalse((root / "service-down.for-good").exists())
             if stale_socket is not None:
                 self.assertIn(str(stale_socket), readiness_trace.read_text().splitlines())
             if scenario in ("attach_failed", "eject_failed"):

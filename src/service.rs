@@ -6,8 +6,13 @@ fn main() {}
 #[cfg(target_os = "macos")]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    // launchd starts the app through this in each session. Nothing before it:
-    // it only becomes the app
+    // launchd starts the service through this, and the app in each session
+    // through the next one. Nothing before them: they only become it
+    if let [_, start, service] = args.as_slice() {
+        if start == "--start" {
+            std::process::exit(librustdesk::platform::macos::run_starter(service));
+        }
+    }
     if args.get(1).map(String::as_str) == Some("--agent") {
         std::process::exit(librustdesk::platform::macos::run_agent());
     }
