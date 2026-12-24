@@ -4626,6 +4626,11 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
     } else {
         ("".to_owned(), "".to_owned())
     };
+    let uninstall_printer_cmd = if remote_printer::SUPPORTED {
+        uninstall_printer_cmd
+    } else {
+        format!("{uninstall_printer_cmd}\n{}", install_commands::remove_printer_files(&path))
+    };
 
     // We do not try to remove all files in the old version.
     // Because I don't know whether additional files will be installed here after installation, such as drivers.

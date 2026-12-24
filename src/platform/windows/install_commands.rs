@@ -716,6 +716,21 @@ chcp 65001
     )
 }
 
+/// Removes the printer driver and adapter that versions up to 1.6.1 brought
+/// along: an update copies its files over the old ones and removes none.
+/// `path` is the install folder.
+pub fn remove_printer_files(path: &str) -> String {
+    let adapter = quoted(&format!("{path}\\printer_driver_adapter.dll"));
+    let driver = quoted(&format!("{path}\\drivers\\RustDeskPrinterDriver"));
+    let drivers = quoted(&format!("{path}\\drivers"));
+    // The last one goes only when nothing else is in it
+    format!(
+        "if exist {adapter} del /f /q {adapter}\n\
+         if exist {driver} rd /s /q {driver}\n\
+         if exist {drivers} rd {drivers} >nul 2>&1"
+    )
+}
+
 /// Removes the installed app's version, quietly when there is none.
 pub fn remove_version(app_name: &str) -> String {
     format!("reg delete {} /f /reg:64 >nul 2>&1", quoted(&version_key(app_name)))
@@ -730,6 +745,16 @@ pub fn version_needs_writing(found: Option<&str>, version: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_removes_only_the_printers_files() {
+        assert_eq!(
+            remove_printer_files(r"C:\Program Files\NeoDesk Desktop"),
+            r#"if exist "C:\Program Files\NeoDesk Desktop\printer_driver_adapter.dll" del /f /q "C:\Program Files\NeoDesk Desktop\printer_driver_adapter.dll"
+if exist "C:\Program Files\NeoDesk Desktop\drivers\RustDeskPrinterDriver" rd /s /q "C:\Program Files\NeoDesk Desktop\drivers\RustDeskPrinterDriver"
+if exist "C:\Program Files\NeoDesk Desktop\drivers" rd "C:\Program Files\NeoDesk Desktop\drivers" >nul 2>&1"#
+        );
+    }
 
     /// #1161: XCOPY /C says nothing about a library it
     /// couldn't replace.
