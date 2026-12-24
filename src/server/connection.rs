@@ -6629,19 +6629,26 @@ impl Connection {
                     ""
                 };
                 if q == BoolOption::Yes {
-                    if not_support_msg.is_empty() {
-                        whiteboard::register_whiteboard(whiteboard::get_key_cursor(self.inner.id));
-                    } else {
+                    let message = |text: &str| {
                         let mut msg_out = Message::new();
-                        let res = MessageBox {
+                        msg_out.set_message_box(MessageBox {
                             msgtype: "nook-nocancel-hasclose".to_owned(),
                             title: "Show my cursor".to_owned(),
-                            text: not_support_msg.to_owned(),
+                            text: text.to_owned(),
                             link: "".to_owned(),
                             ..Default::default()
-                        };
-                        msg_out.set_message_box(res);
-                        self.send(msg_out).await;
+                        });
+                        msg_out
+                    };
+                    if not_support_msg.is_empty() {
+                        let mut caller = self.inner.clone();
+                        let failed = message(whiteboard::FAILED);
+                        whiteboard::register_whiteboard(
+                            whiteboard::get_key_cursor(self.inner.id),
+                            move || caller.send(Arc::new(failed)),
+                        );
+                    } else {
+                        self.send(message(not_support_msg)).await;
                     }
                 } else {
                     if not_support_msg.is_empty() {

@@ -39,9 +39,14 @@ pub fn get_key_cursor(conn_id: i32) -> String {
     format!("{}-cursor", conn_id)
 }
 
-pub fn register_whiteboard(k: String) {
+/// Shows the pointer `k`. `failed` runs when the process that draws it
+/// doesn't come up, such as on Linux without libxkbcommon-x11.
+pub fn register_whiteboard(k: String, failed: impl FnOnce() + Send + 'static) {
     std::thread::spawn(|| {
-        allow_err!(start_whiteboard_());
+        if let Err(err) = start_whiteboard_() {
+            log::error!("The pointer can't be shown: {err}");
+            failed();
+        }
     });
     let mut conns = CONNS.write().unwrap();
     if !conns.contains_key(&k) {
@@ -201,7 +206,7 @@ async fn start_whiteboard_() -> ResultType<()> {
             }
         }
         if stream.is_none() {
-            bail!("Failed to connect to connection manager");
+            bail!("the process that draws it did not start");
         }
     }
 
