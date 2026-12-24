@@ -59,7 +59,7 @@ deb_package() {
     libxcb-shm.so.0) echo "libxcb-shm0" ;;
     libxcb-randr.so.0) echo "libxcb-randr0" ;;
     libgstreamer-1.0.so.0) echo "libgstreamer1.0-0" ;;
-    libgstapp-1.0.so.0|libgstvideo-1.0.so.0) echo "libgstreamer-plugins-base1.0-0" ;;
+    libgstapp-1.0.so.0|libgstvideo-1.0.so.0|libgstallocators-1.0.so.0) echo "libgstreamer-plugins-base1.0-0" ;;
     libdbus-1.so.3) echo "libdbus-1-3" ;;
     *) return 1 ;;
   esac
