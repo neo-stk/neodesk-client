@@ -4583,6 +4583,7 @@ pub mod peer_online {
 
         #[tokio::test]
         async fn test_query_onlines() {
+            let _config = crate::ipc::device_key_tests::lock();
             super::query_online_states(
                 vec![
                     "152183996".to_owned(),
@@ -4819,6 +4820,7 @@ mod nd_caller_secret_tests {
     /// (A279).
     #[test]
     fn the_login_request_carries_the_relay_responses_caller_secret() {
+        let _config = crate::ipc::device_key_tests::lock();
         let mut lc = LoginConfigHandler::default();
         let mut rr = RelayResponse::new();
         rr.nd_caller_secret = "q3Jx_9vT-2mYc8LwPz0aRk5NdE7uFhGsVbI4oA1eWnU".to_owned();
@@ -4837,6 +4839,7 @@ mod nd_caller_secret_tests {
     /// login would travel in clear (A279, second security review).
     #[test]
     fn an_unencrypted_connection_carries_no_caller_secret() {
+        let _config = crate::ipc::device_key_tests::lock();
         let mut lc = LoginConfigHandler::default();
         let mut rr = RelayResponse::new();
         rr.nd_caller_secret = "q3Jx_9vT-2mYc8LwPz0aRk5NdE7uFhGsVbI4oA1eWnU".to_owned();
