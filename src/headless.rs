@@ -147,11 +147,11 @@ pub fn join_shell(args: &[String], sudo_user: Option<&str>) -> Result<JoinShell,
         i += 1;
     }
     if !named {
-        if let Some(sudo) = sudo_user.map(str::trim).filter(|u| valid_user(u) && !is_root_name(u)) {
+        if let Some(sudo) = sudo_user.map(str::trim).filter(|u| valid_user(u) && !is_root_account(u)) {
             out.user = sudo.to_owned();
         }
     }
-    if is_root_name(&out.user) {
+    if is_root_account(&out.user) {
         out.root = true;
     }
     Ok(out)
@@ -165,6 +165,35 @@ pub fn is_root_name(user: &str) -> bool {
         return true;
     }
     user.trim() == "root"
+}
+
+/// Whether the account has every right, whatever it is called: on Linux and
+/// macOS the user ID 0 has them, and more than one name can have it.
+pub fn is_root_account(user: &str) -> bool {
+    #[cfg(unix)]
+    if has_root_id(user, user_id) {
+        return true;
+    }
+    is_root_name(user)
+}
+
+/// The user ID of the account the system finds under this name.
+#[cfg(unix)]
+fn user_id(name: &str) -> Option<u32> {
+    use hbb_common::libc;
+    let name = std::ffi::CString::new(name).ok()?;
+    let mut text = vec![0 as libc::c_char; 16 * 1024];
+    let mut found = std::ptr::null_mut();
+    unsafe {
+        let mut entry: libc::passwd = std::mem::zeroed();
+        libc::getpwnam_r(name.as_ptr(), &mut entry, text.as_mut_ptr(), text.len(), &mut found);
+        (!found.is_null()).then(|| entry.pw_uid)
+    }
+}
+
+#[cfg(unix)]
+fn has_root_id(user: &str, id_of: impl Fn(&str) -> Option<u32>) -> bool {
+    id_of(user.trim()) == Some(0)
 }
 
 /// The account that ran the join or enroll command, the shell user when it
@@ -280,10 +309,37 @@ pub fn resolve_run_as(
     if !valid_user(user) {
         return Err("The shell user of this computer is not an account name.");
     }
-    if is_root_name(user) && !root_allowed {
+    if is_root_account(user) && !root_allowed {
         return Err("This computer doesn't run a shell as root. Join it again with --shell-user root to allow it.");
     }
+    #[cfg(target_os = "linux")]
+    if expiry_day(user).map_or(false, |day| has_expired(day, chrono::Utc::now().timestamp())) {
+        return Err("The shell user of this computer has expired. Set another one in the console or extend the account.");
+    }
     Ok(user.to_owned())
+}
+
+/// The day an account ends (`chage -E`), counted from 1970, -1 for never.
+/// None when the account has no entry there or this process may not read it.
+/// The service starts the shell with root's rights, which asks nobody whether
+/// the account may still sign in. A locked password says nothing: accounts
+/// that sign in with a key have one.
+#[cfg(target_os = "linux")]
+fn expiry_day(user: &str) -> Option<i64> {
+    use hbb_common::libc;
+    let name = std::ffi::CString::new(user).ok()?;
+    let mut text = vec![0 as libc::c_char; 16 * 1024];
+    let mut found = std::ptr::null_mut();
+    unsafe {
+        let mut entry: libc::spwd = std::mem::zeroed();
+        libc::getspnam_r(name.as_ptr(), &mut entry, text.as_mut_ptr(), text.len(), &mut found);
+        (!found.is_null()).then(|| entry.sp_expire as i64)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn has_expired(day: i64, now: i64) -> bool {
+    day >= 0 && now.div_euclid(24 * 3600) >= day
 }
 
 /// The run-as account of each terminal service, set when the server
@@ -715,6 +771,26 @@ key=OLD
         assert!(resolve_run_as(None, "root", "ops", false).is_err());
         assert!(resolve_run_as(Some("root"), "", "ops", false).is_err());
         assert_eq!(resolve_run_as(None, "root", "ops", true), Ok("root".into()));
+        #[cfg(unix)]
+        {
+            // Another name of the user ID 0
+            let id_of = |name: &str| match name {
+                "toor" => Some(0),
+                "ops" => Some(1000),
+                _ => None,
+            };
+            assert!(has_root_id("toor", id_of) && has_root_id(" toor ", id_of));
+            assert!(!has_root_id("ops", id_of) && !has_root_id("gone", id_of));
+            assert!(is_root_account("root") && !is_root_account("nobody"));
+            assert_eq!(user_id("root"), Some(0));
+            assert_eq!(user_id("no-such-account"), None);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let now = 20_000 * 24 * 3600 + 5;
+            assert!(!has_expired(-1, now) && !has_expired(20_001, now));
+            assert!(has_expired(20_000, now) && has_expired(0, now));
+        }
         assert!(resolve_run_as(None, "a b", "", false).is_err());
     }
 
