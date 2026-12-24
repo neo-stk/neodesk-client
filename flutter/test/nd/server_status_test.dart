@@ -96,4 +96,60 @@ void main() {
     expect(builds, first + 1);
     expect(find.text('off'), findsOneWidget);
   });
+
+  testWidgets('a server that waits for an administrator has an Allow button',
+      (tester) async {
+    var asked = 0;
+    Future<void> show(bool waits) => pumpScreen(
+          tester,
+          ServerSummary(
+            connected: true,
+            server: 'desk.example',
+            relay: '',
+            api: 'https://desk.example',
+            keyText: 'KEY',
+            onAllow: waits ? () => asked++ : null,
+            actions: const [],
+          ),
+          size: const Size(800, 400),
+        );
+    await show(true);
+    expect(find.textContaining('An administrator has to allow it'),
+        findsOneWidget);
+    expect(find.textContaining('without asking'), findsNothing);
+    await tester.tap(find.text('Allow'));
+    expect(asked, 1);
+    await show(false);
+    expect(find.text('Allow'), findsNothing);
+  });
+
+  testWidgets('without a button the page names the command', (tester) async {
+    await pumpScreen(
+      tester,
+      const ServerSummary(
+        connected: true,
+        server: 'desk.example',
+        relay: '',
+        api: 'https://desk.example',
+        keyText: 'KEY',
+        allowCommand: 'sudo neodesk --allow-server',
+        staffAsk: true,
+        actions: [],
+      ),
+      size: const Size(800, 400),
+    );
+    expect(find.textContaining('An administrator has to allow it'),
+        findsOneWidget);
+    expect(find.textContaining("staff can't connect without asking"),
+        findsOneWidget);
+    expect(find.text('sudo neodesk --allow-server'), findsOneWidget);
+    expect(find.text('Allow'), findsNothing);
+  });
+
+  test('the page draws again once the server is allowed', () {
+    const waiting =
+        ServerReading(options: {}, connected: true, waits: true);
+    expect(waiting.sameAs(const ServerReading(options: {}, connected: true)),
+        isFalse);
+  });
 }

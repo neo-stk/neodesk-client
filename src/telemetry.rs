@@ -1290,11 +1290,12 @@ fn command_refused(command: &str) -> bool {
 }
 
 /// The commands the app answers at the sign-in screen of macOS and Linux
-/// (`common::serves_sign_in_screen`). It can have full rights there, for the
-/// screen, the keyboard and the mouse, while it runs as the signed-in person
-/// otherwise. So whatever isn't named here, a new command too, waits for
+/// (`common::serves_sign_in_screen`), and for a server that may not use its
+/// full rights (server_rights.rs). It can have full rights at the sign-in
+/// screen, for the screen, the keyboard and the mouse, while it runs as the
+/// signed-in person otherwise. So whatever isn't named here, a new command too, waits for
 /// somebody to sign in or is refused.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 const AT_SIGN_IN_SCREEN: &[&str] = &[
     "collect.hardware",
     "collect.metrics",
@@ -1306,7 +1307,7 @@ const AT_SIGN_IN_SCREEN: &[&str] = &[
 ];
 
 /// What becomes of a command at the sign-in screen.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[derive(Debug, PartialEq)]
 enum AtSignInScreen {
     Runs,
@@ -1316,7 +1317,7 @@ enum AtSignInScreen {
     Refused,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn at_sign_in_screen(command: &str) -> AtSignInScreen {
     if AT_SIGN_IN_SCREEN.contains(&command) {
         AtSignInScreen::Runs
@@ -1357,6 +1358,17 @@ pub fn process_commands_at(commands: &[Value], arrived: std::time::Instant) -> V
                     continue;
                 }
             }
+        }
+        // The same list where an administrator hasn't allowed the server to use
+        // the service's full rights. A fleet task hears so (fleet/mod.rs)
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        if at_sign_in_screen(command_name) == AtSignInScreen::Refused && crate::server_rights::withheld() {
+            results.push(json!({
+                "id": id,
+                "status": "permission_denied",
+                "result": {"status": "permission_denied", "code": "not_elevated", "data": {}},
+            }));
+            continue;
         }
         // Fleet commands keep their own record of what ran, so a command the
         // server sends again while it runs, or after its result got lost, is
@@ -1786,7 +1798,7 @@ mod tests {
     }
 
     /// A command nobody thought of for the sign-in screen doesn't run there.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn at_the_sign_in_screen_only_the_named_commands_run() {
         for command in ["collect.metrics", "collect.hardware", "response.end_sessions"] {

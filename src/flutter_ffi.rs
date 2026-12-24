@@ -2829,6 +2829,27 @@ pub fn main_get_common(key: String) -> String {
     if key == "nd-device-managed" {
         return crate::onboard::device_managed().to_string();
     }
+    // Whether the Server page offers to allow the server full rights, the
+    // offer taken, and the command for it where the page can't ask for the
+    // rights (server_rights.rs)
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if key == "nd-server-offer" {
+        return crate::server_rights::offer(&crate::ui_interface::options()).to_string();
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if key == "nd-server-allow-command" {
+        return crate::server_rights::command();
+    }
+    #[cfg(windows)]
+    if key == "nd-server-allow" {
+        return match crate::platform::windows::allow_server_as_admin() {
+            Ok(allowed) => allowed.to_string(),
+            Err(err) => {
+                log::warn!("The server was not allowed: {err}");
+                false.to_string()
+            }
+        };
+    }
     if key == "is-printer-installed" {
         #[cfg(target_os = "windows")]
         {
@@ -2953,6 +2974,7 @@ pub fn main_get_common_sync(key: String) -> SyncReturn<String> {
         || key == "nd-update-check"
         || key.starts_with("nd-tickets-")
         || key == "nd-screenshot"
+        || key == "nd-server-allow"
     {
         return SyncReturn("error:unsupported".to_owned());
     }

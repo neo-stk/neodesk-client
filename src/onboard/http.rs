@@ -44,6 +44,9 @@ pub enum OnboardError {
     SessionEnded,
     /// The device has no ID yet.
     NoDeviceId,
+    /// The server this computer is on is allowed full rights, and the join
+    /// brings another key or API address (server_rights.rs).
+    Locked,
     /// Any other answer.
     Server(u16),
 }
@@ -64,6 +67,7 @@ impl OnboardError {
             OnboardError::WrongState => "wrong_state",
             OnboardError::SessionEnded => "ended",
             OnboardError::NoDeviceId => "no_device_id",
+            OnboardError::Locked => "locked",
             OnboardError::Server(_) => "server_error",
         }
     }
@@ -102,6 +106,7 @@ impl OnboardError {
             OnboardError::WrongState => words("nd-join-error-wrong-state", &[]),
             OnboardError::SessionEnded => words("nd-join-error-ended", &[]),
             OnboardError::NoDeviceId => words("nd-join-error-no-id", &[]),
+            OnboardError::Locked => words("nd-set-locked", &[]),
             OnboardError::Server(status) => {
                 words("nd-join-error-server", &[server, status.to_string().as_str()])
             }

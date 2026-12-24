@@ -112,6 +112,11 @@ pub fn accept(id: i64, command: &str, args: &Value, refused: bool) -> Option<Val
         }
         return Some(entry(id, "permission_denied", result));
     }
+    // A script and a scan too have the service's rights where it runs them
+    if crate::server_rights::withheld() {
+        let refusal = run::admin_required();
+        return Some(entry(id, refusal.status, run::refusal_result(run::run_id_of(args), &refusal)));
+    }
     if !is_fleet_command(command) {
         return Some(entry(
             id,

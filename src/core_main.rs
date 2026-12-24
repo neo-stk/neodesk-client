@@ -628,6 +628,38 @@ pub fn core_main() -> Option<CoreMainAction> {
                 }
             }
             return None;
+        } else if args[0] == "--allow-server" {
+            // An administrator allows the server of this computer to use the
+            // service's full rights (server_rights.rs)
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                if !(crate::platform::is_installed() && is_root()) {
+                    cli_refuse(CLI_NEEDS_ADMIN);
+                }
+                let shown = crate::server_rights::Shown::of(&crate::ipc::get_options());
+                let Some((shown, hosts)) = shown.and_then(|shown| shown.hosts().map(|hosts| (shown, hosts))) else {
+                    cli_refuse("This computer has no server to allow, or its address or key isn't a plain one. Check the server's address and key first.");
+                };
+                let confirmed = shown.confirmed();
+                println!("Server: {hosts}\nKey: {}", shown.key);
+                if !confirmed {
+                    println!("NeoDesk couldn't confirm over HTTPS that this server has this key.");
+                }
+                // The Server page starts this elevated: the administrator
+                // sees here which server it is, in a window that nobody
+                // without rights can answer
+                #[cfg(windows)]
+                if args.get(1).map(String::as_str) == Some("--ask")
+                    && !crate::platform::windows::ask_to_allow_server(&hosts, &shown.key, confirmed)
+                {
+                    std::process::exit(1);
+                }
+                match crate::ipc::command::hand_over(crate::ipc::command::Change::AllowServer(shown.to_text())) {
+                    Ok(_) => println!("Allowed. This server may run tasks with full rights on this computer."),
+                    Err(err) => cli_refuse(&err.to_string()),
+                }
+            }
+            return None;
         } else if args[0] == "--clear-unattended-access" {
             // An administrator of the device clears the server's
             // unattended access decision, for a device that left NeoDesk
@@ -659,8 +691,9 @@ pub fn core_main() -> Option<CoreMainAction> {
             });
             std::process::exit(if unlocked { 0 } else { 1 });
         } else if args[0] == "--import-config" {
-            if args.len() == 2 {
-                if let Err(refusal) = import_config_command(&args[1], is_root()) {
+            let administrator = args.get(2).map(String::as_str) == Some("--by-administrator");
+            if args.len() == 2 || administrator {
+                if let Err(refusal) = import_config_command(&args[1], is_root(), administrator) {
                     cli_refuse(refusal);
                 }
             }
@@ -954,7 +987,8 @@ pub fn core_main() -> Option<CoreMainAction> {
 /// runs it. Like `--option` and `--config` it needs administrator rights,
 /// so it can't stand in for the settings the Server and Security pages
 /// keep under Unlock.
-fn import_config_command(path: &str, is_root: bool) -> Result<(), &'static str> {
+/// `administrator`: the settings are those of an administrator's account.
+fn import_config_command(path: &str, is_root: bool, administrator: bool) -> Result<(), &'static str> {
     if !is_root {
         return Err(CLI_NEEDS_ADMIN);
     }
@@ -970,16 +1004,19 @@ fn import_config_command(path: &str, is_root: bool) -> Result<(), &'static str> 
     } else {
         std::env::current_dir().unwrap().join(path)
     };
-    import_config(&filepath.to_string_lossy());
+    import_config(&filepath.to_string_lossy(), administrator);
     Ok(())
 }
 
 /// `--import-config`, run as the service by an install: see
 /// [`config::Config::import_profile`].
-fn import_config(path: &str) {
+fn import_config(path: &str, administrator: bool) {
     log::info!("import config from {path:?}");
     let outcome = config::Config::import_profile(std::path::Path::new(path));
     log::info!("import config: {outcome:?}");
+    if outcome != config::ProfileImport::KeptServiceConfig {
+        crate::server_rights::note_import(administrator);
+    }
     // A run before the install sealed requests with the profile's key; the
     // service that holds that key now continues above its numbers, or the
     // server reads its heartbeats as replays until it catches up
@@ -1140,6 +1177,7 @@ fn is_service_settings_command(args: &[String]) -> bool {
             | Some("--assign")
             | Some("--deploy")
             | Some("--clear-unattended-access")
+            | Some("--allow-server")
     )
 }
 
@@ -1295,10 +1333,10 @@ mod tests {
         let profile = std::env::temp_dir().join("neodesk-import-config-test.toml");
         std::fs::write(&profile, "").unwrap();
         let path = profile.to_string_lossy();
-        assert_eq!(import_config_command(&path, false), Err(CLI_NEEDS_ADMIN));
+        assert_eq!(import_config_command(&path, false, true), Err(CLI_NEEDS_ADMIN));
         // An empty profile changes nothing, so the test runs it as the
         // service would
-        assert_eq!(import_config_command(&path, true), Ok(()));
+        assert_eq!(import_config_command(&path, true, false), Ok(()));
         std::fs::remove_file(&profile).ok();
     }
 

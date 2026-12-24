@@ -1068,7 +1068,7 @@ fn join_with(console: Option<Console>, code: &str) -> Result<(Joined, Console), 
     if crate::headless::ENABLED {
         crate::headless::before_join_settings();
     }
-    apply_join(&joined, &device.device_id);
+    apply_join(&joined, &device.device_id)?;
     #[cfg(any(target_os = "linux", windows))]
     if crate::headless::ENABLED {
         crate::headless::after_join_settings();
@@ -1123,21 +1123,15 @@ fn joined_line(answered: &Console, device_name: &str, id: &str) -> String {
 
 /// Takes over the server settings of a join, in the server process when one
 /// runs, and hands it the device token.
-fn apply_join(joined: &Joined, device_id: &str) {
-    let mut options = crate::ipc::get_options();
-    for (key, value) in join::option_changes(&joined.server) {
-        if value.is_empty() {
-            options.remove(key);
-        } else {
-            options.insert(key.to_owned(), value);
-        }
-    }
+fn apply_join(joined: &Joined, device_id: &str) -> Result<(), OnboardError> {
+    let mut changes: Vec<(String, String)> = join::option_changes(&joined.server)
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect();
     if !joined.console.is_empty() {
-        options.insert(OPTION_CONSOLE.to_owned(), joined.console.clone());
+        changes.push((OPTION_CONSOLE.to_owned(), joined.console.clone()));
     }
-    if let Err(err) = crate::ipc::set_options(options) {
-        log::warn!("Join settings not saved: {err}");
-    }
+    take_join_options(changes)?;
     let api = crate::get_api_server(
         joined.server.api_server.clone(),
         joined.server.id_server.clone(),
@@ -1157,6 +1151,38 @@ fn apply_join(joined: &Joined, device_id: &str) {
             log::warn!("The service did not take the device token of the join");
         }
     }
+    Ok(())
+}
+
+/// Stores the server of a join. An administrator who joins allows the server
+/// full rights with it, also at the root service of Linux and macOS
+/// (server_rights.rs). Anyone else can't replace the key or the API address of
+/// a server that is allowed.
+fn take_join_options(changes: Vec<(String, String)>) -> Result<(), OnboardError> {
+    if crate::platform::is_installed() && crate::core_main::is_root() {
+        if let Err(err) = crate::ipc::command::hand_over(crate::ipc::command::Change::Options(changes)) {
+            log::warn!("Join settings not saved: {err}");
+        }
+        return Ok(());
+    }
+    let current = crate::ipc::get_options();
+    let mut options = current.clone();
+    for (key, value) in changes {
+        if value.is_empty() {
+            options.remove(&key);
+        } else {
+            options.insert(key, value);
+        }
+    }
+    let replaces = !crate::server_rights::keeps_allowed(&options, &current);
+    if let Err(err) = crate::ipc::set_options(options) {
+        log::warn!("Join settings not saved: {err}");
+    }
+    // The service took it from an unlocked window alone
+    if replaces && crate::server_rights::keeps_allowed(&crate::ipc::get_options(), &current) {
+        return Err(OnboardError::Locked);
+    }
+    Ok(())
 }
 
 /// Keeps the device token of a join or a pairing in this process, which runs

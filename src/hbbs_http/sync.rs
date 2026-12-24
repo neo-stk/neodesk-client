@@ -1050,6 +1050,23 @@ fn strategy_option_locked(key: &str) -> bool {
     if key == crate::kx_minimum::OPTION || key == crate::kx_minimum::SERVER_OPTION {
         return true;
     }
+    // No server allows itself, and until it is allowed it leaves alone what a
+    // person needs an administrator for
+    if matches!(
+        key,
+        crate::server_rights::OPTION | crate::server_rights::SET_KEY | crate::server_rights::PRESET_TAKEN
+    ) {
+        return true;
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if crate::settings_lock::LOCKED_OPTIONS.contains(&key) && crate::server_rights::leaves_locked_settings() {
+        return true;
+    }
+    // Who joined NeoDesk Headless said whether its shell runs as root
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if key == crate::headless::OPTION_SHELL_ROOT {
+        return true;
+    }
     // What only the service writes for itself: the record of the display
     // settings Windows privacy mode changed, which it writes back beneath HKLM
     if config::HOST_OPTIONS.contains(&key) {
@@ -1880,9 +1897,25 @@ mod nudge_tests {
     /// the sealed answer's own field does (#1017).
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
+    fn a_server_that_is_not_allowed_changes_no_locked_setting() {
+        {
+            let _open = crate::server_rights::test_granted(false);
+            for key in crate::settings_lock::LOCKED_OPTIONS {
+                assert!(strategy_option_locked(key), "{key}");
+            }
+            assert!(!strategy_option_locked("enable-check-update"));
+        }
+        let _allowed = crate::server_rights::test_granted(true);
+        assert!(!strategy_option_locked("approve-mode"));
+        // How NeoDesk Headless was joined stays, whichever server it is
+        assert!(strategy_option_locked(crate::headless::OPTION_SHELL_ROOT));
+    }
+
+    #[test]
     fn a_strategy_cannot_write_the_unattended_decision() {
         assert!(strategy_option_locked(crate::onboard::unattended_off::OPTION));
         assert!(strategy_option_locked(crate::kx_minimum::OPTION));
+        assert!(strategy_option_locked(crate::server_rights::OPTION));
         assert!(strategy_option_locked(crate::kx_minimum::SERVER_OPTION));
     }
 

@@ -243,6 +243,12 @@ fn rollback_requires_the_exact_signed_transition() {
             running, Some(profile), "x86_64", "portable",
         )
     };
+    {
+        // A server that no administrator allowed gets no older version in
+        let _open = crate::server_rights::test_granted(false);
+        assert!(package(&hint, "0.0.15", "prof1", &sig).is_err());
+    }
+    let _allowed = crate::server_rights::test_granted(true);
     assert_eq!(package(&hint, "0.0.15", "prof1", &sig).unwrap().version, "0.0.14");
     assert!(package(&hint, "0.0.16", "prof1", &sig).is_err());
     assert!(package(&hint, "0.0.15", "prof2", &sig).is_err());

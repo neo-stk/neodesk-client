@@ -381,6 +381,12 @@ pub fn set_peer_option(id: String, name: String, value: String) {
     c.store(&id);
 }
 
+/// The options of the service as this window last read them.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn options() -> HashMap<String, String> {
+    OPTIONS.lock().unwrap().clone()
+}
+
 #[inline]
 pub fn get_options() -> String {
     let options = {
@@ -531,7 +537,12 @@ pub fn set_option(key: String, value: String) {
         } else {
             options.insert(key.clone(), value.clone());
         }
-        ipc::set_options(options.clone()).ok();
+        let mut sent = options.clone();
+        // A window with administrator rights allows the server it sets
+        if key == config::keys::OPTION_KEY {
+            sent.insert(crate::server_rights::SET_KEY.to_owned(), value.clone());
+        }
+        ipc::set_options(sent).ok();
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {

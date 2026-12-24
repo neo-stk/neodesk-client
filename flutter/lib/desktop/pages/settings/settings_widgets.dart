@@ -479,6 +479,9 @@ class ServerSummary extends StatelessWidget {
     required this.keyText,
     this.joinedLine,
     this.tokenLine,
+    this.onAllow,
+    this.allowCommand = '',
+    this.staffAsk = false,
     required this.actions,
   });
 
@@ -489,6 +492,16 @@ class ServerSummary extends StatelessWidget {
   final String keyText;
   final String? joinedLine;
   final String? tokenLine;
+
+  /// Set while an administrator still has to allow the server full rights.
+  final VoidCallback? onAllow;
+
+  /// The command for it where the page has no button (Linux and macOS).
+  final String allowCommand;
+
+  /// Whether the organization lets its staff connect without asking, which
+  /// waits for that too.
+  final bool staffAsk;
   final List<Widget> actions;
 
   static String shortKey(String key) =>
@@ -543,6 +556,24 @@ class ServerSummary extends StatelessWidget {
             if (tokenLine != null) NdFact(tr('nd-set-device-token'), tokenLine!),
           ]),
           const SizedBox(height: 16),
+          if (onAllow != null || allowCommand.isNotEmpty) ...[
+            Text(
+                [
+                  tr('nd-server-rights-open'),
+                  if (staffAsk) tr('nd-server-rights-staff'),
+                ].join(' '),
+                style: t.body),
+            const SizedBox(height: 8),
+            if (onAllow != null)
+              NdButton(
+                  label: tr('nd-allow'),
+                  kind: NdButtonKind.primary,
+                  onPressed: onAllow)
+            else
+              SelectableText(allowCommand,
+                  style: t.mono.copyWith(fontSize: 14, height: 20 / 14)),
+            const SizedBox(height: 16),
+          ],
           Wrap(spacing: 8, runSpacing: 8, children: actions),
         ],
       ),

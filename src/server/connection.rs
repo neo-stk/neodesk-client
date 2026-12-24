@@ -4064,6 +4064,13 @@ impl Connection {
                 sleep(1.).await;
                 return false;
             }
+            // Whoever gets a shell or the files of NeoDesk Headless comes with
+            // the server's word, so an administrator has to allow it first
+            if crate::server_rights::closes_headless() && login_needs_person(lr.union.as_ref()) {
+                self.send_login_error(crate::server_rights::HEADLESS_CLOSED).await;
+                sleep(1.).await;
+                return false;
+            }
             match lr.union {
                 Some(login_request::Union::FileTransfer(ft)) => {
                     if !Self::permission(
