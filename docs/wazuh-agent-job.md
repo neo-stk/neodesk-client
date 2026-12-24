@@ -12,9 +12,10 @@ of its device identity (register, sysinfo and the verified heartbeat), and
 `wazuh_agent_v2` when it takes remove, manage and upgrade (below). `wazuh_agent_v3`
 says that it takes over an agent of a former server (`take_over`). A client
 on Linux that runs as root (NeoDesk Headless, or the root service) and a
-client on Windows that runs as the SYSTEM service list both; macOS lists
-nothing and answers the job with `unsupported_os` until the Companion's
-root service takes administrator tasks (neodesk#885). The server sends the
+client on Windows that runs as the SYSTEM service list both. On macOS the
+installed Companion lists them while its background service, which runs the
+job as root, takes work over its own channel (docs/root-channel.md);
+NeoDesk Desktop there lists nothing. The server sends the
 job only to a device whose last verified identity lists it and whose
 system is Linux, Windows or macOS; to
 any other device it refuses before anything is registered in Wazuh, with
@@ -67,7 +68,7 @@ device signed; a heartbeat without one gets no commands. Instead of
 | `manager.protocol` | `tcp` (default) or `udp`. |
 | `manager.version` | The manager's version, `X.Y.Z`. The client installs no package above it. |
 | `packages` | 1 to 8 entries; the client takes the first whose `os`, `arch` and `format` fit this device. |
-| `packages[].os` | `linux` or `windows`; `macos` is accepted in the job and kept for the macOS part, which no client runs yet (no client there lists the capability, so the server sends it nothing). The server names no macOS package of Wazuh 4.10.5: the checksums Wazuh publishes for them don't match the files it serves. |
+| `packages[].os` | `linux`, `windows` or `macos`. The server names no macOS and no rpm package of Wazuh 4.10.5: the checksums Wazuh publishes for them don't match the files it serves. |
 | `packages[].arch` | `x86_64`, `aarch64` or `any`. |
 | `packages[].format` | `deb` or `rpm` (`msi` for Windows, `pkg` for macOS: Wazuh's `intel64` package as `x86_64`, its `arm64` as `aarch64`). Linux takes `deb` where dpkg is the package manager, else `rpm`. |
 | `packages[].version` | `X.Y.Z`, never above `manager.version`. |
@@ -91,7 +92,7 @@ capabilities besides `wazuh_agent_v1`; the server sends them only to such a
 client and refuses them before anything is queued for any other
 (`client_too_old`). None of them carries a key or an `enrolment`. Each
 runs within `timeout_seconds` like `ensure`, refuses unless the client
-runs with full rights on Linux or Windows (`not_elevated`, `unsupported_os` as for `ensure`),
+runs with full rights (`not_elevated` as for `ensure`),
 and treats the agent's folder as `ensure` does (below). Only the codes in
 "The answer" end them, plus `uninstall_failed`.
 
@@ -145,10 +146,16 @@ On Windows the service `WazuhSvc` is stopped, the product is removed with
 the uninstall entry called "Wazuh Agent" in the registry; 3010 and 1605
 count as done), and what is left of the agent's folder is removed once only
 administrators can change it (below). `installed: false` needs the folder,
-the product and the service gone. macOS (`launchctl bootout
-system/com.wazuh.agent`, `/Library/Ossec` removed, `pkgutil --forget
-com.wazuh.pkg.wazuh-agent`, the `wazuh` user and group deleted) follows when
-its client announces the job.
+the product and the service gone.
+
+macOS has no uninstaller for a package, so the client takes the steps Wazuh
+documents: `wazuh-control stop` and `launchctl bootout
+system/com.wazuh.agent`, the job's file in `/Library/LaunchDaemons` and the
+launcher older packages keep in `/Library/StartupItems/WAZUH` removed,
+`/Library/Ossec` removed as the folder is on Linux, the `wazuh` user and
+group deleted, and `pkgutil --forget com.wazuh.pkg.wazuh-agent`. A user or
+group that can't be deleted doesn't fail the job. `installed: false` needs
+the folder, the package's receipt and the launchd job gone.
 
 **`manage`**: NeoDesk takes over an agent someone else installed, without
 reinstalling it or enrolling it again.
@@ -277,7 +284,8 @@ like any other `ensure`, and the record stays.
 Whether NeoDesk manages the agent is NeoDesk's record, not something read
 from the agent's files. The client keeps it in the file `managed.json` of
 its own folder `/var/lib/neodesk-wazuh` (`C:\Program Files\NeoDesk Wazuh` on
-Windows, SYSTEM and Administrators only), which it opens as it opens the
+Windows, SYSTEM and Administrators only; `/Library/Application
+Support/NeoDesk Wazuh` on macOS), which it opens as it opens the
 device audit folder (parent chain checked, made with its final rights,
 root only), as a state file of that folder (a regular file of root with
 one link, at most a few KiB, replaced by an exclusive new file and a
@@ -320,9 +328,8 @@ copy after hashing).
 
 ## What `ensure` does
 
-1. Refuses unless the client runs as root on Linux or as SYSTEM on
-   Windows. Answer: status `permission_denied`, code `not_elevated`; on
-   macOS status `unsupported`, code `unsupported_os`.
+1. Refuses unless the client runs as root on Linux and macOS or as SYSTEM
+   on Windows. Answer: status `permission_denied`, code `not_elevated`.
 2. Reads the agent as `report` does, and NeoDesk's state. When an agent is
    there (its folder or its package) and NeoDesk has no valid record of a
    finished install: status `error`, code `agent_not_managed`, nothing
@@ -354,12 +361,22 @@ copy after hashing).
    environment. Wazuh's installer writes the manager into its own stock
    block; without it the agent tries the placeholder `MANAGER_IP` first and
    connects a minute late on every reconnect (measured on 4.14.11).
+   On macOS `installer -pkg … -target /`, which hands no environment on:
+   the package's postinstall runs `/tmp/wazuh_envs` as a shell script of
+   root's instead, and packages of 4.10 do so whoever wrote it. So the
+   client removes whatever is at that name, makes the file itself (new,
+   root, 0600; the manager for a fresh install, empty for an upgrade)
+   before every installer run and removes it afterwards.
 6. Writes the NeoDesk block into the agent's `ossec.conf` (below).
 7. Writes `client.keys` as the single line
    `<agent_id> <agent_name> any <key>`. When the file holds that line
    already, with its fixed owner and mode, nothing is written.
 8. Starts the service (`wazuh-agent` through systemd, else
-   `wazuh-control`), restarting it when the block or the keys changed.
+   `wazuh-control`; on macOS the launchd job `com.wazuh.agent`, taken out
+   and put in again), restarting it when the block or the keys changed.
+   The launchd job is a launcher that stays when the agent ended, so on
+   macOS the service counts as running while the process of the agent's
+   pid file is there.
 9. Waits up to 90 seconds (within the job's time) for `status='connected'`
    in the agent's state file `wazuh-agentd.state`, counted only from a
    state file written after this run started or restarted the service
@@ -381,8 +398,10 @@ the next `ensure` answers `agent_not_managed` for it.
 
 ### Files in the agent's folder
 
-The client trusts nothing it finds in `/var/ossec/etc`, which belongs to
-Wazuh's own account (`wazuh:wazuh` 0770):
+The client trusts nothing it finds in `/var/ossec/etc`
+(`/Library/Ossec/etc` on macOS, where everything below holds with
+`/Library/Ossec` for `/var/ossec`), which belongs to Wazuh's own account
+(`wazuh:wazuh` 0770):
 
 - It walks to the folder through folder handles without following links,
   each folder from `/` to `/var/ossec` owned by root and writable by no
@@ -468,20 +487,29 @@ device's system name says it uses), with nothing of the device's or the
 job's text in them.
 
 A check that can't apply to a kind of install is left out of that
-kind's text rather than reading "not applicable" or failed:
+kind's text rather than reading "not applicable" or failed. macOS gets no
+policy yet. Elsewhere:
 
-- NeoDesk Desktop on Windows has no version check: the MSI keeps the
-  version under its product code, only the exe installer under the
-  app's name.
+- On Windows the version check reads `HKEY_LOCAL_MACHINE\SOFTWARE\NeoDesk\<app name>`,
+  value `Version`, which NeoDesk Desktop and NeoDesk Headless write at
+  install, at an update and at each start of their service, for the exe
+  installer and the MSI alike. Clients released up to 1.6.0 don't write
+  it and fail the check until they are updated: the check's first rule
+  asks for the key, so a missing value reads as failed in Wazuh, not as
+  "not applicable".
 - The Companion gets a policy only when its identity says `companion`
   (the MSI's install-time file with `companion=Y`); its ID server and
-  key checks read that file, and it has no version check either. One
+  key checks read that file. It has no version check: its version
+  counts on its own and is not the client version the minimum names. One
   built by the console's generator has its server in the signed config,
   which no check can read, and gets no policy.
 - Linux has a version check only when the device's system name says
   whether it uses dpkg or rpm. NeoDesk Headless from the tar.gz has no
   package to ask and fails the version check: set no minimum version for
   such a fleet.
+- On every system a pre-release of the minimum itself counts as older:
+  with a minimum of 1.6.0, 1.6.0-rc.4 (1.6.0~rc.4 in a package) fails and
+  1.6.1-rc.1 passes.
 - The unattended check (Desktop) follows what the server decides for the
   device: the organization's connection mode first (`ask_always`: off,
   `unattended`: on), then the device's access policy; it is there only
@@ -600,7 +628,7 @@ members besides `run_id`, `started_at`, `finished_at`:
 | `ok` | Done; for `ensure` the agent is connected. |
 | `error` | `code` says why: `invalid_job`, `unsupported_action`, `no_package`, `package_newer_than_manager`, `agent_newer_than_manager`, `agent_not_managed`, `agent_managed_elsewhere`, `version_unreadable`, `agent_folder_unsafe`, `file_changed`, `block_changed`, `rollback_failed`, `enrolment_missing`, `download_failed`, `download_too_large`, `hash_mismatch`, `install_failed`, `config_failed`, `keys_failed`, `service_failed`, `not_connected`, `busy` (another changing job ran for all of this one's time); for `remove` also `uninstall_failed`, for `manage` and `upgrade` `agent_missing`. |
 | `permission_denied` | `not_elevated`. |
-| `unsupported` | `unsupported_os` (macOS in this version). |
+| `unsupported` | `unsupported_os` (a system Wazuh has no agent for here). |
 
 `changes` names what this run changed: `installed`, `upgraded`, `config`,
 `keys`, `service`, `removed`. `output` is a sentence for the console and never holds a
@@ -639,8 +667,8 @@ in each `wazuh_agent` answer, and for `action: report`:
 
 | Member | Source |
 |---|---|
-| `supported` | `false` on macOS in this version; the rest is then empty. |
-| `readable` | Whether the client could read the agent's files. A client without full rights on Linux can't (`/var/ossec` is `root:wazuh` 0750). |
+| `supported` | `false` on a system the job doesn't run on; the rest is then empty. |
+| `readable` | Whether the client could read the agent's files. A client without full rights on Linux and macOS can't (the agent's folder is `root:wazuh` 0750). On a Mac whose background service takes work, that service sends the report. |
 | `installed` | The service (`wazuh-agent.service`) or the agent's folder exists. |
 | `managed` | NeoDesk's state is a valid record of a finished install with the same agent id and key fingerprint as `client.keys`. |
 | `version` | `VERSION.json` (4.12 and later), else `VERSION="v…"` in `bin/wazuh-control`. |
