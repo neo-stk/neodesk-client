@@ -308,10 +308,12 @@ pub fn place_own() -> ResultType<()> {
     let Some(own) = service_copy::bundle_of_program(&exe) else {
         bail!("{} is in no app", exe.display());
     };
-    service_copy::take(library(), &app, &own, &check_copy, &|_| None, &run_tool)
+    service_copy::take(library(), &app, &own, &check_copy, &trial_name, &run_tool)
         .map_err(|err| anyhow!("the copy that runs as root: {err}"))?;
-    // This program is that service, and it runs
-    service_copy::place_starter(library(), &app, &run_tool).map_err(|err| anyhow!("the starter: {err}"))?;
+    // The starter that looks after a copy on trial is the one of before
+    if on_trial().is_none() || !service_copy::starter(library(), &app).is_file() {
+        service_copy::place_starter(library(), &app, &run_tool).map_err(|err| anyhow!("the starter: {err}"))?;
+    }
     log::info!("The copy that runs as root is the one of {}", own.display());
     Ok(())
 }
@@ -490,6 +492,23 @@ fn named(seen: &Seen) -> String {
     format!("{} {}", seen.0, seen.1)
 }
 
+/// What a copy is called while it is on trial: as [`Seen`] in /Applications,
+/// where an update puts it before.
+fn trial_name(copy: &Path) -> Option<String> {
+    Some(named(&(version_of(copy), changed_at(&app_in_applications()))))
+}
+
+/// Why the silent update leaves the service alone now.
+pub fn holds_updates() -> Option<service_copy::Hold> {
+    service_copy::hold(library(), &crate::get_app_name(), AGAIN_AFTER_START)
+}
+
+/// Whether the version that was put in last didn't last, and the one before
+/// runs again.
+pub fn went_back() -> bool {
+    service_copy::refused_note(library(), &crate::get_app_name()).exists()
+}
+
 fn on_trial() -> Option<String> {
     service_copy::on_trial(library(), &crate::get_app_name())
 }
@@ -576,8 +595,7 @@ fn take_in(app: &Path, own: &str) -> ResultType<()> {
     if !super::plists_are_own() {
         write_plists()?;
     }
-    let trial = |copy: &Path| Some(named(&(version_of(copy), changed_at(app))));
-    service_copy::take(library(), &crate::get_app_name(), app, &accept, &trial, &run_tool).map_err(|err| anyhow!(err))
+    service_copy::take(library(), &crate::get_app_name(), app, &accept, &trial_name, &run_tool).map_err(|err| anyhow!(err))
 }
 
 /// Has launchd read the file of the service again and start it. The sessions of
@@ -629,6 +647,11 @@ fn detached(commands: &str) {
 /// `service --start <service>`, which launchd starts: becomes the shell script
 /// that starts the service in the copy (service_copy::START).
 pub fn run_starter(service: &str) -> i32 {
+    let own = std::env::current_exe().ok().and_then(|starter| service_copy::service_of_starter(&starter));
+    if own.as_deref() != Some(Path::new(service)) {
+        eprintln!("{service} is not the service this program starts");
+        return 1;
+    }
     let err = Command::new("/bin/sh").args(["-c", service_copy::START, service]).exec();
     eprintln!("/bin/sh: {err}");
     let err = Command::new(service).exec();

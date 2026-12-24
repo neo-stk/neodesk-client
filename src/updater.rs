@@ -584,6 +584,18 @@ pub fn start_auto_update_macos() {
                 if schedule.due(now) {
                     let outcome = if !auto_update_allowed() || previous_update_failed_recently() {
                         Outcome::Done
+                    } else if let Some(hold) = crate::platform::macos::holds_updates() {
+                        use crate::platform::macos::service_copy::Hold;
+                        match hold {
+                            Hold::Trial => {
+                                log::info!("[root-update] The version that runs is on trial, the update waits.");
+                                Outcome::Retry
+                            }
+                            Hold::Refused => {
+                                log::info!("[root-update] The last new version did not run well, no new try today.");
+                                Outcome::Done
+                            }
+                        }
                     } else if !has_no_active_conns_ipc() {
                         log::info!("[root-update] Active session in progress, the update waits.");
                         Outcome::Retry

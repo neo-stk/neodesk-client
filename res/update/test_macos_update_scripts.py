@@ -410,6 +410,7 @@ touch "$daemon"
             agent_plist_bak=staging / "agent.bak",
             restore_copy=f"if [ -e {root_copy}.before ]; then /bin/mv {root_copy}.before {root_copy}; fi",
             settle_copy=f"/bin/rm -f {root_copy}.before",
+            copy_stays="false" if scenario == "went_back" else "true",
         )
         result = subprocess.run(
             ["/bin/sh", "-c", stubs + script], text=True, capture_output=True, timeout=30,
@@ -437,6 +438,8 @@ touch "$daemon"
             ("copy_failed", "ditto failed"),
             ("rename_failed", "replacement mv failed"),
             ("daemon_failed", "daemon failed readiness check"),
+            # It ran, ended again and again, and the one before is back
+            ("went_back", "the new service did not last"),
         ):
             with self.subTest(scenario=scenario):
                 result, app, staging, result_file, seen, plists = self.run_update(scenario)
