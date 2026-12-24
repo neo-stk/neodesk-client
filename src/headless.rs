@@ -380,8 +380,20 @@ pub fn refusal_words(reason: &str, kind: Kind) -> String {
 /// Asks the console about the relay session; the answer's status and body
 /// when it came within [`WAIT`].
 pub async fn ask(session: &str, secret: &str, kind: Kind) -> Option<(u16, Value)> {
-    let access = crate::nd_chat::access()?;
+    ask_with(&crate::nd_chat::access()?, session, secret, kind).await
+}
+
+async fn ask_with(
+    access: &crate::nd_chat::Access,
+    session: &str,
+    secret: &str,
+    kind: Kind,
+) -> Option<(u16, Value)> {
     let console = crate::onboard::Console::from_base(&access.api)?;
+    if !console.https {
+        // The server's own answer over plain HTTP, where it vouches for nobody
+        return Some((409, json!({ "error": "not_vouched", "reason": "not_https" })));
+    }
     let (nonce, nonce_text) = crate::hbbs_http::signed_answer::nonce();
     let body = json!({ "session": session, "secret": secret, "kind": kind.wire() });
     let request = serde_json::to_vec(&body).unwrap_or_default();
@@ -751,6 +763,29 @@ key=OLD
         );
         assert!(matches!(decide(None, "123", "s1", Kind::Terminal), Decision::Refuse(_)));
         assert!(matches!(decide(Some((500, &json!({}))), "123", "s1", Kind::Terminal), Decision::Refuse(_)));
+    }
+
+    /// Over plain HTTP nobody gets in by an answer, whoever gives it.
+    #[tokio::test]
+    async fn a_shell_caller_is_not_asked_about_over_plain_http() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let (seen, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0u8; 4096]);
+                let _ = seen.send(());
+                let body = json!({"success": true, "vouched": true, "device_id": "123", "session": "s1", "kind": "terminal", "run_as": "ops"}).to_string();
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let access = crate::nd_chat::Access { api, device_id: "123".to_owned(), token: "t0k".to_owned() };
+        let answer = ask_with(&access, "s1", "secret", Kind::Terminal).await;
+        let decision = decide(answer.as_ref().map(|(s, b)| (*s, b)), "123", "s1", Kind::Terminal);
+        assert_eq!(decision, Decision::Refuse(refusal_words("not_https", Kind::Terminal)));
+        assert!(requests.try_recv().is_err());
     }
 
     #[test]
