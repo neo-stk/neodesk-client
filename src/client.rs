@@ -94,6 +94,7 @@ pub use super::lang::*;
 pub mod cursor;
 pub mod download;
 pub mod file_trait;
+pub mod headless_peer;
 pub mod helper;
 pub mod io_loop;
 pub mod screenshot;
