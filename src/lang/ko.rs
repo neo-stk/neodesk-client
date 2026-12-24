@@ -1122,6 +1122,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:Enable remote configuration modification", "원격 컴퓨터에서 이 설정을 변경합니다."),
         ("nd-desc:Telegram bot", "이중 인증이 필요합니다."),
         ("nd-desc:Enable trusted devices", "신뢰한다고 표시한 컴퓨터에서는 코드를 묻지 않습니다."),
+        ("nd-trusted-devices-unreachable", "신뢰하는 컴퓨터를 관리하는 백그라운드 서비스에 연결하지 못했습니다. NeoDesk가 실행 중인지 확인한 후 다시 시도하세요."),
         ("nd-desc:allow-only-conn-window-open-tip", "NeoDesk 창이 열려 있는 동안에만 연결할 수 있습니다."),
         ("nd-desc:auto_disconnect_option_tip", "입력 없이 이 시간(분)이 지나면 세션을 종료합니다."),
         ("nd-desc:Use IP Whitelisting", "이 주소만 연결할 수 있습니다. 비워 두면 모두 허용합니다."),

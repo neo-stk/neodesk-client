@@ -1122,6 +1122,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:Enable remote configuration modification", "Canviar aquesta configuració des del seu ordinador."),
         ("nd-desc:Telegram bot", "Cal l'autenticació de factor doble."),
         ("nd-desc:Enable trusted devices", "No cal codi als ordinadors que heu marcat com a de confiança."),
+        ("nd-trusted-devices-unreachable", "No s'ha pogut connectar amb el servei en rerefons que gestiona els ordinadors de confiança. Assegureu-vos que NeoDesk s'estigui executant i torneu-ho a provar."),
         ("nd-desc:allow-only-conn-window-open-tip", "Les connexions només funcionen mentre la finestra de NeoDesk està oberta."),
         ("nd-desc:auto_disconnect_option_tip", "Acaba una sessió després d'aquests minuts sense activitat."),
         ("nd-desc:Use IP Whitelisting", "Només es poden connectar aquestes adreces. Si la llista és buida, es permeten totes."),

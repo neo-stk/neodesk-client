@@ -1058,6 +1058,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:Enable remote configuration modification", "Lejon ndryshimin e këtyre cilësimeve nga kompjuteri i tyre."),
         ("nd-desc:Telegram bot", "Kërkon vërtetimin me dy faktorë."),
         ("nd-desc:Enable trusted devices", "Pa kod në kompjuterët që i keni shënuar si të besuar."),
+        ("nd-trusted-devices-unreachable", "S'u arrit dot shërbimi në sfond që menaxhon kompjuterët e besuar. Sigurohuni që NeoDesk po xhiron dhe provoni sërish."),
         ("nd-desc:allow-only-conn-window-open-tip", "Lidhjet funksionojnë vetëm sa kohë që dritarja e NeoDesk është e hapur."),
         ("nd-desc:auto_disconnect_option_tip", "Përfundon një seancë pas kaq minutash pa veprim."),
         ("nd-desc:Use IP Whitelisting", "Vetëm këto adresa mund të lidhen. Bosh i lejon të gjitha."),

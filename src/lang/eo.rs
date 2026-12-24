@@ -1058,6 +1058,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:Enable remote configuration modification", "Ŝanĝi ĉi tiujn agordojn de ilia komputilo."),
         ("nd-desc:Telegram bot", "Bezonas dufaktoran aŭtentikigon."),
         ("nd-desc:Enable trusted devices", "Neniu kodo sur komputiloj, kiujn vi markis kiel fidatajn."),
+        ("nd-trusted-devices-unreachable", "Ne eblis atingi la fonan servon, kiu administras la fidatajn komputilojn. Certigu, ke NeoDesk funkcias, kaj reprovu."),
         ("nd-desc:allow-only-conn-window-open-tip", "Konektoj funkcias nur dum la fenestro de NeoDesk estas malfermita."),
         ("nd-desc:auto_disconnect_option_tip", "Finas sesion post tiom da minutoj sen enigo."),
         ("nd-desc:Use IP Whitelisting", "Nur ĉi tiuj adresoj rajtas konekti. Malplena listo permesas ĉiujn."),

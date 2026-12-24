@@ -1058,6 +1058,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:Enable remote configuration modification", "Cambiare custas impostatziones dae s'àteru elaboradore."),
         ("nd-desc:Telegram bot", "Bisòngiat s'autenticatzione a duas fases."),
         ("nd-desc:Enable trusted devices", "Perunu còdighe in sos elaboradores chi as marcadu comente fidados."),
+        ("nd-trusted-devices-unreachable", "No s'est resèssidu a si connètere a su servìtziu in s'isfundu chi gestit sos elaboradores fidados. Controlla chi NeoDesk siat in esecutzione e torra a proare."),
         ("nd-desc:allow-only-conn-window-open-tip", "Sas connessiones funtzionant petzi cando sa ventana de NeoDesk est aberta."),
         ("nd-desc:auto_disconnect_option_tip", "Acabat una sessione a pustis de custos minutos chene atziones."),
         ("nd-desc:Use IP Whitelisting", "Si podent connètere petzi custos indiritzos. Si est bòidu, sunt permìtidos totus."),

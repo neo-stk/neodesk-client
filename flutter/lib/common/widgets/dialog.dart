@@ -2577,28 +2577,60 @@ void checkUnlockPinDialog(Function() passCallback) {
   });
 }
 
+// The server process that owns the trusts couldn't be asked, or didn't take a
+// removal (on an installed system it runs as another user). Say so, so the list
+// can't look empty or look changed when it wasn't (#1298).
+void _trustedDevicesUnreachableDialog() {
+  gFFI.dialogManager.show((setState, close, context) {
+    return CustomAlertDialog(
+      title: Text(translate("Manage trusted devices")),
+      content: Text(translate("nd-trusted-devices-unreachable")),
+      actions: [
+        dialogButton(translate("Close"), onPressed: close, isOutline: true)
+            .marginOnly(top: 12),
+      ],
+      onCancel: close,
+    );
+  });
+}
+
 void confrimDeleteTrustedDevicesDialog(
     RxList<TrustedDevice> trustedDevices, RxList<Uint8List> selectedDevices) {
   CommonConfirmDialog(gFFI.dialogManager, '${translate('Confirm Delete')}?',
       () async {
     if (selectedDevices.isEmpty) return;
-    if (selectedDevices.length == trustedDevices.length) {
+    final removing = selectedDevices.toList();
+    if (removing.length == trustedDevices.length) {
       await bind.mainClearTrustedDevices();
-      trustedDevices.clear();
-      selectedDevices.clear();
     } else {
-      final json = jsonEncode(selectedDevices.map((e) => e.toList()).toList());
+      final json = jsonEncode(removing.map((e) => e.toList()).toList());
       await bind.mainRemoveTrustedDevices(json: json);
-      trustedDevices.removeWhere((element) {
-        return selectedDevices.contains(element.hwid);
-      });
-      selectedDevices.clear();
+    }
+    selectedDevices.clear();
+    // Read the list back from the process that owns it. If it couldn't be asked
+    // or still holds one we removed, the removal wasn't taken: say so instead of
+    // showing it gone (#1298).
+    final after = await TrustedDevice.get();
+    if (after == null) {
+      _trustedDevicesUnreachableDialog();
+      return;
+    }
+    final removedKeys = removing.map((k) => base64Encode(k)).toSet();
+    final notTaken = after.any((d) => removedKeys.contains(base64Encode(d.key)));
+    trustedDevices.value = after;
+    if (notTaken) {
+      _trustedDevicesUnreachableDialog();
     }
   });
 }
 
 void manageTrustedDeviceDialog() async {
-  RxList<TrustedDevice> trustedDevices = (await TrustedDevice.get()).obs;
+  final loaded = await TrustedDevice.get();
+  if (loaded == null) {
+    _trustedDevicesUnreachableDialog();
+    return;
+  }
+  RxList<TrustedDevice> trustedDevices = loaded.obs;
   RxList<Uint8List> selectedDevices = RxList.empty();
   gFFI.dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
@@ -2625,15 +2657,15 @@ void manageTrustedDeviceDialog() async {
 }
 
 class TrustedDevice {
-  late final Uint8List hwid;
+  late final Uint8List key;
   late final int time;
   late final String id;
   late final String name;
   late final String platform;
 
   TrustedDevice.fromJson(Map<String, dynamic> json) {
-    final hwidList = json['hwid'] as List<dynamic>;
-    hwid = Uint8List.fromList(hwidList.cast<int>());
+    final keyList = json['key'] as List<dynamic>;
+    key = Uint8List.fromList(keyList.cast<int>());
     time = json['time'];
     id = json['id'];
     name = json['name'];
@@ -2649,20 +2681,26 @@ class TrustedDevice {
     return NdFormat.number(days);
   }
 
-  static Future<List<TrustedDevice>> get() async {
+  /// The trusted computers, or null when the server process couldn't be asked
+  /// (on an installed system it owns the trusts and runs as another user, so
+  /// an empty list would be misleading). #1298.
+  static Future<List<TrustedDevice>?> get() async {
     final List<TrustedDevice> devices = List.empty(growable: true);
     try {
       final devicesJson = await bind.mainGetTrustedDevices();
-      if (devicesJson.isNotEmpty) {
-        final devicesList = json.decode(devicesJson);
-        if (devicesList is List) {
-          for (var device in devicesList) {
-            devices.add(TrustedDevice.fromJson(device));
-          }
+      if (devicesJson.isEmpty) return devices;
+      final decoded = json.decode(devicesJson);
+      if (decoded is Map && decoded['error'] != null) {
+        return null;
+      }
+      if (decoded is List) {
+        for (var device in decoded) {
+          devices.add(TrustedDevice.fromJson(device));
         }
       }
     } catch (e) {
       print(e.toString());
+      return null;
     }
     devices.sort((a, b) => b.time.compareTo(a.time));
     return devices;
@@ -2696,7 +2734,7 @@ Widget trustedDevicesTable(
               onChanged: (value) {
                 if (value == true) {
                   selectedDevices.clear();
-                  selectedDevices.addAll(devices.map((e) => e.hwid));
+                  selectedDevices.addAll(devices.map((e) => e.key));
                 } else {
                   selectedDevices.clear();
                 }
@@ -2710,14 +2748,14 @@ Widget trustedDevicesTable(
           rows: devices.map((device) {
             return DataRow(cells: [
               DataCell(Checkbox(
-                value: selectedDevices.contains(device.hwid),
+                value: selectedDevices.contains(device.key),
                 onChanged: (value) {
                   if (value == null) return;
                   if (value) {
-                    selectedDevices.remove(device.hwid);
-                    selectedDevices.add(device.hwid);
+                    selectedDevices.remove(device.key);
+                    selectedDevices.add(device.key);
                   } else {
-                    selectedDevices.remove(device.hwid);
+                    selectedDevices.remove(device.key);
                   }
                 },
               )),

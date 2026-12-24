@@ -1122,6 +1122,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:Enable remote configuration modification", "Zmiana tych ustawień z drugiego komputera."),
         ("nd-desc:Telegram bot", "Wymaga uwierzytelniania dwuskładnikowego."),
         ("nd-desc:Enable trusted devices", "Bez kodu na komputerach oznaczonych jako zaufane."),
+        ("nd-trusted-devices-unreachable", "Nie udało się połączyć z usługą w tle, która zarządza zaufanymi komputerami. Upewnij się, że NeoDesk jest uruchomiony, i spróbuj ponownie."),
         ("nd-desc:allow-only-conn-window-open-tip", "Połączenia działają tylko wtedy, gdy okno NeoDesk jest otwarte."),
         ("nd-desc:auto_disconnect_option_tip", "Kończy sesję po tylu minutach bez aktywności."),
         ("nd-desc:Use IP Whitelisting", "Łączyć się mogą tylko te adresy. Pusta lista pozwala na wszystkie."),

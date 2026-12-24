@@ -1058,6 +1058,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:Enable remote configuration modification", "שינוי ההגדרות האלה מהמחשב השני."),
         ("nd-desc:Telegram bot", "דורש אימות דו-שלבי."),
         ("nd-desc:Enable trusted devices", "בלי קוד במחשבים שסימנת כמהימנים."),
+        ("nd-trusted-devices-unreachable", "לא ניתן היה להתחבר לשירות הרקע שמנהל את המחשבים המהימנים. ודא ש-NeoDesk פועל ונסה שוב."),
         ("nd-desc:allow-only-conn-window-open-tip", "חיבורים פועלים רק כשחלון NeoDesk פתוח."),
         ("nd-desc:auto_disconnect_option_tip", "מסיים הפעלה אחרי מספר הדקות הזה ללא קלט."),
         ("nd-desc:Use IP Whitelisting", "רק הכתובות האלה יכולות להתחבר. רשימה ריקה מאפשרת לכולם."),

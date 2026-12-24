@@ -1058,6 +1058,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:Enable remote configuration modification", "இந்த அமைப்புகளை அவர்களின் கணினியிலிருந்து மாற்றலாம்."),
         ("nd-desc:Telegram bot", "இரு காரணி அங்கீகாரம் தேவை."),
         ("nd-desc:Enable trusted devices", "நம்பகமானவை எனக் குறித்த கணினிகளில் குறியீடு தேவையில்லை."),
+        ("nd-trusted-devices-unreachable", "நம்பகமான கணினிகளை நிர்வகிக்கும் பின்புல சேவையுடன் இணைய முடியவில்லை. NeoDesk இயங்குகிறதா என்பதை உறுதிசெய்து மீண்டும் முயலவும்."),
         ("nd-desc:allow-only-conn-window-open-tip", "NeoDesk சாளரம் திறந்திருக்கும்போது மட்டுமே இணைப்புகள் வேலை செய்யும்."),
         ("nd-desc:auto_disconnect_option_tip", "இத்தனை நிமிடங்கள் உள்ளீடு இல்லாவிட்டால் அமர்வை முடிக்கும்."),
         ("nd-desc:Use IP Whitelisting", "இந்த முகவரிகள் மட்டுமே இணைய முடியும். காலியாக இருந்தால் அனைவரும் இணையலாம்."),

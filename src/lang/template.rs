@@ -1117,6 +1117,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:Enable remote configuration modification", ""),
         ("nd-desc:Telegram bot", ""),
         ("nd-desc:Enable trusted devices", ""),
+        ("nd-trusted-devices-unreachable", ""),
         ("nd-desc:allow-only-conn-window-open-tip", ""),
         ("nd-desc:auto_disconnect_option_tip", ""),
         ("nd-desc:Use IP Whitelisting", ""),

@@ -1122,6 +1122,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:Enable remote configuration modification", "Endre disse innstillingene fra den andre datamaskinen."),
         ("nd-desc:Telegram bot", "Krever tofaktorautentisering."),
         ("nd-desc:Enable trusted devices", "Ingen kode på datamaskiner du har merket som klarerte."),
+        ("nd-trusted-devices-unreachable", "Fikk ikke kontakt med bakgrunnstjenesten som håndterer de klarerte datamaskinene. Kontroller at NeoDesk kjører, og prøv igjen."),
         ("nd-desc:allow-only-conn-window-open-tip", "Tilkoblinger virker bare mens NeoDesk-vinduet er åpent."),
         ("nd-desc:auto_disconnect_option_tip", "Avslutter en sesjon etter så mange minutter uten aktivitet."),
         ("nd-desc:Use IP Whitelisting", "Bare disse adressene kan koble til. Tom liste tillater alle."),
