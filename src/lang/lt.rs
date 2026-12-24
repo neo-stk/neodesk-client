@@ -840,6 +840,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Bandyti kitą kodą"),
         ("nd-join-leave-title", "Prijungti prie kito serverio?"),
         ("nd-join-leave", "Atjungti nuo {} ir prijungti prie {}? Šio kompiuterio nebebus galima pasiekti per senąjį serverį."),
+        ("nd-join-leave-password", "Slaptažodis, kurį šiam kompiuteriui nustatė senasis serveris, bus pašalintas. Jei naujasis serveris jokio nenustatys, nustatykite savo skiltyje Nustatymai, Sauga."),
+        ("nd-console-password-ended", "Slaptažodis, kurį šiam kompiuteriui nustatė ankstesnis jūsų serveris, pašalintas. Savo galite nustatyti skiltyje Nustatymai, Sauga."),
         ("nd-join", "Prijungti"),
         ("nd-join-a-server", "Prijungti prie serverio"),
         ("nd-home-this-computer", "Šis kompiuteris"),

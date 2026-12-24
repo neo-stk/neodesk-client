@@ -840,6 +840,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Saiatu beste kode batekin"),
         ("nd-join-leave-title", "Beste zerbitzari batera batu?"),
         ("nd-join-leave", "{} utzi eta {} zerbitzarira batu? Ordenagailu hau ezin izango da gehiago zerbitzari zaharraren bidez atzitu."),
+        ("nd-join-leave-password", "Zerbitzari zaharrak ordenagailu honetarako ezarritako pasahitza kenduko da. Zerbitzari berriak ez badu bat ezartzen, ezarri zurea Ezarpenak, Segurtasuna atalean."),
+        ("nd-console-password-ended", "Aurreko zerbitzariak ordenagailu honetarako ezarritako pasahitza kendu da. Zurea ezar dezakezu Ezarpenak, Segurtasuna atalean."),
         ("nd-join", "Batu"),
         ("nd-join-a-server", "Batu zerbitzari batera"),
         ("nd-home-this-computer", "Ordenagailu hau"),

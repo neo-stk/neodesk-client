@@ -184,6 +184,7 @@ async fn start_hbbs_sync_async() {
     let mut nudge_gate = NudgeGate::default();
     crate::kx_minimum::mark_unmarked();
     LocalConfig::mark_connection_mode_server();
+    crate::nd_device_password::mark_server();
     loop {
         // A nudge from the ID server asks for a sealed heartbeat now
         // (rendezvous_mediator.rs), at most one per NUDGE_GAP
@@ -640,11 +641,15 @@ async fn start_hbbs_sync_async() {
                             crate::nd_packet::note_answer(sealed_only.get(crate::nd_packet::WANTED_FIELD));
                         }
                         // The password the console set, sealed once more to
-                        // this device's key (nd_device_password.rs)
-                        if let Some(push) = sealed_only.remove("device_password") {
-                            if secure_response {
-                                crate::nd_device_password::handle_push(&push);
-                            }
+                        // this device's key, and the end of the one a former
+                        // server set (nd_device_password.rs)
+                        let push = sealed_only.remove("device_password");
+                        if secure_response && same_server {
+                            crate::nd_device_password::note_answer(
+                                push.as_ref(),
+                                &server_key,
+                                crate::hbbs_http::neodesk::approved_here(&id),
+                            );
                         }
                         // Where an installed Companion's update is; only a
                         // sealed answer says whether there is one
@@ -1058,6 +1063,10 @@ fn strategy_option_locked(key: &str) -> bool {
     // The minimum key exchange version and its server come only from the
     // sealed answer
     if key == crate::kx_minimum::OPTION || key == crate::kx_minimum::SERVER_OPTION {
+        return true;
+    }
+    // How it stands with the console's password is the device's own record
+    if key == crate::nd_device_password::OPTION {
         return true;
     }
     // No server allows itself, and until it is allowed it leaves alone what a

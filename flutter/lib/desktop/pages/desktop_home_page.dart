@@ -14,7 +14,11 @@ import 'package:flutter_hbb/common/widgets/scam_warning.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart'
-    show unattendedOffLine, kOptionNdUnattendedAccess;
+    show
+        consolePasswordEndedLine,
+        kOptionNdConsolePassword,
+        kOptionNdUnattendedAccess,
+        unattendedOffLine;
 import 'package:flutter_hbb/desktop/pages/home/home_widgets.dart';
 import 'package:flutter_hbb/desktop/pages/nd_chat_page.dart';
 import 'package:flutter_hbb/desktop/widgets/update_check.dart';
@@ -136,12 +140,31 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         // password lets nobody in
         final unattendedLine = unattendedOffLine(
             bind.mainGetOptionSync(key: kOptionNdUnattendedAccess));
+        final endedPasswordLine = consolePasswordEndedLine(
+            bind.mainGetOptionSync(key: kOptionNdConsolePassword),
+            permanentSet:
+                bind.mainGetCommonSync(key: 'permanent-password-set') ==
+                    'true');
         final notices = <Widget>[
           if (unattendedLine != null)
             Text(unattendedLine,
                 key: const ValueKey('nd-home-unattended-off'),
                 style: context.ndText.body
                     .copyWith(color: context.nd.textMuted)),
+          if (endedPasswordLine != null)
+            NdNotice(
+              key: const ValueKey('nd-home-console-password-ended'),
+              tone: NdTone.warning,
+              text: endedPasswordLine,
+              action: NdIconButton(
+                  icon: NdIcons.close,
+                  tooltip: translate('Close'),
+                  onPressed: () async {
+                    await bind.mainSetOption(
+                        key: kOptionNdConsolePassword, value: '');
+                    setState(() {});
+                  }),
+            ),
           if (signOut.ended.value)
             SignedOutNotice(onSignIn: loginDialog, onClose: signOut.clear),
           // While the device's IT isolates this computer

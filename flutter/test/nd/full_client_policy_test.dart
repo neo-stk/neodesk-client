@@ -4,7 +4,7 @@
 
 import 'package:flutter_hbb/desktop/pages/cm/cm_widgets.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart'
-    show orgApprovalLine, unattendedOffLine;
+    show consolePasswordEndedLine, orgApprovalLine, unattendedOffLine;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'harness.dart';
@@ -43,5 +43,14 @@ void main() {
     expect(unattendedOffLine('off'),
         'Deine IT hat den unbeaufsichtigten Zugriff für diesen Computer ausgeschaltet, deshalb lässt sein permanentes Passwort niemanden herein. Das Einmalpasswort und das Akzeptieren jeder Sitzung hier funktionieren weiter.');
     useLanguage('en');
+  });
+
+  test('the window says when a move ended the former server\'s password', () {
+    useLanguage('en');
+    expect(consolePasswordEndedLine('ended', permanentSet: false),
+        'The password your former server set for this computer was removed. You can set your own under Settings, Security.');
+    expect(consolePasswordEndedLine('ended', permanentSet: true), isNull);
+    expect(consolePasswordEndedLine('active', permanentSet: true), isNull);
+    expect(consolePasswordEndedLine('', permanentSet: false), isNull);
   });
 }

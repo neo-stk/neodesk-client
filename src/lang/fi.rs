@@ -840,6 +840,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Kokeile toista koodia"),
         ("nd-join-leave-title", "Liitytäänkö toiseen palvelimeen?"),
         ("nd-join-leave", "Haluatko erota palvelimesta {} ja liittyä palvelimeen {}? Tähän tietokoneeseen ei sen jälkeen saa yhteyttä vanhan palvelimen kautta."),
+        ("nd-join-leave-password", "Vanhan palvelimen tälle tietokoneelle asettama salasana poistetaan. Jos uusi palvelin ei aseta salasanaa, aseta oma kohdassa Asetukset, Turvallisuus."),
+        ("nd-console-password-ended", "Aiemman palvelimesi tälle tietokoneelle asettama salasana poistettiin. Voit asettaa oman kohdassa Asetukset, Turvallisuus."),
         ("nd-join", "Liity"),
         ("nd-join-a-server", "Liity palvelimeen"),
         ("nd-home-this-computer", "Tämä tietokone"),

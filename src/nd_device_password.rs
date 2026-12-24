@@ -16,6 +16,13 @@
 //! of its own for the device ([`server_answer`]), so it connects with the
 //! console's password without ever holding it.
 //!
+//! The password belongs to the server that set it ([`Taken::server`]). When
+//! the computer moved to another server, the first sealed answer of that one
+//! ends it ([`note_answer`]), once the server approved the computer: a server
+//! that merely answers changes nothing. A password in the same answer is
+//! taken first, so a computer that gets a new one is never without. A
+//! password set at the device stays. [`OPTION`] tells the window about it.
+//!
 //! Nothing here logs the hash or an answer.
 
 use crate::nd_packet;
@@ -43,6 +50,14 @@ const MAX_SALT_LEN: usize = 128;
 
 /// Where the server process keeps what it took last (config::Status).
 const STATUS_KEY: &str = "device-password-from-server";
+
+/// The option that tells the window about the console's password: "active"
+/// while it is the permanent password, "ended" once a move ended it and
+/// until there is another one or the person closed the notice. Nothing goes
+/// by it but the texts.
+pub const OPTION: &str = "nd-console-password";
+const ACTIVE: &str = "active";
+const ENDED: &str = "ended";
 
 /// The plaintext of a pushed packet.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -74,6 +89,18 @@ pub struct Taken {
     /// password became ([`fingerprint`]), "" for a clear or a refusal
     #[serde(default)]
     pub fp: String,
+    /// The public key of the server that sent it, "" for one from before the
+    /// key was kept ([`mark_server`])
+    #[serde(default)]
+    pub server: String,
+}
+
+impl Taken {
+    /// Whether another server than the one with this key sent it.
+    pub fn of_former_server(&self, server_key: &str) -> bool {
+        let server_key = server_key.trim();
+        !self.server.is_empty() && !server_key.is_empty() && self.server != server_key
+    }
 }
 
 /// Why a packet was not taken, as the report names it.
@@ -188,8 +215,8 @@ fn current_fingerprint() -> String {
 /// What the device did with a packet, given how storing went.
 pub fn taken_after(p: &Packet, stored: Result<String, &'static str>) -> Taken {
     match stored {
-        Ok(fp) => Taken { serial: p.serial, op: p.op.clone(), state: "applied".into(), reason: String::new(), fp },
-        Err(reason) => Taken { serial: p.serial, op: p.op.clone(), state: "refused".into(), reason: reason.into(), fp: String::new() },
+        Ok(fp) => Taken { serial: p.serial, op: p.op.clone(), state: "applied".into(), reason: String::new(), fp, server: String::new() },
+        Err(reason) => Taken { serial: p.serial, op: p.op.clone(), state: "refused".into(), reason: reason.into(), fp: String::new(), server: String::new() },
     }
 }
 
@@ -249,13 +276,79 @@ fn now_secs() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Takes the `device_password` field of a sealed heartbeat answer. Call it
-/// only for a field from inside the sealed envelope.
-pub fn handle_push(push: &Value) {
+/// Keeps what a version from before [`Taken::server`] took as the
+/// configured server's. For the start of the service, before the settings
+/// change.
+pub fn mark_server() {
+    let server_key = Config::get_option(config::keys::OPTION_KEY).trim().to_owned();
+    if let Some(mut taken) = load().filter(|t| t.server.is_empty() && !server_key.is_empty()) {
+        taken.server = server_key;
+        save(&taken);
+    }
+}
+
+/// Takes what a sealed heartbeat answer of the configured server, whose key
+/// is `server_key`, says about the password: its `device_password` field
+/// from inside the envelope, if it has one, and after that the end of a
+/// former server's password. `approved` is whether this server approved the
+/// computer.
+pub fn note_answer(push: Option<&Value>, server_key: &str, approved: bool) {
+    let former = load().filter(|taken| taken.of_former_server(server_key));
+    if former.is_some() && !approved {
+        return;
+    }
+    if let Some(push) = push {
+        handle_push(push, server_key);
+    }
+    if let Some(former) = former {
+        end_former(&former, server_key);
+    }
+    publish();
+}
+
+/// Ends the password `former` stands for, when it is still the permanent
+/// one, and forgets it.
+fn end_former(former: &Taken, server_key: &str) {
+    if console_password_in_use(former, &current_fingerprint()) {
+        if !Config::set_permanent_password("") {
+            log::warn!("The former server's device password could not be removed: {}", refusal_of_store());
+            return;
+        }
+        log::info!("The computer moved to another server: the device password its former server set was removed");
+        Config::set_option(OPTION.to_owned(), ENDED.to_owned());
+    }
+    if load().map_or(false, |taken| taken.of_former_server(server_key)) {
+        config::Status::set(STATUS_KEY, String::new());
+    }
+}
+
+/// What [`OPTION`] says next, given what it says.
+fn shown_next(shown: &str, active: bool, has_password: bool) -> &'static str {
+    if active {
+        ACTIVE
+    } else if shown == ENDED && !has_password {
+        ENDED
+    } else {
+        ""
+    }
+}
+
+/// Tells the window how it stands with the console's password.
+fn publish() {
+    let shown = Config::get_option(OPTION);
+    let next = shown_next(&shown, console_password_active(), !current_fingerprint().is_empty());
+    if next != shown {
+        Config::set_option(OPTION.to_owned(), next.to_owned());
+    }
+}
+
+/// Takes the `device_password` field of the sealed answer.
+fn handle_push(push: &Value, server_key: &str) {
     let Some(packet) = push.get("packet").and_then(Value::as_str) else {
         return;
     };
-    let previous = load().unwrap_or_default();
+    // Another server's numbers mean nothing to this one
+    let previous = load().filter(|taken| !taken.of_former_server(server_key)).unwrap_or_default();
     // Beside a packet of format 1 stands no format
     let format = match push.get("format") {
         None => FORMAT,
@@ -297,6 +390,7 @@ pub fn handle_push(push: &Value) {
                     state: "refused".into(),
                     reason: refusal.reason().into(),
                     fp: String::new(),
+                    server: server_key.trim().to_owned(),
                 });
             }
             return;
@@ -328,7 +422,7 @@ pub fn handle_push(push: &Value) {
             }
         }
     };
-    let taken = taken_after(&p, stored);
+    let taken = Taken { server: server_key.trim().to_owned(), ..taken_after(&p, stored) };
     log::info!(
         "Device password from the server, serial {}: {} {}",
         taken.serial,
@@ -341,7 +435,8 @@ pub fn handle_push(push: &Value) {
 /// The `device_password` field of the next heartbeat, None before the
 /// device took or refused any packet.
 pub fn report() -> Option<Value> {
-    let taken = load()?;
+    // A new server hears nothing of the former one's
+    let taken = load().filter(|taken| !taken.of_former_server(&Config::get_option(config::keys::OPTION_KEY)))?;
     let now = report_of(&taken, &current_fingerprint());
     if now != taken {
         log::info!("The device password the console set was changed at the device");
@@ -485,6 +580,80 @@ mod tests {
         assert_eq!((refused.state.as_str(), refused.reason.as_str()), ("refused", "locked"));
         assert_eq!(report_of(&refused, "anything").state, "refused");
         assert!(!console_password_in_use(&refused, ""));
+    }
+
+    /// The sealed field of a heartbeat answer that sets `password`.
+    fn push_of(password: &str, serial: i64) -> Value {
+        let (_, pk) = Config::get_key_pair();
+        let h1 = STANDARD.encode(config::compute_permanent_password_h1(password, "salt"));
+        let plain = json!({"v": 1, "device_id": Config::get_id(), "op": "set", "salt": "salt", "h1": h1,
+            "serial": serial, "not_after": now_secs() + 600})
+        .to_string();
+        let xpk = sign::to_curve25519_pk(&sign::PublicKey::from_slice(&pk).unwrap()).unwrap();
+        json!({"packet": STANDARD.encode(sealedbox::seal(plain.as_bytes(), &xpk))})
+    }
+
+    fn fp_of(password: &str) -> String {
+        fingerprint(&storage_of(&config::compute_permanent_password_h1(password, "salt")).unwrap(), "salt")
+    }
+
+    /// After a move the former server's password ends with the first answer of
+    /// a server that approved the computer: a password in that answer takes
+    /// its place, whatever number it has, one set at the device stays, and
+    /// without either there is none. A server that only answers ends nothing.
+    #[test]
+    fn a_former_servers_password_ends_with_the_new_servers_answer() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let start = || {
+            Config::set_option(config::keys::OPTION_KEY.to_owned(), "server-a".to_owned());
+            config::Status::set(STATUS_KEY, String::new());
+            note_answer(Some(&push_of("of-a", 900)), "server-a", true);
+            assert_eq!(current_fingerprint(), fp_of("of-a"));
+            assert_eq!(Config::get_option(OPTION), "active");
+            assert_eq!(report().unwrap()["serial"], 900);
+            Config::set_option(config::keys::OPTION_KEY.to_owned(), "server-b".to_owned());
+            assert_eq!(report(), None, "the new server hears of the former one's password");
+        };
+
+        start();
+        note_answer(Some(&push_of("of-b", 1)), "server-b", false);
+        assert_eq!(current_fingerprint(), fp_of("of-a"), "a server that didn't approve the computer changed it");
+        note_answer(Some(&push_of("of-b", 1)), "server-b", true);
+        assert_eq!(current_fingerprint(), fp_of("of-b"));
+        assert_eq!(Config::get_option(OPTION), "active");
+        assert_eq!(report().unwrap()["state"], "applied");
+
+        start();
+        note_answer(None, "server-b", true);
+        assert_eq!(current_fingerprint(), "", "the former server's password still lets people in");
+        assert_eq!(Config::get_option(OPTION), "ended");
+        assert_eq!(report(), None);
+        note_answer(None, "server-b", true);
+        assert_eq!(Config::get_option(OPTION), "ended", "the notice went by itself");
+        assert!(Config::set_permanent_password("my own"));
+        note_answer(None, "server-b", true);
+        assert_eq!(Config::get_option(OPTION), "");
+
+        start();
+        assert!(Config::set_permanent_password("my own"));
+        let own = current_fingerprint();
+        note_answer(None, "server-b", true);
+        assert_eq!(current_fingerprint(), own, "the person's own password went");
+        assert_eq!(Config::get_option(OPTION), "");
+
+        // Taken before the server was kept: the configured one's
+        start();
+        let mut unmarked = load().unwrap();
+        unmarked.server = String::new();
+        save(&unmarked);
+        Config::set_option(config::keys::OPTION_KEY.to_owned(), "server-a".to_owned());
+        mark_server();
+        assert_eq!(load().unwrap().server, "server-a");
+        note_answer(None, "server-a", true);
+        assert_eq!(current_fingerprint(), fp_of("of-a"));
+
+        config::Status::set(STATUS_KEY, String::new());
     }
 
     #[test]

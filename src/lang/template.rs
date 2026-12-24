@@ -897,6 +897,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", ""),
         ("nd-join-leave-title", ""),
         ("nd-join-leave", ""),
+        ("nd-join-leave-password", ""),
+        ("nd-console-password-ended", ""),
         ("nd-join", ""),
         ("nd-join-a-server", ""),
         ("nd-home-this-computer", ""),
