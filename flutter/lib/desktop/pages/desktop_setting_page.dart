@@ -1217,10 +1217,19 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
               orgApprovalLine(bind.mainGetOptionSync(key: kOptionNdOrgApproval));
           final unattendedLine = unattendedOffLine(
               bind.mainGetOptionSync(key: kOptionNdUnattendedAccess));
+          final endedPasswordLine = consolePasswordEndedLine(
+              bind.mainGetOptionSync(key: kOptionNdConsolePassword),
+              permanentSet: permanentSet);
           return _Card(title: 'Password', children: [
             if (unattendedLine != null)
               Text(unattendedLine,
                       key: const ValueKey('nd-unattended-off-line'),
+                      style: context.ndText.body
+                          .copyWith(color: context.nd.textMuted))
+                  .marginOnly(bottom: 8),
+            if (endedPasswordLine != null)
+              Text(endedPasswordLine,
+                      key: const ValueKey('nd-console-password-ended-line'),
                       style: context.ndText.body
                           .copyWith(color: context.nd.textMuted))
                   .marginOnly(bottom: 8),
@@ -1559,7 +1568,9 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                           OnboardingService.instance,
                           currentServer: config.idServer,
                           knownConsole:
-                              (options['neodesk-console'] ?? '').toString()),
+                              (options['neodesk-console'] ?? '').toString(),
+                          consolePassword:
+                              options[kOptionNdConsolePassword] == 'active'),
                       onSetUpByHand: () async {
                         await showSetupByHand();
                         if (mounted) setState(() {});
@@ -3260,6 +3271,18 @@ String? unattendedOffLine(String option) {
   final value = option.trim();
   return value.isEmpty || value == 'on' ? null : tr('nd-set-unattended-off');
 }
+
+/// How it stands with the permanent password the server's console set: "active"
+/// while it is in use, "ended" once a move to another server ended it
+/// (src/nd_device_password.rs OPTION).
+const kOptionNdConsolePassword = 'nd-console-password';
+
+/// That a move to another server ended the password the former one had set,
+/// until the computer has another one; null otherwise.
+String? consolePasswordEndedLine(String option, {required bool permanentSet}) =>
+    option.trim() == 'ended' && !permanentSet
+        ? tr('nd-console-password-ended')
+        : null;
 
 bool _hidingShownOn(String key) => hidingOptionShownOn(
     bind.mainGetOptionSync(key: key),

@@ -206,14 +206,19 @@ Future<void> showSetupByHand() async {
 /// Join a server from Settings: the first-start fields in a dialog, the
 /// server address once the text is a bare code (filled with the console of
 /// an earlier join, [knownConsole]). When the computer already has a
-/// server, it first asks to leave it. The dialog stays until the join ends:
-/// it closes once the computer joined and shows why when the join failed.
+/// server, it first asks to leave it, and says that the device password that
+/// server's console set ([consolePassword]) ends with it. The dialog stays
+/// until the join ends: it closes once the computer joined and shows why when
+/// the join failed.
 Future<void> showJoinServerDialog(OnboardingService service,
-    {required String currentServer, String knownConsole = ''}) async {
+    {required String currentServer,
+    String knownConsole = '',
+    bool consolePassword = false}) async {
   await showNdDialog<void>((close, _) => _JoinServerDialog(
         service: service,
         currentServer: currentServer,
         knownConsole: knownConsole,
+        consolePassword: consolePassword,
         close: close,
       ));
 }
@@ -231,12 +236,14 @@ class _JoinServerDialog extends StatefulWidget {
     required this.service,
     required this.currentServer,
     required this.knownConsole,
+    required this.consolePassword,
     required this.close,
   });
 
   final OnboardingService service;
   final String currentServer;
   final String knownConsole;
+  final bool consolePassword;
   final VoidCallback close;
 
   @override
@@ -304,6 +311,10 @@ class _JoinServerDialogState extends State<_JoinServerDialog> {
             children: [
               Text(tr('nd-join-leave', [currentServer, newHost]),
                   style: Get.context!.ndText.body),
+              if (widget.consolePassword)
+                Text(tr('nd-join-leave-password'),
+                        style: Get.context!.ndText.body)
+                    .marginOnly(top: 12),
             ],
             actions: [
               NdButton(label: translate('Cancel'), onPressed: () => c2(false)),

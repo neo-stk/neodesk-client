@@ -840,6 +840,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Probar otro código"),
         ("nd-join-leave-title", "¿Unirse a otro servidor?"),
         ("nd-join-leave", "¿Dejar {} y unirse a {}? Ya no se podrá acceder a este equipo a través del servidor anterior."),
+        ("nd-join-leave-password", "La contraseña que el servidor anterior puso en este equipo se eliminará. Si el nuevo servidor no pone ninguna, pon la tuya en Ajustes, Seguridad."),
+        ("nd-console-password-ended", "Se eliminó la contraseña que tu servidor anterior había puesto en este equipo. Puedes poner la tuya en Ajustes, Seguridad."),
         ("nd-join", "Unirse"),
         ("nd-join-a-server", "Unirse a un servidor"),
         ("nd-home-this-computer", "Este equipo"),

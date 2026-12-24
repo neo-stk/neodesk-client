@@ -660,6 +660,12 @@ pub(crate) fn enrollment_approved() -> bool {
     LocalConfig::get_option(OPTION_ENROLLMENT_STATUS) == "approved"
 }
 
+/// Whether the configured server approved this device: the status can still
+/// be the former server's right after a move, the token is the server's own.
+pub(crate) fn approved_here(device_id: &str) -> bool {
+    enrollment_approved() && enrollment::StoredToken::load().usable_for(device_id, &api_base()).is_some()
+}
+
 fn enrollment_due_now() {
     if LocalConfig::get_option(OPTION_ENROLLMENT_STATUS) != "approved" {
         *LAST_ENROLLMENT_POLL.lock().unwrap() = None;

@@ -840,6 +840,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Új kód megadása"),
         ("nd-join-leave-title", "Csatlakozik egy másik kiszolgálóhoz?"),
         ("nd-join-leave", "Kilép a(z) {} kiszolgálóról, és csatlakozik a(z) {} kiszolgálóhoz? A számítógép ezután nem lesz elérhető a régi kiszolgálón keresztül."),
+        ("nd-join-leave-password", "A régi kiszolgáló által ehhez a számítógéphez beállított jelszó el lesz távolítva. Ha az új kiszolgáló nem állít be jelszót, állítson be sajátot a Beállítások, Biztonság alatt."),
+        ("nd-console-password-ended", "Az előző kiszolgálója által ehhez a számítógéphez beállított jelszó el lett távolítva. Sajátot a Beállítások, Biztonság alatt állíthat be."),
         ("nd-join", "Csatlakozás"),
         ("nd-join-a-server", "Csatlakozás kiszolgálóhoz"),
         ("nd-home-this-computer", "Ez a számítógép"),

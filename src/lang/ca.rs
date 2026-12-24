@@ -904,6 +904,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Prova un altre codi"),
         ("nd-join-leave-title", "Voleu unir-vos a un altre servidor?"),
         ("nd-join-leave", "Voleu deixar {} i unir-vos a {}? Aquest ordinador ja no serà accessible a través del servidor antic."),
+        ("nd-join-leave-password", "La contrasenya que el servidor antic va definir per a aquest ordinador s'eliminarà. Si el servidor nou no en defineix cap, definiu-ne una de pròpia a Configuració, Seguretat."),
+        ("nd-console-password-ended", "S'ha eliminat la contrasenya que el vostre servidor anterior havia definit per a aquest ordinador. En podeu definir una de pròpia a Configuració, Seguretat."),
         ("nd-join", "Uneix-te"),
         ("nd-join-a-server", "Uneix-te a un servidor"),
         ("nd-home-this-computer", "Aquest ordinador"),

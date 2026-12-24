@@ -904,6 +904,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Başka bir kod dene"),
         ("nd-join-leave-title", "Başka bir sunucuya katılmak istiyor musunuz?"),
         ("nd-join-leave", "{} sunucusundan ayrılıp {} sunucusuna katılmak istiyor musunuz? Bu bilgisayara artık eski sunucu üzerinden ulaşılamaz."),
+        ("nd-join-leave-password", "Eski sunucunun bu bilgisayar için belirlediği parola kaldırılacak. Yeni sunucu bir parola belirlemezse Ayarlar, Güvenlik altında kendi parolanızı belirleyin."),
+        ("nd-console-password-ended", "Önceki sunucunuzun bu bilgisayar için belirlediği parola kaldırıldı. Ayarlar, Güvenlik altında kendi parolanızı belirleyebilirsiniz."),
         ("nd-join", "Katıl"),
         ("nd-join-a-server", "Bir sunucuya katıl"),
         ("nd-home-this-computer", "Bu bilgisayar"),

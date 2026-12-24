@@ -840,6 +840,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Skúsiť iný kód"),
         ("nd-join-leave-title", "Pridať sa k inému serveru?"),
         ("nd-join-leave", "Opustiť {} a pridať sa k {}? Tento počítač už nebude dostupný cez starý server."),
+        ("nd-join-leave-password", "Heslo, ktoré pre tento počítač nastavil starý server, sa odstráni. Ak nový server žiadne nenastaví, nastavte si vlastné v Nastavenia, Zabezpečenie."),
+        ("nd-console-password-ended", "Heslo, ktoré pre tento počítač nastavil váš predchádzajúci server, bolo odstránené. Vlastné heslo môžete nastaviť v Nastavenia, Zabezpečenie."),
         ("nd-join", "Pridať sa"),
         ("nd-join-a-server", "Pridať sa k serveru"),
         ("nd-home-this-computer", "Tento počítač"),

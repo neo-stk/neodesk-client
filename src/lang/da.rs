@@ -904,6 +904,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Prøv en anden kode"),
         ("nd-join-leave-title", "Tilslut til en anden server?"),
         ("nd-join-leave", "Forlad {} og tilslut computeren til {}? Denne computer kan derefter ikke længere nås via den gamle server."),
+        ("nd-join-leave-password", "Den adgangskode, den gamle server har sat for denne computer, bliver fjernet. Hvis den nye server ikke sætter en, kan du sætte din egen under Indstillinger, Sikkerhed."),
+        ("nd-console-password-ended", "Den adgangskode, din tidligere server havde sat for denne computer, er fjernet. Du kan sætte din egen under Indstillinger, Sikkerhed."),
         ("nd-join", "Tilslut"),
         ("nd-join-a-server", "Tilslut til en server"),
         ("nd-home-this-computer", "Denne computer"),

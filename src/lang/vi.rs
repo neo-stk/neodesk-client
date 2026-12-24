@@ -840,6 +840,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-try-another-code", "Thử mã khác"),
         ("nd-join-leave-title", "Tham gia máy chủ khác?"),
         ("nd-join-leave", "Rời {} và tham gia {}? Máy tính này sẽ không còn truy cập được qua máy chủ cũ."),
+        ("nd-join-leave-password", "Mật khẩu mà máy chủ cũ đặt cho máy tính này sẽ bị xóa. Nếu máy chủ mới không đặt mật khẩu nào, hãy đặt mật khẩu của riêng bạn trong Cài đặt, Bảo mật."),
+        ("nd-console-password-ended", "Mật khẩu mà máy chủ trước đây của bạn đặt cho máy tính này đã bị xóa. Bạn có thể đặt mật khẩu của riêng mình trong Cài đặt, Bảo mật."),
         ("nd-join", "Tham gia"),
         ("nd-join-a-server", "Tham gia máy chủ"),
         ("nd-home-this-computer", "Máy tính này"),
