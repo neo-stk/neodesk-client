@@ -410,30 +410,30 @@ async fn run_forward(
     frames: bool,
 ) -> ResultType<Option<String>> {
     log::info!("new port forwarding connection started");
-    let mut forward = forward;
-    let mut stream = TunnelStream::new(&mut stream, frames);
-    loop {
-        tokio::select! {
-            res = forward.next() => {
-                if let Some(Ok(bytes)) = res {
-                    allow_err!(stream.send(bytes).await);
-                } else {
-                    break;
-                }
-            },
-            res = stream.next() => {
-                match res {
-                    Some(Ok(Received::Data(bytes))) => allow_err!(forward.send(bytes).await),
-                    Some(Ok(Received::Ended(reason))) => {
-                        log::info!("The device ended the tunnel: {reason}");
-                        return Ok(Some(reason));
-                    }
-                    _ => break,
-                }
-            },
+    let (mut to_program, mut from_program) = forward.split();
+    let stream = TunnelStream::new(&mut stream, frames);
+    let send = async {
+        while let Some(Ok(bytes)) = from_program.next().await {
+            allow_err!(stream.send(bytes).await);
         }
-    }
-    Ok(None)
+        None
+    };
+    let receive = async {
+        loop {
+            match stream.next().await {
+                Some(Ok(Received::Data(bytes))) => allow_err!(to_program.send(bytes).await),
+                Some(Ok(Received::Ended(reason))) => {
+                    log::info!("The device ended the tunnel: {reason}");
+                    return Some(reason);
+                }
+                _ => return None,
+            }
+        }
+    };
+    Ok(tokio::select! {
+        ended = send => ended,
+        ended = receive => ended,
+    })
 }
 
 #[cfg(test)]

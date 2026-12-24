@@ -1,6 +1,7 @@
 // The connection manager's parts (DESIGN.md, Connection manager) as
 // widgets without app state, shared by the app and the screenshot tests.
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show translate;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
@@ -1044,13 +1045,60 @@ class CmBarPanel extends StatelessWidget {
 
 /// The bar window's content: the bar at the top, a panel under it, and
 /// nothing else on the transparent window.
-class CmBarWindow extends StatelessWidget {
-  const CmBarWindow({super.key, required this.bar, this.panel});
+class CmBarWindow extends StatefulWidget {
+  const CmBarWindow({super.key, required this.bar, this.panel, this.onParts});
   final Widget bar;
   final Widget? panel;
 
+  /// Hears where the bar and the panel are in the window whenever that
+  /// changes, and an empty list when the bar goes.
+  final void Function(List<Rect> parts)? onParts;
+
+  @override
+  State<CmBarWindow> createState() => _CmBarWindowState();
+}
+
+class _CmBarWindowState extends State<CmBarWindow> {
+  final _bar = GlobalKey(), _panel = GlobalKey();
+  List<Rect> _parts = const [];
+
+  /// After every frame that laid the bar out again.
+  void _tellParts() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final parts = [
+        for (final key in [_bar, _panel])
+          if (key.currentContext?.findRenderObject() case RenderBox box
+              when box.hasSize)
+            box.localToGlobal(Offset.zero) & box.size,
+      ];
+      if (listEquals(parts, _parts)) return;
+      _parts = parts;
+      widget.onParts?.call(parts);
+    });
+  }
+
+  @override
+  void dispose() {
+    widget.onParts?.call(const []);
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final panel = widget.panel;
+    Widget part(GlobalKey key, Widget child) =>
+        NotificationListener<SizeChangedLayoutNotification>(
+          onNotification: (_) {
+            _tellParts();
+            return true;
+          },
+          child: SizeChangedLayoutNotifier(
+              child: KeyedSubtree(key: key, child: child)),
+        );
+    // The window's size moves the bar, too
+    MediaQuery.sizeOf(context);
+    _tellParts();
     return Material(
       type: MaterialType.transparency,
       child: Align(
@@ -1060,8 +1108,11 @@ class CmBarWindow extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              bar,
-              if (panel != null) ...[const SizedBox(height: 8), panel!],
+              part(_bar, widget.bar),
+              if (panel != null) ...[
+                const SizedBox(height: 8),
+                part(_panel, panel),
+              ],
             ],
           ),
         ),
