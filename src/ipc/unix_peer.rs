@@ -13,6 +13,15 @@
 //! keeps the account's other programs from using a socket by mistake and is
 //! no protection from a hostile one (#1147).
 //!
+//! On Linux the person's server process hides which program it runs: it
+//! can't be inspected or dumped (`ipc::protect_session_host`), and then the
+//! account's other processes may not read its `/proc/<pid>/exe` either. The
+//! session window has to admit it all the same, or the service takes the
+//! missing window for the end of the session and stops the server. So on
+//! these sockets, and only there, a process of the account that hides its
+//! program counts as this app: one that uses a socket by mistake doesn't
+//! hide.
+//!
 //! The listener checks a peer's program when it accepts the connection,
 //! which needs the peer still running. A process that sends one message and
 //! exits could be gone by then, so a client of an installed main socket
@@ -33,6 +42,29 @@ pub(crate) fn main_listener_admits(
         Some(0) => true,
         Some(uid) if uid == server_uid => !installed || same_program(),
         _ => false,
+    }
+}
+
+/// What can be told about the program a peer runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PeerProgram {
+    Same,
+    /// Another one, or it can't be told.
+    Other,
+    /// The system doesn't let this account see it (Linux: "permission
+    /// denied" for `/proc/<pid>/exe`).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Hidden,
+}
+
+/// Whether a peer of the same account counts as this app on the socket
+/// `postfix`. A hidden program does on the account's other sockets, never
+/// on the main one or the root service's.
+pub(crate) fn counts_as_this_app(program: PeerProgram, postfix: &str) -> bool {
+    match program {
+        PeerProgram::Same => true,
+        PeerProgram::Other => false,
+        PeerProgram::Hidden => is_account_channel(postfix),
     }
 }
 
@@ -136,6 +168,20 @@ mod tests {
         // The main socket and the root service's have their own checks
         for other in ["", "_service", "_uinput_keyboard"] {
             assert!(!is_account_channel(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_program_counts_only_on_an_accounts_other_sockets() {
+        for own in ["_cm", "_pa", "_url", "_whiteboard"] {
+            assert!(counts_as_this_app(PeerProgram::Hidden, own), "{own}");
+            assert!(counts_as_this_app(PeerProgram::Same, own), "{own}");
+            assert!(!counts_as_this_app(PeerProgram::Other, own), "{own}");
+        }
+        for strict in ["", "_service", "_service_audit", "_uinput_keyboard"] {
+            assert!(!counts_as_this_app(PeerProgram::Hidden, strict), "{strict}");
+            assert!(counts_as_this_app(PeerProgram::Same, strict), "{strict}");
+            assert!(!counts_as_this_app(PeerProgram::Other, strict), "{strict}");
         }
     }
 
