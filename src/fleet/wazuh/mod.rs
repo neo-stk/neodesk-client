@@ -1296,6 +1296,7 @@ fn remove(
         changes,
         store,
         &agent::uninstall,
+        &restart_agent,
     )
 }
 
@@ -1308,14 +1309,16 @@ fn block_names_manager(agent: &Agent) -> Result<bool, Outcome> {
     }
 }
 
-/// Takes NeoDesk's block and record away from an agent a former server only
-/// managed, and leaves the agent running with its own configuration. None
-/// for an agent NeoDesk installed, which remove uninstalls.
+/// Takes NeoDesk's block, policy file and record away from an agent a former
+/// server only managed, and leaves the agent running with its own
+/// configuration (`restart`). None for an agent NeoDesk installed, which
+/// remove uninstalls.
 fn release_adopted(
     paths: &agent::Paths,
     record: &Managed,
     changes: &mut Changes,
     store: &dyn StateStore,
+    restart: &dyn Fn() -> Result<(), agent::Failed>,
 ) -> Result<Option<Outcome>, Outcome> {
     let agent = open_agent(paths, elsewhere())?;
     if block_names_manager(&agent)? {
@@ -1349,6 +1352,16 @@ fn release_adopted(
     {
         changes.add("config");
     }
+    // The block named the policy file: it goes once nothing does
+    if !record.policy.is_empty() {
+        agent
+            .remove_policy(&record.policy)
+            .map_err(|err| folder_failed(&err, &record.policy))?;
+    }
+    // The agent reads its configuration at the start only. The record stays
+    // until it runs without NeoDesk's part, so a failed job can be repeated
+    restart().map_err(|f| -> Outcome { ("error", f.code, f.message) })?;
+    changes.add("service");
     store
         .write(None)
         .map_err(|why| failed(format!("NeoDesk's own state can't be removed ({why}).")))?;
@@ -1364,6 +1377,13 @@ fn release_adopted(
 
 /// What uninstalls the agent: agent::uninstall; the tests count calls.
 type Uninstall<'a> = &'a dyn Fn(&agent::Paths, Duration) -> Result<(), agent::Failed>;
+/// What restarts an agent that stays: agent::start.
+type Restart<'a> = &'a dyn Fn(&agent::Paths, Deadline) -> Result<(), agent::Failed>;
+
+/// Starts the agent again with what its configuration says now.
+fn restart_agent(paths: &agent::Paths, deadline: Deadline) -> Result<(), agent::Failed> {
+    agent::start(agent::service(paths, deadline) == agent::Service::Running, deadline)
+}
 
 fn remove_at(
     paths: &agent::Paths,
@@ -1372,6 +1392,7 @@ fn remove_at(
     changes: &mut Changes,
     store: &dyn StateStore,
     uninstall: Uninstall,
+    restart: Restart,
 ) -> Outcome {
     let deadline = job_deadline.minus(REPORT_RESERVE);
     if agent::is_manager(paths) {
@@ -1422,7 +1443,7 @@ fn remove_at(
             changes.1 = true;
             // A former server only managed it: NeoDesk's part goes, the
             // agent stays
-            match release_adopted(paths, record, changes, store) {
+            match release_adopted(paths, record, changes, store, &|| restart(paths, deadline)) {
                 Ok(None) => {}
                 Ok(Some(outcome)) | Err(outcome) => return outcome,
             }
@@ -2888,12 +2909,17 @@ mod tests {
             let refused = manage_at(&paths, &untold, deadline, &mut changes, &store, &system);
             assert_eq!(refused.1, "agent_managed_elsewhere");
             let remove_untold = job::parse(&json!({"v": 1, "action": "remove", "connection": "conn-2", "agent_id": "016"})).unwrap();
+            let restarts = std::cell::Cell::new(0);
+            let restart = |_: &agent::Paths, _: Deadline| -> Result<(), agent::Failed> {
+                restarts.set(restarts.get() + 1);
+                Ok(())
+            };
             let uninstall = |paths: &agent::Paths, _: Duration| -> Result<(), agent::Failed> {
                 uninstalls.set(uninstalls.get() + 1);
                 std::fs::remove_dir_all(&paths.dir).unwrap();
                 Ok(())
             };
-            let refused = remove_at(&paths, &remove_untold, deadline, &mut changes, &store, &uninstall);
+            let refused = remove_at(&paths, &remove_untold, deadline, &mut changes, &store, &uninstall, &restart);
             assert_eq!(refused.1, "agent_not_managed");
             assert_eq!(*store.state.borrow(), Some(theirs.clone()));
 
@@ -2901,6 +2927,7 @@ mod tests {
             let mine = store.state.borrow().clone().unwrap();
             assert_eq!((mine.connection.as_str(), &mine.key_fp), ("conn-2", &theirs.key_fp));
             assert_eq!(mine.servers, theirs.servers);
+            assert!(!mine.policy.is_empty() && paths.dir.join("etc").join(&mine.policy).exists());
             let conf = String::from_utf8(read(&paths, "ossec.conf")).unwrap();
             assert_eq!(text::block_names_manager(&conf), installed_by_neodesk);
 
@@ -2909,7 +2936,7 @@ mod tests {
             remove.connection = "conn-1".to_owned();
             remove.take_over = true;
             let mut changes = Changes::default();
-            let (status, code, why) = remove_at(&paths, &remove, deadline, &mut changes, &store, &uninstall);
+            let (status, code, why) = remove_at(&paths, &remove, deadline, &mut changes, &store, &uninstall, &restart);
             assert_eq!((status, code), ("ok", ""), "{why}");
             assert!(changes.1);
             assert_eq!(*store.state.borrow(), None);
@@ -2918,6 +2945,8 @@ mod tests {
             } else {
                 assert_eq!(uninstalls.get(), 0, "an agent someone else installed was uninstalled");
                 assert_eq!(read(&paths, "ossec.conf"), before, "the configuration isn't as it was");
+                assert!(!paths.dir.join("etc").join(&mine.policy).exists(), "NeoDesk's policy file stayed");
+                assert_eq!(restarts.get(), 1, "the agent still runs with NeoDesk's part");
             }
         }
     }
@@ -3027,7 +3056,7 @@ mod tests {
             let mut changes = Changes::default();
             remove_at(&paths, job, deadline, &mut changes, store, &|_, _| {
                 panic!("a gone agent is uninstalled")
-            })
+            }, &|_, _| panic!("a gone agent is restarted"))
         };
         if agent::present(&paths, deadline) {
             return; // a real agent on this computer: nothing to learn here
@@ -3077,6 +3106,7 @@ mod tests {
                 calls.set(calls.get() + 1);
                 Ok(())
             },
+            &|_, _| panic!("someone else's agent is restarted"),
         );
         assert_eq!(calls.get(), 0, "the uninstaller ran");
         assert_eq!((status, code), ("error", "agent_managed_elsewhere"));
@@ -3120,6 +3150,7 @@ mod tests {
             &mut changes,
             &s,
             &uninstall,
+            &|_, _| panic!("an agent that goes is restarted"),
         );
         assert_eq!((status, code), ("ok", ""));
         assert_eq!(calls.get(), 1);
@@ -3137,7 +3168,7 @@ mod tests {
                 fail_writes: false,
             };
             let mut changes = Changes::default();
-            let (status, _, _) = remove_at(&paths2, &job, deadline, &mut changes, &s, &uninstall);
+            let (status, _, _) = remove_at(&paths2, &job, deadline, &mut changes, &s, &uninstall, &|_, _| Ok(()));
             assert_eq!(status, "error");
             assert!(paths2.dir.exists());
         }

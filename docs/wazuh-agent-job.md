@@ -261,8 +261,9 @@ without NeoDesk's record is never taken over.
   as always: both servers use the same Wazuh. The record changes to the new
   connection, the key and the managers stay.
 - `remove` uninstalls an agent the former server installed. From an adopted
-  one it takes NeoDesk's block and the record and leaves the agent
-  running; the report then says `installed: true, managed: false`. The
+  one it takes NeoDesk's block, its policy file and the record, and restarts
+  the agent, which stays with its own configuration; the report then says
+  `installed: true, managed: false`. The
   server deletes nothing in its own Wazuh for either: the same id is
   another computer's agent there.
 - There is no `upgrade`: an agent newer than the manager it still reports to
