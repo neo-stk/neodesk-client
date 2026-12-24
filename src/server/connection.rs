@@ -581,7 +581,7 @@ pub struct Connection {
     file_remove_log_control: FileRemoveLogControl,
     last_supported_encoding: Option<SupportedEncoding>,
     services_subed: bool,
-    delayed_read_dir: Option<(String, bool)>,
+    delayed_read_dir: Option<(String, bool, bool)>,
     #[cfg(target_os = "macos")]
     retina: Retina,
     follow_remote_cursor: bool,
@@ -3050,7 +3050,11 @@ impl Connection {
         self.update_scoped_login_options().await;
         if let Some((dir, show_hidden)) = self.file_transfer.clone() {
             self.keyboard = false;
-            let is_existing_dir = !dir.is_empty() && std::path::Path::new(&dir).is_dir();
+            // Only the helper looks whether the folder is there, with the
+            // rights of the session's account: this process may be root, and
+            // its answer would tell of folders the account can't see
+            let or_home = crate::common::need_fs_cm_send_files();
+            let is_existing_dir = !dir.is_empty() && (or_home || std::path::Path::new(&dir).is_dir());
             let is_allowed_dir =
                 is_existing_dir && crate::common::is_peer_path_allowed(&dir, false);
             #[cfg(target_os = "android")]
@@ -3062,9 +3066,9 @@ impl Connection {
             }
             let dir = if is_allowed_dir { &dir } else { "" };
             if !wait_session_id_confirm {
-                self.read_dir(dir, show_hidden);
+                self.read_dir(dir, show_hidden, or_home);
             } else {
-                self.delayed_read_dir = Some((dir.to_owned(), show_hidden));
+                self.delayed_read_dir = Some((dir.to_owned(), show_hidden, or_home));
             }
         } else if self.terminal {
             self.keyboard = false;
@@ -5175,7 +5179,7 @@ impl Connection {
                     if handle_fa {
                         if self.delayed_read_dir.is_some() {
                             if let Some(file_action::Union::ReadDir(rd)) = fa.union {
-                                self.delayed_read_dir = Some((rd.path, rd.include_hidden));
+                                self.delayed_read_dir = Some((rd.path, rd.include_hidden, false));
                             }
                             return true;
                         }
@@ -5285,7 +5289,7 @@ impl Connection {
                                 self.read_empty_dirs(&rd.path, rd.include_hidden);
                             }
                             Some(file_action::Union::ReadDir(rd)) => {
-                                self.read_dir(&rd.path, rd.include_hidden);
+                                self.read_dir(&rd.path, rd.include_hidden, false);
                             }
                             Some(file_action::Union::AllFiles(f)) => {
                                 if crate::common::need_fs_cm_send_files() {
@@ -5740,8 +5744,8 @@ impl Connection {
                                 return false;
                             }
                             if self.file_transfer.is_some() {
-                                if let Some((dir, show_hidden)) = self.delayed_read_dir.take() {
-                                    self.read_dir(&dir, show_hidden);
+                                if let Some((dir, show_hidden, or_home)) = self.delayed_read_dir.take() {
+                                    self.read_dir(&dir, show_hidden, or_home);
                                 }
                             } else if self.view_camera {
                                 self.try_sub_camera_displays();
@@ -7494,11 +7498,12 @@ impl Connection {
         });
     }
 
-    fn read_dir(&mut self, dir: &str, include_hidden: bool) {
+    fn read_dir(&mut self, dir: &str, include_hidden: bool, or_home: bool) {
         let dir = dir.to_string();
         self.send_fs(ipc::FS::ReadDir {
             dir,
             include_hidden,
+            or_home,
         });
     }
 

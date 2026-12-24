@@ -12,17 +12,18 @@
 //! Std only, so its tests also run on their own:
 //! `rustc --edition 2021 --test src/platform/macos/session_mark.rs`.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
-/// Emptied when the Mac starts, as the numbers are.
-pub const FOLDER: &str = "/var/run/neodesk-signed-out";
-
-/// A program that runs, and the audit session it is in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Running {
-    pub pid: i32,
-    pub session: i32,
-}
+/// Emptied when the Mac starts, as the numbers are. A note says which start it
+/// is from, so one that is left all the same ends nothing.
+pub const FOLDER: &str = "/private/var/run/neodesk-signed-out";
+/// In front of the name of a session that its app gave up: the step that would
+/// open it sees that and doesn't.
+const GIVEN_UP: &str = "over-";
 
 /// What a session noted: its number, and the process that opened it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,36 +35,74 @@ pub struct Noted {
 
 /// The programs of this Mac, as the end of a session sees them.
 pub trait Programs {
-    /// Err when they can't be read: nothing may count as ended then
-    fn list(&self) -> std::io::Result<Vec<Running>>;
+    /// Every program that runs. Err when they can't be read: nothing may
+    /// count as ended then
+    fn pids(&self) -> std::io::Result<Vec<i32>>;
+    /// The audit session of a program, None when it just ended
+    fn session_of(&self, pid: i32) -> std::io::Result<Option<i32>>;
+    /// A stopped program starts no other one
+    fn stop(&self, pid: i32);
     fn kill(&self, pid: i32);
+    /// How long [`end`] goes on before it gives up for now
+    fn patience(&self) -> Duration {
+        Duration::from_secs(10)
+    }
 }
 
-/// How often [`end`] looks for programs that were started meanwhile.
-const ROUNDS: usize = 200;
-
 /// Ends everything in the audit session `session`. Ok once nothing of it runs
-/// any more. A program can start another one while it is being ended, so it
-/// looks again until none is left.
+/// any more. A program can start another one meanwhile, or do that all the
+/// time and end itself, to be gone when its turn comes. So each is stopped the
+/// moment it is found, all are looked through until no new one appears, and
+/// only then they are killed. One that ended between the list and the question
+/// may have left another one that isn't on the list: that look says nothing,
+/// and the next one follows at once.
 pub fn end(programs: &impl Programs, session: i32, pause: impl Fn()) -> Result<(), String> {
     if session <= 0 {
         // Root's own programs from the start of the Mac are in none
         return Err(format!("{session} is no session of ours"));
     }
-    let own = std::process::id() as i32;
-    for _ in 0..ROUNDS {
-        let found = programs.list().map_err(|err| format!("the programs can't be listed: {err}"))?;
-        if found.iter().any(|one| one.pid == own && one.session == session) {
-            return Err("this program is in it itself".to_owned());
+    let failed = |err: std::io::Error| format!("the programs can't be told apart: {err}");
+    if programs.session_of(own()).map_err(failed)? == Some(session) {
+        return Err("this program is in it itself".to_owned());
+    }
+    let (mut stopped, mut ended) = (BTreeSet::new(), BTreeSet::new());
+    let began = Instant::now();
+    while began.elapsed() < programs.patience() {
+        let (mut there, mut gone, mut new) = (BTreeSet::new(), BTreeSet::new(), false);
+        for pid in programs.pids().map_err(failed)?.into_iter().filter(|pid| *pid > 1) {
+            match programs.session_of(pid).map_err(failed)? {
+                Some(of) if of == session => {
+                    there.insert(pid);
+                    if !stopped.contains(&pid) {
+                        programs.stop(pid);
+                        new = true;
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    gone.insert(pid);
+                    // One that had ended at the last look too starts nothing:
+                    // it stays on the list until its parent asks for it
+                    new |= !ended.contains(&pid);
+                }
+            }
         }
-        let left: Vec<i32> = found.iter().filter(|one| one.session == session && one.pid > 1).map(|one| one.pid).collect();
-        if left.is_empty() {
+        if there.is_empty() && !new {
             return Ok(());
         }
-        left.into_iter().for_each(|pid| programs.kill(pid));
-        pause();
+        // A number is given out again: only those that are there count
+        (stopped, ended) = (there, gone);
+        if !new {
+            stopped.iter().for_each(|pid| programs.kill(*pid));
+            stopped.clear();
+            pause();
+        }
     }
     Err(format!("some programs of the session {session} go on"))
+}
+
+fn own() -> i32 {
+    std::process::id() as i32
 }
 
 /// Ends the noted sessions that are over: all of them once somebody is signed
@@ -79,13 +118,13 @@ pub fn end_those_over(
     if notes.is_empty() {
         return Vec::new();
     }
-    let running = match programs.list() {
+    let running = match programs.pids() {
         Ok(running) => running,
         Err(err) => return vec![format!("the programs can't be listed: {err}")],
     };
     let mut wrong = Vec::new();
     for note in notes {
-        if !somebody_signed_in && running.iter().any(|one| one.pid == note.opener) {
+        if !somebody_signed_in && running.contains(&note.opener) {
             continue;
         }
         match end(programs, note.session, &pause) {
@@ -96,15 +135,33 @@ pub fn end_those_over(
     wrong
 }
 
-/// The text of a note, and what it says.
-pub fn note_text(session: i32, opener: i32) -> String {
-    format!("{session} {opener}\n")
+/// The text of a note. `start` names this start of the Mac.
+pub fn note_text(session: i32, opener: i32, start: &str) -> String {
+    format!("{session} {opener} {start}\n")
 }
 
-pub fn read_note(file: &Path, text: &str) -> Option<Noted> {
-    let mut words = text.split_whitespace().map(|word| word.parse::<i32>().ok());
-    let (session, opener) = (words.next()??, words.next()??);
-    (session > 0 && opener > 1 && words.next().is_none()).then(|| Noted { file: file.to_owned(), session, opener })
+/// What a note says to this start of the Mac.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Note {
+    Counts(Noted),
+    /// From an earlier start: its number may be somebody else's by now. It goes
+    /// and ends nothing
+    Stale,
+    /// No note of ours
+    Unknown,
+}
+
+pub fn read_note(file: &Path, text: &str, start: &str) -> Note {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let [session, opener, from] = words.as_slice() else { return Note::Unknown };
+    let (Ok(session), Ok(opener)) = (session.parse::<i32>(), opener.parse::<i32>()) else { return Note::Unknown };
+    if session <= 0 || opener <= 1 || start.is_empty() {
+        return Note::Unknown;
+    }
+    if *from != start {
+        return Note::Stale;
+    }
+    Note::Counts(Noted { file: file.to_owned(), session, opener })
 }
 
 /// A session's name for its note: letters and digits, so it is no path.
@@ -112,47 +169,111 @@ pub fn is_name(name: &str) -> bool {
     (8..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+/// The file that says that the sessions with this mark are given up.
+pub fn given_up_file(mark: &str) -> String {
+    format!("{GIVEN_UP}{mark}")
+}
+
+/// Whether one of the files in the folder gives up the session `name`.
+pub fn is_given_up(name: &str, files: &[String]) -> bool {
+    files.iter().any(|file| file.strip_prefix(GIVEN_UP).map_or(false, |mark| !mark.is_empty() && name.starts_with(mark)))
+}
+
+/// Whether a file in the folder is a note, and not that a session is given up.
+pub fn is_note(file: &str) -> bool {
+    is_name(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    /// A Mac on which `restless` programs start another one of their session
-    /// when they are ended.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct One {
+        pid: i32,
+        session: i32,
+        stopped: bool,
+    }
+
+    /// A Mac on which programs start others while their session is ended.
+    #[derive(Default)]
     struct Mac {
-        running: RefCell<Vec<Running>>,
+        running: RefCell<Vec<One>>,
+        /// How many programs a stopped or killed one still left behind
         restless: RefCell<i32>,
+        /// How often a program that starts itself anew all the time is gone
+        /// when its turn comes
+        slips: RefCell<i32>,
+        /// The same, but between the list and the question for its session
+        hides: RefCell<i32>,
+        /// Ended, and its parent didn't ask for it yet: stays on the list
+        dead: Option<i32>,
+        hurried: bool,
         blind: bool,
     }
 
     impl Mac {
-        fn new(running: &[(i32, i32)], restless: i32) -> Self {
-            let running = running.iter().map(|&(pid, session)| Running { pid, session }).collect();
-            Self { running: RefCell::new(running), restless: RefCell::new(restless), blind: false }
+        fn new(running: &[(i32, i32)]) -> Self {
+            let running = running.iter().map(|&(pid, session)| One { pid, session, stopped: false }).collect();
+            Self { running: RefCell::new(running), ..Default::default() }
         }
 
-        fn pids(&self) -> Vec<i32> {
+        fn alive(&self) -> Vec<i32> {
             self.running.borrow().iter().map(|one| one.pid).collect()
         }
     }
 
     impl Programs for Mac {
-        fn list(&self) -> std::io::Result<Vec<Running>> {
+        fn pids(&self) -> std::io::Result<Vec<i32>> {
             if self.blind {
                 return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
             }
-            Ok(self.running.borrow().clone())
+            Ok(self.alive().into_iter().chain(self.dead).collect())
+        }
+
+        fn session_of(&self, pid: i32) -> std::io::Result<Option<i32>> {
+            let mut running = self.running.borrow_mut();
+            let next = running.iter().map(|one| one.pid).max().unwrap() + 1;
+            let Some(one) = running.iter_mut().find(|one| one.pid == pid) else { return Ok(None) };
+            let mut hides = self.hides.borrow_mut();
+            if *hides > 0 && one.session == 100_010 && !one.stopped {
+                *hides -= 1;
+                one.pid = next;
+                return Ok(None);
+            }
+            Ok(Some(one.session))
+        }
+
+        fn stop(&self, pid: i32) {
+            let mut running = self.running.borrow_mut();
+            let Some(at) = running.iter().position(|one| one.pid == pid) else { return };
+            let next = running.iter().map(|one| one.pid).max().unwrap() + 1;
+            let mut slips = self.slips.borrow_mut();
+            if *slips > 0 {
+                // It started itself anew and ended, just before the signal
+                *slips -= 1;
+                running[at].pid = next;
+                return;
+            }
+            let mut restless = self.restless.borrow_mut();
+            if *restless > 0 {
+                *restless -= 1;
+                let child = One { pid: next, ..running[at] };
+                running.push(child);
+            }
+            running[at].stopped = true;
         }
 
         fn kill(&self, pid: i32) {
             let mut running = self.running.borrow_mut();
-            let Some(at) = running.iter().position(|one| one.pid == pid) else { return };
-            let gone = running.remove(at);
-            let mut restless = self.restless.borrow_mut();
-            if *restless > 0 {
-                *restless -= 1;
-                running.push(Running { pid: pid + 1000, ..gone });
-            }
+            // One that still runs could start another one here
+            assert!(running.iter().all(|one| one.pid != pid || one.stopped), "{pid} was killed while it ran");
+            running.retain(|one| one.pid != pid);
+        }
+
+        fn patience(&self) -> Duration {
+            Duration::from_millis(if self.hurried { 50 } else { 10_000 })
         }
     }
 
@@ -165,52 +286,89 @@ mod tests {
     /// does.
     #[test]
     fn a_session_ends_with_everything_it_started_when_somebody_signs_in() {
-        let mac = Mac::new(&[(1, 0), (90, 0), (400, 100_010), (401, 100_010), (402, 100_010), (500, 100_020)], 5);
+        let mac = Mac::new(&[(1, 0), (90, 0), (400, 100_010), (401, 100_010), (402, 100_010), (500, 100_020)]);
+        *mac.restless.borrow_mut() = 5;
         let forgotten = RefCell::new(Vec::new());
         let forget = |file: &Path| forgotten.borrow_mut().push(file.to_owned());
         let notes = || vec![note("a", 100_010, 90)];
 
         // Nobody signed in, and its app runs: it goes on
         assert!(end_those_over(&mac, notes(), false, || (), forget).is_empty());
-        assert_eq!(mac.pids().len(), 6);
+        assert_eq!(mac.alive().len(), 6);
 
         assert!(end_those_over(&mac, notes(), true, || (), forget).is_empty());
-        assert_eq!(mac.pids(), [1, 90, 500]);
+        assert_eq!(mac.alive(), [1, 90, 500]);
         assert_eq!(forgotten.borrow().as_slice(), [PathBuf::from("a")]);
+    }
+
+    /// A program that forks and ends itself all the time has another number
+    /// whenever its turn comes. It is looked for again at once, many times.
+    #[test]
+    fn a_program_that_starts_itself_anew_does_not_outrun_the_end() {
+        let mac = Mac::new(&[(1, 0), (400, 100_010), (500, 100_020)]);
+        *mac.slips.borrow_mut() = 900;
+        let pauses = RefCell::new(0);
+        assert_eq!(end(&mac, 100_010, || *pauses.borrow_mut() += 1), Ok(()));
+        assert_eq!(mac.alive(), [1, 500]);
+        assert_eq!(*pauses.borrow(), 1, "no pause before all of them stand still");
+    }
+
+    /// It ended after the list was made, so the one it started isn't on it.
+    /// That look must not count as "nothing runs any more". One that ended long
+    /// ago and is still listed holds nothing up.
+    #[test]
+    fn a_program_that_just_ended_does_not_hide_the_one_it_started() {
+        let mac = Mac { dead: Some(600), ..Mac::new(&[(1, 0), (400, 100_010), (500, 100_020)]) };
+        *mac.hides.borrow_mut() = 50;
+        assert_eq!(end(&mac, 100_010, || ()), Ok(()));
+        assert_eq!(mac.alive(), [1, 500]);
     }
 
     /// The app at the login window is gone, as when macOS ends it at a sign-in.
     #[test]
     fn a_session_whose_app_is_gone_ends_too() {
-        let mac = Mac::new(&[(1, 0), (400, 100_010), (500, 100_020), (91, 0)], 0);
+        let mac = Mac::new(&[(1, 0), (400, 100_010), (500, 100_020), (91, 0)]);
         let notes = vec![note("a", 100_010, 90), note("b", 100_020, 91)];
         assert!(end_those_over(&mac, notes, false, || (), |_| ()).is_empty());
-        assert_eq!(mac.pids(), [1, 500, 91]);
+        assert_eq!(mac.alive(), [1, 500, 91]);
     }
 
     #[test]
     fn a_session_that_cannot_be_ended_keeps_its_note() {
         let forgotten = RefCell::new(0);
         let forget = |_: &Path| *forgotten.borrow_mut() += 1;
-        let endless = Mac::new(&[(400, 100_010)], i32::MAX);
+        let endless = Mac { hurried: true, ..Mac::new(&[(400, 100_010)]) };
+        *endless.slips.borrow_mut() = i32::MAX;
         assert_eq!(end_those_over(&endless, vec![note("a", 100_010, 90)], true, || (), forget).len(), 1);
-        let blind = Mac { blind: true, ..Mac::new(&[(400, 100_010)], 0) };
+        let blind = Mac { blind: true, ..Mac::new(&[(400, 100_010)]) };
         assert_eq!(end_those_over(&blind, vec![note("a", 100_010, 90)], true, || (), forget).len(), 1);
         assert_eq!(*forgotten.borrow(), 0);
         // Never the programs that are in no session, nor this one's
-        let own = std::process::id() as i32;
-        let mac = Mac::new(&[(1, 0), (50, 0), (own, 7)], 0);
+        let mac = Mac::new(&[(1, 0), (50, 0), (own(), 7)]);
         assert!(end(&mac, 0, || ()).is_err() && end(&mac, -1, || ()).is_err() && end(&mac, 7, || ()).is_err());
-        assert_eq!(mac.pids(), [1, 50, own]);
+        assert_eq!(mac.alive(), [1, 50, own()]);
     }
 
     #[test]
-    fn a_note_says_what_was_written_and_nothing_else_counts() {
+    fn a_note_counts_only_in_the_start_of_the_mac_it_is_from() {
         let file = Path::new("x");
-        assert_eq!(read_note(file, &note_text(100_010, 90)), Some(note("x", 100_010, 90)));
-        for bad in ["", "100010", "0 90", "-1 90", "100010 1", "100010 90 5", "a b"] {
-            assert_eq!(read_note(file, bad), None, "{bad:?}");
+        let text = note_text(100_010, 90, "A-1");
+        assert_eq!(read_note(file, &text, "A-1"), Note::Counts(note("x", 100_010, 90)));
+        assert_eq!(read_note(file, &text, "B-2"), Note::Stale);
+        // Without knowing the start nothing is ended and nothing forgotten
+        assert_eq!(read_note(file, &text, ""), Note::Unknown);
+        for bad in ["", "100010 90", "0 90 A-1", "-1 90 A-1", "100010 1 A-1", "100010 90 A-1 5", "a b c"] {
+            assert_eq!(read_note(file, bad, "A-1"), Note::Unknown, "{bad:?}");
         }
         assert!(is_name("a1b2c3d4") && !is_name("a1b2") && !is_name("../../etc") && !is_name("a1b2c3d4/"));
+    }
+
+    /// The caller was gone before the step wrote its note.
+    #[test]
+    fn a_session_its_app_gave_up_is_not_opened() {
+        let files = [given_up_file("a1b2c3d4"), "zzzzzzzz0".to_owned()];
+        assert!(is_given_up("a1b2c3d40", &files) && is_given_up("a1b2c3d412", &files));
+        assert!(!is_given_up("zzzzzzzz0", &files) && !is_given_up("a1b2c3", &files));
+        assert!(!is_note(&files[0]) && is_note(&files[1]));
     }
 }

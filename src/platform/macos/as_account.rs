@@ -5,16 +5,15 @@
 //! account's login shell or the file helper. Whatever doesn't work ends it:
 //! nothing goes on with root's rights.
 
-use super::session_mark::{self, Noted, Programs, Running};
+use super::session_mark::{self, Note, Noted, Programs};
 use crate::signed_out::{anybody_has_a_session, may_run_as, own_word, Account, SESSION_OPEN};
 use hbb_common::{anyhow::anyhow, bail, libc, ResultType};
 use std::{
     ffi::{CString, OsStr},
     io::Write,
     os::unix::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-        process::CommandExt,
     },
     path::{Path, PathBuf},
     process::Command,
@@ -112,6 +111,13 @@ extern "C" {
     fn setaudit_addr(info: *const AuditInfoAddr, length: i32) -> i32;
     fn auditon(cmd: i32, data: *mut libc::c_void, length: u32) -> i32;
     fn proc_listallpids(buffer: *mut libc::c_void, size: i32) -> i32;
+    fn sysctlbyname(
+        name: *const libc::c_char,
+        old: *mut libc::c_void,
+        old_size: *mut usize,
+        new: *mut libc::c_void,
+        new_size: usize,
+    ) -> i32;
 }
 
 fn last_error(what: &str) -> hbb_common::anyhow::Error {
@@ -149,37 +155,70 @@ fn enter_new_session(uid: u32) -> ResultType<i32> {
 struct ThisMac;
 
 impl Programs for ThisMac {
-    fn list(&self) -> std::io::Result<Vec<Running>> {
-        let mut pids = vec![0i32; 16 * 1024];
-        let size = (pids.len() * std::mem::size_of::<i32>()) as i32;
-        let count = unsafe { proc_listallpids(pids.as_mut_ptr() as _, size) };
-        if count <= 0 || count as usize >= pids.len() {
-            return Err(std::io::Error::last_os_error());
-        }
-        let own = std::process::id() as i32;
-        let mut out = Vec::new();
-        for pid in pids.into_iter().take(count as usize).filter(|pid| *pid > 0) {
-            let mut info = AuditPinfoAddr { pid, ..Default::default() };
-            let read = unsafe {
-                auditon(A_GETPINFO_ADDR, &mut info as *mut _ as _, std::mem::size_of::<AuditPinfoAddr>() as u32)
-            };
-            if read == 0 {
-                out.push(Running { pid, session: info.asid });
-            } else if pid == own || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
-                // It didn't just end: this Mac doesn't say
+    fn pids(&self) -> std::io::Result<Vec<i32>> {
+        let mut room = 4096;
+        loop {
+            let mut pids = vec![0i32; room];
+            let size = (pids.len() * std::mem::size_of::<i32>()) as i32;
+            // SAFETY: the buffer has the size that is named
+            let count = unsafe { proc_listallpids(pids.as_mut_ptr() as _, size) };
+            if count <= 0 {
                 return Err(std::io::Error::last_os_error());
             }
+            if (count as usize) < room {
+                pids.truncate(count as usize);
+                // A list without this process is none
+                if !pids.contains(&(std::process::id() as i32)) {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+                }
+                return Ok(pids);
+            }
+            // Full: some may be missing
+            room *= 2;
+            if room > 4 << 20 {
+                return Err(std::io::Error::from(std::io::ErrorKind::OutOfMemory));
+            }
         }
-        // A list without this process is none
-        if !out.iter().any(|one| one.pid == own) {
-            return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+    }
+
+    fn session_of(&self, pid: i32) -> std::io::Result<Option<i32>> {
+        let mut info = AuditPinfoAddr { pid, ..Default::default() };
+        let size = std::mem::size_of::<AuditPinfoAddr>() as u32;
+        // SAFETY: the structure is the one of the command, in its size
+        if unsafe { auditon(A_GETPINFO_ADDR, &mut info as *mut _ as _, size) } == 0 {
+            return Ok(Some(info.asid));
         }
-        Ok(out)
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) && pid != std::process::id() as i32 {
+            return Ok(None);
+        }
+        // It didn't just end: this Mac doesn't say
+        Err(err)
+    }
+
+    fn stop(&self, pid: i32) {
+        unsafe { libc::kill(pid, libc::SIGSTOP) };
     }
 
     fn kill(&self, pid: i32) {
         unsafe { libc::kill(pid, libc::SIGKILL) };
     }
+}
+
+/// What names this start of the Mac, "" when it can't be read.
+fn this_start() -> String {
+    let mut text = [0u8; 64];
+    let mut size = text.len();
+    let name = b"kern.bootsessionuuid\0";
+    // SAFETY: the buffer has the size that is named
+    let read = unsafe {
+        sysctlbyname(name.as_ptr() as _, text.as_mut_ptr() as _, &mut size, std::ptr::null_mut(), 0)
+    };
+    if read != 0 {
+        return String::new();
+    }
+    let text = text.split(|b| *b == 0).next().unwrap_or(&[]);
+    std::str::from_utf8(text).ok().filter(|text| !text.contains(char::is_whitespace)).unwrap_or("").to_owned()
 }
 
 fn pause() {
@@ -200,18 +239,33 @@ fn folder() -> ResultType<PathBuf> {
     Ok(folder)
 }
 
-fn notes() -> Vec<Noted> {
-    let Ok(folder) = folder() else { return Vec::new() };
-    std::fs::read_dir(folder)
+fn files() -> Vec<String> {
+    std::fs::read_dir(session_mark::FOLDER)
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|entry| session_mark::read_note(&entry.path(), &std::fs::read_to_string(entry.path()).ok()?))
+        .filter_map(|entry| entry.file_name().into_string().ok())
         .collect()
 }
 
+fn notes() -> Vec<Noted> {
+    let Ok(folder) = folder() else { return Vec::new() };
+    let start = this_start();
+    let mut out = Vec::new();
+    for name in files().into_iter().filter(|name| session_mark::is_note(name)) {
+        let file = folder.join(name);
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        match session_mark::read_note(&file, &text, &start) {
+            Note::Counts(note) => out.push(note),
+            Note::Stale => forget(&file),
+            Note::Unknown => {}
+        }
+    }
+    out
+}
+
 pub fn has_notes() -> bool {
-    std::fs::read_dir(session_mark::FOLDER).map_or(false, |mut found| found.next().is_some())
+    files().iter().any(|name| session_mark::is_note(name))
 }
 
 fn forget(file: &Path) {
@@ -222,11 +276,28 @@ pub fn end_those_over(signed_in: bool) -> Vec<String> {
     session_mark::end_those_over(&ThisMac, notes(), signed_in, pause, forget)
 }
 
-/// Ends the sessions whose note starts with `mark`, whoever is signed in.
+/// Gives up the sessions with this mark and ends those that are open. A step
+/// that hasn't written its note yet finds that they are given up.
 pub fn end_marked(mark: &str) -> Vec<String> {
+    let written = folder().and_then(|folder| {
+        let file = folder.join(session_mark::given_up_file(mark));
+        std::fs::write(&file, "")?;
+        Ok(file)
+    });
     let of_mark = |note: &Noted| note.file.file_name().map_or(false, |name| name.to_string_lossy().starts_with(mark));
     let ours = notes().into_iter().filter(of_mark).collect();
-    session_mark::end_those_over(&ThisMac, ours, true, pause, forget)
+    let mut wrong = session_mark::end_those_over(&ThisMac, ours, true, pause, forget);
+    match written {
+        Ok(file) => {
+            std::thread::spawn(move || {
+                // No step takes that long. What is left goes at a restart
+                std::thread::sleep(Duration::from_secs(60));
+                forget(&file);
+            });
+        }
+        Err(err) => wrong.push(format!("the end of a session can't be noted: {err}")),
+    }
+    wrong
 }
 
 /// Gives root's rights up for the account's: its groups, then its group, then
@@ -267,36 +338,105 @@ fn leave_roots_files(account: &Account) {
     }
 }
 
-fn command_of(account: &Account, what: &[String]) -> ResultType<Command> {
-    let mut command = match what {
+/// The program a session becomes.
+struct Program {
+    path: PathBuf,
+    args: Vec<String>,
+    env: Vec<(&'static str, std::ffi::OsString)>,
+}
+
+fn program_of(account: &Account, what: &[String]) -> ResultType<Program> {
+    let (path, args) = match what {
         [shell] if shell == "shell" => {
             let name = account.shell.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             if !account.shell.is_file() || matches!(name.as_str(), "false" | "nologin") {
                 bail!("the account {} has no shell on this Mac", account.name);
             }
-            let mut command = Command::new(&account.shell);
             // The dash makes it a login shell, as `login` starts it
-            command.arg0(format!("-{name}"));
-            command
+            (account.shell.clone(), vec![format!("-{name}")])
         }
         [files, connection] if files == "files" && connection.parse::<i32>().is_ok() => {
-            let mut command = Command::new(std::env::current_exe()?);
-            command.args([FILES_ARG, connection]);
-            command
+            (std::env::current_exe()?, vec!["service".to_owned(), FILES_ARG.to_owned(), connection.clone()])
         }
         _ => bail!("neither a shell nor files"),
     };
     let term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".to_owned());
-    command
-        .env_clear()
-        .env("HOME", &account.home)
-        .env("USER", &account.name)
-        .env("LOGNAME", &account.name)
-        .env("SHELL", &account.shell)
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-        .env("LC_CTYPE", "en_US.UTF-8")
-        .env("TERM", term);
-    Ok(command)
+    let env = vec![
+        ("HOME", account.home.clone().into_os_string()),
+        ("USER", account.name.clone().into()),
+        ("LOGNAME", account.name.clone().into()),
+        ("SHELL", account.shell.clone().into_os_string()),
+        ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+        ("LC_CTYPE", "en_US.UTF-8".into()),
+        ("TERM", term.into()),
+    ];
+    Ok(Program { path, args, env })
+}
+
+/// spawn.h of macOS: the program takes the place of this process.
+const POSIX_SPAWN_SETEXEC: i32 = 0x40;
+
+type Disclaim = unsafe extern "C" fn(*mut libc::posix_spawnattr_t, i32) -> i32;
+
+/// The call that makes a program answer for itself in macOS's privacy
+/// settings. It is in no header, so it is looked up. None when this macOS
+/// doesn't have it.
+fn disclaim() -> Option<Disclaim> {
+    // SAFETY: a name with its end; the function has had this form since 10.14
+    unsafe {
+        let found = libc::dlsym(libc::RTLD_DEFAULT, b"responsibility_spawnattrs_setdisclaim\0".as_ptr() as _);
+        (!found.is_null()).then(|| std::mem::transmute::<*mut libc::c_void, Disclaim>(found))
+    }
+}
+
+/// Becomes `program`, without what macOS allows NeoDesk: the screen, the
+/// keyboard and the folders it protects count by the program that is
+/// responsible, which would still be the app. Returns only when it failed.
+fn become_program(program: &Program, disclaim: Disclaim) -> hbb_common::anyhow::Error {
+    let text = |text: Vec<u8>| CString::new(text);
+    let args: Result<Vec<CString>, _> = program.args.iter().map(|arg| text(arg.clone().into_bytes())).collect();
+    let env: Result<Vec<CString>, _> = program
+        .env
+        .iter()
+        .map(|(name, value)| text([name.as_bytes(), b"=", value.clone().into_vec().as_slice()].concat()))
+        .collect();
+    let (Ok(path), Ok(args), Ok(env)) = (text(program.path.as_os_str().as_bytes().to_vec()), args, env) else {
+        return anyhow!("a name with a zero in it");
+    };
+    let list = |texts: &[CString]| -> Vec<*mut libc::c_char> {
+        texts.iter().map(|text| text.as_ptr() as *mut _).chain(std::iter::once(std::ptr::null_mut())).collect()
+    };
+    let (args, env) = (list(&args), list(&env));
+    // SAFETY: the texts live until the call, and both lists end with null
+    unsafe {
+        let mut attr: libc::posix_spawnattr_t = std::mem::zeroed();
+        let (mut all, mut none): (libc::sigset_t, libc::sigset_t) = (std::mem::zeroed(), std::mem::zeroed());
+        libc::sigfillset(&mut all);
+        libc::sigemptyset(&mut none);
+        let flags = POSIX_SPAWN_SETEXEC | libc::POSIX_SPAWN_SETSIGDEF as i32 | libc::POSIX_SPAWN_SETSIGMASK as i32;
+        let steps: [(&str, i32); 5] = [
+            ("its attributes", libc::posix_spawnattr_init(&mut attr)),
+            ("its signals", libc::posix_spawnattr_setsigdefault(&mut attr, &all)),
+            ("its signal mask", libc::posix_spawnattr_setsigmask(&mut attr, &none)),
+            ("its flags", libc::posix_spawnattr_setflags(&mut attr, flags as _)),
+            ("its own privacy settings", disclaim(&mut attr, 1)),
+        ];
+        if let Some((what, code)) = steps.iter().find(|(_, code)| *code != 0) {
+            return anyhow!("{what}: {}", std::io::Error::from_raw_os_error(*code));
+        }
+        let mut pid = 0;
+        let code = libc::posix_spawn(&mut pid, path.as_ptr(), std::ptr::null(), &attr, args.as_ptr(), env.as_ptr());
+        anyhow!("{}: {}", program.path.display(), std::io::Error::from_raw_os_error(code))
+    }
+}
+
+/// What the app's name and root's file say is only known once the app's own
+/// settings are loaded, as every other way to start this program does it.
+/// Asked here, by root itself, and never taken from the app that started this.
+fn root_is_allowed() -> bool {
+    crate::common::init_crypto();
+    crate::common::load_custom_client();
+    own_word().1
 }
 
 fn start(name: &str, note: &str, what: &[String]) -> ResultType<()> {
@@ -307,13 +447,18 @@ fn start(name: &str, note: &str, what: &[String]) -> ResultType<()> {
         bail!("no name for its note");
     }
     let account = find(name);
-    may_run_as(name, account.as_ref(), own_word().1).map_err(|why| anyhow!(why))?;
+    may_run_as(name, account.as_ref(), root_is_allowed()).map_err(|why| anyhow!(why))?;
     let account = account.ok_or_else(|| anyhow!("no account"))?;
-    let mut command = command_of(&account, what)?;
+    let program = program_of(&account, what)?;
+    let disclaim = disclaim().ok_or_else(|| anyhow!("this macOS can't keep the app's privacy settings from it"))?;
     // The one that started this is the app at the login window
     let opener = unsafe { libc::getppid() };
     if opener <= 1 {
         bail!("the app that started this is gone");
+    }
+    let boot = this_start();
+    if boot.is_empty() {
+        bail!("this Mac doesn't name its start");
     }
     let session = enter_new_session(account.uid)?;
     let file = folder()?.join(note);
@@ -322,27 +467,35 @@ fn start(name: &str, note: &str, what: &[String]) -> ResultType<()> {
         .create_new(true)
         .mode(0o600)
         .open(&file)?
-        .write_all(session_mark::note_text(session, opener).as_bytes())?;
-    // What can't be found again can't be ended
-    let own = std::process::id() as i32;
-    let found = ThisMac.list().map_err(|err| anyhow!("this Mac doesn't say which programs are in a session: {err}"));
-    if !found.as_ref().map_or(false, |all| all.contains(&Running { pid: own, session })) {
-        forget(&file);
-        found?;
-        bail!("this session can't be found again");
-    }
+        .write_all(session_mark::note_text(session, opener, &boot).as_bytes())?;
     // The note is there from here on, so root's service ends this session at a
-    // sign-in. One before that is seen here
-    if anybody_has_a_session() {
+    // sign-in, and the app when its caller goes. What came before is seen here
+    if let Err(err) = may_go_on(note, session) {
         forget(&file);
-        bail!(SESSION_OPEN);
+        return Err(err);
     }
     leave_roots_files(&account);
     become_account(&account)?;
     if std::env::set_current_dir(&account.home).is_err() {
         std::env::set_current_dir("/")?;
     }
-    Err(anyhow!("{}", command.exec()))
+    Err(become_program(&program, disclaim))
+}
+
+fn may_go_on(note: &str, session: i32) -> ResultType<()> {
+    // What can't be found again can't be ended
+    let own = std::process::id() as i32;
+    let unknown = |err| anyhow!("this Mac doesn't say which programs are in a session: {err}");
+    if !ThisMac.pids().map_err(unknown)?.contains(&own) || ThisMac.session_of(own).map_err(unknown)? != Some(session) {
+        bail!("this session can't be found again");
+    }
+    if session_mark::is_given_up(note, &files()) {
+        bail!("the caller is gone");
+    }
+    if anybody_has_a_session() {
+        bail!(SESSION_OPEN);
+    }
+    Ok(())
 }
 
 /// The file helper's argument, and the helper itself once root's rights are
@@ -350,7 +503,7 @@ fn start(name: &str, note: &str, what: &[String]) -> ResultType<()> {
 pub const FILES_ARG: &str = crate::server::file_helper::ARG;
 
 pub fn run_files(args: &[String]) {
-    if unsafe { libc::geteuid() } == 0 && !own_word().1 {
+    if unsafe { libc::geteuid() } == 0 && !root_is_allowed() {
         return;
     }
     crate::server::file_helper::run(args);

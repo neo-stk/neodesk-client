@@ -523,4 +523,18 @@ mod tests {
             assert_eq!(may_run_as(name, Some(&account(0, true)), true), Ok(()), "{name}");
         }
     }
+
+    /// The step in front of a session knows the app's name, and with it root's
+    /// file, only once the app's settings are loaded. Without that no Mac's
+    /// `--allow-root-shell` counted. Only a Mac compiles it, so this reads it.
+    #[test]
+    fn the_step_loads_the_apps_settings_before_it_asks_about_root() {
+        let text = include_str!("platform/macos/as_account.rs");
+        let asked: Vec<usize> = text.match_indices("own_word()").map(|(at, _)| at).collect();
+        assert!(!asked.is_empty());
+        for at in asked {
+            let function = &text[text[..at].rfind("\nfn ").or(text[..at].rfind("\npub fn ")).unwrap()..at];
+            assert!(function.contains("load_custom_client()"), "{function}");
+        }
+    }
 }

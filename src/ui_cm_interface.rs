@@ -1121,8 +1121,9 @@ pub(crate) async fn handle_fs(
         ipc::FS::ReadDir {
             dir,
             include_hidden,
+            or_home,
         } => {
-            read_dir(&dir, include_hidden, tx).await;
+            read_dir(&dir, include_hidden, or_home, tx).await;
         }
         ipc::FS::RemoveDir {
             path,
@@ -1747,7 +1748,7 @@ async fn read_empty_dirs(dir: &str, include_hidden: bool, tx: &UnboundedSender<D
 }
 
 #[cfg(not(any(target_os = "ios")))]
-async fn read_dir(dir: &str, include_hidden: bool, tx: &UnboundedSender<Data>) {
+async fn read_dir(dir: &str, include_hidden: bool, or_home: bool, tx: &UnboundedSender<Data>) {
     let path = {
         if dir.is_empty() {
             Config::get_home()
@@ -1755,7 +1756,11 @@ async fn read_dir(dir: &str, include_hidden: bool, tx: &UnboundedSender<Data>) {
             fs::get_path(dir)
         }
     };
-    let result = spawn_blocking(move || fs::read_dir(&path, include_hidden)).await;
+    let result = spawn_blocking(move || {
+        let path = if or_home && !path.is_dir() { Config::get_home() } else { path };
+        fs::read_dir(&path, include_hidden)
+    })
+    .await;
     let msg_out = match result {
         Ok(Ok(fd)) => {
             let mut msg_out = Message::new();
@@ -2188,7 +2193,7 @@ mod tests {
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
 
-            super::read_dir(&dir.to_string_lossy(), false, &tx).await;
+            super::read_dir(&dir.to_string_lossy(), false, false, &tx).await;
 
             match rx.recv().await.unwrap() {
                 Data::RawMessage(bytes) => {
@@ -2204,7 +2209,7 @@ mod tests {
             }
             let _ = fs::remove_dir_all(&dir);
 
-            super::read_dir(&dir.to_string_lossy(), false, &tx).await;
+            super::read_dir(&dir.to_string_lossy(), false, false, &tx).await;
 
             match rx.recv().await.unwrap() {
                 Data::RawMessage(bytes) => {

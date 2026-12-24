@@ -231,7 +231,9 @@ one.
 - **The account** is the one set in the console, else the one in the
   install-time file. There is none by default. Root counts only when the file
   allows it, and every account with the user ID 0 is root, whatever its name.
-  An account that is missing or disabled on the Mac refuses.
+  An account that is missing or disabled on the Mac refuses. Use an account
+  of its own for this, one that nobody works with: all sessions share its home
+  folder.
 - **The proof.** The server takes the question only with a signature of the
   service's key, approved at that moment. Only root reads that key, so the app
   of a signed-in person can't ask.
@@ -242,12 +244,16 @@ one.
   session begins elsewhere on the Mac, with the programs it started. Each session is an audit session of its own, whose number its
   programs inherit and only root can change. Root notes the number before the
   session gives root's rights up, and both the app at the login window and the
-  background service end everything that has it. A Mac that doesn't tell the
+  background service end everything that has it: all of it is stopped first and
+  then killed, so nothing starts anew meanwhile. A Mac that doesn't tell the
   numbers opens no session. What was started with `sudo`, or handed to
   launchd, can go on.
 - **What macOS keeps back.** On a Mac with FileVault nothing answers after a
-  start until somebody unlocks the disk. macOS may refuse such a session
-  folders it protects, such as Desktop and Documents.
+  start until somebody unlocks the disk. The session gives up what macOS's
+  privacy settings allow NeoDesk, so macOS may refuse it folders it protects,
+  such as Desktop and Documents.
+- **The record** of these sessions is the server's audit log. macOS's own
+  auditing, where it is still on, has no events of them.
 
 The app asks `POST /api/nd/shell/caller` twice, each time with
 `"signed_out": true` beside the members of the question. The first answer is

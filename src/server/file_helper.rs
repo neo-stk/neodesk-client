@@ -66,7 +66,11 @@ where
                     let data = stream.next_raw().await?;
                     tx_from_cm.send(Data::FileBlockFromCM { id, file_num, data: data.into(), compressed, conn_id })?;
                 }
-                Some(data) => tx_from_cm.send(data)?,
+                Some(data) if is_file_answer(&data) => tx_from_cm.send(data)?,
+                // The connection takes what comes here as the connection
+                // manager's word, which lets callers in and out. The helper
+                // runs as the session's account and only has files to tell of
+                Some(_) => log::warn!("The file helper said something that is no answer about files"),
                 None => bail!("the file helper ended"),
             },
             res = rx_to_cm.recv() => match res {
@@ -80,6 +84,54 @@ where
             },
         }
     }
+}
+
+/// Whether the helper may say that to the connection: what its file handler
+/// answers with, and messages to the caller only when they are about files.
+fn is_file_answer(data: &Data) -> bool {
+    use hbb_common::{
+        message_proto::{file_action, message, Message},
+        protobuf::Message as _,
+    };
+    match data {
+        Data::ReadJobInitResult { .. }
+        | Data::FileReadDone { .. }
+        | Data::FileReadError { .. }
+        | Data::FileReadSkipped { .. }
+        | Data::FileDigestFromCM { .. }
+        | Data::AllFilesResult { .. }
+        | Data::DeviceAuditWriteJob { .. } => true,
+        Data::RawMessage(bytes) => match Message::parse_from_bytes(bytes).ok().and_then(|msg| msg.union) {
+            Some(message::Union::FileResponse(_)) => true,
+            Some(message::Union::FileAction(action)) => {
+                matches!(action.union, Some(file_action::Union::SendConfirm(_)))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_helper_only_tells_of_files() {
+    use hbb_common::{
+        message_proto::{ChatMessage, FileTransferSendConfirmRequest, Message, Misc},
+        protobuf::Message as _,
+    };
+    let raw = |msg: Message| Data::RawMessage(msg.write_to_bytes().unwrap());
+    assert!(is_file_answer(&raw(fs::new_error(1, "no", 0))));
+    assert!(is_file_answer(&raw(fs::new_done(1, 0))));
+    assert!(is_file_answer(&raw(fs::new_send_confirm(FileTransferSendConfirmRequest::default()))));
+    assert!(is_file_answer(&Data::FileReadDone { id: 1, file_num: 0, conn_id: 1 }));
+    let mut misc = Misc::new();
+    misc.set_chat_message(ChatMessage { text: "hello".to_owned(), ..Default::default() });
+    let mut chat = Message::new();
+    chat.set_misc(misc);
+    assert!(!is_file_answer(&raw(chat)) && !is_file_answer(&Data::RawMessage(vec![0xff; 4])));
+    let word = |name: &str| Data::SwitchPermission { name: name.to_owned(), enabled: true };
+    assert!(!is_file_answer(&Data::Authorize) && !is_file_answer(&Data::Close) && !is_file_answer(&word("file")));
+    assert!(!is_file_answer(&Data::VoiceCallResponse(true)));
 }
 
 /// The helper itself on its end of the connection: runs the connection
