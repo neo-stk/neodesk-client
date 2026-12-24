@@ -11,6 +11,8 @@ pub mod peer_code;
 mod renamed_bundle;
 mod run_copy;
 pub mod settings_import;
+pub mod as_account;
+mod session_mark;
 pub mod service_copy;
 mod update_temp;
 mod verified_dmg;
@@ -447,7 +449,13 @@ fn install_daemon(wait: bool, given: Option<crate::onboard::install_file::Instal
     } else {
         cleanup
     };
-    let managed = given.or_else(|| crate::onboard::mac_managed_file(is_root()));
+    // An install from the app keeps what an administrator said there about
+    // sessions while nobody is signed in; a command says everything itself
+    let managed = given.or_else(|| {
+        let file = crate::onboard::mac_managed_file(is_root())?;
+        let before = companion_install_file_text().map(|text| crate::onboard::install_file::InstallFile::parse(&text));
+        Some(before.map_or_else(|| file.clone(), |before| file.clone().with_shell_of(&before)))
+    });
     let cleanup = match &managed {
         Some(file) => format!(
             "{cleanup}{}",
@@ -1192,6 +1200,16 @@ fn console_session_user() -> Option<(String, u32)> {
     real_console_user(name, uid)
 }
 
+/// Whether somebody is signed in at the console. While macOS doesn't say who
+/// owns it, somebody is.
+pub fn somebody_is_signed_in() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::metadata("/dev/console") {
+        Ok(console) if console.uid() == 0 => console_session_user().is_some(),
+        _ => true,
+    }
+}
+
 /// The login window records itself as `loginwindow` with uid 0.
 fn real_console_user(name: String, uid: u32) -> Option<(String, u32)> {
     (uid != 0 && !name.is_empty() && name != "loginwindow").then_some((name, uid))
@@ -1425,6 +1443,7 @@ pub fn start_os_service() {
     crate::updater::start_auto_update_macos();
     crate::hbbs_http::resource_policy::start_root_service();
     crate::root_channel::start_root_service();
+    crate::signed_out::start_in_service();
     crate::device_audit::stop_on_sigterm();
     crate::device_audit::start(true);
     crate::device_audit::service_started();

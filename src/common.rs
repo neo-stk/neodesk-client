@@ -261,11 +261,28 @@ pub fn need_fs_cm_send_files() -> bool {
         is_server()
     }
     // NeoDesk Headless reads files in its helper as the shell account
-    // (server/file_helper.rs), never in the root service
+    // (server/file_helper.rs), never in the root service. The app at a Mac's
+    // login window is root too
     #[cfg(not(windows))]
     {
-        crate::headless::ENABLED && is_server()
+        files_are_read_by_a_helper(crate::headless::ENABLED && is_server(), serves_sign_in_screen())
     }
+}
+
+/// Whether the server process leaves a caller's paths alone: as root it would
+/// open files that the session's account may not.
+#[cfg(not(windows))]
+fn files_are_read_by_a_helper(headless: bool, sign_in_screen: bool) -> bool {
+    headless || sign_in_screen
+}
+
+#[cfg(all(test, not(windows)))]
+#[test]
+fn root_never_reads_a_callers_files_itself() {
+    assert!(files_are_read_by_a_helper(true, false));
+    assert!(files_are_read_by_a_helper(false, true));
+    // In a person's session the app reads with that person's rights
+    assert!(!files_are_read_by_a_helper(false, false));
 }
 
 /// Android is scoped-storage only: the peer may never touch anything outside the app

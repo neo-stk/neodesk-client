@@ -50,6 +50,11 @@ pub struct InstallFile {
     pub group: String,
     /// The one-time admission of a quick support session.
     pub admission: String,
+    /// A managed Mac only: the account terminal and file sessions run as
+    /// while nobody is signed in (signed_out.rs). "" for none
+    pub shell_user: String,
+    /// The same: the server may name root for them.
+    pub allow_root_shell: bool,
 }
 
 /// The longest value taken; anything longer is left out.
@@ -85,6 +90,8 @@ impl InstallFile {
                 "token" => file.token = value,
                 "group" => file.group = value,
                 "admission" => file.admission = value,
+                "shell-user" => file.shell_user = value,
+                "allow-root-shell" => file.allow_root_shell = yes(&value),
                 _ => {}
             }
         }
@@ -105,6 +112,7 @@ impl InstallFile {
             ("token", &self.token),
             ("group", &self.group),
             ("admission", &self.admission),
+            ("shell-user", &self.shell_user),
         ] {
             let value = value.trim();
             if !value.is_empty() && !value.chars().any(char::is_control) {
@@ -114,7 +122,20 @@ impl InstallFile {
                 out.push('\n');
             }
         }
+        if self.allow_root_shell {
+            out.push_str("allow-root-shell=Y\n");
+        }
         out
+    }
+
+    /// What `before` said about sessions while nobody is signed in stays when
+    /// the app writes the file again for the same server. A command that
+    /// names the server says everything itself.
+    pub fn with_shell_of(self, before: &Self) -> Self {
+        if self.key.trim() != before.key.trim() {
+            return self;
+        }
+        Self { shell_user: before.shell_user.clone(), allow_root_shell: before.allow_root_shell, ..self }
     }
 
     /// Whether the file still holds what admits the computer once.
@@ -215,30 +236,53 @@ pub fn offer_request(text: &str) -> Option<InstallFile> {
     Some(InstallFile {
         token: String::new(),
         group: String::new(),
+        shell_user: String::new(),
+        allow_root_shell: false,
         ..file
     })
 }
 
 /// The server in the arguments of `--install-service` (`server=...`,
 /// `key=...`, `api=...`), which an administrator's script on a Mac lets
-/// manage the computer. None when there are no arguments; Err when they
-/// name no server with its key.
+/// manage the computer, with `--shell-user <account>` and
+/// `--allow-root-shell` for sessions while nobody is signed in. None when
+/// there are no arguments; Err when they name no server with its key.
 pub fn from_arguments(args: &[String]) -> Option<Result<InstallFile, &'static str>> {
     if args.is_empty() {
         return None;
     }
+    const USE: &str = "Use --install-service server=<host> key=<key> api=<https address> [--shell-user <account>] [--allow-root-shell]";
     let known = |arg: &String| {
         arg.split_once('=').map_or(false, |(key, value)| {
             matches!(key, "server" | "key" | "api" | "console") && !value.chars().any(char::is_control)
         })
     };
-    if !args.iter().all(known) {
-        return Some(Err("Use --install-service server=<host> key=<key> api=<https address>"));
+    let (mut named, mut shell_user, mut allow_root_shell) = (Vec::new(), String::new(), false);
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--allow-root-shell" => allow_root_shell = true,
+            "--shell-user" => match rest.next().map(|name| name.trim()) {
+                Some(name) if is_account_name(name) => shell_user = name.to_owned(),
+                _ => return Some(Err("--shell-user needs an account name")),
+            },
+            _ if known(arg) => named.push(arg.as_str()),
+            _ => return Some(Err(USE)),
+        }
     }
     Some(
-        offer_request(&format!("companion=Y\n{}\n", args.join("\n")))
+        offer_request(&format!("companion=Y\n{}\n", named.join("\n")))
+            .map(|file| InstallFile { shell_user, allow_root_shell, ..file })
             .ok_or("Name the server and its key: server=<host> key=<key>"),
     )
+}
+
+/// An account name as `headless::valid_user` takes it; this file uses
+/// nothing but std.
+fn is_account_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        && name.len() <= 64
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "_.@$\\-".contains(c))
 }
 
 /// The install-time file an install of this program writes. A Companion
@@ -411,6 +455,23 @@ mod tests {
         ] {
             assert!(from_arguments(&args(wrong)).unwrap().is_err(), "{wrong:?}");
         }
+        // The account of sessions while nobody is signed in, and root
+        let shell = |more: &[&str]| from_arguments(&args(&[&["server=desk.lan", "key=a2V5"], more].concat())).unwrap();
+        let named = shell(&["--shell-user", "ops", "--allow-root-shell"]).unwrap();
+        assert_eq!((named.shell_user.as_str(), named.allow_root_shell), ("ops", true));
+        assert_eq!(InstallFile::parse(&named.render()), named);
+        let plain = shell(&[]).unwrap();
+        assert_eq!((plain.shell_user.as_str(), plain.allow_root_shell), ("", false));
+        for wrong in [&["--shell-user"][..], &["--shell-user", "a b"], &["--shell-user", "--allow-root-shell"], &["shell-user=ops"]] {
+            assert!(shell(wrong).is_err(), "{wrong:?}");
+        }
+        // The app writes the file again: what stood there stays, for the same
+        // server only
+        assert_eq!(plain.clone().with_shell_of(&named), named);
+        let other = InstallFile { key: "b3RoZXI=".to_owned(), ..plain };
+        assert_eq!(other.clone().with_shell_of(&named), other);
+        // An offer after quick support never names one
+        assert_eq!(offer_request(&named.render()).unwrap().shell_user, "");
     }
 
     #[test]
