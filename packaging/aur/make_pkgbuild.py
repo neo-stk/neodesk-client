@@ -33,7 +33,7 @@ ARCHES = ("x86_64", "aarch64")
 LICENSES = ("AGPL-3.0-only", "MIT")
 # Linked libraries, plus what the client loads or runs at runtime (the
 # Depends of the Debian package): alsa-lib, curl, gst-plugin-pipewire, libva,
-# systemd-libs and xdotool.
+# libxkbcommon-x11, systemd-libs and xdotool.
 DEPENDS = (
     "alsa-lib",
     "curl",
@@ -49,6 +49,7 @@ DEPENDS = (
     "libx11",
     "libxcb",
     "libxfixes",
+    "libxkbcommon-x11",
     "libxtst",
     "systemd-libs",
     "xdotool",

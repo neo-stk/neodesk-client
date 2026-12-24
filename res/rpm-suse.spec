@@ -6,7 +6,7 @@ Summary(de): Remote-Desktop-App für deinen eigenen NeoDesk-Server
 License:    AGPL-3.0-only
 URL:        https://neode.sk
 Vendor:     NeoDesk <security@neode.sk>
-Requires:   gtk3 libxcb1 libXfixes3 alsa-utils libXtst6 libva2 gstreamer-plugins-base gstreamer-plugin-pipewire
+Requires:   gtk3 libxcb1 libXfixes3 alsa-utils libXtst6 libva2 gstreamer-plugins-base gstreamer-plugin-pipewire libxkbcommon-x11-0
 Recommends: libayatana-appindicator3-1 xdotool
 
 # https://docs.fedoraproject.org/en-US/packaging-guidelines/Scriptlets/
