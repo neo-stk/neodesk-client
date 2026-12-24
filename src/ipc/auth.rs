@@ -15,7 +15,7 @@ use std::io;
 #[cfg(all(windows, not(feature = "flutter")))]
 use std::io::Read;
 #[cfg(target_os = "macos")]
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::{fs::MetadataExt, io::AsRawFd as _};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::io::RawFd;
 #[cfg(windows)]
@@ -783,6 +783,13 @@ pub(crate) fn authorize_service_scoped_ipc_connection(stream: &Connection, postf
             peer_pid,
             err
         );
+        return false;
+    }
+    // The path says where a program lies, and an administrator's process can
+    // put another one into /Applications
+    #[cfg(target_os = "macos")]
+    if let Some(why) = crate::platform::macos::peer_code::peer_refusal(stream.inner.get_ref().as_raw_fd()) {
+        log::warn!("Rejected a connection on the service's socket: postfix={postfix}, peer_pid={peer_pid:?}, {why}");
         return false;
     }
     true

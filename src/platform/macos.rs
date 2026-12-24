@@ -5,6 +5,7 @@
 pub mod app_link;
 mod bundle_layout;
 pub mod job_names;
+pub mod peer_code;
 mod renamed_bundle;
 mod run_copy;
 pub mod service_copy;

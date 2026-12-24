@@ -154,22 +154,7 @@ pub fn service_is_steady() -> bool {
 /// The team that signed this running program, as the kernel knows it. None
 /// for a build nobody signed with a certificate.
 pub fn own_team() -> Option<String> {
-    extern "C" {
-        fn csops(pid: libc::pid_t, ops: libc::c_uint, addr: *mut libc::c_void, size: usize) -> libc::c_int;
-    }
-    const CS_OPS_TEAMID: libc::c_uint = 14;
-    // Eight bytes of kind and length, then the text and its zero
-    const HEADER: usize = 8;
-    let mut buffer = [0u8; 256];
-    let done = unsafe {
-        csops(libc::getpid(), CS_OPS_TEAMID, buffer.as_mut_ptr() as *mut _, buffer.len())
-    };
-    if done != 0 {
-        return None;
-    }
-    let text = &buffer[HEADER..];
-    let end = text.iter().position(|byte| *byte == 0)?;
-    std::str::from_utf8(&text[..end]).ok().filter(|team| !team.is_empty()).map(str::to_owned)
+    super::peer_code::own().team
 }
 
 pub fn signed_by_neodesk() -> bool {
