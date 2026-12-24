@@ -3,18 +3,12 @@ use hbb_common::{bail, log, ResultType};
 use std::{io, ptr::null_mut, time::Duration};
 use winapi::{
     shared::{
-        minwindef::{BOOL, DWORD, FALSE, LPBYTE, LPDWORD, MAX_PATH},
-        ntdef::{DWORDLONG, LPCWSTR},
+        minwindef::{BOOL, DWORD, FALSE, LPBYTE, LPDWORD},
         winerror::{ERROR_UNKNOWN_PRINTER_DRIVER, S_OK},
     },
-    um::{
-        winspool::{
-            DeletePrinterDriverExW, DeletePrinterDriverPackageW, EnumPrinterDriversW,
-            InstallPrinterDriverFromPackageW, UploadPrinterDriverPackageW, DPD_DELETE_ALL_FILES,
-            DRIVER_INFO_6W, DRIVER_INFO_8W, IPDFP_COPY_ALL_FILES, UPDP_SILENT_UPLOAD,
-            UPDP_UPLOAD_ALWAYS,
-        },
-        winuser::GetForegroundWindow,
+    um::winspool::{
+        DeletePrinterDriverExW, DeletePrinterDriverPackageW, EnumPrinterDriversW,
+        InstallPrinterDriverFromPackageW, DPD_DELETE_ALL_FILES, DRIVER_INFO_8W,
     },
 };
 use windows_strings::PCWSTR;
@@ -44,22 +38,6 @@ fn enum_printer_driver(
             pc_returned,
         )
     }
-}
-
-pub fn get_installed_driver_version(name: &PCWSTR) -> ResultType<Option<DWORDLONG>> {
-    common_enum(
-        "EnumPrinterDriversW",
-        enum_printer_driver,
-        6,
-        |info: &DRIVER_INFO_6W| {
-            if is_name_equal(name, info.pName) {
-                Some(info.dwlDriverVersion)
-            } else {
-                None
-            }
-        },
-        || None,
-    )
 }
 
 fn find_inf(name: &PCWSTR) -> ResultType<Vec<u16>> {
@@ -149,54 +127,13 @@ pub fn uninstall_driver(name: &PCWSTR) -> ResultType<()> {
     delete_printer_driver_package(inf)
 }
 
-pub fn install_driver(name: &PCWSTR, inf: LPCWSTR) -> ResultType<()> {
-    let mut size = (MAX_PATH * 10) as u32;
-    let mut package_path = [0u16; MAX_PATH * 10];
-    unsafe {
-        let mut res = UploadPrinterDriverPackageW(
-            null_mut(),
-            inf,
-            null_mut(),
-            UPDP_SILENT_UPLOAD | UPDP_UPLOAD_ALWAYS,
-            null_mut(),
-            package_path.as_mut_ptr(),
-            &mut size as _,
-        );
-        if res != S_OK {
-            log::error!(
-                "Failed to upload the printer driver package to the driver cache silently, {}. Will try with user UI.",
-                res
-            );
-
-            res = UploadPrinterDriverPackageW(
-                null_mut(),
-                inf,
-                null_mut(),
-                UPDP_UPLOAD_ALWAYS,
-                GetForegroundWindow(),
-                package_path.as_mut_ptr(),
-                &mut size as _,
-            );
-            if res != S_OK {
-                bail!(
-                    "Failed to upload the printer driver package to the driver cache with UI, {}",
-                    res
-                );
-            }
-        }
-
-        // https://learn.microsoft.com/en-us/windows/win32/printdocs/installprinterdriverfrompackage
-        res = InstallPrinterDriverFromPackageW(
-            null_mut(),
-            package_path.as_ptr(),
-            name.as_ptr(),
-            null_mut(),
-            IPDFP_COPY_ALL_FILES,
-        );
-        if res != S_OK {
-            bail!("Failed to install the printer driver from package, {}", res);
-        }
+/// Installs a driver that comes with Windows, from Windows' own driver store.
+pub fn install_windows_driver(name: &PCWSTR) -> ResultType<()> {
+    let result = unsafe {
+        InstallPrinterDriverFromPackageW(null_mut(), null_mut(), name.as_ptr(), null_mut(), 0)
+    };
+    if result != S_OK {
+        bail!("Windows' printer driver can't be installed: 0x{:08x}", result);
     }
-
     Ok(())
 }

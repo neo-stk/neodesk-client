@@ -1,39 +1,27 @@
-#[cfg(target_os = "windows")]
+//! The printer people on a remote Windows computer print to for the caller.
+//! It uses a driver that comes with Windows and no file of ours.
+#![cfg(target_os = "windows")]
+
+pub mod jobs;
 mod setup;
-#[cfg(target_os = "windows")]
 pub use setup::{
     is_rd_printer_installed,
     setup::{install_update_printer, uninstall_printer},
 };
 
-/// Whether the packages have the printer's driver and adapter: only the
-/// Windows x64 ones (flutter-build.yml).
-#[cfg(target_os = "windows")]
-pub const SUPPORTED: bool = cfg!(target_arch = "x86_64");
+/// Writes a job as XPS, which the caller's app prints. Windows brings it
+/// along since Windows 8, on x64 and arm64.
+const DRIVER: &str = "Microsoft XPS Class Driver";
+/// Takes the pages and forgets them; the queue keeps them (jobs.rs).
+const PORT: &str = "nul:";
+/// The driver of versions up to 1.6.1, which an install and an uninstall
+/// remove. Its port had the printer's name.
+const OLD_DRIVER: &str = "RustDesk v4 Printer Driver";
 
-#[cfg(target_os = "windows")]
-const RD_DRIVER_INF_PATH: &str = "drivers/RustDeskPrinterDriver/RustDeskPrinterDriver.inf";
-
-#[cfg(target_os = "windows")]
-fn get_printer_name(app_name: &str) -> Vec<u16> {
-    format!("{} Printer", app_name)
-        .encode_utf16()
-        .chain(Some(0))
-        .collect()
+fn printer_name(app_name: &str) -> String {
+    format!("{app_name} Printer")
 }
 
-#[cfg(target_os = "windows")]
-fn get_driver_name() -> Vec<u16> {
-    "RustDesk v4 Printer Driver"
-        .encode_utf16()
-        .chain(Some(0))
-        .collect()
-}
-
-#[cfg(target_os = "windows")]
-fn get_port_name(app_name: &str) -> Vec<u16> {
-    format!("{} Printer", app_name)
-        .encode_utf16()
-        .chain(Some(0))
-        .collect()
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
 }

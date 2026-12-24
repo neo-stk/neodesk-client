@@ -1505,7 +1505,7 @@ pub fn get_active_username() -> String {
         .to_owned()
 }
 
-fn get_current_session_username() -> Option<String> {
+pub fn get_current_session_username() -> Option<String> {
     let Some(sid) = get_current_process_session_id() else {
         log::error!("get_current_process_session_id failed");
         return None;
@@ -2368,7 +2368,7 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{start_menu}\\\"
         );
         reg_value_start_menu_shortcuts = "1".to_owned();
     }
-    let install_printer = remote_printer::SUPPORTED && options.contains("printer");
+    let install_printer = options.contains("printer");
     if install_printer {
         reg_value_printer = "1".to_owned();
     }
@@ -4883,16 +4883,13 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
     let (uninstall_printer_cmd, install_printer_cmd) = if is_printer_installed {
         (
             format!("\"{}\" --uninstall-remote-printer", &src_exe),
-            // An older arm64 version may have set it up
-            if remote_printer::SUPPORTED {
-                format!("\"{}\" --install-remote-printer", &src_exe)
-            } else {
-                "".to_owned()
-            },
+            format!("\"{}\" --install-remote-printer", &src_exe),
         )
     } else {
         ("".to_owned(), "".to_owned())
     };
+    let uninstall_printer_cmd =
+        format!("{uninstall_printer_cmd}\n{}", install_commands::remove_printer_files(&path));
 
     // We do not try to remove all files in the old version.
     // Because I don't know whether additional files will be installed here after installation, such as drivers.

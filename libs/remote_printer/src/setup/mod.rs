@@ -18,7 +18,7 @@ pub(crate) mod setup;
 
 #[inline]
 pub fn is_rd_printer_installed(app_name: &str) -> ResultType<bool> {
-    let printer_name = crate::get_printer_name(app_name);
+    let printer_name = crate::wide(&crate::printer_name(app_name));
     let rd_printer_name = PCWSTR::from_raw(printer_name.as_ptr());
     printer::is_printer_added(&rd_printer_name)
 }
@@ -47,17 +47,11 @@ fn is_name_equal(name: &PCWSTR, name_from_api: LPCWSTR) -> bool {
     unsafe { lstrcmpiW(name.as_ptr(), name_from_api) == 0 }
 }
 
-fn common_enum<T, R: Sized>(
+pub(crate) fn common_enum<T, R: Sized>(
     enum_name: &str,
-    enum_fn: fn(
-        Level: DWORD,
-        pDriverInfo: LPBYTE,
-        cbBuf: DWORD,
-        pcbNeeded: LPDWORD,
-        pcReturned: LPDWORD,
-    ) -> BOOL,
+    enum_fn: impl Fn(DWORD, LPBYTE, DWORD, LPDWORD, LPDWORD) -> BOOL,
     level: DWORD,
-    on_data: impl Fn(&T) -> Option<R>,
+    mut on_data: impl FnMut(&T) -> Option<R>,
     on_no_data: impl Fn() -> Option<R>,
 ) -> ResultType<Option<R>> {
     let mut needed = 0;

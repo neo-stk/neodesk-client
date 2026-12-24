@@ -796,8 +796,6 @@ def add_licence_file(app_dir, features):
     vcpkg_arch = 'arm64' if arm else 'x64'
     if windows:
         target, triplet, extra = f'{arch}-pc-windows-msvc', f'{vcpkg_arch}-windows-static', 'windows'
-        # Only the x64 package has the printer files (flutter-build.yml)
-        extra += '' if arm else ' printer'
         assets = 'data/flutter_assets'
     elif osx:
         target, triplet, extra = f'{arch}-apple-darwin', f'{vcpkg_arch}-osx', ''

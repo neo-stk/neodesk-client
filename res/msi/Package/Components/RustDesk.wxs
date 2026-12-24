@@ -80,13 +80,9 @@
 		<CustomAction Id="TerminateProcesses.SetParam" Return="check" Property="TerminateProcesses" Value="$(var.Executable)" />
 		<CustomAction Id="TerminateBrokers.SetParam" Return="check" Property="TerminateProcesses" Value="RuntimeBroker_neodesk.exe" />
 		<CustomAction Id="RemoveAmyuniIdd.SetParam" Return="check" Property="RemoveAmyuniIdd" Value="[INSTALLFOLDER_INNER]" />
-		<!-- The app name comes first and is separated by '|', which cannot occur in a
-		     Windows path nor in a validated app name. wcautil's own delimiter is a
-		     literal wide char 128 that a Formatted value cannot carry, and [~] is
-		     MSI's NUL escape rather than that delimiter, so the action parses this
-		     itself. Passing the name keeps the dll free of it, so one build serves
+		<!-- Passing the app name keeps the dll free of it, so one build serves
 		     every custom client. -->
-		<CustomAction Id="InstallPrinter.SetParam" Return="check" Property="InstallPrinter" Value="[ProductName]|[INSTALLFOLDER_INNER]" />
+		<CustomAction Id="InstallPrinter.SetParam" Return="check" Property="InstallPrinter" Value="[ProductName]" />
 		<CustomAction Id="UninstallPrinter.SetParam" Return="check" Property="UninstallPrinter" Value="[ProductName]" />
 		<InstallExecuteSequence>
 
@@ -132,11 +128,8 @@
 			     msiexec runs over SSH. The service the install starts brings up the
 			     tray in the signed-in person's session as that person (L528). -->
 
-			<!-- The arm64 package has no printer files (flutter-build.yml) -->
-			<?if $(sys.BUILDARCH) != "arm64" ?>
 			<Custom Action="InstallPrinter" Before="InstallFinalize" Condition="PRINTER = 1 OR PRINTER = &quot;Y&quot; OR PRINTER = &quot;y&quot;" />
 			<Custom Action="InstallPrinter.SetParam" Before="InstallPrinter" />
-			<?endif?>
 
 			<!--Workaround of "fire:FirewallException". If Outbound="Yes" or Outbound="true", the following error occurs.-->
 			<!--ExecFirewallExceptions: Error 0x80070057: failed to add app to the authorized apps list-->

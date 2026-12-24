@@ -18,11 +18,14 @@ namespace RemotePrinter
 {
 #define HRESULT_ERR_ELEMENT_NOT_FOUND 0x80070490
 
-    // The driver files and the driver name ship with the app under their stock names
-    // and stay fixed for every custom client. Only the printer and its port carry the
-    // app name, and that arrives at runtime so one dll serves every custom client.
-    LPCWCH RD_DRIVER_INF_PATH = L"drivers\\RustDeskPrinterDriver\\RustDeskPrinterDriver.inf";
-    LPCWCH RD_PRINTER_DRIVER_NAME = L"RustDesk v4 Printer Driver";
+    // Windows' own driver, from its driver store, and a port that forgets the
+    // pages: the queue keeps them for the service (libs/remote_printer/src/jobs.rs).
+    // Only the printer carries the app name, and that arrives at runtime so one
+    // dll serves every custom client.
+    LPCWCH PRINTER_DRIVER_NAME = L"Microsoft XPS Class Driver";
+    LPCWCH PRINTER_PORT = L"nul:";
+    // The driver of versions up to 1.6.1. Its port had the printer's name.
+    LPCWCH OLD_PRINTER_DRIVER_NAME = L"RustDesk v4 Printer Driver";
     LPCWCH RD_DEFAULT_APP_NAME = L"RustDesk";
     LPCWCH XCV_MONITOR_LOCAL_PORT = L",XcvMonitor Local Port";
 
@@ -195,31 +198,6 @@ namespace RemotePrinter
             pcReturned);
     }
 
-    DWORDLONG getInstalledDriverVersion(LPCWSTR name)
-    {
-        auto onData = [name](const DRIVER_INFO_6W &info)
-        {
-            if (isNameEqual(name, info.pName) == TRUE)
-            {
-                return std::shared_ptr<DWORDLONG>(new DWORDLONG(info.dwlDriverVersion));
-            }
-            else
-            {
-                return std::shared_ptr<DWORDLONG>(nullptr);
-            } };
-        auto onNoData = []()
-        { return nullptr; };
-        auto res = commonEnum<DRIVER_INFO_6W, DWORDLONG>(L"EnumPrinterDriversW", enumPrinterDriver, 6, onData, onNoData);
-        if (res == nullptr)
-        {
-            return 0;
-        }
-        else
-        {
-            return *res;
-        }
-    }
-
     std::wstring findInf(LPCWSTR name)
     {
         auto onData = [name](const DRIVER_INFO_8W &info)
@@ -312,31 +290,12 @@ namespace RemotePrinter
         return TRUE;
     }
 
-    BOOL installDriver(LPCWSTR name, LPCWSTR inf)
+    BOOL installWindowsDriver(LPCWSTR name)
     {
-        DWORD size = MAX_PATH * 10;
-        wchar_t package_path[MAX_PATH * 10] = {0};
-        HRESULT result = UploadPrinterDriverPackage(
-            NULL, inf, NULL,
-            UPDP_SILENT_UPLOAD | UPDP_UPLOAD_ALWAYS, NULL, package_path, &size);
+        HRESULT result = InstallPrinterDriverFromPackage(NULL, NULL, name, NULL, 0);
         if (result != S_OK)
         {
-            WcaLog(LOGMSG_STANDARD, "Uploading the printer driver package to the driver cache silently, failed. Will retry with user UI. HRESULT (%d)\n", result);
-            result = UploadPrinterDriverPackage(
-                NULL, inf, NULL, UPDP_UPLOAD_ALWAYS,
-                GetForegroundWindow(), package_path, &size);
-            if (result != S_OK)
-            {
-                WcaLog(LOGMSG_STANDARD, "Uploading the printer driver package to the driver cache failed with user UI. Aborting...\n");
-                return FALSE;
-            }
-        }
-
-        result = InstallPrinterDriverFromPackage(
-            NULL, package_path, name, NULL, IPDFP_COPY_ALL_FILES);
-        if (result != S_OK)
-        {
-            WcaLog(LOGMSG_STANDARD, "Installing the printer driver failed. HRESULT (%d)\n", result);
+            WcaLog(LOGMSG_STANDARD, "Installing Windows' printer driver failed. HRESULT (0x%08X)\n", result);
         }
         return result == S_OK;
     }
@@ -414,7 +373,8 @@ namespace RemotePrinter
         printerInfo.pDriverName = const_cast<LPWSTR>(driver);
         printerInfo.pPrintProcessor = const_cast<LPWSTR>(L"WinPrint");
         printerInfo.pDatatype = const_cast<LPWSTR>(L"RAW");
-        printerInfo.Attributes = PRINTER_ATTRIBUTE_LOCAL;
+        // A printed job stays until the service took it
+        printerInfo.Attributes = PRINTER_ATTRIBUTE_LOCAL | PRINTER_ATTRIBUTE_KEEPPRINTEDJOBS;
         HANDLE hPrinter = AddPrinterW(NULL, 2, (LPBYTE)&printerInfo);
         return hPrinter == NULL ? FALSE : TRUE;
     }
@@ -452,68 +412,27 @@ namespace RemotePrinter
         ClosePrinter(hPrinter);
     }
 
-    bool FileExists(const std::wstring &filePath)
-    {
-        DWORD fileAttributes = GetFileAttributes(filePath.c_str());
-        return (fileAttributes != INVALID_FILE_ATTRIBUTES && !(fileAttributes & FILE_ATTRIBUTE_DIRECTORY));
-    }
-
-    // Steps:
-    // 1. Add the local port.
-    // 2. Check if the driver is installed.
-    //    Uninstall the existing driver if it is installed.
-    //    We should not check the driver version because the driver is deployed with the application.
-    //    It's better to uninstall the existing driver and install the driver from the application.
-    // 3. Add the printer.
-    VOID installUpdatePrinter(const std::wstring &installFolder, const std::wstring &appName)
+    // The uninstall of a printer that was there runs before this one, on an
+    // update too (UninstallPrinter in Package/Components/RustDesk.wxs).
+    VOID installUpdatePrinter(const std::wstring &appName)
     {
         const std::wstring printerName = printerNameOf(appName);
-        const LPCWCH RD_PRINTER_NAME = printerName.c_str();
-        const LPCWCH RD_PRINTER_PORT = printerName.c_str();
-
-        const std::wstring infFile = installFolder + L"\\" + RemotePrinter::RD_DRIVER_INF_PATH;
-        if (!FileExists(infFile))
+        deletePrinter(printerName.c_str());
+        if (!checkAddLocalPort(PRINTER_PORT))
         {
-            WcaLog(LOGMSG_STANDARD, "Printer driver INF file not found, aborting...\n");
+            WcaLog(LOGMSG_STANDARD, "Failed to add the printer's port, error (%d)\n", GetLastError());
             return;
         }
-
-        if (!checkAddLocalPort(RD_PRINTER_PORT))
+        if (!installWindowsDriver(PRINTER_DRIVER_NAME))
         {
-            WcaLog(LOGMSG_STANDARD, "Failed to check add local port, error (%d)\n", GetLastError());
             return;
         }
-        else
+        if (!addPrinter(printerName.c_str(), PRINTER_DRIVER_NAME, PRINTER_PORT))
         {
-            WcaLog(LOGMSG_STANDARD, "Local port added successfully\n");
+            WcaLog(LOGMSG_STANDARD, "Failed to add the printer, error (%d)\n", GetLastError());
+            return;
         }
-
-        if (getInstalledDriverVersion(RD_PRINTER_DRIVER_NAME) > 0)
-        {
-            deletePrinter(RD_PRINTER_NAME);
-            if (FALSE == uninstallDriver(RD_PRINTER_DRIVER_NAME))
-            {
-                WcaLog(LOGMSG_STANDARD, "Failed to uninstall previous printer driver, error (%d)\n", GetLastError());
-            }
-        }
-
-        if (FALSE == installDriver(RD_PRINTER_DRIVER_NAME, infFile.c_str()))
-        {
-            WcaLog(LOGMSG_STANDARD, "Driver installation failed, still try to add the printer\n");
-        }
-        else
-        {
-            WcaLog(LOGMSG_STANDARD, "Driver installed successfully\n");
-        }
-
-        if (FALSE == addPrinter(RD_PRINTER_NAME, RD_PRINTER_DRIVER_NAME, RD_PRINTER_PORT))
-        {
-            WcaLog(LOGMSG_STANDARD, "Failed to add printer, error (%d)\n", GetLastError());
-        }
-        else
-        {
-            WcaLog(LOGMSG_STANDARD, "Printer installed successfully\n");
-        }
+        WcaLog(LOGMSG_STANDARD, "Printer installed successfully\n");
     }
 
     VOID uninstallPrinter(const std::wstring &appName)
@@ -522,7 +441,7 @@ namespace RemotePrinter
 
         deletePrinter(printerName.c_str());
         WcaLog(LOGMSG_STANDARD, "Deleted the printer\n");
-        uninstallDriver(RD_PRINTER_DRIVER_NAME);
+        uninstallDriver(OLD_PRINTER_DRIVER_NAME);
         WcaLog(LOGMSG_STANDARD, "Uninstalled the printer driver\n");
         checkDeleteLocalPort(printerName.c_str());
         WcaLog(LOGMSG_STANDARD, "Deleted the local port\n");

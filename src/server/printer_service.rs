@@ -1,187 +1,104 @@
-use super::service::{EmptyExtraFieldService, GenericService, Service};
-use hbb_common::{bail, dlopen::symbor::Library, log, ResultType};
+//! Hands what somebody prints on "<app> Printer" on this computer to the
+//! caller of their session, whose app prints it.
+
+use hbb_common::{bail, log, ResultType};
+use remote_printer::jobs::{next_step, Job, Queue, Step};
 use std::{
-    sync::{Arc, Mutex},
+    sync::Once,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+use winapi::um::handleapi::CloseHandle;
 
-pub const NAME: &'static str = "remote-printer";
+/// How often to look whether the printer has been set up since.
+const SET_UP_CHECK: Duration = Duration::from_secs(10);
+/// The longest wait for a change in the queue: jobs that nobody takes are
+/// removed when it is over.
+const LOOK: Duration = Duration::from_secs(20);
 
-const LIB_NAME_PRINTER_DRIVER_ADAPTER: &str = "printer_driver_adapter";
-
-// Return 0 if success, otherwise return error code.
-pub type Init = fn(tag_name: *const i8) -> i32;
-pub type Uninit = fn();
-// dur_mills: Get the file generated in the last `dur_mills` milliseconds.
-// data: The raw prn data, xps format.
-// data_len: The length of the raw prn data.
-pub type GetPrnData = fn(dur_mills: u32, data: *mut *mut i8, data_len: *mut u32);
-// Free the prn data allocated by GetPrnData().
-pub type FreePrnData = fn(data: *mut i8);
-
-macro_rules! make_lib_wrapper {
-    ($($field:ident : $tp:ty),+) => {
-        struct LibWrapper {
-            _lib: Option<Library>,
-            $($field: Option<$tp>),+
-        }
-
-        impl LibWrapper {
-            fn new() -> Self {
-                let lib_name = match get_lib_name() {
-                    Ok(name) => name,
-                    Err(e) => {
-                        log::warn!("Failed to get lib name, {}", e);
-                        return Self {
-                            _lib: None,
-                            $( $field: None ),+
-                        };
-                    }
-                };
-                let lib = match Library::open(&lib_name) {
-                    Ok(lib) => Some(lib),
-                    Err(e) => {
-                        log::warn!("Failed to load library {}, {}", &lib_name, e);
-                        None
-                    }
-                };
-
-                $(let $field = if let Some(lib) = &lib {
-                    match unsafe { lib.symbol::<$tp>(stringify!($field)) } {
-                        Ok(m) => {
-                            Some(*m)
-                        },
-                        Err(e) => {
-                            log::warn!("Failed to load func {}, {}", stringify!($field), e);
-                            None
+/// Watches the queue from now on, in the server that the service of the
+/// installed app runs in each session. A portable app has no printer.
+pub fn start() {
+    static ONCE: Once = Once::new();
+    if !crate::platform::is_installed() || !crate::platform::is_root() {
+        return;
+    }
+    ONCE.call_once(|| {
+        thread::spawn(|| {
+            let begin = Instant::now();
+            loop {
+                // Windows restarts its spooler, and an update sets the
+                // printer up anew: then the queue has to be opened again
+                match Queue::open(&crate::get_app_name()) {
+                    Ok(Some(queue)) => {
+                        if let Err(err) = watch(&queue, begin) {
+                            log::warn!("The print queue: {err}");
                         }
                     }
-                } else {
-                    None
-                };)+
+                    Ok(None) => {}
+                    Err(err) => log::debug!("{err}"),
+                }
+                thread::sleep(SET_UP_CHECK);
+            }
+        });
+    });
+}
 
-                Self {
-                    _lib: lib,
-                    $( $field ),+
+fn watch(queue: &Queue, begin: Instant) -> ResultType<()> {
+    log::info!("Watching the print queue");
+    loop {
+        for job in queue.jobs()? {
+            // Asked each time: somebody signs in while this runs
+            let mine = is_of_this_session(&job.user);
+            match next_step(&job, mine, begin.elapsed()) {
+                Step::Wait => {}
+                Step::Take => take(queue, &job)?,
+                Step::Drop(why) => {
+                    queue.remove(job.id)?;
+                    log::warn!("Print job {} was dropped: {why}", job.id);
                 }
             }
         }
-
-        impl Default for LibWrapper {
-            fn default() -> Self {
-                Self::new()
-            }
-        }
+        queue.wait(LOOK);
     }
 }
 
-make_lib_wrapper!(
-    init: Init,
-    uninit: Uninit,
-    get_prn_data: GetPrnData,
-    free_prn_data: FreePrnData
-);
-
-lazy_static::lazy_static! {
-    static ref LIB_WRAPPER: Arc<Mutex<LibWrapper>> = Default::default();
+fn is_of_this_session(user: &str) -> bool {
+    let here = crate::platform::windows::get_current_session_username().unwrap_or_default();
+    !user.is_empty() && here.to_lowercase() == user.to_lowercase()
 }
 
-fn get_lib_name() -> ResultType<String> {
-    let exe_file = std::env::current_exe()?;
-    if let Some(cur_dir) = exe_file.parent() {
-        let dll_name = format!("{}.dll", LIB_NAME_PRINTER_DRIVER_ADAPTER);
-        let full_path = cur_dir.join(dll_name);
-        if !full_path.exists() {
-            bail!("{} not found", full_path.to_string_lossy().as_ref());
-        } else {
-            Ok(full_path.to_string_lossy().into_owned())
-        }
+/// Reads a job of this session's person and hands it over. It leaves the
+/// queue in any case, so it can't go to a later caller.
+fn take(queue: &Queue, job: &Job) -> ResultType<()> {
+    let data = if crate::server::takes_print_jobs() {
+        Some(read_as_person(queue, job.id))
     } else {
-        bail!(
-            "Invalid exe parent for {}",
-            exe_file.to_string_lossy().as_ref()
-        );
-    }
-}
-
-fn init(app_name: &str) -> ResultType<()> {
-    let lib_wrapper = LIB_WRAPPER.lock().unwrap();
-    let Some(fn_init) = lib_wrapper.init.as_ref() else {
-        bail!("Failed to load func init");
+        None
     };
-
-    let tag_name = std::ffi::CString::new(app_name)?;
-    let ret = fn_init(tag_name.as_ptr());
-    if ret != 0 {
-        bail!("Failed to init printer driver");
+    queue.remove(job.id)?;
+    match data {
+        None => log::warn!("Print job {} was dropped: no caller with a printer is connected", job.id),
+        Some(Err(err)) => log::error!("{err}"),
+        Some(Ok(data)) => {
+            log::info!("Print job {}, {} bytes, goes to the caller", job.id, data.len());
+            crate::server::on_printer_data(data);
+        }
     }
     Ok(())
 }
 
-/// Loads the adapter when this computer has the remote printer, and says
-/// whether it is loaded. Without the printer the DLL stays out of the
-/// process. Once loaded it stays until the process ends: it has threads of
-/// its own, so it can't be unloaded safely.
-pub fn load_if_set_up() -> bool {
-    // None: not tried yet. A failed try is not repeated.
-    static LOADED: Mutex<Option<bool>> = Mutex::new(None);
-    let mut loaded = LOADED.lock().unwrap();
-    if let Some(loaded) = *loaded {
-        return loaded;
+/// As the signed-in person: Windows checks that the job is theirs, also when
+/// a local account and one of a domain have the same name.
+fn read_as_person(queue: &Queue, id: u32) -> ResultType<Vec<u8>> {
+    let Some(session) = crate::platform::windows::get_current_process_session_id() else {
+        bail!("Print job {id}: this process has no session");
+    };
+    let token = crate::platform::windows::get_user_token(session, true);
+    if token.is_null() {
+        bail!("Print job {id}: nobody is signed in to session {session}");
     }
-    let app_name = crate::get_app_name();
-    if !remote_printer::is_rd_printer_installed(&app_name).unwrap_or(false) {
-        return false;
-    }
-    let result = init(&app_name);
-    match &result {
-        Ok(()) => log::info!("printer service initialized"),
-        Err(e) => log::error!("printer service init failed: {}", e),
-    }
-    *loaded = Some(result.is_ok());
-    result.is_ok()
-}
-
-fn get_prn_data(dur_mills: u32) -> ResultType<Vec<u8>> {
-    let lib_wrapper = LIB_WRAPPER.lock().unwrap();
-    if let Some(fn_get_prn_data) = lib_wrapper.get_prn_data.as_ref() {
-        let mut data = std::ptr::null_mut();
-        let mut data_len = 0u32;
-        fn_get_prn_data(dur_mills, &mut data, &mut data_len);
-        if data.is_null() || data_len == 0 {
-            return Ok(Vec::new());
-        }
-        let bytes =
-            Vec::from(unsafe { std::slice::from_raw_parts(data as *const u8, data_len as usize) });
-        lib_wrapper.free_prn_data.map(|f| f(data));
-        Ok(bytes)
-    } else {
-        bail!("Failed to load func get_prn_file");
-    }
-}
-
-pub fn new(name: String) -> GenericService {
-    let svc = EmptyExtraFieldService::new(name, false);
-    GenericService::run(&svc.clone(), run);
-    svc.sp
-}
-
-/// How often a session looks whether the printer has been set up since.
-const SET_UP_CHECK: Duration = Duration::from_secs(5);
-
-fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
-    while sp.ok() {
-        if !load_if_set_up() {
-            thread::sleep(SET_UP_CHECK);
-            continue;
-        }
-        let bytes = get_prn_data(1000)?;
-        if !bytes.is_empty() {
-            log::info!("Got prn data, data len: {}", bytes.len());
-            crate::server::on_printer_data(bytes);
-        }
-        thread::sleep(Duration::from_millis(300));
-    }
-    Ok(())
+    let data = queue.read(id, token);
+    unsafe { CloseHandle(token) };
+    data
 }

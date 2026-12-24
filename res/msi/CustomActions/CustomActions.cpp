@@ -1035,7 +1035,6 @@ UINT __stdcall InstallPrinter(
     int nResult = 0;
     LPWSTR pwzData = NULL;
     std::wstring appNameValue;
-    std::wstring installFolderValue;
 
     hr = WcaInitialize(hInstall, "InstallPrinter");
     ExitOnFailure(hr, "Failed to initialize");
@@ -1043,27 +1042,13 @@ UINT __stdcall InstallPrinter(
     hr = WcaGetProperty(L"CustomActionData", &pwzData);
     ExitOnFailure(hr, "failed to get CustomActionData");
 
-    // "<app name>|<install folder>". Split here rather than through
-    // WcaReadStringFromCaData, whose delimiter is a literal wide char 128 that a
-    // Formatted property value cannot carry.
+    if (pwzData)
     {
-        std::wstring data(pwzData);
-        size_t separator = data.find(L'|');
-        if (separator == std::wstring::npos)
-        {
-            // A package built before the name was passed in; keep the stock name.
-            appNameValue.clear();
-            installFolderValue = data;
-        }
-        else
-        {
-            appNameValue = data.substr(0, separator);
-            installFolderValue = data.substr(separator + 1);
-        }
+        appNameValue = pwzData;
     }
 
-    WcaLog(LOGMSG_STANDARD, "Try to install RD printer in : %ls", installFolderValue.c_str());
-    RemotePrinter::installUpdatePrinter(installFolderValue, appNameValue);
+    WcaLog(LOGMSG_STANDARD, "Try to install RD printer");
+    RemotePrinter::installUpdatePrinter(appNameValue);
     WcaLog(LOGMSG_STANDARD, "Install RD printer done");
 
 LExit:

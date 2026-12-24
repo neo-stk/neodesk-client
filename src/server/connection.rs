@@ -8441,6 +8441,12 @@ pub fn recording_stopped(reason: &str) {
     }
 }
 
+/// Whether a caller is connected whose app can print.
+#[cfg(all(target_os = "windows", feature = "flutter"))]
+pub fn takes_print_jobs() -> bool {
+    crate::server::AUTHED_CONNS.lock().unwrap().iter().any(|c| c.printer)
+}
+
 #[cfg(all(target_os = "windows", feature = "flutter"))]
 pub fn on_printer_data(data: Vec<u8>) {
     crate::server::AUTHED_CONNS

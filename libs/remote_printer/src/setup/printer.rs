@@ -9,7 +9,7 @@ use winapi::{
     },
     um::winspool::{
         AddPrinterW, ClosePrinter, DeletePrinter, EnumPrintersW, OpenPrinterW, SetPrinterW,
-        PRINTER_ALL_ACCESS, PRINTER_ATTRIBUTE_LOCAL, PRINTER_CONTROL_PURGE, PRINTER_DEFAULTSW,
+        PRINTER_ALL_ACCESS, PRINTER_ATTRIBUTE_KEEPPRINTEDJOBS, PRINTER_ATTRIBUTE_LOCAL, PRINTER_CONTROL_PURGE, PRINTER_DEFAULTSW,
         PRINTER_ENUM_LOCAL, PRINTER_INFO_1W, PRINTER_INFO_2W,
     },
 };
@@ -90,7 +90,8 @@ pub fn add_printer(name: &PCWSTR, driver: &PCWSTR, port: &PCWSTR) -> ResultType<
         pDatatype: w!("RAW").as_ptr() as _,
         pParameters: null_mut(),
         pSecurityDescriptor: null_mut(),
-        Attributes: PRINTER_ATTRIBUTE_LOCAL,
+        // A printed job stays until we took it (jobs.rs)
+        Attributes: PRINTER_ATTRIBUTE_LOCAL | PRINTER_ATTRIBUTE_KEEPPRINTEDJOBS,
         Priority: 0,
         DefaultPriority: 0,
         StartTime: 0,
