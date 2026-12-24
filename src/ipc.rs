@@ -3854,7 +3854,7 @@ pub(crate) mod device_key_tests {
         }
     }
 
-    fn lock() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn lock() -> std::sync::MutexGuard<'static, ()> {
         DEVICE_KEY_TEST_LOCK
             .lock()
             .unwrap_or_else(|err| err.into_inner())
