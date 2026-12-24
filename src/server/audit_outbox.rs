@@ -12,7 +12,9 @@
 //! answer or one of a server without a key.
 //!
 //! Each record has an id (`nonce`), and the server stores it once however often
-//! it comes. What waits is in memory only: a restart of the app loses it.
+//! it comes. What waits is in memory only: a restart of the app loses it. On
+//! Linux the service puts off its own restart of this process for a while
+//! ([`undelivered`], platform/linux/restart_hold.rs).
 
 use hbb_common::{
     bail,
@@ -108,6 +110,8 @@ impl Record {
 struct Waiting {
     records: VecDeque<Record>,
     next: u64,
+    /// How many are on their way without waiting.
+    sending: usize,
     /// How many were dropped since the last time all went out.
     dropped: usize,
     /// The task that tries them, None when none does.
@@ -142,6 +146,19 @@ pub async fn post(url: String, body: Value) -> ResultType<()> {
     OUTBOX.post(url, body).await
 }
 
+/// How many audit records the server doesn't have yet.
+pub fn undelivered() -> usize {
+    OUTBOX.undelivered()
+}
+
+/// Says in the log what is lost when this process ends now.
+pub fn log_lost() {
+    match undelivered() {
+        0 => {}
+        lost => log::error!("The app ends, {lost} audit records it could not deliver are lost"),
+    }
+}
+
 fn is_audit(url: &str) -> bool {
     url.contains("/api/audit/")
 }
@@ -149,6 +166,11 @@ fn is_audit(url: &str) -> bool {
 impl Outbox {
     fn new(send: Send, backoff: [Duration; 2], again: Duration, max: usize, max_age: Duration) -> Self {
         Self { waiting: Default::default(), send, backoff, again, max, max_age }
+    }
+
+    fn undelivered(&self) -> usize {
+        let waiting = self.waiting.lock().unwrap();
+        waiting.records.len() + waiting.sending
     }
 
     async fn post(self: &Arc<Self>, url: String, body: Value) -> ResultType<()> {
@@ -169,6 +191,7 @@ impl Outbox {
             self.wait(record);
             return Ok(());
         }
+        let _sending = is_audit(&record.url).then(|| Sending::new(self));
         match self.deliver_now(&mut record).await {
             Attempt::Stored => Ok(()),
             Attempt::NotOpened(err) => {
@@ -323,6 +346,22 @@ impl Outbox {
     }
 }
 
+/// Counts a record that is on its way without waiting.
+struct Sending(Arc<Outbox>);
+
+impl Sending {
+    fn new(outbox: &Arc<Outbox>) -> Self {
+        outbox.waiting.lock().unwrap().sending += 1;
+        Self(outbox.clone())
+    }
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.0.waiting.lock().unwrap_or_else(|err| err.into_inner()).sending -= 1;
+    }
+}
+
 /// The task that tries the records. When its runtime ends under it, the next
 /// record that waits starts another one.
 struct Task(Arc<Outbox>, u64);
@@ -467,6 +506,7 @@ mod tests {
         }
         time::sleep(Duration::from_millis(1100)).await;
         assert!(numbers(&got).is_empty());
+        assert_eq!(outbox.undelivered(), 3);
         *key.lock().unwrap() = true;
         until(|| got.lock().unwrap().len() == 3).await;
         until(|| outbox.waiting.lock().unwrap().running.is_none()).await;
