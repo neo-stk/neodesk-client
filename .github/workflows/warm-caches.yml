@@ -49,14 +49,16 @@ jobs:
       platforms: windows-x86_64 windows-aarch64 linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64
 
   # The same for the test builds of branches (test-build.yml), which compile
-  # with settings of their own
+  # with settings of their own. Not for Windows and Linux arm64: the
+  # repository's 10 GB don't hold all twelve (0.6 to 0.9 GB each), and a test
+  # build for them compiles everything itself.
   quick:
     if: github.ref_name == github.event.repository.default_branch
     uses: ./.github/workflows/flutter-build.yml
     with:
       upload-artifact: false
       quick: true
-      platforms: windows-x86_64 windows-aarch64 linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64
+      platforms: windows-x86_64 linux-x86_64 macos-x86_64 macos-aarch64
 
   # A changed Cargo.lock, compiler or port saves new entries beside the old
   # ones. Together they are over the repository's 10 GB, and GitHub then drops
