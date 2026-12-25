@@ -234,8 +234,31 @@ fn layout(rule: &Rule, sys: &mut dyn Screens, state: &mut State) -> Result<Vec<O
     if plan.changes_something() {
         let result = sys.apply(&plan, state);
         // What changed is what the screens show now: read them again
-        let now = sys.screens()?;
-        state.changed = took(&plan.changed, &now);
+        let now = match sys.screens() {
+            Ok(now) => now,
+            Err(err) => {
+                if result.is_ok() {
+                    state.changed = plan.changed;
+                }
+                return Err(err);
+            }
+        };
+        let mut changed = took(&plan.changed, &now);
+        if result.is_err() {
+            // What could not be put back is still NeoDesk's to put back
+            let before = took(&state.changed, &now);
+            for id in before.off {
+                if !changed.off.contains(&id) {
+                    changed.off.push(id);
+                }
+            }
+            for size in before.sizes {
+                if !changed.sizes.iter().any(|(id, _, _)| *id == size.0) {
+                    changed.sizes.push(size);
+                }
+            }
+        }
+        state.changed = changed;
         result?;
         let again = plan::plan(rule, &now, &state.changed);
         return Ok(layout_outcomes(rule, &now, &again));
@@ -860,6 +883,22 @@ mod tests {
         assert!(out.detail.ends_with("SetDisplayConfig 87"), "{out:?}");
         // Nothing changed, so nothing is remembered as changed
         assert!(state.is_empty());
+    }
+
+    #[test]
+    fn screens_that_could_not_be_put_back_are_tried_again() {
+        let mut fake = two_screens();
+        let mut state = State::default();
+        let rule = json!({"max_count": 1, "resolution": "1920x1080"});
+        report(rule, &mut fake, &mut state);
+        fake.fail = Some("SetDisplayConfig 87");
+        let out = outcome(None, true, &mut fake, &mut state).expect("a report");
+        assert!(out.detail.ends_with("SetDisplayConfig 87"), "{out:?}");
+        fake.fail = None;
+        assert_eq!(outcome(None, true, &mut fake, &mut state), None);
+        assert!(fake.screens[1].on);
+        assert_eq!(fake.screens[0].size, (3840, 2160));
+        assert!(state.is_empty(), "{state:?}");
     }
 
     #[test]
