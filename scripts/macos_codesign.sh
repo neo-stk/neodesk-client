@@ -31,12 +31,14 @@
 
 set -euo pipefail
 
-# The team of NeoDesk's Developer ID certificate. Builds of
-# neodeskapp/neodesk-client must carry it: macOS ties the privacy
+# The team of NeoDesk's Developer ID certificate. Builds of the
+# neodesk-client repository must carry it: macOS ties the privacy
 # permissions to it, so a build of another team would ask for them again.
+# The repository goes by its id, which stays when it is renamed or moved.
 # EXPECTED_TEAM_ID overrides it; other repositories take the team of their
 # own certificate.
 NEODESK_TEAM_ID="8ZANF9LQ39"
+NEODESK_REPOSITORY_ID="1468068851"
 
 TMP="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 KEYCHAIN="${TMP}/neodesk-signing.keychain-db"
@@ -54,7 +56,7 @@ fail() {
 expected_team() {
   if [ -n "${EXPECTED_TEAM_ID:-}" ]; then
     echo "${EXPECTED_TEAM_ID}"
-  elif [ "${GITHUB_REPOSITORY:-}" = "neodeskapp/neodesk-client" ]; then
+  elif [ "${GITHUB_REPOSITORY_ID:-}" = "${NEODESK_REPOSITORY_ID}" ]; then
     echo "${NEODESK_TEAM_ID}"
   fi
 }
