@@ -15,8 +15,10 @@ earlier in the same tar; names are letters, digits and ._+~- only.
 Before the tree goes live, the apt InRelease and Release.gpg files and the
 rpm repomd.xml.asc signatures must verify with the key in KEYRING, and every
 index they sign must match: Release lists Packages, Packages lists the .deb
-files, repomd.xml lists primary.xml, primary.xml lists the .rpm files. An
-upload key alone can't publish packages the repository key didn't sign.
+files, repomd.xml lists primary.xml, primary.xml lists the .rpm files.
+README.txt and the neodesk.repo files, which no index lists, carry a
+signature of their own beside them (<name>.asc). Any other file is refused,
+so an upload key alone can't publish anything the repository key didn't sign.
 
 The new tree goes live by replacing the symlink ROOT/current in one rename.
 The two previous trees stay in ROOT/trees for a rollback.
@@ -46,6 +48,8 @@ MAX_TOTAL = 8 << 30         # 8 GiB per upload
 NAME = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}/){0,8}[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$")
 RPM_NS = {"repo": "http://linux.duke.edu/metadata/repo",
           "common": "http://linux.duke.edu/metadata/common"}
+# Files no signed index lists; each has its signature in <name>.asc
+SINGLE = ("README.txt", "rpm/neodesk.repo", "suse/neodesk.repo")
 
 
 class Refused(Exception):
@@ -173,7 +177,7 @@ def release_hashes(text):
     return out
 
 
-def check_apt(stage, manifest, home):
+def check_apt(stage, manifest, home, signed_files):
     suites = sorted({n.split("/")[2] for n in manifest
                      if n.startswith("deb/dists/") and n.endswith("/InRelease")})
     for suite in suites:
@@ -186,10 +190,12 @@ def check_apt(stage, manifest, home):
         listed = release_hashes(signed)
         if not listed:
             raise Refused(f"refused: {base}/InRelease lists no files")
+        signed_files.update(f"{base}/{n}" for n in ("InRelease", "Release", "Release.gpg"))
         for path, (digest, size) in listed.items():
             name = f"{base}/{path}"
             if manifest.get(name) != digest:
                 raise Refused(f"refused: {name} does not match its InRelease entry")
+            signed_files.add(name)
             if path.endswith("/Packages"):
                 with open(os.path.join(stage, name), encoding="utf-8") as f:
                     para = {}
@@ -199,6 +205,7 @@ def check_apt(stage, manifest, home):
                                 fn, digest = para.get("Filename"), para.get("SHA256")
                                 if not fn or manifest.get("deb/" + fn) != digest:
                                     raise Refused(f"refused: {fn} does not match {name}")
+                                signed_files.add("deb/" + fn)
                             para = {}
                         elif not line.startswith(" ") and ":" in line:
                             k, v = line.split(":", 1)
@@ -206,12 +213,13 @@ def check_apt(stage, manifest, home):
     return suites
 
 
-def check_rpm(stage, manifest, home):
+def check_rpm(stage, manifest, home, signed_files):
     repos = sorted(n[: -len("/repodata/repomd.xml")] for n in manifest
                    if n.endswith("/repodata/repomd.xml"))
     for repo in repos:
         repomd = os.path.join(stage, repo, "repodata/repomd.xml")
         gpgv(home, repomd + ".asc", repomd)
+        signed_files.update(f"{repo}/repodata/{n}" for n in ("repomd.xml", "repomd.xml.asc"))
         primary = None
         for data in ET.parse(repomd).getroot().findall("repo:data", RPM_NS):
             href = data.find("repo:location", RPM_NS).get("href")
@@ -219,6 +227,7 @@ def check_rpm(stage, manifest, home):
             name = f"{repo}/{href}"
             if checksum.get("type") != "sha256" or manifest.get(name) != checksum.text:
                 raise Refused(f"refused: {name} does not match repomd.xml")
+            signed_files.add(name)
             if data.get("type") == "primary":
                 primary = name
         if not primary or not primary.endswith(".xml.gz"):
@@ -231,8 +240,19 @@ def check_rpm(stage, manifest, home):
                     name = f"{repo}/{href}"
                     if checksum.get("type") != "sha256" or manifest.get(name) != checksum.text:
                         raise Refused(f"refused: {name} does not match {primary}")
+                    signed_files.add(name)
                     el.clear()
     return repos
+
+
+def check_single(stage, manifest, home, signed_files):
+    for name in SINGLE:
+        if name not in manifest:
+            continue
+        if name + ".asc" not in manifest:
+            raise Refused(f"refused: {name} has no signature {name}.asc")
+        gpgv(home, os.path.join(stage, name + ".asc"), os.path.join(stage, name))
+        signed_files.update((name, name + ".asc"))
 
 
 def prune():
@@ -287,8 +307,13 @@ def main():
                 if rel != "MANIFEST.sha256" and rel not in manifest:
                     raise Refused(f"refused: {rel} is not in MANIFEST.sha256")
         with tempfile.TemporaryDirectory() as home:
-            suites = check_apt(stage, manifest, home)
-            repos = check_rpm(stage, manifest, home)
+            signed_files = set()
+            suites = check_apt(stage, manifest, home, signed_files)
+            repos = check_rpm(stage, manifest, home, signed_files)
+            check_single(stage, manifest, home, signed_files)
+        unsigned = sorted(set(manifest) - signed_files)
+        if unsigned:
+            raise Refused(f"refused: no signature covers {', '.join(unsigned[:5])}")
         if not suites and not repos:
             raise Refused("refused: no apt suite and no rpm repository in the upload")
         summary = (f"{len(manifest)} files: {len(received) - 1} uploaded ({size} bytes), "

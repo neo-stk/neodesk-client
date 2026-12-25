@@ -237,6 +237,17 @@ Future<void> pumpScreen(
   await tester.pump();
 }
 
+/// Puts [text] on the clipboard for the rest of the test.
+void mockClipboard(WidgetTester tester, String text) {
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async =>
+          call.method == 'Clipboard.getData' ? {'text': text} : null);
+  addTearDown(() =>
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+}
+
 /// Lets pictures from files (the hoster's icon) load and lay out; they
 /// decode outside the fake clock.
 Future<void> settleFileImages(WidgetTester tester) async {

@@ -4,7 +4,7 @@
 // Join a server dialog and the installer show.
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show globalKey;
+import 'package:flutter_hbb/common.dart' show globalKey, translate;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/onboarding/first_start_view.dart';
 import 'package:flutter_hbb/onboarding/onboarding_service.dart';
@@ -76,5 +76,28 @@ void main() {
     await tester.pump();
     expect(find.text(_warning('192.168.1.5:3375')), findsNothing);
     expect(svc.calls, isEmpty);
+  });
+
+  testWidgets('a pasted invite gets a warning of its own', (tester) async {
+    final svc = await _firstStart(tester);
+    await _type(tester, 'K7Q4-M2XD', 'http://192.168.1.5:3375');
+    expect(find.text(_warning('192.168.1.5:3375')), findsOneWidget);
+    mockClipboard(tester, 'http://192.168.1.6:3375/join/K7Q4M2XD');
+    await tester.tap(find.text(translate('Paste')));
+    await tester.pumpAndSettle();
+    expect(find.text(tr('nd-continue-anyway')), findsNothing);
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.text(_warning('192.168.1.6:3375')), findsOneWidget);
+    expect(svc.calls, isEmpty);
+  });
+
+  testWidgets('a server address that makes no invite is not joined',
+      (tester) async {
+    final svc = await _firstStart(tester);
+    await _type(tester, 'K7Q4-M2XD', 'http:///192.168.1.5:3375');
+    expect(svc.calls, isEmpty);
+    expect(find.text(tr('nd-home-support-setup-error-address')),
+        findsOneWidget);
   });
 }

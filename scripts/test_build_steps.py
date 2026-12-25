@@ -82,6 +82,18 @@ def linux_features(folder):
     return (0, '') if built == listed else (1, f'build.py: {sorted(built)}\nscripts/licences.py: {sorted(listed)}\n{output}')
 
 
+def ignored_checks():
+    """bash goes on after a failed line that starts with "!", so as a check it
+    counts only as the last line of a step."""
+    found = []
+    for file in sorted(Path(ROOT, '.github/workflows').glob('*.yml')):
+        for job in yaml.safe_load(file.read_text(encoding='utf-8'))['jobs'].values():
+            for step in job.get('steps', []):
+                lines = [line.strip() for line in step.get('run', '').splitlines() if line.strip()]
+                found += [f'{file.name}, {step.get("name")}: {line}' for line in lines[:-1] if line.startswith('! ')]
+    return (1, '\n'.join(found)) if found else (0, '')
+
+
 def main():
     jobs = yaml.safe_load(Path(ROOT, WORKFLOW).read_text(encoding='utf-8'))['jobs']
     results = []
@@ -98,6 +110,7 @@ def main():
         results.append(('The lock patch of the bridge job', code, output))
         results.append(('The sources of the MSI', *msi_sources(folder)))
         results.append(('The features of the Linux app', *linux_features(folder)))
+        results.append(('The checks of the workflows stop their step', *ignored_checks()))
     for name, code, output in results:
         print(f"{name}: {'ok' if code == 0 else 'FAILED'}")
         if code != 0:

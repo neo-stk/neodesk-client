@@ -202,6 +202,16 @@ jobs:
           mkdir -p out stage
           version="${COMPANION_VERSION}"
 
+          # The generic Companion carries no server's config.
+          no_config() {
+            local found
+            found="$(find "$1" \( -iname custom.txt -o -name .custom-txt-here \) -print -quit)"
+            if [ -n "$found" ]; then
+              echo "::error::External config found: $found" >&2
+              exit 1
+            fi
+          }
+
           # x86_64 -> x64, aarch64 -> arm64, as Windows and macOS say it.
           label() { [[ "$1" == x86_64 ]] && echo x64 || echo arm64; }
 
@@ -210,7 +220,7 @@ jobs:
             local source="raw/windows-${arch}"
             local base="NeoDesk-Companion-${version}-$(label "$arch")"
             test -d "$source"
-            ! find "$source" \( -iname custom.txt -o -name .custom-txt-here \) -print -quit | grep -q .
+            no_config "$source"
             (cd "$source" && zip -qr "../../out/${base}.zip" .)
 
             # Prefer built EXE/MSI from SignOutput (same generic Companion binary).
@@ -238,7 +248,7 @@ jobs:
             # The bundle is named after the app; Desktop's name here means the
             # build did not take the Companion's.
             test -d "stage/macos-${arch}/NeoDesk Companion.app"
-            ! find "stage/macos-${arch}" \( -iname custom.txt -o -name .custom-txt-here \) -print -quit | grep -q .
+            no_config "stage/macos-${arch}"
             tar -C stage -czf "out/NeoDesk-Companion-${version}-macOS-$(label "$arch").tar.gz" "macos-${arch}"
             # The dmg the build made from the same bundle: the quick support
             # link hands it out on macOS.
@@ -247,7 +257,10 @@ jobs:
             test -n "$dmg"
             7zz l "$dmg" > "stage/dmg-${arch}.txt"
             grep -q "NeoDesk Companion.app/Contents/MacOS/NeoDesk Companion" "stage/dmg-${arch}.txt"
-            ! grep -qiE 'custom\.txt|\.custom-txt-here' "stage/dmg-${arch}.txt"
+            if grep -iE 'custom\.txt|\.custom-txt-here' "stage/dmg-${arch}.txt"; then
+              echo "::error::External config found in $dmg" >&2
+              exit 1
+            fi
             cp "$dmg" "out/NeoDesk-Companion-${version}-macOS-$(label "$arch").dmg"
           }
 
@@ -258,7 +271,7 @@ jobs:
             test -n "$deb"
             mkdir -p "stage/linux-${arch}/root"
             dpkg-deb -x "$deb" "stage/linux-${arch}/root"
-            ! find "stage/linux-${arch}" \( -iname custom.txt -o -name .custom-txt-here \) -print -quit | grep -q .
+            no_config "stage/linux-${arch}"
             tar -C "stage/linux-${arch}" -czf "out/NeoDesk-Companion-${version}-Linux-$(label "$arch").tar.gz" root
           }
 
@@ -278,7 +291,7 @@ jobs:
           NEODESK_SUPPORT_RELEASE_SIGNING_SEED="${{ secrets.NEODESK_SUPPORT_RELEASE_SIGNING_SEED }}" \
             python3 scripts/sign_release_manifest.py out/manifest.json out/manifest.sig
 
-          ! find out \( -iname custom.txt -o -name .custom-txt-here \) -print -quit | grep -q .
+          no_config out
           ls -la out
           cat out/manifest.json
 

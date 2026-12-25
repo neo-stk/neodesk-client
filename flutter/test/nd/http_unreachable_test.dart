@@ -60,4 +60,22 @@ void main() {
       expect(isApiCallTo(Uri.parse(url), api), known, reason: '$api $url');
     }
   });
+
+  test('the token of the account goes to its own server only', () {
+    const signedIn = {'Authorization': 'Bearer t'};
+    final url = Uri.parse('https://b.example.com/api/peers');
+    for (final (headers, account, sent) in [
+      (signedIn, 'https://a.example.com', false),
+      ({'authorization': 'Bearer t'}, 'https://a.example.com', false),
+      (signedIn, 'https://B.example.com/', true),
+      (signedIn, 'http://b.example.com', false),
+      // None remembered: the sign-out at the old server is sent then
+      (signedIn, '', true),
+      ({'Authorization': 'Bearer '}, 'https://a.example.com', true),
+      (<String, String>{}, 'https://a.example.com', true),
+    ]) {
+      expect(accountTokenMayGoTo(url, headers, account), sent,
+          reason: '$account $headers');
+    }
+  });
 }

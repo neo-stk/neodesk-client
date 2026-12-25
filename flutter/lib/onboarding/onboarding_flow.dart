@@ -292,6 +292,10 @@ class _JoinServerDialogState extends State<_JoinServerDialog> {
       return;
     }
     final joined = InviteInput.parse(text);
+    if (input.needsServer && joined.kind != InviteKind.joinLink) {
+      setState(() => _serverError = tr(notAServerKey));
+      return;
+    }
     final newHost = joined.host ?? '';
     // As the invite installer: a console on plain HTTP is named and joined
     // only after Continue anyway.
