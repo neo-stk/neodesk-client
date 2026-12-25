@@ -231,9 +231,9 @@ one.
 - **The account** is the one set in the console, else the one in the
   install-time file. There is none by default. Root counts only when the file
   allows it, and every account with the user ID 0 is root, whatever its name.
-  An account that is missing or disabled on the Mac refuses. Use an account
-  of its own for this, one that nobody works with: all sessions share its home
-  folder.
+  An account that is missing on the Mac, disabled or expired refuses: macOS's
+  directory service is asked whether it may sign in. Use an account of its own
+  for this, one that nobody works with: all sessions share its home folder.
 - **The proof.** The server takes the question only with a signature of the
   service's key, approved at that moment. Only root reads that key, so the app
   of a signed-in person can't ask.

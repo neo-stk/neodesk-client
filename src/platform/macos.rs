@@ -14,6 +14,7 @@ mod run_copy;
 pub mod settings_import;
 pub mod as_account;
 mod session_mark;
+mod sign_in_allowed;
 pub mod service_copy;
 mod update_temp;
 mod verified_dmg;
@@ -1257,9 +1258,10 @@ fn names_in_who(text: &str) -> std::collections::BTreeSet<String> {
     text.lines().filter_map(|line| line.split_whitespace().next()).map(str::to_owned).collect()
 }
 
-/// The login window records itself as `loginwindow` with uid 0.
+/// The login window records itself as `loginwindow` with uid 0, or as the
+/// window server's own account.
 fn real_console_user(name: String, uid: u32) -> Option<(String, u32)> {
-    (uid != 0 && !name.is_empty() && name != "loginwindow").then_some((name, uid))
+    (uid != 0 && uid != console_lock::WINDOW_SERVER && !name.is_empty() && name != "loginwindow").then_some((name, uid))
 }
 
 pub fn get_active_username() -> String {

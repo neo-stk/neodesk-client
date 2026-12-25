@@ -56,7 +56,6 @@ jobs:
       - name: Open or close the issue
         env:
           GH_TOKEN: ${{ github.token }}
-          FAILED: ${{ contains(needs.*.result, 'failure') }}
           PASSED: ${{ needs.tests.result == 'success' && needs.windows.result == 'success' && needs.headless.result == 'success' }}
         run: |
           python3 scripts/test_report_nightly.py

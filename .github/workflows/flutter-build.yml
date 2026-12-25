@@ -1293,9 +1293,12 @@ jobs:
       # Removing the folders takes two to three minutes, so it runs beside
       # the next steps; the build needs the space only later.
       - name: Maximize build space
+        timeout-minutes: 12
         run: |
           nohup sudo rm -rf /opt/ghc /usr/local/lib/android /usr/share/dotnet >/dev/null 2>&1 &
-          sudo apt-get -o Acquire::Retries=3 update -y
+          # The package server can stop answering in the middle of an answer
+          update() { sudo timeout 120 apt-get -o Acquire::Retries=3 update -y; }
+          update || update
           sudo apt-get -o Acquire::Retries=3 install -y nasm
           if [[ "${{ matrix.job.arch }}" == "x86_64" ]]; then
             sudo apt-get -o Acquire::Retries=3 install -y qemu-user-static
