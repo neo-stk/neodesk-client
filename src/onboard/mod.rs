@@ -1394,7 +1394,9 @@ fn start_support(console: Console, code: String) {
     if running.is_some() {
         return;
     }
-    if !is_quick_support() {
+    if is_quick_support() {
+        crate::hbbs_http::neodesk::drop_branding_for_invite();
+    } else {
         companion::SESSION.store(true, Ordering::Relaxed);
     }
     STATE.update(|s| {
@@ -2267,6 +2269,7 @@ impl support::SupportHost for AppHost {
         for (key, value) in join::option_changes(server) {
             Config::set_option(key.to_owned(), value);
         }
+        crate::hbbs_http::neodesk::take_branding_of_invite();
         crate::RendezvousMediator::restart();
     }
 
