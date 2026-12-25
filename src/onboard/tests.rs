@@ -1848,6 +1848,23 @@ fn the_start_mode_follows_the_file_name_and_the_config() {
             });
             assert_eq!(mode, QuickSupport, "{link} with {config}");
         }
+        // From a browser that quick support opened: the variable is there, but
+        // it is a start of its own
+        for args in [vec![], vec!["neodesk://connect/123456789".to_owned()]] {
+            let (mode, _, _) = start_mode(&StartFacts {
+                exe: Some("neodesk.exe"),
+                packed: None,
+                args: &args,
+                quick_env: true,
+                hard: &hard,
+                companion_env: None,
+                debug: false,
+                companion_build: false,
+                windows: true,
+                companion_takes: &nobody_takes,
+            });
+            assert_eq!(mode, by_config(config), "{args:?} with {config}");
+        }
         // A process quick support started (connection manager and the like)
         let (mode, _, _) = start_mode(&StartFacts {
             exe: Some("neodesk.exe"),

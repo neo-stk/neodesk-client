@@ -63,6 +63,8 @@ pub fn core_main() -> Option<CoreMainAction> {
     #[cfg(not(all(target_os = "linux", feature = "drm")))]
     crate::load_custom_client();
     crate::onboard::init_process_mode();
+    #[cfg(windows)]
+    let link_handed = crate::platform::windows::app_links::take_handed();
     // Once the client is installed, its service holds the device's secrets
     // and the person's processes do not; set before anything loads or
     // makes a key (L442)
@@ -275,7 +277,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     #[cfg(windows)]
     if args.len() == 1
         && crate::common::is_supported_uni_link(&args[0])
-        && crate::platform::windows::app_links::hand_to_companion(&args[0])
+        && crate::platform::windows::app_links::hand_to_companion(&args[0], link_handed)
     {
         return None;
     }
