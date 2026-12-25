@@ -3,7 +3,9 @@
 # packages: build_repo.py builds from fixture releases, neodesk-pkg-receive
 # takes the upload, a local web server serves it, and clean containers of
 # Ubuntu 24.04, Debian 12, Fedora, Rocky Linux 9 and openSUSE Leap install,
-# upgrade and refuse tampered metadata.
+# upgrade and refuse tampered metadata. Covers both packages: NeoDesk Desktop
+# (neodesk) and NeoDesk Headless (neodesk-headless), which sit side by side,
+# install and upgrade on their own and never replace each other.
 #
 # Needs Ubuntu 24.04 with Docker and root (a throwaway VM, e.g. a boat
 # sandbox):  sudo bash packaging/pkg-repo/test/e2e.sh
@@ -70,6 +72,33 @@ EOF
     built="$(find "${W}/rpmbuild/RPMS" -name "neodesk-*.${rpmarch}.rpm" | head -n 1)"
     cp "${built}" "${d}/neodesk-${version}-linux-${rpmarch}.rpm"
     cp "${built}" "${d}/neodesk-${version}-linux-${rpmarch}-suse.rpm"
+    rm -rf "${W}/rpmbuild/RPMS"
+    # NeoDesk Headless beside Desktop: its own package name, Conflicts neodesk,
+    # and no openSUSE rpm. Built after Desktop so the find below can't catch it.
+    local hroot="${W}/build/${tag}-headless-${deb}"
+    mkdir -p "${hroot}/DEBIAN" "${hroot}/usr/bin"
+    echo "${version}" > "${hroot}/usr/bin/neodesk-headless-version"
+    printf 'Package: neodesk-headless\nVersion: %s\nArchitecture: %s\nMaintainer: test <test@invalid>\nConflicts: neodesk\nDescription: dummy headless\n' \
+      "${pkgver}" "${deb}" > "${hroot}/DEBIAN/control"
+    dpkg-deb --root-owner-group -Zgzip -b "${hroot}" "${d}/neodesk-headless_${version}_${deb}.deb" > /dev/null
+    cat > "${W}/build/neodesk-headless.spec" <<EOF
+Name: neodesk-headless
+Version: ${pkgver}
+Release: 1
+Summary: dummy headless
+License: AGPL-3.0-only
+Conflicts: neodesk
+%description
+dummy
+%install
+mkdir -p %{buildroot}/usr/bin
+echo ${version} > %{buildroot}/usr/bin/neodesk-headless-version
+%files
+/usr/bin/neodesk-headless-version
+EOF
+    rpmbuild --quiet --target "${rpmarch}" --define "_topdir ${W}/rpmbuild" -bb "${W}/build/neodesk-headless.spec" > /dev/null 2>&1
+    built="$(find "${W}/rpmbuild/RPMS" -name "neodesk-headless-*.${rpmarch}.rpm" | head -n 1)"
+    cp "${built}" "${d}/neodesk-headless-${version}.${rpmarch}.rpm"
     rm -rf "${W}/rpmbuild/RPMS"
   done
   (cd "${d}" && sha256sum neodesk-* > SHA256SUMS)
@@ -181,6 +210,34 @@ expect_ok "Fedora installs 1.5.0" dnf_client fedora:latest 1.5.0
 expect_ok "Rocky 9 installs 1.5.0" dnf_client rockylinux/rockylinux:9 1.5.0
 expect_ok "openSUSE Leap installs 1.5.0" zypper_client opensuse/leap:15.6 1.5.0
 
+echo "== NeoDesk Headless installs on its own, beside Desktop, never swapping it"
+expect_ok "Ubuntu installs neodesk-headless 1.5.0 without pulling in Desktop" docker run --rm --label pkg-e2e --network host ubuntu:24.04 bash -ec "
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq && apt-get install -y -qq curl ca-certificates > /dev/null
+  install -d -m 0755 /etc/apt/keyrings && curl -fsSLo /etc/apt/keyrings/neodesk.gpg ${URL}/neodesk.gpg
+  echo '${SOURCES} stable main' > /etc/apt/sources.list.d/neodesk.list
+  apt-get update -qq && apt-get install -y -qq neodesk-headless > /dev/null
+  test \"\$(dpkg-query -W -f '\${Version}' neodesk-headless)\" = 1.5.0
+  ! dpkg-query -W neodesk 2> /dev/null"
+expect_ok "Fedora installs neodesk-headless 1.5.0 without pulling in Desktop" docker run --rm --label pkg-e2e --network host fedora:latest bash -ec "
+  curl -fsSLo /etc/yum.repos.d/neodesk.repo ${URL}/rpm/neodesk.repo
+  sed -i 's#https://pkg.neode.sk#${URL}#' /etc/yum.repos.d/neodesk.repo
+  dnf -y -q install neodesk-headless > /dev/null
+  test \"\$(rpm -q --qf '%{VERSION}' neodesk-headless)\" = 1.5.0
+  ! rpm -q neodesk > /dev/null 2>&1"
+expect_fail "apt won't replace Headless with Desktop behind the user's back" docker run --rm --label pkg-e2e --network host ubuntu:24.04 bash -ec "
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq && apt-get install -y -qq curl ca-certificates > /dev/null
+  install -d -m 0755 /etc/apt/keyrings && curl -fsSLo /etc/apt/keyrings/neodesk.gpg ${URL}/neodesk.gpg
+  echo '${SOURCES} stable main' > /etc/apt/sources.list.d/neodesk.list
+  apt-get update -qq && apt-get install -y -qq neodesk-headless > /dev/null
+  apt-get install -y -qq --no-remove neodesk > /dev/null"
+expect_fail "dnf won't install Desktop while Headless is there" docker run --rm --label pkg-e2e --network host fedora:latest bash -ec "
+  curl -fsSLo /etc/yum.repos.d/neodesk.repo ${URL}/rpm/neodesk.repo
+  sed -i 's#https://pkg.neode.sk#${URL}#' /etc/yum.repos.d/neodesk.repo
+  dnf -y -q install neodesk-headless > /dev/null
+  dnf -y -q install neodesk > /dev/null"
+
 echo "== upgrade path: clients on step 1 stay running while step 2 goes live"
 for c in ubuntu:24.04 rockylinux/rockylinux:9 opensuse/leap:15.6; do
   docker run -d --label pkg-e2e --network host --name "e2e-${c//[:\/.]/-}" "${c}" sleep 3600 > /dev/null
@@ -199,6 +256,17 @@ docker exec "e2e-opensuse-leap-15-6" bash -ec "
   curl -fsSLo /tmp/neodesk.repo ${URL}/suse/neodesk.repo
   sed -i 's#https://pkg.neode.sk#${URL}#' /tmp/neodesk.repo
   zypper -q -n addrepo /tmp/neodesk.repo && zypper -q -n --gpg-auto-import-keys refresh && zypper -q -n install -y neodesk > /dev/null"
+# A Headless box on step 1 with runtime state the package never touches: its
+# ID, join and service config live under /var/lib/neodesk, so an upgrade keeps
+# them (the package ships only the binary and the unit).
+docker run -d --label pkg-e2e --network host --name e2e-headless ubuntu:24.04 sleep 3600 > /dev/null
+docker exec e2e-headless bash -ec "
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq && apt-get install -y -qq curl ca-certificates > /dev/null
+  install -d -m 0755 /etc/apt/keyrings && curl -fsSLo /etc/apt/keyrings/neodesk.gpg ${URL}/neodesk.gpg
+  echo '${SOURCES} stable main' > /etc/apt/sources.list.d/neodesk.list
+  apt-get update -qq && apt-get install -y -qq neodesk-headless > /dev/null
+  install -d /var/lib/neodesk && printf 'device-id=HLE2E; joined=yes\n' > /var/lib/neodesk/config.toml"
 
 make_release desktop-v1.5.1-rc.1 true
 make_release desktop-v1.5.1 false
@@ -218,6 +286,10 @@ expect_ok "Rocky upgrades to 1.5.1" docker exec e2e-rockylinux-rockylinux-9 bash
   dnf -y -q --refresh upgrade neodesk > /dev/null; test \"\$(rpm -q --qf '%{VERSION}' neodesk)\" = 1.5.1"
 expect_ok "openSUSE upgrades to 1.5.1" docker exec e2e-opensuse-leap-15-6 bash -ec "
   zypper -q -n refresh && zypper -q -n update -y neodesk > /dev/null; test \"\$(rpm -q --qf '%{VERSION}' neodesk)\" = 1.5.1"
+expect_ok "Headless upgrades to 1.5.1 and keeps its ID and join" docker exec e2e-headless bash -ec "
+  export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get upgrade -y -qq > /dev/null
+  test \"\$(dpkg-query -W -f '\${Version}' neodesk-headless)\" = 1.5.1
+  grep -qx 'device-id=HLE2E; joined=yes' /var/lib/neodesk/config.toml"
 expect_ok "Rocky can downgrade to 1.5.0 (two versions kept)" docker exec e2e-rockylinux-rockylinux-9 bash -ec "
   dnf -y -q --refresh downgrade neodesk > /dev/null; test \"\$(rpm -q --qf '%{VERSION}' neodesk)\" = 1.5.0"
 

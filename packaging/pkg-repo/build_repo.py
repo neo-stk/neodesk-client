@@ -59,6 +59,22 @@ ASSETS = {
     "linux-aarch64-suse.rpm": ("suse", "aarch64"),
 }
 DEB_ARCHES = ("amd64", "arm64")
+
+
+def targets(version):
+    """Every Linux package of a release this repository carries, as
+    (asset name, tree, arch, package name, pool source). NeoDesk Desktop
+    (neodesk) and NeoDesk Headless (neodesk-headless) sit side by side in
+    the same apt/dnf trees; they are separate package names and never
+    replace each other (Headless only Conflicts neodesk). Headless has no
+    openSUSE rpm, so the suse tree stays Desktop only."""
+    out = [(f"neodesk-{version}-{suf}", tree, arch, "neodesk", "neodesk")
+           for suf, (tree, arch) in ASSETS.items()]
+    out += [(f"neodesk-headless_{version}_{a}.deb", "deb", a, "neodesk-headless",
+             "neodesk-headless") for a in DEB_ARCHES]
+    out += [(f"neodesk-headless-{version}.{a}.rpm", "rpm", a, "neodesk-headless",
+             "neodesk-headless") for a in ("x86_64", "aarch64")]
+    return out
 PUBLIC = "https://pkg.neode.sk"
 
 
@@ -160,7 +176,8 @@ def verify_release(rel, work, public_key):
     reason it can't be used."""
     d = os.path.join(work, "releases", rel["tag"])
     os.makedirs(d, exist_ok=True)
-    wanted = ["SHA256SUMS", "SHA256SUMS.sig"] + [f"neodesk-{rel['version']}-{s}" for s in ASSETS]
+    want_pkgs = targets(rel["version"])
+    wanted = ["SHA256SUMS", "SHA256SUMS.sig"] + [t[0] for t in want_pkgs]
     if "SHA256SUMS" not in rel["assets"] or "SHA256SUMS.sig" not in rel["assets"]:
         return None, "no SHA256SUMS or SHA256SUMS.sig"
     try:
@@ -186,8 +203,7 @@ def verify_release(rel, work, public_key):
         sums[name.strip().lstrip("*")] = digest
     want = rel["version"].replace("-", "~", 1)
     found = {}
-    for suffix, (tree, arch) in ASSETS.items():
-        name = f"neodesk-{rel['version']}-{suffix}"
+    for name, tree, arch, pkg, source in want_pkgs:
         path = os.path.join(d, name)
         if not os.path.isfile(path):
             log(f"  {rel['tag']}: no {name}")
@@ -198,16 +214,15 @@ def verify_release(rel, work, public_key):
             fields = dict(l.split(": ", 1) for l in run("dpkg-deb", "-f", path, "Package", "Version",
                                                          "Architecture").strip().splitlines())
             meta = (fields["Package"], fields["Version"], fields["Architecture"])
-            expect = ("neodesk", want, arch)
-            pkgname = f"neodesk_{fields['Version']}_{arch}.deb"
+            pkgname = f"{pkg}_{fields['Version']}_{arch}.deb"
         else:
             out = run("rpm", "-qp", "--nosignature", "--nodigest", "--qf",
                       "%{NAME}\t%{VERSION}\t%{RELEASE}\t%{ARCH}", path).split("\t")
             meta = (out[0], out[1], out[3])
-            expect = ("neodesk", want, arch)
             pkgname = f"{out[0]}-{out[1]}-{out[2]}.{out[3]}.rpm"
-        found[suffix] = {"path": path, "name": pkgname, "tree": tree, "arch": arch,
-                         "meta": meta, "ok": meta == expect}
+        found[name] = {"path": path, "name": pkgname, "tree": tree, "arch": arch,
+                       "meta": meta, "ok": meta == (pkg, want, arch), "source": source,
+                       "pool": f"pool/main/{source[0]}/{source}/{pkgname}"}
     if not found:
         return None, "no Linux packages"
     return found, None
@@ -318,7 +333,7 @@ def build_deb(args, picked, out):
         for rel in picked[s]:
             for f in rel["files"].values():
                 if f["tree"] == "deb":
-                    link(f["path"], os.path.join(deb, "pool/main/n/neodesk", f["name"]))
+                    link(f["path"], os.path.join(deb, f["pool"]))
     paragraphs = {}
     if os.path.isdir(os.path.join(deb, "pool")):
         text = run("apt-ftparchive", "packages", "pool", cwd=deb)
@@ -329,9 +344,9 @@ def build_deb(args, picked, out):
     for s in SUITES:
         dist = os.path.join(deb, "dists", s)
         for arch in DEB_ARCHES:
-            names = sorted({f["name"] for rel in picked[s] for f in rel["files"].values()
+            pools = sorted({f["pool"] for rel in picked[s] for f in rel["files"].values()
                             if f["tree"] == "deb" and f["arch"] == arch})
-            body = "\n".join(paragraphs[f"pool/main/n/neodesk/{n}"] for n in names).encode()
+            body = "\n".join(paragraphs[p] for p in pools).encode()
             d = os.path.join(dist, "main", f"binary-{arch}")
             os.makedirs(d, exist_ok=True)
             with open(os.path.join(d, "Packages"), "wb") as f:
@@ -349,7 +364,7 @@ def build_deb(args, picked, out):
                       "-o", f"APT::FTPArchive::Release::Codename={s}",
                       "-o", f"APT::FTPArchive::Release::Architectures={' '.join(DEB_ARCHES)}",
                       "-o", "APT::FTPArchive::Release::Components=main",
-                      "-o", f"APT::FTPArchive::Release::Description=NeoDesk Desktop, {label}",
+                      "-o", f"APT::FTPArchive::Release::Description=NeoDesk Desktop and Headless, {label}",
                       "release", dist)
         with open(os.path.join(dist, "Release"), "w", encoding="utf-8") as f:
             f.write(release)
@@ -387,24 +402,29 @@ def build_rpm(args, picked, out, work, live, key_asc):
         log(f"{tree}: repositories for {product} written")
 
 
-README = """NeoDesk Desktop packages, signed with the key at
-https://pkg.neode.sk/neodesk.asc (also as binary keyring: neodesk.gpg).
+README = """NeoDesk Desktop and NeoDesk Headless packages, signed with the key
+at https://pkg.neode.sk/neodesk.asc (also as binary keyring: neodesk.gpg).
 Fingerprint: {fpr}
+
+The package is "neodesk" for the desktop app and "neodesk-headless" for the
+service-only build on servers without a desktop. The two can't be installed
+together and never replace each other: installing or updating one leaves the
+other alone.
 
 Debian, Ubuntu and derivatives (amd64, arm64):
   sudo install -d -m 0755 /etc/apt/keyrings
   sudo curl -fsSLo /etc/apt/keyrings/neodesk.gpg https://pkg.neode.sk/neodesk.gpg
   echo "deb [signed-by=/etc/apt/keyrings/neodesk.gpg] https://pkg.neode.sk/deb stable main" \\
     | sudo tee /etc/apt/sources.list.d/neodesk.list
-  sudo apt update && sudo apt install neodesk
+  sudo apt update && sudo apt install neodesk        # or: neodesk-headless
 
 Fedora, RHEL, Rocky, AlmaLinux (x86_64, aarch64):
   sudo curl -fsSLo /etc/yum.repos.d/neodesk.repo https://pkg.neode.sk/rpm/neodesk.repo
-  sudo dnf install neodesk
+  sudo dnf install neodesk                           # or: neodesk-headless
 
 openSUSE, SLES (x86_64, aarch64):
   sudo zypper addrepo https://pkg.neode.sk/suse/neodesk.repo
-  sudo zypper refresh && sudo zypper install neodesk
+  sudo zypper refresh && sudo zypper install neodesk  # Headless: no openSUSE package
 
 Suites: stable has releases, testing has release candidates and releases
 (apt: "testing" instead of "stable"; dnf and zypper: enable neodesk-testing).
