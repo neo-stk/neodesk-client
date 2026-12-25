@@ -232,7 +232,7 @@ pub fn merge_device_identity(target: &mut Value) {
 }
 
 lazy_static::lazy_static! {
-    static ref LAST_BRANDING_POLL: Mutex<Option<Instant>> = Mutex::new(None);
+    static ref BRANDING_POLLS: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
     static ref TELEMETRY_SERVER_KEY: Mutex<Option<TelemetryServerKey>> = Mutex::new(None);
     /// When the server last said that the key is gone and it was fetched
     /// again ([`refetch_telemetry_key_if_gone`]).
@@ -1633,6 +1633,18 @@ pub async fn sync_client_branding() {
     sync_client_branding_from(&api_base()).await;
 }
 
+/// Whether to ask the API at `base` for its branding now, and notes that it
+/// was asked: once per [`BRANDING_POLL_INTERVAL`] and API, so a server the
+/// app has just moved to is asked at once.
+fn branding_poll_due(polls: &mut Vec<(String, Instant)>, base: &str, now: Instant) -> bool {
+    polls.retain(|(_, at)| now.duration_since(*at) < BRANDING_POLL_INTERVAL);
+    if polls.iter().any(|(asked, _)| asked == base) {
+        return false;
+    }
+    polls.push((base.to_owned(), now));
+    true
+}
+
 /// Fetches and applies Client Branding from the API at `base`. The app
 /// window calls this as well: an installed client's service runs as another
 /// account with its own copy of these options, so what the service syncs
@@ -1655,14 +1667,8 @@ pub async fn sync_client_branding_from(base: &str) {
         clear_server_branding();
     }
 
-    {
-        let mut last = LAST_BRANDING_POLL.lock().unwrap();
-        if let Some(t) = *last {
-            if t.elapsed() < BRANDING_POLL_INTERVAL {
-                return;
-            }
-        }
-        *last = Some(Instant::now());
+    if !branding_poll_due(&mut BRANDING_POLLS.lock().unwrap(), &base, Instant::now()) {
+        return;
     }
 
     let full = branding_answer::needs_full_answer(
@@ -1723,6 +1729,20 @@ mod tests {
             "policy_status": "rejected", "last_command_id": "c".repeat(64), "policy_error": "e".repeat(200),
             "shell_user": "s".repeat(64), "shell_root": false,
         })
+    }
+
+    #[test]
+    fn a_new_server_is_asked_for_its_branding_at_once() {
+        let mut polls = Vec::new();
+        let start = Instant::now();
+        assert!(branding_poll_due(&mut polls, "https://old.example", start));
+        let soon = start + Duration::from_secs(1);
+        assert!(!branding_poll_due(&mut polls, "https://old.example", soon));
+        assert!(branding_poll_due(&mut polls, "https://new.example", soon));
+        assert!(!branding_poll_due(&mut polls, "https://new.example", soon));
+        let later = start + BRANDING_POLL_INTERVAL;
+        assert!(branding_poll_due(&mut polls, "https://old.example", later));
+        assert!(!branding_poll_due(&mut polls, "https://new.example", later));
     }
 
     #[test]
