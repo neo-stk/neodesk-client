@@ -27,7 +27,7 @@ use hbb_common::{
 };
 use serde_json::{json, Value};
 
-use super::{neodesk, signed_answer::Kind};
+use super::{neodesk, sealed_calls::NoKey, signed_answer::Kind};
 use crate::telemetry_hybrid::{Call, Channel};
 
 lazy_static::lazy_static! {
@@ -54,6 +54,22 @@ pub enum Read {
     /// (no mark and no first-read hint), or a first sealed read was refused
     /// and the app falls back once so a forged hint can't cut it off.
     Unsealed,
+}
+
+/// Whether a telemetry-key fetch reached the server. A key or a 404 is an
+/// answer; so are the errors that mean the server replied — busy (429), a
+/// refused or lesser key ([`NoKey`], e.g. a server set back to before the
+/// hybrid key), and the 404 answered while a signed key is remembered. A 5xx,
+/// a transport failure and an answer that isn't JSON are not an answer, and
+/// the read then behaves as an unreachable server does today, not a hold.
+fn key_reached(result: &ResultType<Option<neodesk::SealingKey>>) -> bool {
+    match result {
+        Ok(_) => true,
+        Err(err) => {
+            err.downcast_ref::<NoKey>().is_some()
+                || err.to_string().contains("answered without its telemetry key")
+        }
+    }
 }
 
 /// The channel this process seals a rule read on: the device channel when it
@@ -104,9 +120,12 @@ async fn read_inner(
 ) -> Read {
     let mark = neodesk::server_seals_rule_reads();
     let key_result = neodesk::telemetry_server_key().await;
-    // The key fetch reached the server when it answered at all (a key, or a
-    // 404); an error there is a server that couldn't be reached.
-    let reached = key_result.is_ok();
+    // Whether the key fetch reached the server. It did when it answered at all:
+    // a key, a 404 (Ok(None)), and the errors that are still an answer — busy
+    // (429), a refused or lesser key (a server set back to before the hybrid
+    // key), a 404 with a signed key remembered. A 5xx, a transport failure or
+    // an answer that isn't JSON did not, and the read goes the unreachable way.
+    let reached = key_reached(&key_result);
     let key = key_result.ok().flatten();
     let can_seal = key.as_ref().map_or(false, |k| k.hybrid.is_some());
     let hint = key.as_ref().map_or(false, |k| k.seals_rule_reads_hint);
@@ -446,5 +465,28 @@ mod tests {
         // A 401 that isn't the envelope refusal, and another 4xx: reached.
         assert_eq!(classify(401, r#"{"error":"unauthorized"}"#), StatusVerdict::Reached);
         assert_eq!(classify(404, ""), StatusVerdict::Reached);
+    }
+
+    /// A key-fetch error can still be an answer: busy, a refused or lesser key,
+    /// a 404 with a signed key remembered — all reached, so the recording rule
+    /// holds. A 5xx, a transport failure or a non-JSON answer are not (#1297).
+    #[test]
+    fn a_key_fetch_error_can_still_be_an_answer() {
+        use hbb_common::anyhow::anyhow;
+        let key = neodesk::SealingKey {
+            id: "k".into(),
+            public_key: "p".into(),
+            hybrid: None,
+            seals_rule_reads_hint: false,
+        };
+        assert!(key_reached(&Ok(Some(key))));
+        assert!(key_reached(&Ok(None)));
+        assert!(key_reached(&Err(NoKey::Busy.into())));
+        assert!(key_reached(&Err(NoKey::Refused("set back before the hybrid key".into()).into())));
+        assert!(key_reached(&Err(anyhow!("the API server answered without its telemetry key: HTTP 404"))));
+        // No answer: a 5xx, a transport failure, a non-JSON body.
+        assert!(!key_reached(&Err(anyhow!("telemetry key fetch failed: HTTP 503"))));
+        assert!(!key_reached(&Err(anyhow!("error sending request for url"))));
+        assert!(!key_reached(&Err(anyhow!("expected value at line 1 column 1"))));
     }
 }
