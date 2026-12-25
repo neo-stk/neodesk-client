@@ -3,6 +3,11 @@ use super::release::{
     releases_page_url, verified_package, version_of_tag, NewRelease, UpdateChannel,
     RELEASE_PUBLIC_KEY, RELEASE_REPO, SUMS_FILE, SUMS_SIGNATURE_FILE,
 };
+#[cfg(target_os = "linux")]
+use super::{
+    download::ensure_verified_update_artifact,
+    release::{package_file_name, RELEASE_LIST_FILE},
+};
 use super::download::Source;
 use crate::update_metadata::{UpdateArtifactQuery, UpdateProduct, VerifiedUpdateArtifact};
 use hbb_common::{bail, ResultType};
@@ -152,6 +157,130 @@ pub(super) fn fetch_newest_release(channel: UpdateChannel) -> ResultType<Option<
         || fetch_update_sidecar_bytes(Source::GitHub, &release_list_file_url()),
         fetch_release_list_page,
     )
+}
+
+/// Where NeoDesk Headless gets a release from. Both are only the transport:
+/// what comes from either is checked with the release key.
+#[cfg(target_os = "linux")]
+pub(super) enum HeadlessSource {
+    GitHub,
+    /// The API address of the server the computer is joined to
+    Server(String),
+}
+
+/// A package that was downloaded and checked.
+#[cfg(target_os = "linux")]
+pub(super) struct VerifiedRelease {
+    pub version: String,
+}
+
+/// Where the joined server keeps the files of a release, by tag, and of the
+/// newest one under "latest", with the names they have on GitHub.
+#[cfg(target_os = "linux")]
+const HEADLESS_SERVER_PATH: &str = "/api/headless-update";
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for HeadlessSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HeadlessSource::GitHub => f.write_str("GitHub"),
+            HeadlessSource::Server(api) => write!(f, "the server {api}"),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl HeadlessSource {
+    pub fn github() -> Self {
+        HeadlessSource::GitHub
+    }
+
+    pub fn server(api: &str) -> Self {
+        HeadlessSource::Server(api.trim_end_matches('/').to_owned())
+    }
+
+    fn list_url(&self) -> ResultType<String> {
+        match self {
+            #[cfg(feature = "update-test")]
+            HeadlessSource::GitHub => {
+                Ok(format!("{}/latest/download/{RELEASE_LIST_FILE}", test_releases()?))
+            }
+            #[cfg(not(feature = "update-test"))]
+            HeadlessSource::GitHub => Ok(release_list_file_url()),
+            HeadlessSource::Server(api) => {
+                Ok(format!("{api}{HEADLESS_SERVER_PATH}/latest/{RELEASE_LIST_FILE}"))
+            }
+        }
+    }
+
+    fn file_url(&self, tag: &str, name: &str) -> ResultType<String> {
+        match self {
+            #[cfg(feature = "update-test")]
+            HeadlessSource::GitHub => Ok(format!("{}/download/{tag}/{name}", test_releases()?)),
+            #[cfg(not(feature = "update-test"))]
+            HeadlessSource::GitHub => Ok(release_download_url(tag, name)),
+            HeadlessSource::Server(api) => {
+                Ok(format!("{api}{HEADLESS_SERVER_PATH}/{tag}/{name}"))
+            }
+        }
+    }
+
+    /// The newest release on `channel` that is newer than the running build.
+    pub fn newest(&self, channel: UpdateChannel) -> ResultType<Option<NewRelease>> {
+        let list = self
+            .list_url()
+            .and_then(|url| fetch_update_sidecar_bytes(Source::GitHub, &url));
+        #[cfg(not(feature = "update-test"))]
+        if matches!(self, HeadlessSource::GitHub) {
+            return find_newest_release(crate::VERSION, channel, || list, fetch_release_list_page);
+        }
+        let list = list?;
+        find_newest_release(crate::VERSION, channel, || Ok(list), |_| bail!("the list doesn't read"))
+    }
+
+    /// Downloads this computer's portable package of release `tag` to
+    /// `path`, checked against the release's signature.
+    pub fn package(&self, tag: &str, path: &Path) -> ResultType<VerifiedRelease> {
+        let query = UpdateArtifactQuery {
+            product: UpdateProduct::Headless,
+            platform: current_update_platform(),
+            arch: current_update_arch(),
+            format: "tar.gz",
+        };
+        let file = |name: &str| {
+            fetch_update_sidecar_bytes(Source::GitHub, &self.file_url(tag, name)?)
+        };
+        let package = verified_package(
+            tag,
+            &file(SUMS_FILE)?,
+            &file(SUMS_SIGNATURE_FILE)?,
+            &file(manifest_file(query.product))?,
+            &query,
+            &RELEASE_PUBLIC_KEY,
+            crate::VERSION,
+        )?;
+        let name = package_file_name(&package.version, &query)?;
+        ensure_verified_update_artifact(
+            Source::GitHub,
+            &self.file_url(tag, &name)?,
+            path,
+            package.size,
+            &package.sha256,
+        )?;
+        Ok(VerifiedRelease {
+            version: package.version,
+        })
+    }
+}
+
+/// A test build never asks GitHub, also when nobody told it where else.
+#[cfg(all(target_os = "linux", feature = "update-test"))]
+fn test_releases() -> ResultType<String> {
+    let base = super::headless::releases_base();
+    if base.is_empty() || base.contains("github.com") {
+        bail!("an update-test build has no address for its releases");
+    }
+    Ok(base)
 }
 
 fn fetch_release_list_page(page: u32) -> ResultType<Vec<u8>> {

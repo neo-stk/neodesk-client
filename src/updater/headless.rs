@@ -1,0 +1,586 @@
+//! NeoDesk Headless updates itself: the portable install on Linux.
+//!
+//! It runs in the service's `--server`, as root, which has the settings, the
+//! sessions and the registration at hand. Only a portable install does
+//! this, and only while the setting is on ([`allowed`]); apt and dnf update
+//! the packages.
+//!
+//! A release comes from GitHub, else from the server the computer is joined
+//! to, and either way through `release::verified_package`: only the release
+//! key decides what is installed. The program is then swapped (trial.rs)
+//! and the version before watches the new one (watcher.rs, judge.rs). The
+//! part that depends on Linux is trial.rs and systemd.rs.
+
+mod judge;
+mod systemd;
+#[cfg(feature = "update-test")]
+mod test_build;
+mod trial;
+mod watcher;
+
+pub(crate) use systemd::WATCH_ARG;
+pub(crate) use watcher::run as watch;
+
+use super::{
+    artifact::{HeadlessSource, VerifiedRelease},
+    release::update_channel,
+    schedule::Every,
+};
+use hbb_common::{
+    anyhow::Context,
+    bail,
+    config::{keys, Config},
+    log, ResultType,
+};
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::Path,
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant},
+};
+use trial::{Accepted, Live, Place, State, Trial};
+
+/// What a caller hears while an update has the service.
+pub(crate) const UPDATING_TEXT: &str =
+    "NeoDesk is being updated on this computer. Try again in a few minutes.";
+/// Says how this install came here (packaging/headless/build-packages.sh).
+const INSTALL_KIND: &str = "/etc/neodesk/install-kind";
+const LOOK_EVERY: Duration = Duration::from_secs(5);
+/// How often a waiting update looks at the sessions.
+const SESSIONS_EVERY: Duration = Duration::from_secs(20);
+/// After this long the waiting update looks for a newer release first.
+const WAIT_AT_MOST: Duration = Duration::from_secs(6 * 60 * 60);
+/// The swap takes seconds. A hold that is older belongs to one that hangs,
+/// and the computer has to stay reachable.
+const HOLD_AT_MOST: Duration = Duration::from_secs(10 * 60);
+/// The largest file of a package, unpacked.
+const UNPACKED_AT_MOST: u64 = 1024 * 1024 * 1024;
+
+/// Since when an update has the service to itself.
+static HOLD: Mutex<Option<Instant>> = Mutex::new(None);
+/// The trial this process is the new version of, until the server took it.
+static ON_TRIAL: Mutex<Option<Trial>> = Mutex::new(None);
+static ASKED: AtomicBool = AtomicBool::new(false);
+
+fn unpoisoned<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+/// Whether new sessions and tasks are refused: from the last look at the
+/// sessions until the service stops, and in a new version until the server
+/// took it, since that one may have to go again.
+pub(crate) fn sessions_held() -> bool {
+    unpoisoned(&HOLD).map_or(false, |since| since.elapsed() < HOLD_AT_MOST)
+        || unpoisoned(&ON_TRIAL).is_some()
+}
+
+struct Hold;
+
+impl Hold {
+    /// First the hold, then the look at the sessions: one that comes in
+    /// between sees the hold, one from before is seen.
+    fn take() -> Option<Hold> {
+        *unpoisoned(&HOLD) = Some(Instant::now());
+        let hold = Hold;
+        idle().then_some(hold)
+    }
+
+    /// Until the service stops.
+    fn keep(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        *unpoisoned(&HOLD) = None;
+    }
+}
+
+/// Nobody has a session, no task runs, and no result or audit record of one
+/// would be lost.
+fn idle() -> bool {
+    super::has_no_active_conns()
+        && crate::terminal_service::get_terminal_session_count(true) == 0
+        && crate::fleet::idle()
+        && crate::server::audit_outbox::at_risk() == 0
+}
+
+fn is_portable() -> bool {
+    kind_in(Path::new(INSTALL_KIND)).as_deref() == Some("portable")
+}
+
+/// What the installer wrote. Nothing when somebody else than root could
+/// have: an install without the word doesn't update itself.
+fn kind_in(marker: &Path) -> Option<String> {
+    let found = fs::symlink_metadata(marker).ok()?;
+    let me = unsafe { hbb_common::libc::geteuid() };
+    if !found.is_file() || found.uid() != me || found.mode() & 0o022 != 0 {
+        return None;
+    }
+    Some(fs::read_to_string(marker).ok()?.trim().to_owned())
+}
+
+/// Off unless the setting says Y, by itself or from the server.
+fn switched_on(value: &str) -> bool {
+    value == "Y"
+}
+
+fn can_update(place: &Place) -> bool {
+    crate::headless::ENABLED
+        && is_portable()
+        && Path::new("/run/systemd/system").is_dir()
+        && systemd::runs_bin(place, std::process::id())
+}
+
+fn allowed(place: &Place) -> bool {
+    can_update(place)
+        && switched_on(&Config::get_option(keys::OPTION_ALLOW_HEADLESS_AUTO_UPDATE))
+}
+
+/// The version to install: the newest, unless it failed here before. A
+/// person who asks gets that one too.
+fn wanted<'a>(newest: &'a str, failed: Option<&str>, asked: bool) -> Option<&'a str> {
+    (asked || failed != Some(newest)).then_some(newest)
+}
+
+/// "Update now": looks at once, whatever the setting says and also at a
+/// version that failed. Still waits for the sessions.
+// The console's button arrives with the server's part (#1340)
+#[allow(dead_code)]
+pub(crate) fn update_now() {
+    ASKED.store(true, Ordering::SeqCst);
+}
+
+/// Whether the joined server answers over HTTPS that it is well. Asks as
+/// anybody could: no device, no key, no number.
+fn server_answers() -> bool {
+    let ask = || -> ResultType<bool> {
+        let url = format!("{}/api/health", api_server());
+        let answer = crate::hbbs_http::create_http_client_with_url_strict(&url)?
+            .get(&url)
+            .timeout(Duration::from_secs(10))
+            .send()?;
+        Ok(answer.status().is_success()
+            && answer.json::<serde_json::Value>()?["status"] == "ok")
+    };
+    ask().unwrap_or_else(|err| {
+        log::info!("The server doesn't answer: {err}");
+        false
+    })
+}
+
+/// Whether the ID server has this device now.
+fn registered() -> bool {
+    hbb_common::config::get_online_state() > 0
+}
+
+fn api_server() -> String {
+    crate::common::get_api_server(
+        Config::get_option("api-server"),
+        Config::get_option("custom-rendezvous-server"),
+    )
+}
+
+/// What the heartbeat tells the console.
+pub(crate) fn report() -> serde_json::Value {
+    serde_json::json!(trial::read_state(&Place::system()))
+}
+
+/// The ID server took this device's key. In a new version that is what the
+/// watcher waits for.
+pub(crate) fn note_accepted() {
+    let mut on_trial = unpoisoned(&ON_TRIAL);
+    let Some(trial) = on_trial.as_ref() else {
+        return;
+    };
+    let accepted = Accepted {
+        trial: trial.number.clone(),
+        version: crate::VERSION.to_owned(),
+        pid: std::process::id(),
+        started_at: hbb_common::get_time() / 1000,
+    };
+    match trial::write_accepted(&Place::system(), &accepted) {
+        Ok(()) => {
+            log::info!("The server took {}, update {}", crate::VERSION, trial.number);
+            *on_trial = None;
+        }
+        Err(err) => log::error!("The update check doesn't hear of the registration: {err}"),
+    }
+}
+
+/// Before the service registers.
+pub(crate) fn start() {
+    if !crate::headless::ENABLED {
+        return;
+    }
+    let place = Place::system();
+    match trial::read_trial(&place) {
+        Ok(Some(trial)) if trial.to == crate::VERSION && trial.back.is_none() => {
+            // The server has to say yes to this version, not to the one before
+            Config::set_key_confirmed(false);
+            if let Err(err) = trial::forget_accepted(&place) {
+                log::error!("{err}");
+            }
+            *unpoisoned(&ON_TRIAL) = Some(trial);
+        }
+        Ok(_) => {}
+        Err(err) => log::error!("{err}"),
+    }
+    let spawned = std::thread::Builder::new()
+        .name("headless-update".to_owned())
+        .spawn(move || run(&place));
+    if let Err(err) = spawned {
+        log::error!("The updater did not start: {err}");
+    }
+}
+
+fn run(place: &Place) {
+    if !can_update(place) {
+        log::info!("This install doesn't update itself");
+        return;
+    }
+    let (first, every) = pace();
+    let mut schedule = Every::new(Instant::now(), first, every);
+    let mut stuck = false;
+    loop {
+        std::thread::sleep(LOOK_EVERY);
+        // One update at a time: the one before is still on trial
+        match settle(place) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(err) => {
+                log::warn!("The update before isn't settled: {err}");
+                continue;
+            }
+        }
+        let asked = ASKED.swap(false, Ordering::SeqCst);
+        if !asked && !allowed(place) {
+            leave(place, &["waiting", "updating", "cannot_update"]);
+            continue;
+        }
+        if !asked && (stuck || !registered() || !schedule.due(Instant::now())) {
+            continue;
+        }
+        // Said once, and not tried again before the next start: that
+        // doesn't change while the computer runs
+        if let Some(why) = read_only(place) {
+            log::error!("This computer can't update itself: {why}");
+            trial::write_state(place, &State::new("cannot_update", "", why));
+            stuck = true;
+            continue;
+        }
+        stuck = false;
+        let done = update(place, asked);
+        if let Err(err) = &done {
+            log::error!("The update did not go through: {err:#}");
+            leave(place, &["waiting", "updating"]);
+        }
+        schedule.tried(Instant::now(), done.is_ok());
+    }
+}
+
+/// Back to idle from one of `states`. How the last update ended stays.
+fn leave(place: &Place, states: &[&str]) {
+    if states.contains(&trial::read_state(place).state.as_str()) {
+        trial::write_state(place, &State::new("idle", "", ""));
+    }
+}
+
+/// The first folder of the install that nobody can write to, as on a system
+/// whose /usr is an image.
+fn read_only(place: &Place) -> Option<&'static str> {
+    let of = |dir: &Path| {
+        let Ok(dir) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else {
+            return false;
+        };
+        let refused = unsafe { hbb_common::libc::access(dir.as_ptr(), hbb_common::libc::W_OK) } != 0;
+        refused
+            && std::io::Error::last_os_error().raw_os_error() == Some(hbb_common::libc::EROFS)
+    };
+    if place.bin.parent().map_or(false, of) {
+        return Some("read-only /usr");
+    }
+    of(&place.units).then_some("read-only /etc")
+}
+
+/// Whether no update is under way. One that was interrupted before the
+/// watcher was in place is cleaned up; for a later one the watcher runs.
+fn settle(place: &Place) -> ResultType<bool> {
+    let trial = trial::read_trial(place);
+    if matches!(trial, Ok(None)) {
+        if systemd::has_leftovers(place) {
+            // Not while a watcher that is done cleans up itself
+            let Some(_lock) = trial::lock(place)? else {
+                return Ok(false);
+            };
+            abandon(place)?;
+            leave(place, &["waiting", "updating"]);
+        }
+        return Ok(true);
+    }
+    if systemd::watcher_installed(place) {
+        systemd::start_watcher()?;
+        return Ok(false);
+    }
+    let Some(_lock) = trial::lock(place)? else {
+        return Ok(false);
+    };
+    let trial = match trial {
+        Ok(Some(trial)) => trial,
+        Ok(None) => return Ok(true),
+        // Nobody can go on with it, and the program at BIN is whole
+        Err(err) => {
+            log::error!("{err}");
+            abandon(place)?;
+            return Ok(true);
+        }
+    };
+    if trial::live(place, &trial)? == Live::New && place.old_bin().is_file() {
+        log::warn!("The update to {} has no watcher, it gets one", trial.to);
+        systemd::install_watcher(place)?;
+        return Ok(false);
+    }
+    log::info!("The update to {} stopped before the swap, nothing to undo", trial.to);
+    abandon(place)?;
+    leave(place, &["waiting", "updating"]);
+    Ok(true)
+}
+
+fn abandon(place: &Place) -> ResultType<()> {
+    trial::end_trial(place)?;
+    watcher::forget(place)?;
+    systemd::remove_watcher(place)
+}
+
+/// Looks for a newer release and installs it. Ok when there is nothing to
+/// do, and when the watcher has it.
+fn update(place: &Place, asked: bool) -> ResultType<()> {
+    let Some(_lock) = trial::lock(place)? else {
+        bail!("another update is running");
+    };
+    // The trial can only end well when the server is there and has the device
+    if !registered() || !server_answers() {
+        bail!("this computer is not registered with a server that answers over HTTPS");
+    }
+    let sources = [HeadlessSource::github(), HeadlessSource::server(&api_server())];
+    let mut release = None;
+    for source in &sources {
+        match source.newest(update_channel()) {
+            Ok(newest) => {
+                release = Some(newest);
+                break;
+            }
+            Err(err) => log::warn!("No releases from {source}: {err:#}"),
+        }
+    }
+    let Some(newest) = release.context("no source has the list of releases")? else {
+        leave(place, &["waiting", "updating", "cannot_update"]);
+        return Ok(());
+    };
+    let failed = trial::failed_version(place);
+    if wanted(&newest.version, failed.as_deref(), asked).is_none() {
+        log::info!("{} failed here before, waiting for a newer version", newest.version);
+        return Ok(());
+    }
+    // Before the download: a /usr that can't be written ends it here
+    trial::fresh_stage(place)?;
+    let result = fetch(place, &sources, &newest.tag)
+        .and_then(|version| wait_and_swap(place, &version, asked));
+    if trial::read_trial(place)?.is_none() {
+        if let Err(err) = trial::remove(&place.stage()) {
+            log::warn!("{err}");
+        }
+    }
+    result
+}
+
+/// Downloads and unpacks the package of release `tag` into the stage.
+fn fetch(place: &Place, sources: &[HeadlessSource], tag: &str) -> ResultType<String> {
+    let package = place.stage().join("package.tar.gz");
+    let mut last = None;
+    for source in sources {
+        match source.package(tag, &package) {
+            Ok(release) => {
+                unpack(place, &package, &release)?;
+                trial::remove(&package)?;
+                return Ok(release.version);
+            }
+            Err(err) => {
+                log::warn!("{tag} from {source}: {err:#}");
+                last = Some(err);
+            }
+        }
+    }
+    Err(last.context("no source")?)
+}
+
+/// Takes the program and the units out of the checked package, each by its
+/// name and as bytes: no path, link or mode in it counts.
+fn unpack(place: &Place, package: &Path, release: &VerifiedRelease) -> ResultType<()> {
+    let folder = format!("neodesk-headless-{}", release.version);
+    let names = std::iter::once("neodesk").chain(trial::UNITS.iter().map(|(name, _)| *name));
+    for name in names {
+        let to = place.new_file(name);
+        let file = fs::File::create(&to)?;
+        let done = Command::new("tar")
+            .arg("-xzOf")
+            .arg(package)
+            .arg(format!("{folder}/{name}"))
+            .stdin(Stdio::null())
+            .stdout(file.try_clone()?)
+            .output()
+            .context("tar doesn't start")?;
+        let size = file.metadata()?.len();
+        if !done.status.success() || size == 0 || size > UNPACKED_AT_MOST {
+            bail!(
+                "the package has no usable {name}: {}",
+                String::from_utf8_lossy(&done.stderr).trim()
+            );
+        }
+        let mode = if name == "neodesk" { 0o755 } else { 0o644 };
+        file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+        file.sync_all()?;
+    }
+    trial::sync_dir(&place.stage().join("new"))
+}
+
+/// Swaps once nobody has a session. Ends without that when the setting went
+/// off meanwhile, or when it took so long that there may be a newer release.
+fn wait_and_swap(place: &Place, version: &str, asked: bool) -> ResultType<()> {
+    let since = Instant::now();
+    loop {
+        if !can_update(place) || !(asked || allowed(place)) {
+            log::info!("The update to {version} is off");
+            leave(place, &["waiting", "updating"]);
+            return Ok(());
+        }
+        if let Some(hold) = Hold::take() {
+            trial::write_state(place, &State::new("updating", version, ""));
+            swap(place, version)?;
+            hold.keep();
+            return Ok(());
+        }
+        trial::write_state(place, &State::new("waiting", version, "a session or a task is open"));
+        if since.elapsed() >= WAIT_AT_MOST {
+            bail!("sessions were open all the time, looking for a newer release first");
+        }
+        std::thread::sleep(SESSIONS_EVERY);
+    }
+}
+
+fn swap(place: &Place, version: &str) -> ResultType<()> {
+    let trial = Trial {
+        number: uuid::Uuid::new_v4().to_string(),
+        from: crate::VERSION.to_owned(),
+        to: version.to_owned(),
+        from_sha256: trial::sha256_of(&place.bin)?,
+        to_sha256: trial::sha256_of(&place.new_bin())?,
+        units: trial::changed_units(place),
+        started_at: hbb_common::get_time() / 1000,
+        back: None,
+        reason: String::new(),
+    };
+    log::info!("Updating {} to {version}, update {}", trial.from, trial.number);
+    trial::keep_label(place, &place.new_bin());
+    test_step("staged");
+    if let Err(err) = prepare(place, &trial) {
+        // BIN is the old one. The watcher must not see a half-removed trial
+        let _ = systemd::systemctl(&["stop", systemd::WATCHER]);
+        abandon(place)?;
+        return Err(err);
+    }
+    let committed = trial::commit(place, &trial);
+    if let Err(err) = &committed {
+        if trial::live(place, &trial)? != Live::New {
+            let _ = systemd::systemctl(&["stop", systemd::WATCHER]);
+            abandon(place)?;
+            return committed;
+        }
+        log::warn!("The watcher brings the units along: {err:#}");
+    }
+    test_step("committed");
+    // The watcher gets the lock now and restarts the service, this process too
+    Ok(())
+}
+
+/// Everything before the swap. Afterwards the judge is there and says so.
+fn prepare(place: &Place, trial: &Trial) -> ResultType<()> {
+    trial::back_up(place, trial)?;
+    test_step("backed_up");
+    systemd::install_watcher(place)?;
+    let since = Instant::now();
+    while !watcher::is_ready(place, trial) {
+        if since.elapsed() > Duration::from_secs(30) {
+            bail!("the watcher doesn't start");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    test_step("watched");
+    Ok(())
+}
+
+#[cfg(not(feature = "update-test"))]
+fn limits() -> judge::Limits {
+    judge::Limits::default()
+}
+
+/// The first look within an hour of the start, then every six hours, each
+/// up to an hour later: computers that boot together don't ask together.
+#[cfg(not(feature = "update-test"))]
+fn pace() -> (Duration, Duration) {
+    (Duration::from_secs(60 * 60), Duration::from_secs(6 * 60 * 60))
+}
+
+#[cfg(not(feature = "update-test"))]
+fn test_step(_name: &str) {}
+
+#[cfg(feature = "update-test")]
+pub(crate) use test_build::releases_base;
+#[cfg(feature = "update-test")]
+use test_build::{limits, pace, test_step};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_y_switches_it_on() {
+        assert!(switched_on("Y"));
+        for off in ["", "N", "y", "true"] {
+            assert!(!switched_on(off), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_version_waits_for_a_newer_one_or_a_person() {
+        assert_eq!(wanted("1.7.2", None, false), Some("1.7.2"));
+        assert_eq!(wanted("1.7.2", Some("1.7.2"), false), None);
+        assert_eq!(wanted("1.7.3", Some("1.7.2"), false), Some("1.7.3"));
+        assert_eq!(wanted("1.7.2", Some("1.7.2"), true), Some("1.7.2"));
+    }
+
+    #[test]
+    fn the_install_kind_counts_only_from_a_file_nobody_else_can_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nd-kind-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let marker = dir.join("install-kind");
+        assert_eq!(kind_in(&marker), None);
+        fs::write(&marker, "portable\n").unwrap();
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(kind_in(&marker).as_deref(), Some("portable"));
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o666)).unwrap();
+        assert_eq!(kind_in(&marker), None);
+        let link = dir.join("link");
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&marker, &link).unwrap();
+        assert_eq!(kind_in(&link), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -334,8 +334,14 @@ impl RendezvousMediator {
             }
         }
         crate::hbbs_http::sync::start();
-        // NeoDesk Headless doesn't update itself: Desktop's update list leaves
-        // it out, and install.ps1 of a newer release updates it
+        // Before the first registration: a new version on trial notes when
+        // the server took it
+        #[cfg(target_os = "linux")]
+        if crate::is_server() {
+            crate::updater::headless::start();
+        }
+        // NeoDesk Headless for Windows doesn't update itself: Desktop's update
+        // list leaves it out, and install.ps1 of a newer release updates it
         #[cfg(target_os = "windows")]
         if !crate::headless::ENABLED && crate::platform::is_installed() && crate::is_server() {
             crate::updater::start_auto_update();
@@ -608,6 +614,12 @@ impl RendezvousMediator {
                     // the device is approved: answer at once
                     register_now();
                     self.register_pk(sink).await?;
+                } else {
+                    // Only after the server took the key in this process
+                    #[cfg(target_os = "linux")]
+                    if Config::get_key_confirmed() {
+                        crate::updater::headless::note_accepted();
+                    }
                 }
             }
             Some(rendezvous_message::Union::RegisterPkResponse(rpr)) => {
@@ -620,6 +632,8 @@ impl RendezvousMediator {
                         *SOLVING_PK_MISMATCH.lock().await = "".to_owned();
                         NEEDS_DEPLOY.store(false, Ordering::SeqCst);
                         *NOT_DEPLOYED_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        #[cfg(target_os = "linux")]
+                        crate::updater::headless::note_accepted();
                         #[cfg(target_os = "android")]
                         reset_needs_deploy_notification();
                     }

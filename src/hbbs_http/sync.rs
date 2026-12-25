@@ -427,6 +427,11 @@ async fn start_hbbs_sync_async() {
                 // update (updater/companion.rs)
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 crate::updater::companion::add_heartbeat_fields(&mut v);
+                // How the update of NeoDesk Headless stands
+                #[cfg(target_os = "linux")]
+                if crate::headless::ENABLED {
+                    v["headless_update"] = crate::updater::headless::report();
+                }
                 // What this device did with the password the console set;
                 // the server counts it only inside the sealed envelope
                 if let Some(report) = crate::nd_device_password::report() {
