@@ -23,6 +23,8 @@ pub(crate) use watcher::run as watch;
 
 use super::{
     artifact::{HeadlessSource, VerifiedRelease},
+    companion::joined_api,
+    download::Source,
     release::update_channel,
     schedule::Every,
 };
@@ -157,12 +159,18 @@ pub(crate) fn update_now() {
     ASKED.store(true, Ordering::SeqCst);
 }
 
-/// Whether the joined server answers over HTTPS that it is well. Asks as
-/// anybody could: no device, no key, no number.
+/// Whether the joined server answers that it is well, at the address and in
+/// the way the Companion's updates use. Asks as anybody could: no device, no
+/// key, no number.
 fn server_answers() -> bool {
     let ask = || -> ResultType<bool> {
-        let url = format!("{}/api/health", api_server());
-        let answer = crate::hbbs_http::create_http_client_with_url_strict(&url)?
+        let api = joined_api();
+        if api.is_empty() {
+            bail!("no server is set");
+        }
+        let url = format!("{api}/api/health");
+        let answer = Source::Server
+            .client(&url)?
             .get(&url)
             .timeout(Duration::from_secs(10))
             .send()?;
@@ -178,13 +186,6 @@ fn server_answers() -> bool {
 /// Whether the ID server has this device now.
 fn registered() -> bool {
     hbb_common::config::get_online_state() > 0
-}
-
-fn api_server() -> String {
-    crate::common::get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    )
 }
 
 /// What the heartbeat tells the console.
@@ -366,9 +367,9 @@ fn update(place: &Place, asked: bool) -> ResultType<()> {
     };
     // The trial can only end well when the server is there and has the device
     if !registered() || !server_answers() {
-        bail!("this computer is not registered with a server that answers over HTTPS");
+        bail!("this computer is not registered with a server that answers");
     }
-    let sources = [HeadlessSource::github(), HeadlessSource::server(&api_server())];
+    let sources = [HeadlessSource::github(), HeadlessSource::server(&joined_api())];
     let mut release = None;
     for source in &sources {
         match source.newest(update_channel()) {

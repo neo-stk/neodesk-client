@@ -196,7 +196,16 @@ impl HeadlessSource {
     }
 
     pub fn server(api: &str) -> Self {
-        HeadlessSource::Server(api.trim_end_matches('/').to_owned())
+        HeadlessSource::Server(api.to_owned())
+    }
+
+    /// GitHub only over trusted HTTPS, the joined server the way the
+    /// Companion's updates reach theirs.
+    fn transport(&self) -> Source {
+        match self {
+            HeadlessSource::GitHub => Source::GitHub,
+            HeadlessSource::Server(_) => Source::Server,
+        }
     }
 
     fn list_url(&self) -> ResultType<String> {
@@ -207,6 +216,7 @@ impl HeadlessSource {
             }
             #[cfg(not(feature = "update-test"))]
             HeadlessSource::GitHub => Ok(release_list_file_url()),
+            HeadlessSource::Server(api) if api.is_empty() => bail!("no server is set"),
             HeadlessSource::Server(api) => {
                 Ok(format!("{api}{HEADLESS_SERVER_PATH}/latest/{RELEASE_LIST_FILE}"))
             }
@@ -229,7 +239,7 @@ impl HeadlessSource {
     pub fn newest(&self, channel: UpdateChannel) -> ResultType<Option<NewRelease>> {
         let list = self
             .list_url()
-            .and_then(|url| fetch_update_sidecar_bytes(Source::GitHub, &url));
+            .and_then(|url| fetch_update_sidecar_bytes(self.transport(), &url));
         #[cfg(not(feature = "update-test"))]
         if matches!(self, HeadlessSource::GitHub) {
             return find_newest_release(crate::VERSION, channel, || list, fetch_release_list_page);
@@ -248,7 +258,7 @@ impl HeadlessSource {
             format: "tar.gz",
         };
         let file = |name: &str| {
-            fetch_update_sidecar_bytes(Source::GitHub, &self.file_url(tag, name)?)
+            fetch_update_sidecar_bytes(self.transport(), &self.file_url(tag, name)?)
         };
         let package = verified_package(
             tag,
@@ -261,7 +271,7 @@ impl HeadlessSource {
         )?;
         let name = package_file_name(&package.version, &query)?;
         ensure_verified_update_artifact(
-            Source::GitHub,
+            self.transport(),
             &self.file_url(tag, &name)?,
             path,
             package.size,
