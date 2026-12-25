@@ -445,9 +445,9 @@ HEADLESS_PACKAGES = [
 
 def check_headless(tmp: Path) -> None:
     """Desktop's release carries NeoDesk Headless of the same run: its packages
-    land in clean/ under their own names, SHA256SUMS lists them, Desktop's
-    update manifest leaves them out, and the notes list them apart from
-    Desktop's download table."""
+    land in clean/ under their own names, SHA256SUMS lists them and their
+    manifest, Desktop's update manifest leaves them out, and the notes list
+    them apart from Desktop's download table."""
     raw, dist = tmp / "raw", tmp / "dist"
     fake_raw(raw, {"linux-x86_64", "windows-x86_64"})
     for i, name in enumerate(HEADLESS_PACKAGES):
@@ -465,10 +465,22 @@ def check_headless(tmp: Path) -> None:
     expect("build.log" not in names, "collect copied a file that is no Headless package")
     expect(f"neodesk-{VERSION}-linux-x86_64.deb" in names, "Desktop's own packages are gone")
 
+    # The release writes Headless's manifest first, so the signed SHA256SUMS
+    # lists it with the packages
+    result = subprocess.run([sys.executable, str(HERE / "write_headless_manifest.py"), str(clean),
+                             "--version", VERSION, "--commit", "abc123"], capture_output=True, text=True)
+    expect(result.returncode == 0, f"write_headless_manifest failed: {result.stderr}")
     expect(run("sums", str(clean)).returncode == 0, "sums failed")
-    listed = {line.split("  ", 1)[1] for line in (clean / "SHA256SUMS").read_text().splitlines()}
+    listed = {name: digest for digest, name in
+              (line.split("  ", 1) for line in (clean / "SHA256SUMS").read_text().splitlines())}
     for name in HEADLESS_PACKAGES:
         expect(name in listed, f"SHA256SUMS does not list {name}")
+    own = clean / "neodesk-headless-manifest.json"
+    expect(listed.get(own.name) == hashlib.sha256(own.read_bytes()).hexdigest(),
+           "SHA256SUMS does not list Headless's manifest")
+    own_assets = {a["name"]: a["sha256"] for a in json.loads(own.read_text(encoding="utf-8"))["assets"]}
+    expect(own_assets == {n: listed[n] for n in HEADLESS_PACKAGES if not n.endswith(".zip")},
+           f"Headless's manifest lists {sorted(own_assets)}")
 
     result = subprocess.run([sys.executable, str(HERE / "write_desktop_manifest.py"), str(clean), "--version", VERSION],
                             capture_output=True, text=True)
@@ -497,6 +509,7 @@ def check_headless(tmp: Path) -> None:
     base = f"https://github.com/neodeskapp/neodesk-client/releases/download/desktop-v{VERSION}/"
     expect("neodesk-headless" not in downloads, "Desktop's download table links a Headless package")
     expect("### NeoDesk Headless" in after, "the notes have no NeoDesk Headless part")
+    expect(f"({base}neodesk-headless-manifest.json)" in after, "the notes don't link Headless's manifest")
     headless = after.split("### NeoDesk Headless", 1)[1].split("<details>", 1)[0]
     for name in HEADLESS_PACKAGES:
         expect(f"({base}{name})" in headless, f"the Headless part does not link {name}")

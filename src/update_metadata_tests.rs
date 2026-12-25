@@ -62,6 +62,7 @@ fn key(public_key: [u8; 32]) -> TrustedUpdateKey {
 }
 fn query<'a>() -> UpdateArtifactQuery<'a> {
     UpdateArtifactQuery {
+        product: UpdateProduct::Desktop,
         platform: "windows",
         arch: "x86_64",
         format: "exe",

@@ -1,3 +1,5 @@
+# A change to this unit must also work with the version before it: an update
+# that fails goes back to the previous program, which then runs under this unit.
 [Unit]
 Description=NeoDesk Headless
 Documentation=https://neode.sk/docs/console/servers-without-a-desktop
