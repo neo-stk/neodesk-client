@@ -1,7 +1,8 @@
 //! Hidden partitions on Linux: a udev rule marks the file system mounted
 //! at each listed mount point (by its UUID) with UDISKS_IGNORE, which
 //! file managers that use UDisks (GNOME Files, Dolphin) follow. Programs
-//! and the terminal can still open the path.
+//! and the terminal can still open the path. The file names the mount point
+//! of each file system, so one that is unmounted stays hidden.
 
 use std::{fs, path::Path};
 
@@ -12,17 +13,39 @@ use crate::resource_control::{
 
 pub const RULES_FILE: &str = "/etc/udev/rules.d/72-neodesk-hidden-partitions.rules";
 
-/// The rules file for these file system UUIDs, None for none.
-pub fn rules_text(uuids: &[String]) -> Option<String> {
-    if uuids.is_empty() {
+/// The file system hidden for a mount point of the list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hidden {
+    point: String,
+    uuid: String,
+}
+
+/// The line that names a mount point. A path may hold any character, so all
+/// but the plain ones are written as %XX.
+fn point_line(point: &str) -> String {
+    let mut line = String::from("# ");
+    for byte in point.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/._-".contains(&byte) {
+            line.push(byte.into());
+        } else {
+            line.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    line
+}
+
+/// The rules file for these file systems, None for none.
+pub fn rules_text(file_systems: &[Hidden]) -> Option<String> {
+    if file_systems.is_empty() {
         return None;
     }
     let mut out = String::from(
         "# NeoDesk resource control: partitions hidden from file managers, written\n# by NeoDesk from the server's disk rule, removed when it goes.\n",
     );
-    for uuid in uuids {
+    for Hidden { point, uuid } in file_systems {
         out.push_str(&format!(
-            "SUBSYSTEM==\"block\", ENV{{ID_FS_UUID}}==\"{uuid}\", ENV{{UDISKS_IGNORE}}=\"1\"\n"
+            "{}\nSUBSYSTEM==\"block\", ENV{{ID_FS_UUID}}==\"{uuid}\", ENV{{UDISKS_IGNORE}}=\"1\"\n",
+            point_line(point)
         ));
     }
     Some(out)
@@ -35,6 +58,35 @@ fn uuids_of(text: &str) -> Vec<String> {
         .filter_map(|rest| rest.split('"').next())
         .map(str::to_owned)
         .collect()
+}
+
+/// The UUID a rules file names for `point`.
+fn uuid_for(text: &str, point: &str) -> Option<String> {
+    let line = point_line(point);
+    let rule = text.lines().skip_while(|l| *l != line).nth(1)?;
+    uuids_of(rule).pop().filter(|uuid| valid_uuid(uuid))
+}
+
+/// The file systems to hide at `points`: the one that is mounted there
+/// (`mounted`), else the one the rules file `before` has for it. And the
+/// points without either.
+fn file_systems(
+    points: &[String],
+    before: &str,
+    mounted: impl Fn(&str) -> Option<String>,
+) -> (Vec<Hidden>, Vec<String>) {
+    let mut hide = Vec::new();
+    let mut unknown = Vec::new();
+    for point in points {
+        match mounted(point).or_else(|| uuid_for(before, point)) {
+            Some(uuid) => hide.push(Hidden {
+                point: point.clone(),
+                uuid,
+            }),
+            None => unknown.push(point.clone()),
+        }
+    }
+    (hide, unknown)
 }
 
 fn valid_uuid(uuid: &str) -> bool {
@@ -60,30 +112,16 @@ pub fn apply(entries: &[String]) -> Outcome {
     let plan = hidden::linux(entries, &system);
     let before = fs::read_to_string(RULES_FILE).unwrap_or_default();
     let mounts = readonly::mounts(&fs::read_to_string("/proc/self/mountinfo").unwrap_or_default());
-    let mut uuids = Vec::new();
-    let mut hidden_points = Vec::new();
-    let mut not_mounted = Vec::new();
-    for point in &plan.hide {
-        let Some(mount) = mounts.iter().rev().find(|m| m.point == *point) else {
-            not_mounted.push(point.clone());
-            continue;
-        };
-        let uuid = sys::udev_properties(&format!("/sys/dev/block/{}", mount.dev))
+    let (hide, not_mounted) = file_systems(&plan.hide, &before, |point| {
+        let mount = mounts.iter().rev().find(|m| m.point == point)?;
+        sys::udev_properties(&format!("/sys/dev/block/{}", mount.dev))
             .into_iter()
             .find(|(key, _)| key == "ID_FS_UUID")
             .map(|(_, value)| value)
-            .filter(|uuid| valid_uuid(uuid));
-        match uuid {
-            Some(uuid) => {
-                if !uuids.contains(&uuid) {
-                    uuids.push(uuid);
-                }
-                hidden_points.push(point.clone());
-            }
-            None => not_mounted.push(point.clone()),
-        }
-    }
-    let want = rules_text(&uuids);
+            .filter(|uuid| valid_uuid(uuid))
+    });
+    let hidden_points: Vec<&str> = hide.iter().map(|h| h.point.as_str()).collect();
+    let want = rules_text(&hide);
     if want.as_deref().unwrap_or_default() != before {
         let result = match &want {
             Some(text) => fs::write(RULES_FILE, text),
@@ -100,7 +138,7 @@ pub fn apply(entries: &[String]) -> Outcome {
         }
         // Old and new devices take the change at once
         let mut changed = uuids_of(&before);
-        changed.extend(uuids.iter().cloned());
+        changed.extend(hide.iter().map(|h| h.uuid.clone()));
         changed.sort();
         changed.dedup();
         for uuid in changed {
@@ -142,17 +180,47 @@ mod tests {
 
     #[test]
     fn the_rules_name_each_file_system_and_can_be_read_back() {
-        let uuids = vec![
-            "0f1e-2d3c".to_owned(),
-            "a1b2c3d4-0000-1111-2222-333344445555".to_owned(),
+        let at = |point: &str, uuid: &str| Hidden {
+            point: point.into(),
+            uuid: uuid.into(),
+        };
+        let hide = [
+            at("/mnt/data", "0f1e-2d3c"),
+            at("/mnt/a b", "a1b2c3d4-0000-1111-2222-333344445555"),
         ];
-        let text = rules_text(&uuids).unwrap();
+        let text = rules_text(&hide).unwrap();
         assert!(text.contains(
             "SUBSYSTEM==\"block\", ENV{ID_FS_UUID}==\"0f1e-2d3c\", ENV{UDISKS_IGNORE}=\"1\"\n"
         ));
-        assert_eq!(uuids_of(&text), uuids);
+        assert_eq!(
+            uuids_of(&text),
+            ["0f1e-2d3c", "a1b2c3d4-0000-1111-2222-333344445555"]
+        );
         assert_eq!(rules_text(&[]), None);
         assert!(valid_uuid("0F1E-2D3C"));
         assert!(!valid_uuid("x\", RUN+=\"/bin/sh"));
+        // A mount point stays on its comment line
+        let odd = rules_text(&[at("/mnt/x\nRUN+=\"y\"\\", "0f1e-2d3c")]).unwrap();
+        assert_eq!(odd.lines().filter(|l| !l.starts_with('#')).count(), 1);
+        assert!(odd.contains("# /mnt/x%0ARUN%2B%3D%22y%22%5C\n"));
+    }
+
+    #[test]
+    fn a_file_system_stays_hidden_while_it_is_unmounted() {
+        let points = ["/mnt/data".to_owned(), "/mnt/a b".to_owned()];
+        let mounted =
+            |point: &str| Some(if point == "/mnt/data" { "aaaa" } else { "bbbb" }.to_owned());
+        let before = rules_text(&file_systems(&points, "", mounted).0).unwrap();
+
+        let (hide, unknown) = file_systems(&points, &before, |_| None);
+        assert_eq!(rules_text(&hide).unwrap(), before);
+        assert!(unknown.is_empty());
+        // Another file system mounted there takes its place
+        let (hide, _) = file_systems(&points[..1], &before, |_| Some("cccc".to_owned()));
+        assert_eq!(uuids_of(&rules_text(&hide).unwrap()), ["cccc"]);
+        // A point that left the rule is shown again, a new one waits
+        let (hide, unknown) = file_systems(&["/mnt/new".to_owned()], &before, |_| None);
+        assert!(hide.is_empty());
+        assert_eq!(unknown, ["/mnt/new"]);
     }
 }
