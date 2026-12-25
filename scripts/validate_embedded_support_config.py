@@ -34,6 +34,7 @@ def main() -> int:
         return fail("Missing embedded Support payload")
 
     try:
+        from nacl.exceptions import CryptoError
         from nacl.signing import VerifyKey
     except ImportError:
         return fail("Install PyNaCl: pip install pynacl")
@@ -43,7 +44,7 @@ def main() -> int:
         signed = base64.b64decode(encoded.strip(), validate=True)
         message = VerifyKey(public_key).verify(signed)
         payload = json.loads(message.decode("utf-8"))
-    except (OSError, ValueError, binascii.Error, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, binascii.Error, json.JSONDecodeError, CryptoError) as exc:
         return fail(f"Invalid signed Support payload: {exc}")
 
     if not isinstance(payload, dict):
