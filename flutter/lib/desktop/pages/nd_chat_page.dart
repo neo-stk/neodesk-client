@@ -195,7 +195,7 @@ class _NdChatPageState extends State<NdChatPage> {
     }
     setState(() {
       _text.clear();
-      _files.clear();
+      if (editing == null) _files.clear();
       _replyTo = null;
       _editing = null;
     });

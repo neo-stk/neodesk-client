@@ -687,6 +687,25 @@ void main() {
     });
   });
 
+  testWidgets('files picked for a new message stay when an old one is edited', (tester) async {
+    await withChat(tester, (chat) async {
+      chat.open(messages: [msg(1, from: me, text: 'Helo')]);
+      await tester.pump();
+      chat.actions.picked.add([NdChatLocalFile('/tmp/shot.png', 2048)]);
+      await tester.tap(find.bySemanticsLabel('Attach files'));
+      await tester.pump();
+      await tester.tap(find.bySemanticsLabel('Message options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit'));
+      await tester.pumpAndSettle();
+      await enter(tester, 'Hello');
+      await key(tester, LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(chat.server.last.of('edit').single['text'], 'Hello');
+      expect(find.text('shot.png (2 kB)'), findsOneWidget);
+    });
+  });
+
   testWidgets('the buttons have labels for screen readers', (tester) async {
     await withChat(tester, (chat) async {
       chat.open(messages: [msg(1)]);
