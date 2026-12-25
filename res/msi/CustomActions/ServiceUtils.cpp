@@ -205,6 +205,6 @@ bool QueryServiceStatusExW(LPCWSTR serviceName, SERVICE_STATUS_PROCESS* status)
 bool IsServiceRunningW(LPCWSTR serviceName)
 {
     SERVICE_STATUS_PROCESS serviceStatus;
-    QueryServiceStatusExW(serviceName, &serviceStatus);
-    return (serviceStatus.dwCurrentState == SERVICE_RUNNING);
+    // Without a service there is no status to read
+    return QueryServiceStatusExW(serviceName, &serviceStatus) && (serviceStatus.dwCurrentState == SERVICE_RUNNING);
 }
