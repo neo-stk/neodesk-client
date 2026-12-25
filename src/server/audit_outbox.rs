@@ -563,6 +563,24 @@ impl Drop for Sending {
     }
 }
 
+/// The most bytes of a name, an ID or an address in a record, and of a path.
+/// The caller sends them, and a server takes a record only up to a size.
+pub(super) const MAX_NAME: usize = 256;
+pub(super) const MAX_PATH: usize = 1024;
+
+/// Cuts every text in `value` to `max` bytes as JSON writes them.
+pub(super) fn clip_texts(value: &mut Value, max: usize) {
+    match value {
+        Value::String(text) => {
+            let kept = hbb_common::audit::clip(text, max).len();
+            text.truncate(kept);
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| clip_texts(item, max)),
+        Value::Object(fields) => fields.values_mut().for_each(|field| clip_texts(field, max)),
+        _ => {}
+    }
+}
+
 /// The task that tries the records. When its runtime ends under it, the next
 /// record that waits starts another one.
 struct Task(Arc<Outbox>, u64);
@@ -660,6 +678,15 @@ fn stored(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_texts_of_the_caller_are_cut() {
+        let mut audit = json!({"peer": ["1".repeat(5000), "\"\u{fc}".repeat(5000)], "type": 0, "ip": "10.0.0.1"});
+        clip_texts(&mut audit, MAX_NAME);
+        assert!(audit.to_string().len() < 700, "{} bytes", audit.to_string().len());
+        assert_eq!(audit["peer"][0], "1".repeat(MAX_NAME));
+        assert_eq!((&audit["type"], &audit["ip"]), (&json!(0), &json!("10.0.0.1")));
+    }
 
     const URL: &str = "https://desk.example/api/audit/conn";
 
