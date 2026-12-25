@@ -1,3 +1,6 @@
+# A change to this unit must also work with the version before it: an update
+# that fails goes back to the previous program, which then runs under this unit.
+#
 # NeoDesk's isolation at boot: while the device's IT isolates this
 # computer, the service saves its nftables rules to the script below on
 # every change and removes it on the release. This unit loads them before

@@ -107,6 +107,14 @@ if [ "$1" = configure ]; then
   chmod 0644 /etc/neodesk/install-kind
 fi
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+  # A portable install leaves its units in /etc/systemd/system, which shadow
+  # the package's in /usr/lib. Drop a leftover copy that is unchanged from
+  # ours so the package's unit wins; keep one the admin edited.
+  for u in neodesk.service neodesk-isolation.service; do
+    if [ -f "/etc/systemd/system/$u" ] && cmp -s "/etc/systemd/system/$u" "/usr/lib/systemd/system/$u"; then
+      rm -f "/etc/systemd/system/$u"
+    fi
+  done
   systemctl daemon-reload >/dev/null 2>&1 || :
   systemctl enable neodesk neodesk-isolation >/dev/null 2>&1 || :
   systemctl restart neodesk >/dev/null 2>&1 || :
@@ -125,7 +133,7 @@ cat > "$DEB/DEBIAN/postrm" <<'EOF'
 #!/bin/sh
 set -e
 if [ -d /run/systemd/system ]; then systemctl daemon-reload >/dev/null 2>&1 || :; fi
-if [ "$1" = purge ]; then rm -f /etc/neodesk/neodesk-install.txt; fi
+if [ "$1" = purge ]; then rm -f /etc/neodesk/neodesk-install.txt /etc/neodesk/install-kind; fi
 EOF
 chmod 0755 "$DEB/DEBIAN/postinst" "$DEB/DEBIAN/prerm" "$DEB/DEBIAN/postrm"
 dpkg-deb --root-owner-group --build "$DEB" "$OUT/neodesk-headless_${VERSION}_${DEB_ARCH}.deb"
@@ -162,6 +170,13 @@ cp -a $RPM/root/. %{buildroot}/
 mkdir -p -m 0755 /etc/neodesk
 echo rpm > /etc/neodesk/install-kind
 chmod 0644 /etc/neodesk/install-kind
+# Drop a portable install's leftover units when unchanged from ours, so the
+# package's units in /usr/lib win; keep ones the admin edited.
+for u in neodesk.service neodesk-isolation.service; do
+  if [ -f "/etc/systemd/system/\$u" ] && cmp -s "/etc/systemd/system/\$u" "/usr/lib/systemd/system/\$u"; then
+    rm -f "/etc/systemd/system/\$u"
+  fi
+done
 systemctl daemon-reload >/dev/null 2>&1 || :
 systemctl enable neodesk neodesk-isolation >/dev/null 2>&1 || :
 systemctl restart neodesk >/dev/null 2>&1 || :
@@ -173,6 +188,9 @@ if [ \$1 -eq 0 ]; then
 fi
 %postun
 systemctl daemon-reload >/dev/null 2>&1 || :
+if [ \$1 -eq 0 ]; then
+  rm -f /etc/neodesk/install-kind
+fi
 EOF
   rpmbuild --define "_topdir $RPM" --target "$ARCH" -bb "$RPM/SPECS/neodesk-headless.spec" >/dev/null
   cp "$RPM"/RPMS/*/neodesk-headless-*.rpm "$OUT/neodesk-headless-${VERSION}.${ARCH}.rpm"
@@ -192,6 +210,16 @@ cat > "$TAR/install.sh" <<'EOF'
 # and the neodesk service, started now and at boot. Run it as root.
 set -e
 [ "$(id -u)" = 0 ] || { echo "Run it as root: sudo ./install.sh"; exit 1; }
+# Refuse over a deb/rpm install: the package manager owns the binary and
+# updates it. Ask it, not our marker, since older installs have none.
+if command -v dpkg-query >/dev/null 2>&1 && pkg="$(dpkg-query -S /usr/bin/neodesk 2>/dev/null)"; then
+  echo "NeoDesk Headless is installed from the package ${pkg%%:*}; apt updates it. Not installing the portable package over it." >&2
+  exit 1
+fi
+if command -v rpm >/dev/null 2>&1 && pkg="$(rpm -qf /usr/bin/neodesk 2>/dev/null)"; then
+  echo "NeoDesk Headless is installed from the package $pkg; dnf updates it. Not installing the portable package over it." >&2
+  exit 1
+fi
 here="$(cd "$(dirname "$0")" && pwd)"
 install -m 0755 "$here/neodesk" /usr/bin/neodesk
 install -D -m 0644 "$here/neodesk.service" /etc/systemd/system/neodesk.service
