@@ -48,6 +48,21 @@ pub fn may_hand_over(link: &str) -> bool {
             .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\\')
 }
 
+/// Whether the program at `own` starts the Companion at `companion` with
+/// `link` (Windows): only a link that may go on ([`may_hand_over`]), never to
+/// itself, and never when the link was handed to this process already
+/// (`handed`). So a link goes from one app to the other once at most.
+#[cfg(any(windows, test))]
+pub fn hands_to_companion(link: &str, handed: bool, own: Option<&str>, companion: &str) -> bool {
+    let plain = |exe: &str| {
+        let exe = exe.trim().replace('/', "\\").to_lowercase();
+        exe.strip_prefix(r"\\?\").map(str::to_owned).unwrap_or(exe)
+    };
+    !handed
+        && may_hand_over(link)
+        && own.map_or(false, |own| plain(own) != plain(companion))
+}
+
 /// Whether the Companion may start Desktop with `link` as its one
 /// argument: a neodesk:// link that isn't the Companion's (connections,
 /// settings, chat), with the same limits as [`may_hand_over`].
@@ -195,6 +210,28 @@ mod tests {
         }
         let long = format!("neodesk://support/{}/ABCDEF23", "a".repeat(HANDOVER_MAX));
         assert!(!may_hand_over(&long));
+    }
+
+    #[test]
+    fn a_link_goes_to_the_companion_once_and_never_to_itself() {
+        let desktop = r"C:\Program Files\NeoDesk Desktop\neodesk.exe";
+        let companion = r"C:\Program Files\NeoDesk Companion\neodesk.exe";
+        let link = "neodesk://support/desk.example.com/ABCDEF23";
+        assert!(hands_to_companion(link, false, Some(desktop), companion));
+        // The Companion itself, as Windows may spell its path
+        for own in [
+            companion,
+            r"c:\program files\neodesk companion\NEODESK.EXE",
+            r"\\?\C:\Program Files\NeoDesk Companion\neodesk.exe",
+            "C:/Program Files/NeoDesk Companion/neodesk.exe",
+        ] {
+            assert!(!hands_to_companion(link, false, Some(own), companion), "{own}");
+        }
+        // Handed on already, or this program's path isn't known
+        assert!(!hands_to_companion(link, true, Some(desktop), companion));
+        assert!(!hands_to_companion(link, false, None, companion));
+        // Desktop's own link
+        assert!(!hands_to_companion("neodesk://settings", false, Some(desktop), companion));
     }
 
     /// On a Mac the Companion is the bundle its own daemon plist starts,
