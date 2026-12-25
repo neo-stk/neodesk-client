@@ -4776,7 +4776,6 @@ pub fn update_me(debug: bool) -> ResultType<()> {
         .map(|pid| get_session_id_of_process(pid.as_u32()))
         .flatten()
         .collect::<Vec<_>>();
-    kill_process_by_pids(&app_exe_name, main_window_pids)?;
     let tray_pids = crate::platform::get_pids_of_process_with_args(&app_exe_name, &["--tray"])
         .into_iter()
         .filter(|pid| !other_apps.contains(&pid.as_u32()))
@@ -4786,7 +4785,6 @@ pub fn update_me(debug: bool) -> ResultType<()> {
         .map(|pid| get_session_id_of_process(pid.as_u32()))
         .flatten()
         .collect::<Vec<_>>();
-    kill_process_by_pids(&app_exe_name, tray_pids)?;
     let is_service_running = is_self_service_running();
 
     let mut version_major = "0";
@@ -5045,6 +5043,11 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
         }),
     };
 
+    // Only now, with the guard that starts them again: a step that fails
+    // before leaves the windows and the tray open
+    kill_process_by_pids(&app_exe_name, main_window_pids)?;
+    kill_process_by_pids(&app_exe_name, tray_pids)?;
+
     let updated = installer_handoff::run_cmds_within(
         InstallCommands { script: cmds, files },
         debug,
@@ -5227,7 +5230,7 @@ fn kill_process_by_pids(name: &str, pids: Vec<Pid>) -> ResultType<()> {
                 bail!("Failed to kill the process");
             }
         } else {
-            bail!("Failed to kill the process, the pid is not found");
+            log::info!("Process {pid} has ended already");
         }
     }
     Ok(())
