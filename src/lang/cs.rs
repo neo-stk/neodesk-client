@@ -1240,6 +1240,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Umožní lidem, kteří ovládají tento počítač, tisknout na jejich vlastní tiskárně."),
         ("nd-print-nobody", "{} se nevytisklo: není připojen nikdo, kdo by to mohl vytisknout."),
         ("nd-print-too-large", "{} se nevytisklo: je to příliš velké pro vzdálený tisk."),
+        ("nd-print-unreadable", "{} se nevytisklo: tiskovou úlohu se nepodařilo přečíst. Zkuste to znovu."),
         ("nd-print-waiting", "Další čekající tiskové úlohy: {}"),
         ("nd-print-refuse-all", "Odmítnout vše"),
         ("nd-print-too-many", "Během minuty přišlo více tiskových úloh než {}, proto se u každé zobrazí dotaz."),

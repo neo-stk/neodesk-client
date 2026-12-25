@@ -1240,6 +1240,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Permitit a chie controllat custu elaboradore de imprentare cun s'imprentadora sua."),
         ("nd-print-nobody", "{} no est istadu imprentadu: non b'at nemos connètidu chi lu potzat imprentare."),
         ("nd-print-too-large", "{} no est istadu imprentadu: est tropu mannu pro s'imprenta remota."),
+        ("nd-print-unreadable", "{} no est istadu imprentadu: non faghet a lèghere su traballu de imprenta. Torra a proare."),
         ("nd-print-waiting", "Àteros traballos de imprenta in isetu: {}"),
         ("nd-print-refuse-all", "Refuda totu"),
         ("nd-print-too-many", "In unu minutu sunt arribados prus de {} traballos de imprenta, pro custu si pedit cunfirma pro cada unu."),

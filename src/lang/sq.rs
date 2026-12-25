@@ -1240,6 +1240,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "U lejon atyre që kontrollojnë këtë kompjuter të printojnë në printerin e tyre."),
         ("nd-print-nobody", "{} nuk u printua: nuk është lidhur askush që mund ta printojë."),
         ("nd-print-too-large", "{} nuk u printua: është shumë i madh për printim në distancë."),
+        ("nd-print-unreadable", "{} nuk u printua: puna e printimit nuk mund të lexohej. Provoni përsëri."),
         ("nd-print-waiting", "Punë të tjera printimi në pritje: {}"),
         ("nd-print-refuse-all", "Refuzo të gjitha"),
         ("nd-print-too-many", "Erdhën më shumë se {} punë printimi brenda një minute, prandaj pyetet për secilën."),

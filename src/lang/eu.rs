@@ -1240,6 +1240,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Ordenagailu hau kontrolatzen dutenei beren inprimagailuan inprimatzeko aukera ematen die."),
         ("nd-print-nobody", "{} ez da inprimatu: ez dago konektatuta hori inprimatu dezakeen inor."),
         ("nd-print-too-large", "{} ez da inprimatu: handiegia da urrutitik inprimatzeko."),
+        ("nd-print-unreadable", "{} ez da inprimatu: ezin izan da inprimatze-lana irakurri. Saiatu berriro."),
         ("nd-print-waiting", "Zain dauden beste inprimatze-lanak: {}"),
         ("nd-print-refuse-all", "Baztertu guztiak"),
         ("nd-print-too-many", "Minutu batean {} inprimatze-lan baino gehiago iritsi dira, horregatik bakoitzerako berrespena eskatzen da."),

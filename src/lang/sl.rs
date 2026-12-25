@@ -1240,6 +1240,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Ljudem, ki upravljajo ta računalnik, omogoča tiskanje na lastnem tiskalniku."),
         ("nd-print-nobody", "{} ni natisnjeno: povezan ni nihče, ki bi to lahko natisnil."),
         ("nd-print-too-large", "{} ni natisnjeno: preveliko je za tiskanje na daljavo."),
+        ("nd-print-unreadable", "{} ni natisnjeno: tiskalnega opravila ni bilo mogoče prebrati. Poskusite znova."),
         ("nd-print-waiting", "Drugi čakajoči tiskalni posli: {}"),
         ("nd-print-refuse-all", "Zavrni vse"),
         ("nd-print-too-many", "V eni minuti je prispelo več tiskalnih poslov kot {}, zato vsak zahteva potrditev."),

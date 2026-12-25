@@ -1240,6 +1240,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Lubab selle arvuti juhtijatel printida oma printeriga."),
         ("nd-print-nobody", "{} jäi printimata: ühendatud pole kedagi, kes saaks selle printida."),
         ("nd-print-too-large", "{} jäi printimata: see on kaugprintimiseks liiga suur."),
+        ("nd-print-unreadable", "{} jäi printimata: prinditööd ei õnnestunud lugeda. Proovi uuesti."),
         ("nd-print-waiting", "Veel ootavaid prinditöid: {}"),
         ("nd-print-refuse-all", "Keeldu kõigist"),
         ("nd-print-too-many", "Minuti jooksul tuli üle {} prinditöö, seetõttu küsitakse iga töö kohta eraldi."),

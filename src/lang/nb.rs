@@ -1304,6 +1304,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Lar folk som styrer denne datamaskinen, skrive ut på sin egen skriver."),
         ("nd-print-nobody", "{} ble ikke skrevet ut: ingen som kan skrive det ut, er tilkoblet."),
         ("nd-print-too-large", "{} ble ikke skrevet ut: det er for stort for ekstern utskrift."),
+        ("nd-print-unreadable", "{} ble ikke skrevet ut: utskriftsjobben kunne ikke leses. Prøv igjen."),
         ("nd-print-waiting", "Flere utskriftsjobber som venter: {}"),
         ("nd-print-refuse-all", "Avslå alle"),
         ("nd-print-too-many", "Det kom mer enn {} utskriftsjobber i løpet av ett minutt, derfor blir det spurt for hver jobb."),

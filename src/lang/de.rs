@@ -1244,6 +1244,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Wer diesen Computer steuert, kann damit auf dem eigenen Drucker drucken."),
         ("nd-print-nobody", "{} wurde nicht gedruckt: Niemand ist verbunden, der es drucken kann."),
         ("nd-print-too-large", "{} wurde nicht gedruckt: Es ist zu groß zum Drucken aus der Ferne."),
+        ("nd-print-unreadable", "{} wurde nicht gedruckt: Der Druckauftrag konnte nicht gelesen werden. Versuch es noch einmal."),
         ("nd-print-waiting", "Weitere wartende Druckaufträge: {}"),
         ("nd-print-refuse-all", "Alle ablehnen"),
         ("nd-print-too-many", "Mehr als {} Druckaufträge kamen innerhalb einer Minute, deshalb wird jetzt bei jedem gefragt."),

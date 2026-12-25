@@ -1240,6 +1240,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Permite que quienes controlan este equipo impriman en su propia impresora."),
         ("nd-print-nobody", "No se imprimió {}: no hay nadie conectado que pueda imprimirlo."),
         ("nd-print-too-large", "No se imprimió {}: es demasiado grande para imprimirlo a distancia."),
+        ("nd-print-unreadable", "No se imprimió {}: no se pudo leer el trabajo de impresión. Vuelve a intentarlo."),
         ("nd-print-waiting", "Otros trabajos de impresión en espera: {}"),
         ("nd-print-refuse-all", "Rechazar todos"),
         ("nd-print-too-many", "Han llegado más de {} trabajos de impresión en un minuto, por eso se pregunta por cada uno."),

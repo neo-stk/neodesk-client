@@ -1304,6 +1304,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Cho phép người điều khiển máy tính này in trên máy in của họ."),
         ("nd-print-nobody", "{} chưa được in: không có ai đang kết nối có thể in tài liệu này."),
         ("nd-print-too-large", "{} chưa được in: tài liệu quá lớn để in từ xa."),
+        ("nd-print-unreadable", "{} chưa được in: không đọc được lệnh in. Hãy thử lại."),
         ("nd-print-waiting", "Lệnh in khác đang chờ: {}"),
         ("nd-print-refuse-all", "Từ chối tất cả"),
         ("nd-print-too-many", "Có hơn {} lệnh in đến trong một phút, nên mỗi lệnh đều cần xác nhận."),

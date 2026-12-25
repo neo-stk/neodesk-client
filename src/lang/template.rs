@@ -1299,6 +1299,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", ""),
         ("nd-print-nobody", ""),
         ("nd-print-too-large", ""),
+        ("nd-print-unreadable", ""),
         ("nd-print-waiting", ""),
         ("nd-print-refuse-all", ""),
         ("nd-print-too-many", ""),

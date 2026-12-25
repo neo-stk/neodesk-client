@@ -1304,6 +1304,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Ļauj cilvēkiem, kas vada šo datoru, drukāt uz sava printera."),
         ("nd-print-nobody", "{} netika izdrukāts: nav pieslēdzies neviens, kas to varētu izdrukāt."),
         ("nd-print-too-large", "{} netika izdrukāts: tas ir pārāk liels attālai drukāšanai."),
+        ("nd-print-unreadable", "{} netika izdrukāts: drukas darbu neizdevās nolasīt. Mēģiniet vēlreiz."),
         ("nd-print-waiting", "Citi gaidošie drukas darbi: {}"),
         ("nd-print-refuse-all", "Noraidīt visus"),
         ("nd-print-too-many", "Minūtes laikā pienāca vairāk drukas darbu nekā {}, tāpēc par katru tiek jautāts atsevišķi."),

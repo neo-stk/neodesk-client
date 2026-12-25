@@ -106,7 +106,10 @@ fn take(queue: &Queue, job: &Job, caller: i32) -> ResultType<()> {
     let data = read_as_person(queue, job.id);
     queue.remove(job.id)?;
     match data {
-        Err(err) => log::error!("{err}"),
+        Err(err) => {
+            log::error!("{err}");
+            tell_person("nd-print-unreadable", &job.document);
+        }
         Ok(data) => {
             let size = data.len();
             if crate::server::on_printer_data(caller, data) {
