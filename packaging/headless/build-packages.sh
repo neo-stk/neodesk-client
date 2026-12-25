@@ -13,6 +13,8 @@
 # Each installs /usr/bin/neodesk and the neodesk service, which starts at
 # boot. The deb depends on the packages of the libraries the binary links
 # (deb_package below); rpmbuild finds the rpm's own, by library name.
+# Each writes what it is (deb, rpm or portable) to /etc/neodesk/install-kind:
+# only a portable install may update itself, apt and dnf update the others.
 set -euo pipefail
 VERSION="${1:?version}"; ARCH="${2:?arch}"; BIN="${3:?binary}"; OUT="${4:?out dir}"; TEXTS="${5:?licence texts}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -99,6 +101,11 @@ EOF
 cat > "$DEB/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
+if [ "$1" = configure ]; then
+  mkdir -p -m 0755 /etc/neodesk
+  echo deb > /etc/neodesk/install-kind
+  chmod 0644 /etc/neodesk/install-kind
+fi
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || :
   systemctl enable neodesk neodesk-isolation >/dev/null 2>&1 || :
@@ -152,6 +159,9 @@ cp -a $RPM/root/. %{buildroot}/
 /usr/lib/systemd/system/neodesk.service
 /usr/lib/systemd/system/neodesk-isolation.service
 %post
+mkdir -p -m 0755 /etc/neodesk
+echo rpm > /etc/neodesk/install-kind
+chmod 0644 /etc/neodesk/install-kind
 systemctl daemon-reload >/dev/null 2>&1 || :
 systemctl enable neodesk neodesk-isolation >/dev/null 2>&1 || :
 systemctl restart neodesk >/dev/null 2>&1 || :
@@ -186,6 +196,9 @@ here="$(cd "$(dirname "$0")" && pwd)"
 install -m 0755 "$here/neodesk" /usr/bin/neodesk
 install -D -m 0644 "$here/neodesk.service" /etc/systemd/system/neodesk.service
 install -D -m 0644 "$here/neodesk-isolation.service" /etc/systemd/system/neodesk-isolation.service
+mkdir -p -m 0755 /etc/neodesk
+echo portable > /etc/neodesk/install-kind
+chmod 0644 /etc/neodesk/install-kind
 systemctl daemon-reload
 systemctl enable neodesk-isolation
 systemctl enable neodesk
