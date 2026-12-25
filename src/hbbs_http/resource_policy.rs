@@ -369,7 +369,9 @@ async fn send_drive_events(base: &str, device_id: &str, token: &str) {
     if !resource_control::is_elevated() {
         return;
     }
-    let Ok(events) = tokio::task::spawn_blocking(resource_control::drives::due).await else {
+    let server = base.to_owned();
+    let Ok(events) = tokio::task::spawn_blocking(move || resource_control::drives::due(&server)).await
+    else {
         return;
     };
     if events.is_empty() {

@@ -746,6 +746,8 @@ pub fn lift() {
     #[cfg(not(windows))]
     let elevated = is_elevated();
     if elevated {
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        drives::lift();
         run_with(&Policy::default(), true);
     }
 }

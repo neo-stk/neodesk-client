@@ -5,12 +5,15 @@
 //!
 //! The process that applies the rules looks at the drives every few
 //! seconds (each system's part lists them) and sends what is new with
-//! `POST /api/nd/resource-policy/events`. Drives it has seen are kept
-//! across restarts, so a drive left in is reported once, not at each
-//! start; one that goes and comes back is reported again.
+//! `POST /api/nd/resource-policy/events`. The drives it has seen, the
+//! reports the server hasn't taken yet and the log switches are kept across
+//! restarts: a drive left in is reported once, not at each start, one that
+//! goes and comes back is reported again, and one plugged in while the
+//! server can't be reached is reported later.
 
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{Outcome, Policy, COMPLIANT};
@@ -67,7 +70,8 @@ impl Drive {
 
 /// What the rules say about drives: whether each kind is logged and what
 /// the rule lets through, as the computer follows it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Logging {
     pub usb: bool,
     pub optical: bool,
@@ -170,17 +174,67 @@ pub fn event(drive: &Drive, result: &str, seen_at: &str) -> Value {
     })
 }
 
-/// What the watcher keeps between looks.
-#[derive(Debug, Default, PartialEq)]
+/// What the watcher keeps between looks and across restarts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Watch {
+    /// The rules' log switches as the last policy read set them; None
+    /// before the first one
+    pub logging: Option<Logging>,
     /// The drives seen at the last look; None before the first look of
     /// a process that has nothing saved
     pub known: Option<Vec<String>>,
     /// Reports not sent yet
     pub pending: Vec<Value>,
+    /// The API the pending reports are for
+    pub server: String,
 }
 
 impl Watch {
+    /// What an earlier process saved as `text`; earlier versions saved the
+    /// drive list alone. With a text that can't be read the drives count as
+    /// new: better reported twice than never.
+    pub fn parse(text: &str) -> Self {
+        if let Ok(known) = serde_json::from_str::<Vec<String>>(text) {
+            return Self {
+                known: Some(known),
+                ..Self::default()
+            };
+        }
+        serde_json::from_str(text).unwrap_or_else(|_| Self::unreadable())
+    }
+
+    fn unreadable() -> Self {
+        Self {
+            known: Some(vec![]),
+            ..Self::default()
+        }
+    }
+
+    pub fn text(&self) -> String {
+        json!(self).to_string()
+    }
+
+    /// The log switches of the policy just applied. While nothing is logged
+    /// no drive counts as seen, so turning a switch on reports the ones that
+    /// are there then.
+    pub fn set_rules(&mut self, logging: Logging) {
+        if !(logging.usb || logging.optical) {
+            self.known = Some(vec![]);
+            self.pending.clear();
+        }
+        self.logging = Some(logging);
+    }
+
+    /// The reports go to the API at `server`: the ones for another are
+    /// dropped.
+    pub fn report_to(&mut self, server: &str) {
+        if self.server != server {
+            self.pending.clear();
+            self.server = server.to_owned();
+        }
+    }
+
     /// Takes a look at `now`: drives that are new and logged go to
     /// pending. The first look of a process remembers what is there
     /// without reporting it only when nothing was saved before. Returns
@@ -222,21 +276,23 @@ pub fn body(events: &[Value]) -> Value {
     json!({ "events": events })
 }
 
-/// The watcher of this process: the rules' log switches as the last
-/// policy read set them, and what was seen.
+/// The watcher of this process.
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod host {
-    use std::sync::Mutex;
+    use std::{io::ErrorKind::NotFound, sync::Mutex};
 
     use hbb_common::log;
 
     use super::*;
 
     struct Host {
-        logging: Logging,
         watch: Watch,
+        /// `watch` as it was saved last
+        saved: Option<Watch>,
+        save_failed: bool,
         looked_at: Option<Instant>,
-        loaded: bool,
+        /// The rules go for good: nothing is saved any more
+        lifted: bool,
     }
 
     static HOST: Mutex<Option<Host>> = Mutex::new(None);
@@ -251,34 +307,32 @@ mod host {
     }
 
     #[cfg(windows)]
-    fn load() -> Option<Vec<String>> {
-        use winreg::{enums::*, RegKey};
-        let key = format!(r"SOFTWARE\{}\ResourceControl", crate::get_app_name());
-        let text: String = RegKey::predef(HKEY_LOCAL_MACHINE)
-            .open_subkey_with_flags(&key, KEY_READ | KEY_WOW64_64KEY)
-            .and_then(|key| key.get_value("Drives"))
-            .ok()?;
-        serde_json::from_str(&text).ok()
+    fn key() -> String {
+        format!(r"SOFTWARE\{}\ResourceControl", crate::get_app_name())
     }
 
     #[cfg(windows)]
-    fn save(known: Option<&Vec<String>>) -> Result<(), String> {
+    fn load() -> std::io::Result<String> {
         use winreg::{enums::*, RegKey};
-        let key = format!(r"SOFTWARE\{}\ResourceControl", crate::get_app_name());
-        let root = RegKey::predef(HKEY_LOCAL_MACHINE);
-        match known {
-            None => match root
-                .open_subkey_with_flags(&key, KEY_SET_VALUE | KEY_WOW64_64KEY)
-                .and_then(|key| key.delete_value("Drives"))
-            {
-                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.to_string()),
-                _ => Ok(()),
-            },
-            Some(known) => root
-                .create_subkey_with_flags(&key, KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY)
-                .and_then(|(key, _)| key.set_value("Drives", &json!(known).to_string()))
-                .map_err(|err| err.to_string()),
-        }
+        RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(key(), KEY_READ | KEY_WOW64_64KEY)
+            .and_then(|key| key.get_value("Drives"))
+    }
+
+    #[cfg(windows)]
+    fn save(text: &str) -> std::io::Result<()> {
+        use winreg::{enums::*, RegKey};
+        RegKey::predef(HKEY_LOCAL_MACHINE)
+            .create_subkey_with_flags(key(), KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY)
+            .and_then(|(key, _)| key.set_value("Drives", &text))
+    }
+
+    #[cfg(windows)]
+    fn remove() -> std::io::Result<()> {
+        use winreg::{enums::*, RegKey};
+        RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(key(), KEY_SET_VALUE | KEY_WOW64_64KEY)
+            .and_then(|key| key.delete_value("Drives"))
     }
 
     #[cfg(not(windows))]
@@ -287,89 +341,127 @@ mod host {
     }
 
     #[cfg(not(windows))]
-    fn load() -> Option<Vec<String>> {
-        serde_json::from_slice(&std::fs::read(path()).ok()?).ok()
+    fn load() -> std::io::Result<String> {
+        std::fs::read_to_string(path())
     }
 
     #[cfg(not(windows))]
-    fn save(known: Option<&Vec<String>>) -> Result<(), String> {
-        match known {
-            None => match std::fs::remove_file(path()) {
-                Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.to_string()),
-                _ => Ok(()),
-            },
-            Some(known) => std::fs::write(path(), json!(known).to_string())
-                .map_err(|err| err.to_string()),
+    fn save(text: &str) -> std::io::Result<()> {
+        let path = path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
         }
+        let temp = path.with_extension("tmp");
+        std::fs::write(&temp, text)?;
+        std::fs::rename(&temp, &path)
+    }
+
+    #[cfg(not(windows))]
+    fn remove() -> std::io::Result<()> {
+        std::fs::remove_file(path())
     }
 
     fn with_host<T>(f: impl FnOnce(&mut Host) -> T) -> T {
         let mut host = HOST.lock().unwrap_or_else(|err| err.into_inner());
-        let host = host.get_or_insert_with(|| Host {
-            logging: Logging::default(),
-            watch: Watch::default(),
-            looked_at: None,
-            loaded: false,
+        let host = host.get_or_insert_with(|| {
+            let watch = match load() {
+                Ok(text) => Watch::parse(&text),
+                Err(err) if err.kind() == NotFound => Watch::default(),
+                Err(err) => {
+                    log::warn!("resource control: the drive list could not be read: {err}");
+                    Watch::unreadable()
+                }
+            };
+            Host {
+                watch,
+                saved: None,
+                save_failed: false,
+                looked_at: None,
+                lifted: false,
+            }
         });
         f(host)
+    }
+
+    impl Host {
+        /// Saves what changed since the last time; what couldn't be saved is
+        /// tried again with the next look.
+        fn keep(&mut self) {
+            if self.lifted || self.saved.as_ref() == Some(&self.watch) {
+                return;
+            }
+            match save(&self.watch.text()) {
+                Ok(()) => {
+                    self.saved = Some(self.watch.clone());
+                    self.save_failed = false;
+                }
+                Err(err) => {
+                    if !self.save_failed {
+                        log::warn!("resource control: the drive list could not be saved: {err}");
+                    }
+                    self.save_failed = true;
+                }
+            }
+        }
     }
 
     /// The log switches of the policy just applied, with its report.
     pub fn set_rules(policy: &Policy, outcomes: &std::collections::BTreeMap<String, Outcome>) {
         let logging = Logging::of(policy, outcomes);
         with_host(|host| {
-            if !(logging.usb || logging.optical) && host.watch.known.is_some() {
-                // Nothing is logged: forget the drives, so turning a
-                // switch on reports the ones that are there then
-                host.watch.known = None;
-                if let Err(err) = save(None) {
-                    log::warn!("resource control: the drive list could not be removed: {err}");
-                }
-            }
-            host.logging = logging;
+            host.watch.set_rules(logging);
+            host.keep();
         });
     }
 
-    /// Looks at the drives when it is time and answers the reports to
-    /// send. Blocking: off the async loop.
-    pub fn due() -> Vec<Value> {
-        with_host(|host| {
-            if !(host.logging.usb || host.logging.optical) {
-                host.watch.pending.clear();
-                return vec![];
+    /// The uninstall: nothing of the watcher stays.
+    pub fn lift() {
+        with_host(|host| host.lifted = true);
+        match remove() {
+            Err(err) if err.kind() != NotFound => {
+                log::warn!("resource control: the drive list could not be removed: {err}")
             }
+            _ => {}
+        }
+    }
+
+    /// Looks at the drives when it is time and answers the reports to
+    /// send to the API at `server`. Blocking: off the async loop.
+    pub fn due(server: &str) -> Vec<Value> {
+        with_host(|host| {
+            let logging = match &host.watch.logging {
+                Some(logging) if logging.usb || logging.optical => logging.clone(),
+                _ => return vec![],
+            };
+            host.watch.report_to(server);
             if host.looked_at.map_or(true, |at| at.elapsed() >= LOOK_EVERY) {
                 host.looked_at = Some(Instant::now());
-                if !host.loaded {
-                    host.loaded = true;
-                    host.watch.known = load();
-                }
                 match scan() {
                     Ok(now) => {
                         let seen_at = chrono::Utc::now()
                             .format("%Y-%m-%dT%H:%M:%SZ")
                             .to_string();
-                        if host.watch.look(&now, &host.logging, &seen_at) {
-                            if let Err(err) = save(host.watch.known.as_ref()) {
-                                log::warn!("resource control: the drive list could not be saved: {err}");
-                            }
-                        }
+                        host.watch.look(&now, &logging, &seen_at);
                     }
                     Err(err) => log::debug!("resource control: drives not listed: {err}"),
                 }
             }
+            host.keep();
             host.watch.batch()
         })
     }
 
     /// The server took the first `n` reports of due().
     pub fn sent(n: usize) {
-        with_host(|host| host.watch.sent(n));
+        with_host(|host| {
+            host.watch.sent(n);
+            host.keep();
+        });
     }
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-pub use host::{due, sent, set_rules};
+pub use host::{due, lift, sent, set_rules};
 
 #[cfg(test)]
 mod tests {
@@ -478,6 +570,63 @@ mod tests {
         watch.look(&[stick("a", 1, 2)], &logging, "t1");
         assert!(watch.pending.is_empty());
         watch.look(&[stick("a", 1, 2), stick("b", 1, 3)], &logging, "t2");
+        assert_eq!(watch.pending.len(), 1);
+    }
+
+    #[test]
+    fn a_report_not_sent_yet_outlives_a_restart() {
+        let usb = Logging {
+            usb: true,
+            usb_listed: Some(vec![(0x0781, 0x5583)]),
+            ..Logging::default()
+        };
+        let mut watch = Watch::parse(r#"["usb:a"]"#);
+        assert_eq!(watch.known, Some(vec!["usb:a".to_owned()]), "saved by an earlier version");
+        watch.set_rules(usb.clone());
+        watch.report_to("https://one.example");
+        watch.look(&[stick("a", 1, 2), stick("b", 1, 3)], &usb, "t1");
+
+        let mut watch = Watch::parse(&watch.text());
+        // The switches are known before the server can be asked again
+        assert_eq!(watch.logging, Some(usb.clone()));
+        watch.report_to("https://one.example");
+        watch.look(&[stick("b", 1, 3), stick("c", 1, 4)], &usb, "t2");
+        let products: Vec<_> = watch.batch().iter().map(|e| e["product_id"].clone()).collect();
+        assert_eq!(products, ["0003", "0004"]);
+
+        watch.sent(1);
+        let mut watch = Watch::parse(&watch.text());
+        assert_eq!(watch.batch().len(), 1, "a report the server took doesn't come again");
+        watch.report_to("https://two.example");
+        assert!(watch.batch().is_empty(), "another server gets none of them");
+    }
+
+    #[test]
+    fn a_switch_turned_on_reports_the_drives_that_are_there() {
+        let usb = Logging {
+            usb: true,
+            ..Logging::default()
+        };
+        let mut watch = Watch::default();
+        watch.set_rules(Logging::default());
+        let mut watch = Watch::parse(&watch.text());
+        watch.set_rules(usb.clone());
+        watch.look(&[stick("a", 1, 2)], &usb, "t1");
+        assert_eq!(watch.pending.len(), 1);
+        // Applying the same rules again reports nothing twice
+        watch.set_rules(usb.clone());
+        watch.look(&[stick("a", 1, 2)], &usb, "t2");
+        assert_eq!(watch.pending.len(), 1);
+    }
+
+    #[test]
+    fn a_saved_list_that_cant_be_read_hides_no_drive() {
+        let usb = Logging {
+            usb: true,
+            ..Logging::default()
+        };
+        let mut watch = Watch::parse(r#"{"known": ["us"#);
+        watch.look(&[stick("a", 1, 2)], &usb, "t1");
         assert_eq!(watch.pending.len(), 1);
     }
 
