@@ -542,6 +542,10 @@ pub struct CmLogin {
     /// person said they understood it.
     #[serde(default)]
     pub scam_warning: bool,
+    /// Not a session but a question (server/switch_sides.rs): may this
+    /// computer connect to the caller's, to control it?
+    #[serde(default)]
+    pub switch_sides: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -693,6 +697,12 @@ pub enum Data {
     #[cfg(feature = "flutter")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     SwitchSidesRequest(String),
+    /// The same out of a session the sides were switched in: the ID and the
+    /// uuid it started with. Answered with SwitchSidesRequest, or Empty when
+    /// there is no such session (server/switch_sides.rs).
+    #[cfg(feature = "flutter")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    SwitchSidesAgain(String, String),
     #[cfg(feature = "flutter")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     SwitchSidesUuid(String, String, SwitchSidesUuidAction, Option<bool>),
@@ -1761,13 +1771,23 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
         #[cfg(feature = "flutter")]
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         Data::SwitchSidesRequest(id) => {
-            let uuid = uuid::Uuid::new_v4();
-            crate::server::insert_switch_sides_uuid(id, uuid.clone());
+            let uuid = crate::server::switch_sides::new_uuid();
+            crate::server::insert_switch_sides_uuid(id, uuid.clone(), Vec::new());
             allow_err!(
                 stream
                     .send(&Data::SwitchSidesRequest(uuid.to_string()))
                     .await
             );
+        }
+        #[cfg(feature = "flutter")]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        Data::SwitchSidesAgain(id, switched) => {
+            let answer = switched
+                .parse()
+                .ok()
+                .and_then(|switched| crate::server::switch_back_uuid(id, &switched))
+                .map_or(Data::Empty, |uuid| Data::SwitchSidesRequest(uuid.to_string()));
+            allow_err!(stream.send(&answer).await);
         }
         #[cfg(feature = "flutter")]
         #[cfg(not(any(target_os = "android", target_os = "ios")))]

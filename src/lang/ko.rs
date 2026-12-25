@@ -1081,6 +1081,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-refresh", "화면 새로 고침"),
         ("nd-tb-keep-open", "도구 모음 항상 표시"),
         ("nd-cm-request-title", "{}이(가) 이 컴퓨터에 연결하려고 합니다"),
+        ("nd-cm-switch-title", "{}이(가) 상대방 컴퓨터를 제어해 달라고 요청합니다"),
         ("nd-cm-request-note", "허용할 항목은 지금이나 세션 중에 바꿀 수 있습니다."),
         ("nd-cm-may", "{}이(가) 할 수 있는 작업"),
         ("nd-cm-perm-input", "마우스와 키보드 사용"),

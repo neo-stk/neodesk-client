@@ -1017,6 +1017,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-refresh", "Osveži zaslon"),
         ("nd-tb-keep-open", "Ohrani orodno vrstico odprto"),
         ("nd-cm-request-title", "{} se želi povezati s tem računalnikom"),
+        ("nd-cm-switch-title", "{} želi, da upravljate njegov računalnik"),
         ("nd-cm-request-note", "Kaj je dovoljeno, lahko spremenite zdaj ali med sejo."),
         ("nd-cm-may", "{} sme"),
         ("nd-cm-perm-input", "Uporabljati miško in tipkovnico"),

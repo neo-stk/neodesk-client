@@ -239,11 +239,16 @@ lazy_static::lazy_static! {
 #[cfg(feature = "flutter")]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const SWITCH_SIDES_UUID_TTL: Duration = Duration::from_secs(10);
+/// How long the other computer has to answer: its person is asked first
+/// (switch_sides::ANSWER_TIME), then it connects.
+#[cfg(feature = "flutter")]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const SWITCH_SIDES_ANSWER_TTL: Duration = Duration::from_secs(60);
 
 #[cfg(feature = "flutter")]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 lazy_static::lazy_static! {
-    static ref SWITCH_SIDES_UUID: Arc::<Mutex<HashMap<String, (Instant, uuid::Uuid)>>> = Default::default();
+    static ref SWITCH_SIDES_UUID: Arc::<Mutex<HashMap<String, (Instant, uuid::Uuid, Vec<Permission>)>>> = Default::default();
     static ref PENDING_SWITCH_SIDES_UUID: Arc::<Mutex<HashMap<String, (Instant, uuid::Uuid, bool)>>> = Default::default();
 }
 
@@ -568,6 +573,13 @@ pub struct Connection {
     #[cfg(windows)]
     portable: PortableState,
     from_switch: bool,
+    // What the connection window shows of this session, for the question
+    // whether to switch sides, and when the person here asked for the switch
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    nd_shown: Option<ipc::CmLogin>,
+    #[cfg(feature = "flutter")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    nd_switch_asked_here: Option<Instant>,
     voice_call_request_timestamp: Option<NonZeroI64>,
     voice_calling: bool,
     options_in_login: Option<OptionMessage>,
@@ -957,6 +969,11 @@ impl Connection {
             #[cfg(windows)]
             portable: Default::default(),
             from_switch: false,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            nd_shown: None,
+            #[cfg(feature = "flutter")]
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            nd_switch_asked_here: None,
             audio_sender: None,
             voice_call_request_timestamp: None,
             voice_calling: false,
@@ -1371,6 +1388,9 @@ impl Connection {
                         #[cfg(feature = "flutter")]
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         ipc::Data::SwitchSidesBack => {
+                            if super::switch_sides::clicked_here(get_time(), remote_click_time()) {
+                                conn.nd_switch_asked_here = Some(Instant::now());
+                            }
                             let mut misc = Misc::new();
                             misc.set_switch_back(SwitchBack::default());
                             let mut msg = Message::new();
@@ -3494,7 +3514,7 @@ impl Connection {
         if vouched || authorized {
             crate::onboard::note_request(self.inner.id(), &name, authorized);
         }
-        self.send_to_cm(ipc::Data::Login(Box::new(ipc::CmLogin {
+        let login = ipc::CmLogin {
             id: self.inner.id(),
             is_file_transfer: self.file_transfer.is_some(),
             is_view_camera: self.view_camera,
@@ -3521,7 +3541,13 @@ impl Connection {
             company,
             ask_always,
             scam_warning,
-        })));
+            switch_sides: false,
+        };
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            self.nd_shown = Some(login.clone());
+        }
+        self.send_to_cm(ipc::Data::Login(Box::new(login)));
     }
 
     #[inline]
@@ -4818,7 +4844,7 @@ impl Connection {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if let Some(lr) = _s.lr.clone().take() {
                 if let Ok(uuid) = uuid::Uuid::from_slice(_s.uuid.to_vec().as_ref()) {
-                    if take_switch_sides_uuid(&lr.my_id, &uuid) {
+                    if let Some(off) = take_switch_sides_uuid(&lr.my_id, &uuid) {
                         if lr.union.is_some() {
                             log::warn!(
                                 "Rejected switch sides response for non-remote-desktop session; closing connection"
@@ -4834,7 +4860,18 @@ impl Connection {
                         if !self.check_id_whitelist().await {
                             return false;
                         }
+                        self.nd_keep_off(&off).await;
                         self.from_switch = true;
+                        // Under the organization's ask_always the person
+                        // allows this session too
+                        if crate::onboard::policy_login(false).is_some() {
+                            self.try_start_cm_ipc();
+                            self.nd_ask_person(lr.my_id, lr.my_name, &lr.nd_caller_secret)
+                                .await;
+                            self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
+                                .await;
+                            return true;
+                        }
                         self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::SwitchSides);
                         if !self.send_logon_response_and_keep_alive().await {
                             return false;
@@ -5716,7 +5753,7 @@ impl Connection {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::SwitchSidesRequest(s)) => {
                         if let Ok(uuid) = uuid::Uuid::from_slice(&s.uuid.to_vec()[..]) {
-                            if let Err(why) = self.start_switched_session(&uuid) {
+                            if let Err(why) = self.nd_switch_sides(uuid).await {
                                 // The caller's app closes its window by itself
                                 log::warn!("#{} Not switching sides: {why}", self.inner.id);
                             }
@@ -6599,29 +6636,89 @@ impl Connection {
         }
     }
 
-    /// Opens the session back to the caller in a window of the person signed
-    /// in here, with their rights.
+    /// The session's permissions, as the peer hears of them.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+    fn nd_permissions(&mut self) -> [(Permission, &mut bool); 8] {
+        [
+            (Permission::Keyboard, &mut self.keyboard),
+            (Permission::Clipboard, &mut self.clipboard),
+            (Permission::Audio, &mut self.audio),
+            (Permission::File, &mut self.file),
+            (Permission::Restart, &mut self.restart),
+            (Permission::Recording, &mut self.recording),
+            (Permission::BlockInput, &mut self.block_input),
+            (Permission::PrivacyMode, &mut self.privacy_mode),
+        ]
+    }
+
+    /// Turns off what was off before the sides were switched.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+    async fn nd_keep_off(&mut self, off: &[Permission]) {
+        for permission in super::switch_sides::keep_off(&mut self.nd_permissions(), off) {
+            self.send_permission(permission, false).await;
+        }
+    }
+
+    /// The caller asks to switch sides: this computer connects to it once
+    /// the person here agreed, or at once when they asked for it themselves
+    /// in the connection window (switch_sides.rs).
     #[cfg(feature = "flutter")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn start_switched_session(&self, uuid: &uuid::Uuid) -> ResultType<()> {
-        let id = &self.lr.my_id;
-        if !is_id_to_connect_to(id) {
+    async fn nd_switch_sides(&mut self, uuid: uuid::Uuid) -> ResultType<()> {
+        use super::switch_sides::{self, Step};
+        // Neither of them opens a session from here
+        if crate::onboard::is_companion_package() || crate::onboard::is_quick_support() {
+            bail!("this app only takes connections");
+        }
+        let id = self.lr.my_id.clone();
+        if !is_id_to_connect_to(&id) {
             bail!("the caller's ID is none to connect to");
         }
-        if !crate::server::insert_pending_switch_sides_uuid(id.clone(), uuid.clone()) {
-            return Ok(());
+        let off = self
+            .nd_permissions()
+            .iter()
+            .filter(|(_, on)| !**on)
+            .map(|(permission, _)| *permission)
+            .collect();
+        let asked_here = self
+            .nd_switch_asked_here
+            .take()
+            .map_or(false, |at| at.elapsed() < switch_sides::ASKED_HERE_TIME);
+        match switch_sides::step(asked_here, self.peer_keyboard_enabled()) {
+            Step::Refuse => bail!("the caller may not use mouse and keyboard"),
+            Step::Connect => return start_switched_session(&id, uuid, off),
+            Step::AskPerson => {}
         }
-        let uuid_text = uuid.to_string();
-        let args = vec!["--connect", id.as_str(), "--switch_uuid", uuid_text.as_str()];
-        #[cfg(windows)]
-        let started = crate::platform::windows::run_window_as_person(args);
-        #[cfg(not(windows))]
-        let started = crate::run_me(args).map(|_| ()).map_err(Into::into);
-        if started.is_err() {
-            // No window takes this request any more
-            crate::server::claim_pending_switch_sides_uuid(id, uuid);
-        }
-        started
+        let (Some(shown), Some(server)) = (self.nd_shown.clone(), self.server.upgrade()) else {
+            bail!("nobody to ask");
+        };
+        let asking = switch_sides::Asking::start()?;
+        // The question is a request of its own in the window: this session
+        // ends now, as the caller's app closes its window after asking
+        let question = switch_sides::question(shown, server.write().unwrap().get_new_id());
+        let mut window = ipc::connect(1000, "_cm").await?;
+        window.send(&ipc::Data::Login(Box::new(question))).await?;
+        tokio::spawn(async move {
+            let _asking = asking;
+            if !switch_sides::person_agrees(
+                &mut window,
+                switch_sides::answer_time(&uuid),
+                remote_click_time,
+            )
+            .await
+            {
+                log::info!("Not switching sides: the person didn't agree");
+                return;
+            }
+            if let Err(why) = start_switched_session(&id, uuid, off) {
+                log::warn!("Not switching sides: {why}");
+            }
+        });
+        // The window closes with its last session: it has the question first
+        sleep(0.5).await;
+        Ok(())
     }
 
     #[cfg(windows)]
@@ -8296,32 +8393,69 @@ impl Connection {
     }
 }
 
+/// Opens the session back to the caller `id` in a window of the person
+/// signed in here, with their rights, after they agreed to it. `off` is what
+/// was off in the caller's session.
 #[cfg(feature = "flutter")]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn insert_switch_sides_uuid(id: String, uuid: uuid::Uuid) {
+fn start_switched_session(id: &str, uuid: uuid::Uuid, off: Vec<Permission>) -> ResultType<()> {
+    if !insert_pending_switch_sides_uuid(id.to_owned(), uuid) {
+        return Ok(());
+    }
+    let uuid_text = uuid.to_string();
+    let args = vec!["--connect", id, "--switch_uuid", uuid_text.as_str()];
+    #[cfg(windows)]
+    let started = crate::platform::windows::run_window_as_person(args);
+    #[cfg(not(windows))]
+    let started = crate::run_me(args).map(|_| ()).map_err(Into::into);
+    if started.is_err() {
+        // No window takes this request any more
+        claim_pending_switch_sides_uuid(id, &uuid);
+    } else {
+        super::switch_sides::note_agreed(id, uuid, off);
+    }
+    started
+}
+
+/// Lets `id` in once with `uuid`, without what is in `off`.
+#[cfg(feature = "flutter")]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn insert_switch_sides_uuid(id: String, uuid: uuid::Uuid, off: Vec<Permission>) {
     SWITCH_SIDES_UUID
         .lock()
         .unwrap()
-        .insert(id, (tokio::time::Instant::now(), uuid));
+        .insert(id, (tokio::time::Instant::now(), uuid, off));
 }
 
-/// Whether this computer asked `id` to switch sides with this uuid, once. The
+/// The uuid that lets `id` in when it switches back out of the session the
+/// person here agreed to with `switched`. None without such a session.
+#[cfg(feature = "flutter")]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn switch_back_uuid(id: String, switched: &uuid::Uuid) -> Option<uuid::Uuid> {
+    let off = super::switch_sides::take_agreed(&id, switched)?;
+    let uuid = super::switch_sides::new_uuid();
+    insert_switch_sides_uuid(id, uuid, off);
+    Some(uuid)
+}
+
+/// Whether this computer asked `id` to switch sides with this uuid, once,
+/// and what stays off in the session then. The
 /// uuid is what proves it. Of the ID only the part before the server counts:
 /// the caller typed the server as it liked, and the other computer names its
 /// own one, with the port.
 #[cfg(feature = "flutter")]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn take_switch_sides_uuid(id: &str, uuid: &uuid::Uuid) -> bool {
-    let without_server = |id: &str| id.split('@').next().unwrap_or_default().to_owned();
+fn take_switch_sides_uuid(id: &str, uuid: &uuid::Uuid) -> Option<Vec<Permission>> {
+    use super::switch_sides::without_server;
     let mut uuids = SWITCH_SIDES_UUID.lock().unwrap();
-    uuids.retain(|_, (instant, _)| instant.elapsed() < SWITCH_SIDES_UUID_TTL);
+    uuids.retain(|_, (instant, _, _)| instant.elapsed() < SWITCH_SIDES_ANSWER_TTL);
     let asked = uuids
         .iter()
-        .find(|(asked, (_, asked_uuid))| {
+        .find(|(asked, (_, asked_uuid, _))| {
             asked_uuid == uuid && without_server(asked) == without_server(id)
         })
-        .map(|(asked, _)| asked.clone());
-    asked.map_or(false, |asked| uuids.remove(&asked).is_some())
+        .map(|(asked, _)| asked.clone())?;
+    uuids.remove(&asked).map(|(_, _, off)| off)
 }
 
 #[cfg(feature = "flutter")]
@@ -10705,11 +10839,24 @@ mod test {
     #[test]
     fn a_switch_is_answered_once_by_the_computer_that_was_asked() {
         let uuid = uuid::Uuid::new_v4();
-        insert_switch_sides_uuid("switch-1@desk.example".to_owned(), uuid.clone());
-        assert!(!take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid::Uuid::new_v4()));
-        assert!(!take_switch_sides_uuid("switch-2@desk.example", &uuid));
-        assert!(take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid));
-        assert!(!take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid));
+        insert_switch_sides_uuid("switch-1@desk.example".to_owned(), uuid.clone(), Vec::new());
+        assert!(take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid::Uuid::new_v4()).is_none());
+        assert!(take_switch_sides_uuid("switch-2@desk.example", &uuid).is_none());
+        assert!(take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid).is_some());
+        assert!(take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid).is_none());
+    }
+
+    #[cfg(feature = "flutter")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn a_switch_back_keeps_what_was_off_in_the_session_before() {
+        let (id, switched) = ("switch-3".to_owned(), uuid::Uuid::new_v4());
+        assert!(switch_back_uuid(id.clone(), &switched).is_none(), "nobody agreed");
+        let off = vec![Permission::Clipboard, Permission::File];
+        super::switch_sides::note_agreed(&id, switched, off.clone());
+        let uuid = switch_back_uuid(id.clone(), &switched).unwrap();
+        assert_eq!(take_switch_sides_uuid(&id, &uuid), Some(off));
+        assert!(switch_back_uuid(id, &switched).is_none(), "it counts once");
     }
 
     #[cfg(feature = "flutter")]
