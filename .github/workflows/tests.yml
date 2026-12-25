@@ -264,6 +264,7 @@ jobs:
           python3 scripts/test_next_rc_tag.py
           python3 scripts/test_set_custom_client_signing_key.py
           python3 scripts/test_write_companion_manifest.py
+          python3 scripts/test_write_headless_manifest.py
           python3 scripts/test_write_desktop_release_list.py
           python3 packaging/winget/test_make_manifests.py
           python3 res/update/test_generate_update_metadata.py

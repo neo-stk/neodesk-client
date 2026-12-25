@@ -285,6 +285,8 @@ def _other_assets(product: str, asset_dir: Path, repo: str, tag: str) -> list[st
         if product == "desktop":
             if name == "neodesk-desktop-manifest.json":
                 other.append(f"- {link}: desktop release manifest")
+            elif name == "neodesk-headless-manifest.json":
+                other.append(f"- {link}: Headless release manifest")
             elif name == "SHA256SUMS":
                 other.append(f"- {link}: checksums of every file in this release")
         elif name in ("manifest.json", "manifest.sig", "SHA256SUMS"):

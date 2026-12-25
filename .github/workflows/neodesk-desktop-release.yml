@@ -172,8 +172,8 @@ jobs:
     secrets: inherit
 
   # NeoDesk Headless from the same commit and with the same version: its
-  # packages go out with Desktop's release, in its SHA256SUMS, and stay out
-  # of Desktop's update manifest. Only runs that build every platform.
+  # packages go out with Desktop's release, in its SHA256SUMS, with an update
+  # manifest of their own. Only runs that build every platform.
   headless:
     name: Build NeoDesk Headless
     needs: prepare
@@ -295,6 +295,12 @@ jobs:
         if: needs.prepare.outputs.publish == 'true'
         shell: bash
         run: python3 scripts/write_desktop_manifest.py dist/clean --version "${VERSION}"
+
+      # Before SHA256SUMS, whose signature covers both manifests
+      - name: Write NeoDesk Headless manifest
+        if: needs.prepare.outputs.publish == 'true'
+        shell: bash
+        run: python3 scripts/write_headless_manifest.py dist/clean --version "${VERSION}" --commit "${GITHUB_SHA}"
 
       - name: Write SHA256SUMS
         shell: bash

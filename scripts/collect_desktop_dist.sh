@@ -127,8 +127,9 @@ collect() {
   done
 
   # NeoDesk Headless of the same run (neodesk-headless.yml), under the names
-  # that workflow gives its packages. They go into SHA256SUMS with the rest;
-  # Desktop's update manifest leaves them out (write_desktop_manifest.py).
+  # that workflow gives its packages. They go into SHA256SUMS with the rest.
+  # Desktop's update manifest leaves them out (write_desktop_manifest.py),
+  # they have their own (write_headless_manifest.py).
   if [ -d "${raw}/headless" ]; then
     find "${raw}/headless" -type f \( -name 'neodesk-headless_*.deb' -o -name 'neodesk-headless-*.rpm' \
       -o -name 'neodesk-headless-*-linux-*.tar.gz' -o -name 'neodesk-headless-*-windows-*.zip' \) \
