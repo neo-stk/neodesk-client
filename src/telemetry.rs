@@ -1021,6 +1021,8 @@ fn collect_services() -> Value {
             "--all",
             "--no-legend",
             "--no-pager",
+            // Else a sign stands before the name of a failed unit
+            "--plain",
         ],
     );
     #[cfg(target_os = "macos")]
@@ -1075,6 +1077,10 @@ fn parse_service_rows(raw: &str) -> Vec<Value> {
         #[cfg(not(windows))]
         {
             let fields = trimmed.split_whitespace().collect::<Vec<_>>();
+            // One that another unit names and that isn't installed
+            if fields.get(1) == Some(&"not-found") {
+                continue;
+            }
             if fields.len() >= 3 && fields[0].ends_with(".service") {
                 services.push(json!({
                     "name": fields[0],
