@@ -22,7 +22,8 @@ pub const STATE_FILE: &str = "/run/neodesk-readonly-disks";
 pub const MARK: &str = "NEODESK_READONLY";
 
 /// The udev rule that sets removable and external disks read-only as they
-/// appear, with `blockdev` at the path this system has it.
+/// appear, with `blockdev` at the path this system has it. One that is
+/// read-only already gets no mark, so it stays that way without the rule.
 pub fn udev_rule(blockdev: &str) -> String {
     format!(
         "# NeoDesk resource control: removable and external disks read-only, written\n\
@@ -37,6 +38,8 @@ SUBSYSTEMS==\"usb\", GOTO=\"neodesk_ro_set\"\n\
 SUBSYSTEMS==\"mmc\", ATTRS{{type}}==\"SD\", GOTO=\"neodesk_ro_set\"\n\
 GOTO=\"neodesk_ro_end\"\n\
 LABEL=\"neodesk_ro_set\"\n\
+IMPORT{{db}}=\"{MARK}\"\n\
+ENV{{{MARK}}}!=\"1\", ATTR{{ro}}==\"1\", GOTO=\"neodesk_ro_end\"\n\
 ENV{{{MARK}}}=\"1\", RUN+=\"{blockdev} --setro $devnode\"\n\
 LABEL=\"neodesk_ro_end\"\n"
     )
