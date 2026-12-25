@@ -79,8 +79,11 @@ impl Place {
         self.data.join("trial.json")
     }
 
-    fn accepted_file(&self) -> PathBuf {
-        self.data.join("accepted.json")
+    fn answer_file(&self, answer: Answer) -> PathBuf {
+        self.data.join(match answer {
+            Answer::Accepted => "accepted.json",
+            Answer::Rejected => "rejected.json",
+        })
     }
 
     fn failed_file(&self) -> PathBuf {
@@ -97,6 +100,13 @@ impl Place {
     }
 }
 
+/// The server's answer to a registration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Accepted,
+    Rejected,
+}
+
 /// How a trial that goes back ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,6 +115,9 @@ pub(crate) enum Back {
     Failed,
     /// Nobody could say: tried again later
     NoVerdict,
+    /// The old version is asked first: it registers, so the new one failed,
+    /// or it can't either
+    AskOld,
 }
 
 /// An update that isn't settled yet.
@@ -126,13 +139,14 @@ pub(crate) struct Trial {
     pub reason: String,
 }
 
-/// What the new service writes once the server took its registration.
+/// What a service writes once the server took its registration, or refused
+/// it: the new version on trial, and the old one that is asked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Accepted {
+pub(crate) struct Answered {
     pub trial: String,
     pub version: String,
     pub pid: u32,
-    pub started_at: i64,
+    pub at: i64,
 }
 
 /// What the console is told.
@@ -311,7 +325,7 @@ pub(crate) fn back_up(place: &Place, trial: &Trial) -> ResultType<()> {
     }
     sync_dir(&place.stage())?;
     sync_dir(parent(&place.bin)?)?;
-    forget_accepted(place)?;
+    forget_answers(place)?;
     write_trial(place, trial)
 }
 
@@ -358,6 +372,16 @@ pub(crate) fn roll_back(place: &Place, trial: &Trial) -> ResultType<()> {
         copy_durable(&place.old_file(unit), &place.units.join(unit), 0o644)?;
     }
     Ok(())
+}
+
+/// Whether [`roll_back`] is done: the old program and its units are in place.
+pub(crate) fn is_back(place: &Place, trial: &Trial) -> ResultType<bool> {
+    let same = |unit: &String| {
+        let read = |path: PathBuf| fs::read(path).ok();
+        let old = read(place.old_file(unit));
+        old.is_some() && old == read(place.units.join(unit))
+    };
+    Ok(live(place, trial)? == Live::Old && trial.units.iter().all(same))
 }
 
 /// Whether the kernel has SELinux on, enforcing or not.
@@ -413,24 +437,30 @@ pub(crate) fn write_trial(place: &Place, trial: &Trial) -> ResultType<()> {
 /// The trial is over. The stage goes last, it holds the watcher.
 pub(crate) fn end_trial(place: &Place) -> ResultType<()> {
     remove(&place.trial_file())?;
-    forget_accepted(place)?;
+    forget_answers(place)?;
     sync_dir(&place.data)
 }
 
-pub(crate) fn write_accepted(place: &Place, accepted: &Accepted) -> ResultType<()> {
-    write_durable(&place.accepted_file(), &serde_json::to_vec(accepted)?, 0o600)
+pub(crate) fn write_answer(place: &Place, answer: Answer, word: &Answered) -> ResultType<()> {
+    write_durable(&place.answer_file(answer), &serde_json::to_vec(word)?, 0o600)
 }
 
 /// A process that starts has no word of its server yet.
-pub(crate) fn forget_accepted(place: &Place) -> ResultType<()> {
-    remove(&place.accepted_file())
+pub(crate) fn forget_answers(place: &Place) -> ResultType<()> {
+    remove(&place.answer_file(Answer::Accepted))?;
+    remove(&place.answer_file(Answer::Rejected))
 }
 
-/// The word of the new service on this trial, if it gave it.
-pub(crate) fn read_accepted(place: &Place, trial: &Trial) -> Option<Accepted> {
-    let accepted: Accepted =
-        serde_json::from_slice(&fs::read(place.accepted_file()).ok()?).ok()?;
-    (accepted.trial == trial.number && accepted.version == trial.to).then_some(accepted)
+/// The word of the service of `version` in this trial, if it gave it.
+pub(crate) fn read_answer(
+    place: &Place,
+    trial: &Trial,
+    version: &str,
+    answer: Answer,
+) -> Option<Answered> {
+    let word: Answered =
+        serde_json::from_slice(&fs::read(place.answer_file(answer)).ok()?).ok()?;
+    (word.trial == trial.number && word.version == version).then_some(word)
 }
 
 pub(crate) fn note_failed(place: &Place, version: &str) -> ResultType<()> {
@@ -547,11 +577,16 @@ mod tests {
         commit(place, trial).unwrap();
         assert_eq!(live(place, trial).unwrap(), Live::New);
         assert_eq!(text(&place.units.join("neodesk.service")), "new unit");
+        assert!(!is_back(place, trial).unwrap());
+        // The power went between the program and its unit
+        copy_durable(&place.old_bin(), &place.bin, 0o755).unwrap();
+        assert!(!is_back(place, trial).unwrap());
         // Twice: a power loss on the way back starts it over
         for _ in 0..2 {
             roll_back(place, trial).unwrap();
             assert_eq!(live(place, trial).unwrap(), Live::Old);
             assert_eq!(text(&place.units.join("neodesk.service")), UNITS[0].1);
+            assert!(is_back(place, trial).unwrap());
             assert!(place.old_bin().exists(), "the watcher's program is gone");
         }
     }
@@ -583,24 +618,33 @@ mod tests {
     #[test]
     fn the_word_of_another_trial_or_version_doesnt_count() {
         let Install { place, trial, .. } = &install();
-        let good = Accepted {
+        let good = Answered {
             trial: "7".to_owned(),
             version: "1.7.2".to_owned(),
             pid: 1,
-            started_at: 0,
+            at: 0,
         };
-        assert_eq!(read_accepted(place, trial), None);
+        let read = |version, answer| read_answer(place, trial, version, answer);
+        assert_eq!(read("1.7.2", Answer::Accepted), None);
         for (number, version, counts) in
             [("6", "1.7.2", false), ("7", "1.7.1", false), ("7", "1.7.2", true)]
         {
-            let accepted = Accepted {
+            let word = Answered {
                 trial: number.to_owned(),
                 version: version.to_owned(),
                 ..good.clone()
             };
-            write_accepted(place, &accepted).unwrap();
-            assert_eq!(read_accepted(place, trial).is_some(), counts, "{number} {version}");
+            write_answer(place, Answer::Accepted, &word).unwrap();
+            assert_eq!(read("1.7.2", Answer::Accepted).is_some(), counts, "{number} {version}");
+            // A yes is no no, and the new version's no word of the old one
+            assert_eq!(read("1.7.2", Answer::Rejected), None);
         }
+        assert_eq!(read("1.7.1", Answer::Accepted), None);
+        write_answer(place, Answer::Rejected, &good).unwrap();
+        assert!(read("1.7.2", Answer::Rejected).is_some());
+        forget_answers(place).unwrap();
+        assert_eq!(read("1.7.2", Answer::Accepted), None);
+        assert_eq!(read("1.7.2", Answer::Rejected), None);
     }
 
     #[test]

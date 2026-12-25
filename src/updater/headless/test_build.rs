@@ -25,7 +25,8 @@ struct Settings {
     every: Option<u64>,
     settle: Option<u64>,
     down: Option<u64>,
-    refused: Option<u64>,
+    unregistered: Option<u64>,
+    probe: Option<u64>,
     total: Option<u64>,
     /// The step to stop at (test_step)
     stop_at: String,
@@ -51,7 +52,8 @@ pub(super) fn limits() -> Limits {
     Limits {
         settle: or(set.settle, real.settle),
         down: or(set.down, real.down),
-        refused: or(set.refused, real.refused),
+        unregistered: or(set.unregistered, real.unregistered),
+        probe: or(set.probe, real.probe),
         total: or(set.total, real.total),
     }
 }

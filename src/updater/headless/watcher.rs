@@ -7,14 +7,18 @@
 //! numbers belong to the running service. It reads what that service wrote
 //! down, looks whether it runs, and asks the server whether it is there.
 //!
+//! Silence doesn't say whose fault it is: the server can answer while the way
+//! to register is down. The old version then comes back first, and whether
+//! it registers decides about the new one ([`ask_old`]).
+//!
 //! Every step can be repeated: after a power loss systemd starts it again,
 //! and it goes on from what the disk says.
 
 use super::{
-    judge::{Judge, Limits, Look, Service, Verdict},
+    judge::{Judge, Limits, Look, Probe, Service, Verdict},
     server_answers,
     systemd::{self, SERVICE},
-    trial::{self, Back, Live, Place, State, Trial},
+    trial::{self, Answer, Back, Live, Place, State, Trial},
 };
 use hbb_common::{log, ResultType};
 use std::{
@@ -78,7 +82,7 @@ pub fn run() -> ResultType<()> {
         return stand_down(&place);
     }
     if let Some(back) = trial.back {
-        return go_back(&place, trial, back);
+        return go_back(&place, trial, back, limits);
     }
     match live {
         Live::Old => {
@@ -105,19 +109,21 @@ pub fn run() -> ResultType<()> {
             trial.reason = reason.to_owned();
             // From here on a restart goes on with the way back
             trial::write_trial(&place, &trial)?;
-            go_back(&place, trial, back)
+            go_back(&place, trial, back, limits)
         }
         None => stand_down(&place),
     }
 }
 
+/// Which file is at `BIN`: every install puts another one there.
+fn installed(place: &Place) -> Option<(u64, u64)> {
+    fs::metadata(&place.bin).map(|found| (found.dev(), found.ino())).ok()
+}
+
 /// Looks until there is a verdict. None when another program was installed
 /// meanwhile, by a person or by a package.
 fn watch(place: &Place, trial: &Trial, limits: Limits) -> ResultType<Option<Verdict>> {
-    let file = |place: &Place| {
-        fs::metadata(&place.bin).map(|found| (found.dev(), found.ino())).ok()
-    };
-    let judged = file(place);
+    let judged = installed(place);
     let waited = fs::read_to_string(waited_file(place))
         .ok()
         .and_then(|text| text.trim().parse().ok())
@@ -129,7 +135,7 @@ fn watch(place: &Place, trial: &Trial, limits: Limits) -> ResultType<Option<Verd
     let mut told: Option<Instant> = None;
     let mut restarts_before: Option<u32> = None;
     loop {
-        if file(place) != judged || !super::is_portable() {
+        if installed(place) != judged || !super::is_portable() {
             return Ok(None);
         }
         let (mut service, mut restarts, outdated) = systemd::service(place)?;
@@ -150,12 +156,11 @@ fn watch(place: &Place, trial: &Trial, limits: Limits) -> ResultType<Option<Verd
         // Counted from the first look: the old version may have had some
         let before = restarts_before.map_or(restarts, |before| before.min(restarts));
         restarts_before = Some(before);
-        let accepted = service == Service::Up
-            && trial::read_accepted(place, trial)
-                .map_or(false, |accepted| systemd::runs_bin(place, accepted.pid));
+        let said = |answer| service == Service::Up && says(place, trial, &trial.to, answer);
+        let (accepted, rejected) = (said(Answer::Accepted), said(Answer::Rejected));
         let server = match asked {
             Some((at, answer)) if at.elapsed() < ASK_EVERY => answer,
-            _ if accepted => true,
+            _ if accepted || rejected => true,
             _ => {
                 let answer = server_answers();
                 asked = Some((Instant::now(), answer));
@@ -168,6 +173,7 @@ fn watch(place: &Place, trial: &Trial, limits: Limits) -> ResultType<Option<Verd
             service,
             restarts: restarts - before,
             accepted,
+            rejected,
             server,
         };
         if let Some(verdict) = judge.look(passed, look) {
@@ -183,23 +189,71 @@ fn watch(place: &Place, trial: &Trial, limits: Limits) -> ResultType<Option<Verd
     }
 }
 
-fn go_back(place: &Place, trial: Trial, back: Back) -> ResultType<()> {
-    if back == Back::Failed {
-        trial::note_failed(place, &trial.to)?;
+/// Whether the service that runs now, of `version`, wrote this answer.
+fn says(place: &Place, trial: &Trial, version: &str, answer: Answer) -> bool {
+    trial::read_answer(place, trial, version, answer)
+        .map_or(false, |word| systemd::runs_bin(place, word.pid))
+}
+
+/// The old version runs again and registers on its own. None when another
+/// program was installed meanwhile.
+fn ask_old(place: &Place, trial: &Trial, limits: Limits) -> ResultType<Option<(Back, &'static str)>> {
+    let old = installed(place);
+    let mut probe = Probe::new(limits);
+    let mut last = Instant::now();
+    loop {
+        std::thread::sleep(TICK);
+        if installed(place) != old || !super::is_portable() {
+            return Ok(None);
+        }
+        let accepted = says(place, trial, &trial.from, Answer::Accepted);
+        let passed = last.elapsed();
+        last = Instant::now();
+        if let Some(answer) = probe.look(passed, accepted) {
+            return Ok(Some(answer));
+        }
     }
-    trial::roll_back(place, &trial)?;
+}
+
+/// Also after an interruption: what is done already isn't done again, and an
+/// old version that runs again keeps its sessions.
+fn go_back(place: &Place, mut trial: Trial, mut back: Back, limits: Limits) -> ResultType<()> {
+    if !trial::is_back(place, &trial)? {
+        trial::roll_back(place, &trial)?;
+    }
     trial::restore_labels(place, &trial);
     systemd::systemctl(&["daemon-reload"])?;
     // Before the old version starts: it tells the console
-    let state = match back {
-        Back::Failed => "failed",
-        Back::NoVerdict => "rolled_back",
+    if back != Back::AskOld {
+        settle(place, &trial, back)?;
+    }
+    super::test_step("restored");
+    if systemd::service(place)?.0 != Service::Up {
+        systemd::systemctl(&["restart", SERVICE])?;
+    }
+    log::info!("{} is back", trial.from);
+    if back == Back::AskOld {
+        let Some((answer, reason)) = ask_old(place, &trial, limits)? else {
+            return stand_down(place);
+        };
+        log::info!("Asked {}: {reason}", trial.from);
+        (back, trial.back, trial.reason) = (answer, Some(answer), reason.to_owned());
+        trial::write_trial(place, &trial)?;
+        settle(place, &trial, back)?;
+    }
+    finish(place)
+}
+
+/// Keeps how it ended, for the next look and for the console.
+fn settle(place: &Place, trial: &Trial, back: Back) -> ResultType<()> {
+    let state = if back == Back::Failed {
+        trial::note_failed(place, &trial.to)?;
+        "failed"
+    } else {
+        "rolled_back"
     };
     trial::write_state(place, &State::new(state, &trial.to, &trial.reason));
-    super::test_step("restored");
-    systemd::systemctl(&["restart", SERVICE])?;
-    log::info!("{} is back", trial.from);
-    finish(place)
+    Ok(())
 }
 
 /// Somebody else looks after the program now, such as apt after a deb was

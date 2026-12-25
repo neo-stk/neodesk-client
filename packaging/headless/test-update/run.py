@@ -35,7 +35,7 @@ HERE = Path(__file__).resolve().parent
 NET, SERVER, FRONT = "hsu-net", "hsu-srv", "hsu-front"
 SERVER_IMAGE = os.environ.get("ND_SERVER_IMAGE", "ghcr.io/neo-stk/neodesk:4.3.2")
 OPTION = "allow-headless-auto-update"
-FAST = {"first": 1, "every": 6, "settle": 4, "down": 15, "refused": 15, "total": 30}
+FAST = {"first": 1, "every": 6, "settle": 4, "down": 15, "unregistered": 12, "probe": 25, "total": 30}
 STAGE, DATA = "/usr/bin/.neodesk-update", "/var/lib/neodesk-update"
 WATCHER = "neodesk-update-verify"
 
@@ -154,7 +154,7 @@ class Computer:
         text = json.dumps({"releases": f"https://releases.test/{self.release}", **FAST, **more})
         self(f"cat > /etc/neodesk/update-test.json <<'E'\n{text}\nE")
 
-    def install(self, release):
+    def install(self, release, api):
         """The old version from its portable package, joined to the server."""
         self.release = release
         self.settings()
@@ -163,7 +163,7 @@ class Computer:
         self(f"tar -xzf /p.tar.gz -C /tmp && /tmp/{package}/install.sh >/dev/null && rm -rf /p.tar.gz /tmp/{package}")
         self.wait("the service runs", lambda: self("systemctl is-active neodesk"))
         self.wait("it has an ID", lambda: self("neodesk --get-id | tail -1").isdigit())
-        joined = self(f"neodesk --enroll --server {SERVER}:21116 --key '{self.world.key}' --api https://desk.test "
+        joined = self(f"neodesk --enroll --server {SERVER}:21116 --key '{self.world.key}' --api {api} "
                       f"--token '{self.world.token}' --shell-user ops 2>&1")
         self.say("joined: " + joined.splitlines()[-1][:120])
         self.id = self("neodesk --get-id | tail -1")
@@ -222,6 +222,15 @@ class Computer:
         stamp = time.time()
         self.wait("the server hears from it", lambda: self.world.heard(self, stamp), 90)
         assert self("systemctl show neodesk -p MainPID --value") == pid, "the service restarted meanwhile"
+
+    def watcher_said(self, *words):
+        """These, in this order, in what the watcher wrote down."""
+        log = self("cat /root/.local/share/logs/*/update-verify/*.log")
+        at = [log.find(word) for word in words]
+        assert -1 not in at and at == sorted(at), f"{list(zip(words, at))}\n{log[-3000:]}"
+        for line in log.splitlines():
+            if any(word in line for word in words):
+                self.say("watcher: " + line.split("] ", 2)[-1][:230])
 
     def failed(self):
         return self(f"cat {DATA}/failed.json 2>/dev/null", check=False).strip('"')
@@ -307,9 +316,9 @@ def seconds(text):
 CASES = {}
 
 
-def case(name, release="good"):
+def case(name, release="good", api="https://desk.test"):
     def note(run):
-        CASES[name] = (release, run)
+        CASES[name] = (release, api, run)
         return run
     return note
 
@@ -345,11 +354,52 @@ def broken(c):
     c.say("two more looks: the failed version is not tried again")
 
 
-@case("never-registers", "mute")
+@case("new-version-at-fault", "mute")
 def mute(c):
+    """The new version never registers, and the old one does right away."""
     c.policy("Y")
+    c.wait("the new version failed", c.failed, 90)
+    c.ends(c.world.old, "failed", reason="could not register, the one before could")
+    assert c.failed() == c.world.new
+    c.watcher_said("the new version is not registered", f"{c.world.old} is back", f"Asked {c.world.old}: the new version could not register")
+    c.say("rolled back first, then the old version registered: marked failed")
+
+
+@case("registration-down")
+def registration_down(c):
+    """The API answers over HTTPS, the ID server is there for neither version."""
+    c.settings(stop_at="watched")
+    c.policy("Y")
+    c.stopped_at("watched")
+    # Only the ID server has this name for the computer, the API is desk.test
+    c(f"echo '127.0.0.9 {SERVER}' >> /etc/hosts")
+    c.settings()
+    c.wait("the new version is on trial", lambda: c.running() == c.world.new)
+    c.wait("both were asked", lambda: c.state()["state"] == "rolled_back", 100)
+    c.watcher_said("server: true", "the new version is not registered", f"{c.world.old} is back", "neither version could register")
+    assert c.running() == c.world.old and not c.failed(), c.standing()
+    assert c("curl -s https://desk.test/api/health"), "the API doesn't answer"
+    c.say(f"registration down: {c.running()} runs, console: {json.dumps(c.state())}, failed mark: none")
+    c("sed '/^127.0.0.9/d' /etc/hosts > /tmp/hosts && cat /tmp/hosts > /etc/hosts")
+    c.ends(c.world.new, within=150)
+
+
+@case("registration-refused", api=f"http://{SERVER}:21121")
+def registration_refused(c):
+    """The server says no, here because an administrator blocked the device,
+    and has no HTTPS: updates go by the address the Companion's use, too."""
+    # No clock may decide here
+    c.settings(stop_at="watched", unregistered=600, total=600)
+    c("systemctl restart neodesk")
+    c.policy("Y")
+    c.stopped_at("watched")
+    c.world.console("POST", f"/api/devices/{c.id}/ban", {"reason": "update test"})
+    c.settings(unregistered=600, total=600)
     c.wait("the new version failed", c.failed)
-    c.ends(c.world.old, "failed", reason="did not take")
+    c.wait("the old version is back", lambda: c.running() == c.world.old)
+    c.watcher_said("rejected: true", "refused the registration")
+    c.world.console("POST", f"/api/devices/{c.id}/unban", {})
+    c.ends(c.world.old, "failed", reason="refused the registration", within=90)
     assert c.failed() == c.world.new
 
 
@@ -385,7 +435,7 @@ def cut(step, how, version, release="good", state="idle", unit="neodesk"):
         else:
             c.kill_service(unit, **calm)
         c.ends(getattr(c.world, version), state)
-    CASES[f"{how}-at-{step}"] = (release, run)
+    case(f"{how}-at-{step}", release)(run)
 
 
 for way in ("power", "kill9"):
@@ -572,11 +622,11 @@ def main():
     wanted = args.cases or list(CASES)
 
     def one(name):
-        release, run = CASES[name]
+        release, api, run = CASES[name]
         began, c = time.monotonic(), None
         try:
             c = Computer(world, name)
-            c.install(release)
+            c.install(release, api)
             run(c)
             result = "PASS"
         except Exception as err:

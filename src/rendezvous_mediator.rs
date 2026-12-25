@@ -661,6 +661,8 @@ impl RendezvousMediator {
                         notify_android_needs_deploy();
                     }
                     Ok(register_pk_response::Result::NOT_SUPPORT) => {
+                        #[cfg(target_os = "linux")]
+                        crate::updater::headless::note_rejected();
                         self.handle_key_refused();
                     }
                     _ => {

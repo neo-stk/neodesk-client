@@ -45,7 +45,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use trial::{Accepted, Live, Place, State, Trial};
+use trial::{Answer, Answered, Back, Live, Place, State, Trial};
 
 /// What a caller hears while an update has the service.
 pub(crate) const UPDATING_TEXT: &str =
@@ -65,7 +65,8 @@ const UNPACKED_AT_MOST: u64 = 1024 * 1024 * 1024;
 
 /// Since when an update has the service to itself.
 static HOLD: Mutex<Option<Instant>> = Mutex::new(None);
-/// The trial this process is the new version of, until the server took it.
+/// The trial whose watcher waits for this process to register: as the new
+/// version, or as the old one that is asked whether it can.
 static ON_TRIAL: Mutex<Option<Trial>> = Mutex::new(None);
 static ASKED: AtomicBool = AtomicBool::new(false);
 
@@ -78,7 +79,7 @@ fn unpoisoned<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// took it, since that one may have to go again.
 pub(crate) fn sessions_held() -> bool {
     unpoisoned(&HOLD).map_or(false, |since| since.elapsed() < HOLD_AT_MOST)
-        || unpoisoned(&ON_TRIAL).is_some()
+        || unpoisoned(&ON_TRIAL).as_ref().map_or(false, |trial| trial.back.is_none())
 }
 
 struct Hold;
@@ -193,25 +194,52 @@ pub(crate) fn report() -> serde_json::Value {
     serde_json::json!(trial::read_state(&Place::system()))
 }
 
-/// The ID server took this device's key. In a new version that is what the
-/// watcher waits for.
-pub(crate) fn note_accepted() {
-    let mut on_trial = unpoisoned(&ON_TRIAL);
-    let Some(trial) = on_trial.as_ref() else {
-        return;
-    };
-    let accepted = Accepted {
+fn tell_watcher(trial: &Trial, answer: Answer) -> bool {
+    let word = Answered {
         trial: trial.number.clone(),
         version: crate::VERSION.to_owned(),
         pid: std::process::id(),
-        started_at: hbb_common::get_time() / 1000,
+        at: hbb_common::get_time() / 1000,
     };
-    match trial::write_accepted(&Place::system(), &accepted) {
+    match trial::write_answer(&Place::system(), answer, &word) {
         Ok(()) => {
-            log::info!("The server took {}, update {}", crate::VERSION, trial.number);
-            *on_trial = None;
+            log::info!("Registration of {}: {answer:?}, update {}", crate::VERSION, trial.number);
+            true
         }
-        Err(err) => log::error!("The update check doesn't hear of the registration: {err}"),
+        Err(err) => {
+            log::error!("The update check doesn't hear of the registration: {err}");
+            false
+        }
+    }
+}
+
+/// The ID server took this device's key. In a trial that is what the watcher
+/// waits for.
+pub(crate) fn note_accepted() {
+    let mut on_trial = unpoisoned(&ON_TRIAL);
+    if on_trial.as_ref().map_or(false, |trial| tell_watcher(trial, Answer::Accepted)) {
+        *on_trial = None;
+    }
+}
+
+/// The ID server refused this device's key in so many words, which is more
+/// than no answer. Counts for a new version only, and the first time says it.
+pub(crate) fn note_rejected() {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let on_trial = unpoisoned(&ON_TRIAL);
+    if let Some(trial) = on_trial.as_ref().filter(|trial| trial.back.is_none()) {
+        if !SAID.load(Ordering::SeqCst) && tell_watcher(trial, Answer::Rejected) {
+            SAID.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Whether the watcher of `trial` waits for the registration of `version`.
+fn waited_for(trial: &Trial, version: &str) -> bool {
+    match trial.back {
+        None => trial.to == version,
+        Some(Back::AskOld) => trial.from == version,
+        Some(_) => false,
     }
 }
 
@@ -222,10 +250,10 @@ pub(crate) fn start() {
     }
     let place = Place::system();
     match trial::read_trial(&place) {
-        Ok(Some(trial)) if trial.to == crate::VERSION && trial.back.is_none() => {
-            // The server has to say yes to this version, not to the one before
+        Ok(Some(trial)) if waited_for(&trial, crate::VERSION) => {
+            // The server has to say yes to this process, not to one before
             Config::set_key_confirmed(false);
-            if let Err(err) = trial::forget_accepted(&place) {
+            if let Err(err) = trial::forget_answers(&place) {
                 log::error!("{err}");
             }
             *unpoisoned(&ON_TRIAL) = Some(trial);
@@ -564,6 +592,30 @@ mod tests {
         assert_eq!(wanted("1.7.2", Some("1.7.2"), false), None);
         assert_eq!(wanted("1.7.3", Some("1.7.2"), false), Some("1.7.3"));
         assert_eq!(wanted("1.7.2", Some("1.7.2"), true), Some("1.7.2"));
+    }
+
+    #[test]
+    fn the_new_version_is_waited_for_and_then_the_old_one_when_it_is_asked() {
+        let of = |back| Trial {
+            number: "7".to_owned(),
+            from: "1.7.1".to_owned(),
+            to: "1.7.2".to_owned(),
+            from_sha256: String::new(),
+            to_sha256: String::new(),
+            units: vec![],
+            started_at: 0,
+            back,
+            reason: String::new(),
+        };
+        for (back, old, new) in [
+            (None, false, true),
+            (Some(Back::AskOld), true, false),
+            (Some(Back::Failed), false, false),
+            (Some(Back::NoVerdict), false, false),
+        ] {
+            assert_eq!(waited_for(&of(back), "1.7.1"), old, "{back:?}");
+            assert_eq!(waited_for(&of(back), "1.7.2"), new, "{back:?}");
+        }
     }
 
     #[test]

@@ -12,8 +12,11 @@ pub(crate) struct Limits {
     pub settle: Duration,
     /// The service may be down this long in all
     pub down: Duration,
-    /// The server answers this long without taking the service's registration
-    pub refused: Duration,
+    /// The server answers this long while the service isn't registered: then
+    /// the old version is asked
+    pub unregistered: Duration,
+    /// The old version has this long to register, for the answer
+    pub probe: Duration,
     /// After this long without a verdict the old version comes back
     pub total: Duration,
 }
@@ -23,7 +26,8 @@ impl Default for Limits {
         Limits {
             settle: Duration::from_secs(20),
             down: Duration::from_secs(60),
-            refused: Duration::from_secs(5 * 60),
+            unregistered: Duration::from_secs(5 * 60),
+            probe: Duration::from_secs(3 * 60),
             total: Duration::from_secs(30 * 60),
         }
     }
@@ -49,18 +53,25 @@ pub(crate) struct Look {
     pub restarts: u32,
     /// The service that runs now wrote that the server took it
     pub accepted: bool,
-    /// The server answers over HTTPS
+    /// It wrote that the server refused its registration in so many words
+    pub rejected: bool,
+    /// The server answers at its API address
     pub server: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
     Healthy,
+    /// Back to the old version. With [`Back::AskOld`] that one then says
+    /// whose fault it was ([`Probe`])
     Back(Back, &'static str),
 }
 
 pub(crate) const NOT_RUNNING: &str = "the new version did not keep running";
-pub(crate) const REFUSED: &str = "the server did not take the new version";
+pub(crate) const REJECTED: &str = "the server refused the registration of the new version";
+pub(crate) const SILENCE: &str = "the server answers, but the new version is not registered";
+pub(crate) const UNREGISTERED: &str = "the new version could not register, the one before could";
+pub(crate) const NOBODY_REGISTERS: &str = "neither version could register with the server";
 pub(crate) const SERVER_AWAY: &str = "the server could not be reached";
 
 #[derive(Debug)]
@@ -70,7 +81,7 @@ pub(crate) struct Judge {
     pub waited: Duration,
     good: Duration,
     down: Duration,
-    refused: Duration,
+    unregistered: Duration,
 }
 
 impl Judge {
@@ -80,13 +91,17 @@ impl Judge {
             waited,
             good: Duration::ZERO,
             down: Duration::ZERO,
-            refused: Duration::ZERO,
+            unregistered: Duration::ZERO,
         }
     }
 
     /// Takes the look made `passed` after the one before.
     pub fn look(&mut self, passed: Duration, look: Look) -> Option<Verdict> {
         self.waited += passed;
+        // An answer, not silence: no clock decides
+        if look.rejected && !look.accepted {
+            return Some(Verdict::Back(Back::Failed, REJECTED));
+        }
         if look.restarts >= RESTARTS {
             return Some(Verdict::Back(Back::Failed, NOT_RUNNING));
         }
@@ -103,19 +118,48 @@ impl Judge {
         }
         // From the start again when the server was away: the service needs
         // its time to register with a server that came back
-        self.refused = if up && !look.accepted && look.server {
-            self.refused + passed
+        self.unregistered = if up && !look.accepted && look.server {
+            self.unregistered + passed
         } else {
             Duration::ZERO
         };
-        if self.refused >= self.limits.refused {
-            return Some(Verdict::Back(Back::Failed, REFUSED));
+        // The API answers, but the way to register may be down for every
+        // version. The one before knows
+        if self.unregistered >= self.limits.unregistered {
+            return Some(Verdict::Back(Back::AskOld, SILENCE));
         }
         // Not in the middle of settling
         if self.waited >= self.limits.total && self.good.is_zero() {
             return Some(Verdict::Back(Back::NoVerdict, SERVER_AWAY));
         }
         None
+    }
+}
+
+/// The old version is back and registers as it always did: whether it gets
+/// in says whether the new one was at fault.
+#[derive(Debug)]
+pub(crate) struct Probe {
+    limit: Duration,
+    waited: Duration,
+}
+
+impl Probe {
+    pub fn new(limits: Limits) -> Self {
+        Probe {
+            limit: limits.probe,
+            waited: Duration::ZERO,
+        }
+    }
+
+    /// Takes the look made `passed` after the one before: whether the server
+    /// took the old version since it is back.
+    pub fn look(&mut self, passed: Duration, old_accepted: bool) -> Option<(Back, &'static str)> {
+        self.waited += passed;
+        if old_accepted {
+            return Some((Back::Failed, UNREGISTERED));
+        }
+        (self.waited >= self.limit).then_some((Back::NoVerdict, NOBODY_REGISTERS))
     }
 }
 
@@ -128,6 +172,7 @@ mod tests {
         service: Service::Up,
         restarts: 0,
         accepted: false,
+        rejected: false,
         server: true,
     };
 
@@ -186,8 +231,41 @@ mod tests {
     }
 
     #[test]
-    fn a_server_that_answers_and_doesnt_take_it_refused() {
-        assert_eq!(judge(|_| UP), (Verdict::Back(Back::Failed, REFUSED), 300));
+    fn a_registration_the_server_refuses_fails_at_once() {
+        let (verdict, secs) = judge(|at| Look { rejected: at >= 10, ..UP });
+        assert_eq!((verdict, secs), (Verdict::Back(Back::Failed, REJECTED), 10));
+        // The API can be away while the ID server answers
+        let (verdict, _) = judge(|_| Look { rejected: true, server: false, ..UP });
+        assert_eq!(verdict, Verdict::Back(Back::Failed, REJECTED));
+    }
+
+    #[test]
+    fn silence_for_five_minutes_asks_the_old_version_and_marks_nothing() {
+        assert_eq!(judge(|_| UP), (Verdict::Back(Back::AskOld, SILENCE), 300));
+    }
+
+    /// The old version registers after `taken` seconds, or never.
+    fn probe(taken: Option<u64>) -> ((Back, &'static str), u64) {
+        let mut probe = Probe::new(Limits::default());
+        for n in 1..10_000 {
+            let secs = n * TICK.as_secs();
+            if let Some(answer) = probe.look(TICK, taken.map_or(false, |at| secs >= at)) {
+                return (answer, secs);
+            }
+        }
+        panic!("no answer");
+    }
+
+    #[test]
+    fn the_old_version_registers_so_the_new_one_failed() {
+        assert_eq!(probe(Some(20)), ((Back::Failed, UNREGISTERED), 20));
+        // In the last moment too
+        assert_eq!(probe(Some(180)).0, (Back::Failed, UNREGISTERED));
+    }
+
+    #[test]
+    fn the_old_version_doesnt_register_either_so_it_was_the_server() {
+        assert_eq!(probe(None), ((Back::NoVerdict, NOBODY_REGISTERS), 180));
     }
 
     #[test]
@@ -200,7 +278,7 @@ mod tests {
     fn a_server_that_comes_back_gets_the_whole_time_again() {
         // Away from minute 4 to 10: the 4 minutes before don't count
         let (verdict, secs) = judge(|at| Look { server: !(240..600).contains(&at), ..UP });
-        assert_eq!((verdict, secs), (Verdict::Back(Back::Failed, REFUSED), 895));
+        assert_eq!((verdict, secs), (Verdict::Back(Back::AskOld, SILENCE), 895));
     }
 
     #[test]
