@@ -6628,8 +6628,9 @@ pub(crate) fn admins_alone(object: &Path) -> ResultType<()> {
     let (owner, dacl) = acl::owner_and_dacl(object)?;
     if !crate::onboard::install_file::only_admins_can_write(owner.as_deref(), dacl.as_deref()) {
         bail!(
-            "someone other than the system and administrators can change {}",
-            object.display()
+            "someone other than the system and administrators can change {}, its owner is {}",
+            object.display(),
+            owner.as_deref().unwrap_or("unknown")
         );
     }
     Ok(())

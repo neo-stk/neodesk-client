@@ -456,8 +456,10 @@ fn own_folder(dir: &std::path::Path) -> std::io::Result<()> {
 }
 
 /// Writes the install-time file and takes its inherited rights away:
-/// Administrators (S-1-5-32-544) and SYSTEM (S-1-5-18) only. Next to it
-/// first, then in its place, so it never keeps another account's file.
+/// Administrators (S-1-5-32-544) and SYSTEM (S-1-5-18) only, and it belongs
+/// to Administrators: an owner may always change the rights, and Windows
+/// makes some administrators' accounts the owner of what they create. Next to
+/// it first, then in its place, so it never keeps another account's file.
 pub fn write_install_file(text: &str) -> std::io::Result<()> {
     write_install_file_at(&install_file_path(), text)
 }
@@ -472,17 +474,23 @@ fn write_install_file_at(path: &std::path::Path, text: &str) -> std::io::Result<
         _ => {}
     }
     std::fs::write(&next, text)?;
-    let status = std::process::Command::new("icacls")
-        .arg(&next)
-        .args(["/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F"])
-        .stdout(std::process::Stdio::null())
-        .status()?;
-    if !status.success() {
-        let _ = std::fs::remove_file(&next);
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "icacls did not restrict the install file",
-        ));
+    let rights: [&[&str]; 2] = [
+        &["/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F"],
+        &["/setowner", "*S-1-5-32-544"],
+    ];
+    for args in rights {
+        let status = std::process::Command::new("icacls")
+            .arg(&next)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .status()?;
+        if !status.success() {
+            let _ = std::fs::remove_file(&next);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "icacls did not restrict the install file",
+            ));
+        }
     }
     std::fs::rename(&next, path)
 }
@@ -548,7 +556,8 @@ mod tests {
             eprintln!("skipped: the folder belongs to administrators");
             return;
         }
-        use crate::platform::windows::admins_file_text;
+        use crate::platform::windows::{admins_alone, admins_file_text};
+        let refused = |path: &std::path::Path| admins_alone(path).err().map(|err| err.to_string());
         let root = std::env::temp_dir().join(format!("nd-headless-{}", hbb_common::rand::random::<u32>()));
         let dir = root.join("NeoDesk Headless");
         let file = dir.join("neodesk-install.txt");
@@ -562,6 +571,7 @@ mod tests {
         std::fs::write(&file, "server=other.example").unwrap();
         let planted = admins_file_text(&file);
         let written = write_install_file_at(&file, "server=desk.example.com");
+        let why = (refused(&dir), refused(&file));
         let own = admins_file_text(&file);
         let again = write_install_file_at(&file, "server=new.example.com");
         let second = admins_file_text(&file);
@@ -569,6 +579,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(planted, None);
         written.unwrap();
+        assert_eq!(why, (None, None));
         assert_eq!(own.as_deref(), Some("server=desk.example.com"));
         again.unwrap();
         assert_eq!(second.as_deref(), Some("server=new.example.com"));
