@@ -424,26 +424,29 @@ mod platform {
         ))
     }
 
+    /// How many lines of `list` name an update. None when it failed without
+    /// naming one: whether updates wait is not known then. (dnf ends with 100
+    /// when there are some.)
+    fn waiting(list: &str, update: &str) -> Option<u32> {
+        sh(&format!(
+            "out=$({list} 2>/dev/null); code=$?; n=$(printf '%s\\n' \"$out\" | grep -c '{update}'); echo \"$n\"; [ \"$n\" -gt 0 ] || [ $code = 0 ]"
+        ))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+    }
+
     fn os_updates() -> Option<Check> {
         let count = if has("apt-get") {
-            sh("apt-get -s -o Debug::NoLocking=true upgrade 2>/dev/null | grep -c '^Inst '")
-                .ok()
-                .or(Some("0".to_owned()))
+            waiting("apt-get -s -o Debug::NoLocking=true upgrade", "^Inst ")
         } else if has("dnf") {
-            sh("dnf -q check-update 2>/dev/null | grep -c '^[[:alnum:]]'; true").ok()
+            waiting("dnf -q check-update", "^[[:alnum:]]")
         } else if has("zypper") {
-            sh("zypper -q --non-interactive list-updates 2>/dev/null | grep -c '^v '; true").ok()
+            waiting("zypper -q --non-interactive list-updates", "^v ")
         } else {
             None
         }?;
-        let count = count
-            .trim()
-            .lines()
-            .next()
-            .unwrap_or("0")
-            .trim()
-            .parse::<u32>()
-            .unwrap_or(0);
         Some(Check::new(
             "os_updates",
             count == 0,
@@ -535,6 +538,18 @@ mod platform {
             return parse_package_lines(&text);
         }
         Vec::new()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_failed_update_check_is_not_no_updates() {
+            assert_eq!(waiting("true", "^v "), Some(0));
+            assert_eq!(waiting("exit 106;", "^v "), None);
+            assert_eq!(waiting("echo 'v a'; echo 'v b'; exit 100;", "^v "), Some(2));
+        }
     }
 }
 
