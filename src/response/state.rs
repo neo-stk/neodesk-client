@@ -328,6 +328,7 @@ impl Lasting {
         // The state file couldn't be read: the server's state settles
         // what holds, whatever its revision, and rules it doesn't name go
         let settle = std::mem::take(&mut self.unreadable);
+        let prev_revision = self.saved.revision;
         if settle {
             self.release_pending = true;
         }
@@ -352,13 +353,11 @@ impl Lasting {
                     self.until_deadline = Some(arrived + left);
                     iso.until = Some(wire::format_time(now.wall + ChronoDuration::milliseconds(left as i64)));
                 }
-                // A null list keeps the one in force. While the rules are
-                // out of force the tick puts the saved ones back, and a new
-                // list waits for that, so a change can't release it
+                // A null list keeps the one in force. A new list applies in
+                // place even while the rules are out of force: refresh keeps
+                // the new addresses saved and retries them, it never releases
                 if let Some(allow) = new.allow.as_ref().filter(|a| a.version != iso.allow_version) {
-                    if self.out_of_force.is_none() {
-                        changed |= self.refresh(allow, now, enf, true);
-                    }
+                    changed |= self.refresh(allow, now, enf, true);
                 }
             }
             return changed;
@@ -382,8 +381,11 @@ impl Lasting {
         }
         match &state.isolation {
             None => {
-                // Rules nothing saved stands behind go too
-                self.release_pending |= self.saved.isolation.is_none() && enf.rules_present() == Some(true);
+                // Rules nothing saved stands behind go too. The server wants
+                // no isolation, so release them even when the firewall can't
+                // be listed: a release of nothing is harmless and a release
+                // that fails is retried at every tick
+                self.release_pending |= self.saved.isolation.is_none() && enf.rules_present() != Some(false);
                 self.release_isolation(enf, "");
             }
             Some(new) => {
@@ -403,9 +405,13 @@ impl Lasting {
                     None => {
                         self.set_outcome("refused", code::INVALID_COMMAND, "");
                         // The server still holds the isolation; a pending
-                        // release from an unreadable state must not take the
-                        // rules away while no list can be built yet
+                        // release must not take the rules away while no list
+                        // can be built yet
                         self.release_pending = false;
+                        if settle {
+                            self.keep_unreadable(prev_revision);
+                            return false;
+                        }
                         return true;
                     }
                 };
@@ -418,10 +424,16 @@ impl Lasting {
                 let plan = match enf.plan(&allow, &keep, true) {
                     Ok(plan) => plan,
                     Err((c, message)) => {
-                        // The names didn't resolve: keep an isolation already
-                        // in force and report the failure
+                        // The names didn't resolve (often a start before DNS
+                        // is up): keep an isolation already in force, keep the
+                        // rules found on an unreadable state and settle again
+                        // on the next answer, and report the failure
                         let outcome =
                             if is_refusal(c) && state.block.is_none() { "refused" } else { "failed" };
+                        if settle {
+                            self.keep_unreadable(prev_revision);
+                            return false;
+                        }
                         self.set_outcome(outcome, c, &message);
                         return true;
                     }
@@ -465,28 +477,39 @@ impl Lasting {
                         self.release_pending = false;
                     }
                     Err((c, message)) => {
-                        // The new rules didn't apply. If an isolation from an
-                        // earlier revision is still in force, keep it and
-                        // report the failed change, with no gap. Otherwise
-                        // keep the server's new isolation saved and try again
-                        // at every tick instead of releasing it, so a change
-                        // that arrives while the firewall is off is not lost.
+                        // The new rules didn't apply.
                         let outcome =
                             if is_refusal(c) && state.block.is_none() { "refused" } else { "failed" };
-                        let had_old = self.saved.isolation.is_some();
+                        if self.saved.isolation.is_none() {
+                            // Nothing was in force. A fresh isolation isn't
+                            // kept (the server resends it while it is
+                            // unconfirmed); but rules found on an unreadable
+                            // state stay and the next answer settles anew.
+                            if settle {
+                                self.keep_unreadable(prev_revision);
+                                return false;
+                            }
+                            self.set_outcome(outcome, c, &message);
+                            return true;
+                        }
                         let old_in_force = self.saved.isolation.as_ref().map_or(false, |old| {
                             let old = saved_plan(old);
                             enf.check(&old).is_ok() || enf.isolate(&old).is_ok()
                         });
-                        // A fresh isolation that never applied isn't kept: the
-                        // server resends it while it is unconfirmed. An old
-                        // one still in force stays as it is. Only an isolation
-                        // that was in force and can't be set now is kept and
-                        // retried below.
-                        if old_in_force || !had_old {
+                        if old_in_force {
+                            // The earlier isolation is back in force: it is no
+                            // longer out of force, and the change's failure is
+                            // reported with no gap.
+                            self.out_of_force = None;
+                            self.lapsed = None;
                             self.set_outcome(outcome, c, &message);
                             return true;
                         }
+                        // An isolation that was in force and can't be set now
+                        // (the firewall is off): keep the server's new list
+                        // saved and retry it at every tick instead of
+                        // releasing it, so a change that arrives while the
+                        // firewall is off is not lost.
                         self.until_deadline = until_left.map(|left| arrived + left as u64);
                         if until.is_none() {
                             self.until_deadline = None;
@@ -503,6 +526,17 @@ impl Lasting {
             }
         }
         true
+    }
+
+    /// The server still wants the isolation but it could not be put in force
+    /// while settling an unreadable state (DNS not up yet, the firewall not
+    /// ready, or no list to build one from). Keep the rules found on disk,
+    /// leave the state unreadable so the next answer settles it anew whatever
+    /// its revision, and don't advance or persist a released state.
+    fn keep_unreadable(&mut self, prev_revision: u64) {
+        self.unreadable = true;
+        self.release_pending = false;
+        self.saved.revision = prev_revision;
     }
 
     /// Applies `allow` in place, keeping every address allowed before.
@@ -524,6 +558,7 @@ impl Lasting {
         if plan == old && iso.allow_version == allow.version {
             return false;
         }
+        let mut applied = false;
         if plan != old {
             if let Err((c, message)) = enf.isolate(&plan) {
                 // The old rules go back unless the platform kept them
@@ -544,13 +579,24 @@ impl Lasting {
                 }
                 return true;
             }
+            applied = true;
         }
         let (targets, resolvers) = plan_to_saved(&plan);
-        let iso = self.saved.isolation.as_mut().unwrap();
-        iso.targets = targets;
-        iso.resolvers = resolvers;
-        iso.allow = allow_to_json(allow);
-        iso.allow_version = allow.version.clone();
+        {
+            let iso = self.saved.isolation.as_mut().unwrap();
+            iso.targets = targets;
+            iso.resolvers = resolvers;
+            iso.allow = allow_to_json(allow);
+            iso.allow_version = allow.version.clone();
+        }
+        if applied {
+            // The new list is in force now: no longer out of force, and the
+            // outcome from before the lapse comes back
+            self.out_of_force = None;
+            if let Some((outcome, c, message)) = self.lapsed.take() {
+                self.set_outcome(&outcome, &c, &message);
+            }
+        }
         true
     }
 
@@ -1259,14 +1305,126 @@ mod tests {
         let mut fw = Fake { rules: Some(Plan::default()), ..Default::default() };
         let mut s = Lasting::unreadable(at(0));
         s.restore(&mut fw, at(0));
-        // The server still holds the isolation but sends no list (it took the
-        // isolation from the device's report and can't build one)
+        // The server holds the isolation but sends no list yet (it took the
+        // isolation from the device's report and can't build one): the rules
+        // stay and the state stays unreadable, not released
         let mut ans = state(5, false, true, None, 'c');
         ans["isolation"]["allow"] = Value::Null;
-        s.on_answer(Some(&ans), &me(), at(10), &mut fw);
-        assert_eq!(s.report(at(11))["code"], "invalid_command");
+        assert!(!s.on_answer(Some(&ans), &me(), at(10), &mut fw));
+        assert_eq!(s.report(at(11))["isolated"], true);
+        assert_eq!(s.report(at(11))["code"], STATE_UNREADABLE);
         s.tick(at(25), &mut fw);
-        assert!(fw.rules.is_some(), "the rules must stay while the server still wants the computer isolated");
+        assert!(fw.rules.is_some(), "the rules stay while the server still wants isolation");
+        // A later answer brings the list: now it settles, isolates and saves
+        assert!(s.on_answer(Some(&state(5, false, true, None, 'c')), &me(), at(30), &mut fw));
+        assert!(fw.rules.is_some());
+        let r = s.report(at(31));
+        assert_eq!(r["isolated"], true);
+        assert_eq!(r["revision"], 5);
+        assert_eq!(r["allow_version"], "c".repeat(64));
+    }
+
+    #[test]
+    fn a_broken_state_whose_names_dont_resolve_keeps_the_rules() {
+        let mut fw = Fake { rules: Some(Plan::default()), unresolved: true, ..Default::default() };
+        let mut s = Lasting::unreadable(at(0));
+        s.restore(&mut fw, at(0));
+        // The server wants the isolation but its names don't resolve yet (a
+        // start before DNS is up): the rules stay, not released
+        assert!(!s.on_answer(Some(&state(5, false, true, None, 'c')), &me(), at(10), &mut fw));
+        assert_eq!(s.report(at(11))["isolated"], true);
+        s.tick(at(25), &mut fw);
+        assert!(fw.rules.is_some(), "a start that can't resolve must not drop the rules");
+        // DNS comes up: the next answer settles and isolates
+        fw.unresolved = false;
+        assert!(s.on_answer(Some(&state(5, false, true, None, 'c')), &me(), at(30), &mut fw));
+        assert!(fw.rules.is_some());
+        let r = s.report(at(31));
+        assert_eq!(r["isolated"], true);
+        assert_eq!(r["revision"], 5);
+    }
+
+    #[test]
+    fn a_broken_state_whose_firewall_is_off_keeps_the_rules() {
+        let mut fw = Fake {
+            rules: Some(Plan::default()),
+            out_of_force: Some(code::FIREWALL_UNAVAILABLE),
+            ..Default::default()
+        };
+        let mut s = Lasting::unreadable(at(0));
+        s.restore(&mut fw, at(0));
+        // The firewall is off: the server's isolation can't be put in force,
+        // but the rules found stay and the state stays unreadable
+        assert!(!s.on_answer(Some(&state(5, false, true, None, 'c')), &me(), at(10), &mut fw));
+        assert_eq!(s.report(at(11))["isolated"], true);
+        s.tick(at(25), &mut fw);
+        assert!(fw.rules.is_some(), "a firewall that is off must not drop the rules");
+        // The firewall comes back: the next answer settles and isolates
+        fw.out_of_force = None;
+        assert!(s.on_answer(Some(&state(5, false, true, None, 'c')), &me(), at(30), &mut fw));
+        assert!(fw.rules.is_some());
+        assert_eq!(s.report(at(31))["isolated"], true);
+    }
+
+    #[test]
+    fn a_change_that_fails_while_the_old_isolation_is_back_stays_isolated_and_failed() {
+        let (mut s, mut fw) = (fresh(), Fake::default());
+        s.on_answer(Some(&state(2, false, true, None, 'c')), &me(), at(0), &mut fw);
+        s.on_answer(Some(&state(2, false, true, None, 'c')), &me(), at(10), &mut fw);
+        // The firewall goes off and the isolation lapses out of force
+        fw.out_of_force = Some(code::FIREWALL_UNAVAILABLE);
+        assert!(s.tick(at(20), &mut fw));
+        assert_eq!(s.report(at(21))["isolated"], false);
+        // The firewall holds the old rules again, but a change at a higher
+        // revision can't be applied
+        fw.out_of_force = None;
+        fw.fail_isolate = Some("failed");
+        fw.fail_once = true;
+        fw.keeps_on_failure = true;
+        assert!(s.on_answer(Some(&state(3, true, true, None, 'd')), &me(), at(30), &mut fw));
+        let r = s.report(at(31));
+        assert_eq!(r["isolated"], true, "the old isolation is back in force");
+        assert_eq!(r["outcome"], "failed");
+        assert_eq!(r["revision"], 3);
+        // The next tick must not report the failed change as done
+        assert!(!s.tick(at(40), &mut fw));
+        assert_eq!(s.report(at(41))["outcome"], "failed");
+        assert_eq!(s.report(at(41))["isolated"], true);
+    }
+
+    #[test]
+    fn a_new_list_at_the_same_revision_applies_while_the_firewall_is_off() {
+        let (mut s, mut fw) = (fresh(), Fake::default());
+        s.on_answer(Some(&state(2, false, true, None, 'c')), &me(), at(0), &mut fw);
+        s.on_answer(Some(&state(2, false, true, None, 'c')), &me(), at(10), &mut fw);
+        // The firewall goes off and the isolation lapses out of force
+        fw.out_of_force = Some(code::FIREWALL_UNAVAILABLE);
+        assert!(s.tick(at(15), &mut fw));
+        // The server then moves its address and sends a new list at the same
+        // revision, while the isolation is still out of force
+        fw.api_addr = Some("192.0.2.99");
+        s.on_answer(Some(&state(2, false, true, None, 'd')), &me(), at(20), &mut fw);
+        // The new list is kept, not dropped for being out of force
+        assert_eq!(s.report(at(21))["allow_version"], "d".repeat(64));
+        // The firewall comes back: the saved new list is what goes in force
+        fw.out_of_force = None;
+        assert!(s.tick(at(30), &mut fw));
+        let rules = fw.rules.clone().unwrap();
+        let addrs: BTreeSet<String> = rules.targets.iter().map(|t| t.addr.to_string()).collect();
+        assert!(addrs.contains("192.0.2.99"), "the new address must be in force");
+        assert_eq!(s.report(at(31))["isolated"], true);
+    }
+
+    #[test]
+    fn a_release_with_an_unlistable_firewall_removes_leftover_rules() {
+        // A crash left NeoDesk's rules with no saved isolation, and the
+        // firewall can't be listed yet
+        let mut fw = Fake { rules: Some(Plan::default()), list_fails: true, ..Default::default() };
+        let mut s = fresh();
+        // The server says there is no isolation: the leftover rules go even
+        // though the firewall can't be listed
+        s.on_answer(Some(&state(5, false, false, None, 'c')), &me(), at(0), &mut fw);
+        assert!(fw.rules.is_none(), "leftover rules must be removed on an explicit release");
     }
 
     #[test]

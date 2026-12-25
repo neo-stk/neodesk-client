@@ -479,10 +479,10 @@ impl Enforcer for System {
                 return Some(false);
             };
             match run(&nft, &["list", "tables"], None) {
-                Ok(out) => Some(
-                    out.lines()
-                        .any(|line| line.split_whitespace().last() == Some(rules::NFT_TABLE)),
-                ),
+                Ok(out) => Some(out.lines().any(|line| {
+                    line.split_whitespace().collect::<Vec<_>>()
+                        == ["table", "inet", rules::NFT_TABLE]
+                })),
                 Err(_) => None,
             }
         }
