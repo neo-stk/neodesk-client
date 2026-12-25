@@ -69,10 +69,13 @@ class UserModel {
 
   /// Signs out at [apiServer], the server the account belongs to, without
   /// the waiting dialog of logOut: the computer moved to another server.
+  /// The account is forgotten first: requests read its token when they
+  /// start, and the old server may take a while to answer.
   Future<void> _signOutAt(String apiServer) async {
+    final headers = getHttpHeaders();
+    headers['Content-Type'] = 'application/json';
+    await reset(resetOther: true);
     try {
-      final headers = getHttpHeaders();
-      headers['Content-Type'] = 'application/json';
       await http
           .post(Uri.parse('$apiServer/api/logout'),
               body: jsonEncode({
@@ -84,7 +87,6 @@ class UserModel {
     } catch (e) {
       debugPrint('request /api/logout of the old server failed: $e');
     }
-    await reset(resetOther: true);
   }
 
   UserModel(this.parent) {
@@ -101,12 +103,12 @@ class UserModel {
     if (bind.isDisableAccount()) return;
     networkError.value = '';
     networkErrorFromServer.value = false;
+    if (await accountServer.check()) return;
     final token = bind.mainGetLocalOption(key: 'access_token');
     if (token == '') {
       await updateOtherModels();
       return;
     }
-    if (await accountServer.check()) return;
     _updateLocalUserInfo();
     final url = await bind.mainGetApiServer();
     final body = {
@@ -226,6 +228,8 @@ class UserModel {
   Future<void> logOut({String? apiServer}) async {
     final tag = gFFI.dialogManager.showLoading(translate('Waiting'));
     try {
+      // Without a server given: at the account's own one
+      if (apiServer == null && await accountServer.check()) return;
       final url = apiServer ?? await bind.mainGetApiServer();
       final authHeaders = getHttpHeaders();
       authHeaders['Content-Type'] = "application/json";
