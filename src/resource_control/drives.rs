@@ -189,7 +189,7 @@ pub struct Watch {
     pub known: Option<Vec<String>>,
     /// Reports not sent yet
     pub pending: Vec<Value>,
-    /// The API the pending reports are for
+    /// The server the pending reports are for
     pub server: String,
     /// So many of the next reports go one by one: the server refused them
     /// together
@@ -233,8 +233,7 @@ impl Watch {
         self.logging = Some(logging);
     }
 
-    /// The reports go to the API at `server`: the ones for another are
-    /// dropped.
+    /// The reports go to `server`: the ones for another are dropped.
     pub fn report_to(&mut self, server: &str) {
         if self.server != server {
             self.pending.clear();
@@ -468,7 +467,8 @@ mod host {
     }
 
     /// Looks at the drives when it is time and answers the reports to
-    /// send to the API at `server`. Blocking: off the async loop.
+    /// send to `server` (its key, which stays when its address changes).
+    /// Blocking: off the async loop.
     pub fn due(server: &str) -> Vec<Value> {
         with_host(|host| {
             let logging = match &host.watch.logging {
@@ -627,13 +627,13 @@ mod tests {
         let mut watch = Watch::parse(r#"["usb:a"]"#);
         assert_eq!(watch.known, Some(vec!["usb:a".to_owned()]), "saved by an earlier version");
         watch.set_rules(usb.clone());
-        watch.report_to("https://one.example");
+        watch.report_to("key one");
         watch.look(&[stick("a", 1, 2), stick("b", 1, 3)], &usb, "t1");
 
         let mut watch = Watch::parse(&watch.text());
         // The switches are known before the server can be asked again
         assert_eq!(watch.logging, Some(usb.clone()));
-        watch.report_to("https://one.example");
+        watch.report_to("key one");
         watch.look(&[stick("b", 1, 3), stick("c", 1, 4)], &usb, "t2");
         let products: Vec<_> = watch.batch().iter().map(|e| e["product_id"].clone()).collect();
         assert_eq!(products, ["0003", "0004"]);
@@ -641,7 +641,7 @@ mod tests {
         watch.sent(1);
         let mut watch = Watch::parse(&watch.text());
         assert_eq!(watch.batch().len(), 1, "a report the server took doesn't come again");
-        watch.report_to("https://two.example");
+        watch.report_to("key two");
         assert!(watch.batch().is_empty(), "another server gets none of them");
     }
 

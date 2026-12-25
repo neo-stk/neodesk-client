@@ -16,7 +16,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hbb_common::{config::Config, lazy_static, log, tokio};
+use hbb_common::{
+    config::{keys::OPTION_KEY, Config},
+    lazy_static, log, tokio,
+};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::ipc::{self, Data, ResourcePolicyToken};
@@ -369,7 +372,8 @@ async fn send_drive_events(base: &str, device_id: &str, token: &str) {
     if !resource_control::is_elevated() {
         return;
     }
-    let server = base.to_owned();
+    let key = Config::get_option(OPTION_KEY);
+    let server = if key.trim().is_empty() { base.to_owned() } else { key.trim().to_owned() };
     let Ok(events) = tokio::task::spawn_blocking(move || resource_control::drives::due(&server)).await
     else {
         return;
