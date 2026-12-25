@@ -7,9 +7,10 @@
 //! numbers belong to the running service. It reads what that service wrote
 //! down, looks whether it runs, and asks the server whether it is there.
 //!
-//! Silence doesn't say whose fault it is: the server can answer while the way
-//! to register is down. The old version then comes back first, and whether
-//! it registers decides about the new one ([`ask_old`]).
+//! A new version that isn't registered doesn't say whose fault that is: the
+//! way to register can be down, and a refusal can be about the device. The old
+//! version then comes back first, and what the server answers it decides about
+//! the new one ([`ask_old`]).
 //!
 //! Every step can be repeated: after a power loss systemd starts it again,
 //! and it goes on from what the disk says.
@@ -199,17 +200,18 @@ fn says(place: &Place, trial: &Trial, version: &str, answer: Answer) -> bool {
 /// program was installed meanwhile.
 fn ask_old(place: &Place, trial: &Trial, limits: Limits) -> ResultType<Option<(Back, &'static str)>> {
     let old = installed(place);
-    let mut probe = Probe::new(limits);
+    let mut probe = Probe::new(limits, &trial.reason);
     let mut last = Instant::now();
     loop {
         std::thread::sleep(TICK);
         if installed(place) != old || !super::is_portable() {
             return Ok(None);
         }
-        let accepted = says(place, trial, &trial.from, Answer::Accepted);
+        let said = |answer| says(place, trial, &trial.from, answer);
+        let (accepted, rejected) = (said(Answer::Accepted), said(Answer::Rejected));
         let passed = last.elapsed();
         last = Instant::now();
-        if let Some(answer) = probe.look(passed, accepted) {
+        if let Some(answer) = probe.look(passed, accepted, rejected) {
             return Ok(Some(answer));
         }
     }

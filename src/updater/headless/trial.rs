@@ -115,8 +115,8 @@ pub(crate) enum Back {
     Failed,
     /// Nobody could say: tried again later
     NoVerdict,
-    /// The old version is asked first: it registers, so the new one failed,
-    /// or it can't either
+    /// The old version is asked first: the server takes it, so the new one
+    /// failed, or it doesn't get in either
     AskOld,
 }
 

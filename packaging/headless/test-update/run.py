@@ -386,21 +386,24 @@ def registration_down(c):
 
 @case("registration-refused", api=f"http://{SERVER}:21121")
 def registration_refused(c):
-    """The server says no, here because an administrator blocked the device,
-    and has no HTTPS: updates go by the address the Companion's use, too."""
+    """The server says no to the device, here because an administrator blocked
+    it: to the new version and to the old one, so neither is at fault. Its
+    refusals are never about a version, so only a unit test has that case.
+    The API has no HTTPS: updates go by the address the Companion's use."""
     # No clock may decide here
-    c.settings(stop_at="watched", unregistered=600, total=600)
+    slow = {"unregistered": 600, "probe": 600, "total": 600}
+    c.settings(stop_at="watched", **slow)
     c("systemctl restart neodesk")
     c.policy("Y")
     c.stopped_at("watched")
     c.world.console("POST", f"/api/devices/{c.id}/ban", {"reason": "update test"})
-    c.settings(unregistered=600, total=600)
-    c.wait("the new version failed", c.failed)
-    c.wait("the old version is back", lambda: c.running() == c.world.old)
-    c.watcher_said("rejected: true", "refused the registration")
+    c.settings(**slow)
+    c.wait("both were asked", lambda: c.state()["state"] == "rolled_back")
+    c.watcher_said("rejected: true", "the server refused the registration of the new version", f"{c.world.old} is back", "the server refuses this device")
+    assert c.running() == c.world.old and not c.failed(), c.standing()
+    c.say(f"blocked: {c.running()} runs, console: {json.dumps(c.state())}, failed mark: none")
     c.world.console("POST", f"/api/devices/{c.id}/unban", {})
-    c.ends(c.world.old, "failed", reason="refused the registration", within=90)
-    assert c.failed() == c.world.new
+    c.ends(c.world.new, within=150)
 
 
 @case("server-away")

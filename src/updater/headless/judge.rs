@@ -70,6 +70,9 @@ pub(crate) enum Verdict {
 pub(crate) const NOT_RUNNING: &str = "the new version did not keep running";
 pub(crate) const REJECTED: &str = "the server refused the registration of the new version";
 pub(crate) const SILENCE: &str = "the server answers, but the new version is not registered";
+pub(crate) const REJECTED_ALONE: &str =
+    "the server refused the new version, but took the one before";
+pub(crate) const DEVICE_REJECTED: &str = "the server refuses this device, whatever the version";
 pub(crate) const UNREGISTERED: &str = "the new version could not register, the one before could";
 pub(crate) const NOBODY_REGISTERS: &str = "neither version could register with the server";
 pub(crate) const SERVER_AWAY: &str = "the server could not be reached";
@@ -98,9 +101,11 @@ impl Judge {
     /// Takes the look made `passed` after the one before.
     pub fn look(&mut self, passed: Duration, look: Look) -> Option<Verdict> {
         self.waited += passed;
-        // An answer, not silence: no clock decides
+        // An answer, so no clock has to run out. It says nothing about the
+        // version: today's servers refuse a device that is blocked, deleted
+        // or has another key. The one before is asked here too
         if look.rejected && !look.accepted {
-            return Some(Verdict::Back(Back::Failed, REJECTED));
+            return Some(Verdict::Back(Back::AskOld, REJECTED));
         }
         if look.restarts >= RESTARTS {
             return Some(Verdict::Back(Back::Failed, NOT_RUNNING));
@@ -142,22 +147,40 @@ impl Judge {
 pub(crate) struct Probe {
     limit: Duration,
     waited: Duration,
+    /// The server had refused the new version, not just been silent
+    new_rejected: bool,
 }
 
 impl Probe {
-    pub fn new(limits: Limits) -> Self {
+    /// `why`: the reason the new version went back for.
+    pub fn new(limits: Limits, why: &str) -> Self {
         Probe {
             limit: limits.probe,
             waited: Duration::ZERO,
+            new_rejected: why == REJECTED,
         }
     }
 
-    /// Takes the look made `passed` after the one before: whether the server
-    /// took the old version since it is back.
-    pub fn look(&mut self, passed: Duration, old_accepted: bool) -> Option<(Back, &'static str)> {
+    /// Takes the look made `passed` after the one before: what the server
+    /// answered the old version since it is back.
+    ///
+    /// One wrong mark stays possible: when the way to register was down for
+    /// the new version and returns during these minutes, the old version gets
+    /// in and the new one is blamed. That is rare, and "Update now" and the
+    /// next release both get past the mark.
+    pub fn look(
+        &mut self,
+        passed: Duration,
+        accepted: bool,
+        rejected: bool,
+    ) -> Option<(Back, &'static str)> {
         self.waited += passed;
-        if old_accepted {
-            return Some((Back::Failed, UNREGISTERED));
+        if accepted {
+            let reason = if self.new_rejected { REJECTED_ALONE } else { UNREGISTERED };
+            return Some((Back::Failed, reason));
+        }
+        if rejected {
+            return Some((Back::NoVerdict, DEVICE_REJECTED));
         }
         (self.waited >= self.limit).then_some((Back::NoVerdict, NOBODY_REGISTERS))
     }
@@ -231,12 +254,12 @@ mod tests {
     }
 
     #[test]
-    fn a_registration_the_server_refuses_fails_at_once() {
+    fn a_registration_the_server_refuses_asks_the_old_version_at_once() {
         let (verdict, secs) = judge(|at| Look { rejected: at >= 10, ..UP });
-        assert_eq!((verdict, secs), (Verdict::Back(Back::Failed, REJECTED), 10));
+        assert_eq!((verdict, secs), (Verdict::Back(Back::AskOld, REJECTED), 10));
         // The API can be away while the ID server answers
         let (verdict, _) = judge(|_| Look { rejected: true, server: false, ..UP });
-        assert_eq!(verdict, Verdict::Back(Back::Failed, REJECTED));
+        assert_eq!(verdict, Verdict::Back(Back::AskOld, REJECTED));
     }
 
     #[test]
@@ -244,12 +267,14 @@ mod tests {
         assert_eq!(judge(|_| UP), (Verdict::Back(Back::AskOld, SILENCE), 300));
     }
 
-    /// The old version registers after `taken` seconds, or never.
-    fn probe(taken: Option<u64>) -> ((Back, &'static str), u64) {
-        let mut probe = Probe::new(Limits::default());
+    /// The new version went back for `why`. The server takes the old one
+    /// after `taken` seconds and refuses it after `refused`, or never.
+    fn probe(why: &str, taken: Option<u64>, refused: Option<u64>) -> ((Back, &'static str), u64) {
+        let mut probe = Probe::new(Limits::default(), why);
         for n in 1..10_000 {
             let secs = n * TICK.as_secs();
-            if let Some(answer) = probe.look(TICK, taken.map_or(false, |at| secs >= at)) {
+            let by = |at: Option<u64>| at.map_or(false, |at| secs >= at);
+            if let Some(answer) = probe.look(TICK, by(taken), by(refused)) {
                 return (answer, secs);
             }
         }
@@ -258,14 +283,28 @@ mod tests {
 
     #[test]
     fn the_old_version_registers_so_the_new_one_failed() {
-        assert_eq!(probe(Some(20)), ((Back::Failed, UNREGISTERED), 20));
+        assert_eq!(probe(SILENCE, Some(20), None), ((Back::Failed, UNREGISTERED), 20));
         // In the last moment too
-        assert_eq!(probe(Some(180)).0, (Back::Failed, UNREGISTERED));
+        assert_eq!(probe(SILENCE, Some(180), None).0, (Back::Failed, UNREGISTERED));
+    }
+
+    #[test]
+    fn a_refusal_of_the_new_version_alone_failed_it() {
+        assert_eq!(probe(REJECTED, Some(20), None), ((Back::Failed, REJECTED_ALONE), 20));
+    }
+
+    #[test]
+    fn a_refusal_of_both_is_about_the_device_and_ends_the_question() {
+        for why in [REJECTED, SILENCE] {
+            assert_eq!(probe(why, None, Some(10)), ((Back::NoVerdict, DEVICE_REJECTED), 10));
+        }
     }
 
     #[test]
     fn the_old_version_doesnt_register_either_so_it_was_the_server() {
-        assert_eq!(probe(None), ((Back::NoVerdict, NOBODY_REGISTERS), 180));
+        for why in [REJECTED, SILENCE] {
+            assert_eq!(probe(why, None, None), ((Back::NoVerdict, NOBODY_REGISTERS), 180));
+        }
     }
 
     #[test]

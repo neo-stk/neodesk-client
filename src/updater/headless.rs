@@ -223,11 +223,11 @@ pub(crate) fn note_accepted() {
 }
 
 /// The ID server refused this device's key in so many words, which is more
-/// than no answer. Counts for a new version only, and the first time says it.
+/// than no answer. The first time says it.
 pub(crate) fn note_rejected() {
     static SAID: AtomicBool = AtomicBool::new(false);
     let on_trial = unpoisoned(&ON_TRIAL);
-    if let Some(trial) = on_trial.as_ref().filter(|trial| trial.back.is_none()) {
+    if let Some(trial) = on_trial.as_ref() {
         if !SAID.load(Ordering::SeqCst) && tell_watcher(trial, Answer::Rejected) {
             SAID.store(true, Ordering::SeqCst);
         }
