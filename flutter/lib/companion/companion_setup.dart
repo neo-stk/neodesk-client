@@ -13,7 +13,12 @@ import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/models/branding_model.dart';
 import 'package:flutter_hbb/onboarding/docs_server.dart';
 import 'package:flutter_hbb/onboarding/first_start_view.dart'
-    show JoinGuard, joinLinkFor, onboardingErrorText, retryFieldsFor;
+    show
+        JoinGuard,
+        joinLinkFor,
+        notAServerKey,
+        onboardingErrorText,
+        retryFieldsFor;
 import 'package:flutter_hbb/onboarding/joining_view.dart'
     show joinFailedNext, joinFailedNotice;
 import 'package:flutter_hbb/onboarding/onboarding_flow.dart'
@@ -185,9 +190,11 @@ class _SetupFormState extends State<_SetupForm> {
   OnboardingError? _error;
   String? _errorServer;
 
-  /// The invite or the server field names the docs' example server.
+  /// The invite names the docs' example server.
   bool _docsInvite = false;
-  bool _docsServer = false;
+
+  /// The translation key of what is wrong with the server field.
+  String? _serverError;
 
   /// The console on plain HTTP the warning names, null while none shows.
   /// Continue anyway joins this one only.
@@ -263,7 +270,7 @@ class _SetupFormState extends State<_SetupForm> {
       return;
     }
     if (p.needsServer && isDocsExampleServer(_server.text)) {
-      setState(() => _docsServer = true);
+      setState(() => _serverError = docsExampleServerKey);
       return;
     }
     // A bare code goes to the server typed next to it: that address says
@@ -272,6 +279,11 @@ class _SetupFormState extends State<_SetupForm> {
         ? joinLinkFor(_server.text, p.displayCode ?? '')
         : _input.text.trim();
     final target = InviteInput.parse(link);
+    // An address only the client core could read would be joined unchecked
+    if (p.needsServer && target.kind != InviteKind.joinLink) {
+      setState(() => _serverError = notAServerKey);
+      return;
+    }
     if (target.isPlainHttp && insecureOk != target.host) {
       setState(() => _insecureHost = target.host);
       return;
@@ -351,9 +363,9 @@ class _SetupFormState extends State<_SetupForm> {
             focusNode: _serverFocus,
             large: true,
             hint: tr('nd-invite-server-hint'),
-            error: _docsServer ? tr(docsExampleServerKey) : null,
+            error: _serverError == null ? null : tr(_serverError!),
             onChanged: (_) => setState(() {
-              _docsServer = false;
+              _serverError = null;
               _insecureHost = null;
             }),
             onSubmitted: (_) => _submit(),

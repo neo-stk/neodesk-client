@@ -91,4 +91,13 @@ void main() {
     expect(find.text(_warning('192.168.1.6:3375')), findsOneWidget);
     expect(svc.calls, isEmpty);
   });
+
+  testWidgets('a server address that makes no invite is not joined',
+      (tester) async {
+    final svc = await _firstStart(tester);
+    await _type(tester, 'K7Q4-M2XD', 'http:///192.168.1.5:3375');
+    expect(svc.calls, isEmpty);
+    expect(find.text(tr('nd-home-support-setup-error-address')),
+        findsOneWidget);
+  });
 }

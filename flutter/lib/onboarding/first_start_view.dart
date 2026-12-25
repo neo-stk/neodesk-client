@@ -31,6 +31,9 @@ String onboardingErrorText(OnboardingError kind, String? server) {
   }
 }
 
+/// The translation key for a server address no join link can be made of.
+const notAServerKey = 'nd-home-support-setup-error-address';
+
 /// The join link for a bare [code] and the [server] typed next to it. The
 /// scheme and port stay as typed; a server without scheme gets https.
 String joinLinkFor(String server, String code) {
@@ -120,9 +123,11 @@ class _FirstStartViewState extends State<FirstStartView> {
   OnboardingError? _error;
   String? _errorServer;
 
-  /// The invite or the server field names the docs' example server.
+  /// The invite names the docs' example server.
   bool _docsInvite = false;
-  bool _docsServer = false;
+
+  /// The translation key of what is wrong with the server field.
+  String? _serverError;
 
   /// The console on plain HTTP the warning names, null while none shows.
   /// Continue anyway joins this one only.
@@ -204,7 +209,7 @@ class _FirstStartViewState extends State<FirstStartView> {
       return;
     }
     if (p.needsServer && isDocsExampleServer(_server.text)) {
-      setState(() => _docsServer = true);
+      setState(() => _serverError = docsExampleServerKey);
       return;
     }
     // A bare code goes to the server typed next to it: that address says
@@ -213,6 +218,11 @@ class _FirstStartViewState extends State<FirstStartView> {
         ? joinLinkFor(_server.text, p.displayCode ?? '')
         : _input.text.trim();
     final target = InviteInput.parse(link);
+    // An address only the client core could read would be joined unchecked
+    if (p.needsServer && target.kind != InviteKind.joinLink) {
+      setState(() => _serverError = notAServerKey);
+      return;
+    }
     if (target.isPlainHttp && insecureOk != target.host) {
       setState(() => _insecureHost = target.host);
       return;
@@ -292,9 +302,9 @@ class _FirstStartViewState extends State<FirstStartView> {
             focusNode: _serverFocus,
             large: true,
             hint: tr('nd-invite-server-hint'),
-            error: _docsServer ? tr(docsExampleServerKey) : null,
+            error: _serverError == null ? null : tr(_serverError!),
             onChanged: (_) => setState(() {
-              _docsServer = false;
+              _serverError = null;
               _insecureHost = null;
             }),
             onSubmitted: (_) => _submit(),

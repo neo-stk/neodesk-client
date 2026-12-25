@@ -262,6 +262,21 @@ void main() {
     expect(service.calls, isEmpty);
   });
 
+  testWidgets('a server address that makes no invite is not joined',
+      (tester) async {
+    final service = FakeOnboardingService();
+    await pumpScreen(tester, companionSetupScreen(service),
+        size: companionSetupSize);
+    await tester.pump();
+    await _type(tester, _invite, '7KQ4-M2XD');
+    await _type(tester, _server, 'http:///10.0.0.5:3375');
+    await tester.tap(find.byKey(_continue));
+    await tester.pump();
+    expect(service.calls, isEmpty);
+    expect(find.text(tr('nd-home-support-setup-error-address')),
+        findsOneWidget);
+  });
+
   group('screenshots', () {
     forBothThemes('setup', (tester, b) async {
       await pumpScreen(tester, companionSetupScreen(FakeOnboardingService()),
