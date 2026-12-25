@@ -1647,33 +1647,8 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                         ));
                     }
                 }
-                // While the device's IT blocks or isolates it, its servers
-                // change only through an administrator of the device, and
-                // such a change releases both first (response/mod.rs)
                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                match crate::response::server_change(
-                    &mut value,
-                    &Config::get_options(),
-                    crate::response::servers_locked(),
-                    peer.may_override_response(),
-                ) {
-                    crate::response::ServerChange::Release => {
-                        crate::response::release_local("server change");
-                    }
-                    crate::response::ServerChange::Refused => {
-                        peer.refused("a change of the servers while the device's IT blocks or isolates it");
-                    }
-                    crate::response::ServerChange::Free => {}
-                }
-                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                if crate::response::keep_unpaused(
-                    &mut value,
-                    &Config::get_options(),
-                    crate::response::servers_locked(),
-                    peer.may_override_response(),
-                ) {
-                    peer.refused("Pause while the device's IT blocks or isolates it");
-                }
+                keep_response_lock(&mut value, &Config::get_options(), peer);
                 let _chk = CheckIfRestart::new();
                 let _nat = CheckTestNatType::new();
                 if let Some(v) = value.get("privacy-mode-impl-key") {
@@ -1717,6 +1692,8 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
             // The whole config, but not what only the service writes: the
             // server's sealed decisions (#1017)
             keep_service_owned(&mut config2.options, &Config::get_options());
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            keep_response_lock(&mut config2.options, &Config2::get().options, peer);
             let _chk = CheckIfRestart::new();
             Config::set_from_other_process(config);
             Config2::set_from_other_process(config2);
@@ -2511,6 +2488,32 @@ pub(crate) fn keep_service_owned(
     crate::onboard::keep_service_options(incoming, current);
 }
 
+/// While the device's IT blocks or isolates it, its servers change only
+/// through an administrator of the device, and such a change releases both
+/// first (response/mod.rs). Nobody else pauses it either. Both hold for
+/// options and for a whole config.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn keep_response_lock(
+    sent: &mut HashMap<String, String>,
+    current: &HashMap<String, String>,
+    peer: &Peer,
+) {
+    use crate::response::{keep_unpaused, server_change, servers_locked, ServerChange};
+    let by_admin = peer.may_override_response();
+    match server_change(sent, current, servers_locked(), by_admin) {
+        ServerChange::Release => {
+            crate::response::release_local("server change");
+        }
+        ServerChange::Refused => {
+            peer.refused("a change of the servers while the device's IT blocks or isolates it");
+        }
+        ServerChange::Free => {}
+    }
+    if keep_unpaused(sent, current, servers_locked(), by_admin) {
+        peer.refused("Pause while the device's IT blocks or isolates it");
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
     let public_config = || {
@@ -2529,6 +2532,7 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
                 // Nor where an isolated computer may still connect to
                 if crate::response::servers_locked() && stream.peer_uid() != Some(0) {
                     crate::settings_lock::keep_servers(&mut config2.options, &Config::get_options());
+                    crate::response::keep_unpaused(&mut config2.options, &Config2::get().options, true, false);
                 }
                 // The service keeps its own trusted devices, like every process;
                 // only the floor crosses, and the service raises it itself for an
@@ -2546,6 +2550,7 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
                 // What only the service writes (the server's sealed
                 // decisions, #1017) stays the service's
                 keep_service_owned(&mut config2.options, &Config::get_options());
+                keep_response_lock(&mut config2.options, &Config2::get().options, peer);
                 if !kept.is_empty() {
                     peer.refused(&format!("a change to {}", kept.join(", ")));
                 }
@@ -5007,6 +5012,50 @@ pub(crate) mod device_key_tests {
             Config::get_option("custom-rendezvous-server"),
             "evil.example"
         );
+        Config::set_unlock_pin("");
+    }
+
+    /// The PIN unlocks the settings, but while the device's IT blocks or
+    /// isolates the computer only an administrator changes its servers or
+    /// pauses it, also with a whole config.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_whole_config_leaves_the_servers_of_a_blocked_computer() {
+        const SERVER: &str = "custom-rendezvous-server";
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        Config::set_option(SERVER.to_owned(), "desk.example.com".to_owned());
+        Config::set_option("stop-service".to_owned(), String::new());
+        Config::set_unlock_pin("2468");
+        let send = || {
+            let mut config2 = Config2::get_for_other_process();
+            for (key, value) in [(SERVER, "other.example"), ("stop-service", "Y"), ("theme", "dark")] {
+                config2.options.insert(key.to_owned(), value.to_owned());
+            }
+            request(&Data::SyncConfig(Some(Box::new((Config::get(), config2)))))
+        };
+        let unlock = || {
+            let pin = request(&Data::SettingsLock(SettingsLock::Pin("2468".to_owned())));
+            let answers = ask(ipc_lock::TEST_LOCKED_POSTFIX, &[pin]).expect("the test IPC server answers");
+            assert!(matches!(answer_of(answers.first()), Some(Data::SettingsLock(SettingsLock::Answer(true)))));
+        };
+        let now = || [SERVER, "stop-service", "theme"].map(Config::get_option);
+        for postfix in [ipc_lock::TEST_LOCKED_POSTFIX, ipc_lock::TEST_SERVICE_POSTFIX] {
+            Config::set_option("theme".to_owned(), String::new());
+            ipc_lock::forget_unlocked();
+            start_test_listener(postfix);
+            let blocked = crate::response::block_for_test();
+            if postfix == ipc_lock::TEST_LOCKED_POSTFIX {
+                unlock();
+            }
+            ask(postfix, &[send()]).expect("the test IPC server answers");
+            drop(blocked);
+            assert_eq!(now(), ["desk.example.com", "", "dark"], "{postfix}");
+        }
+        // Without a block the PIN is enough
+        unlock();
+        ask(ipc_lock::TEST_LOCKED_POSTFIX, &[send()]).expect("the test IPC server answers");
+        assert_eq!(now(), ["other.example", "Y", "dark"]);
         Config::set_unlock_pin("");
     }
 
