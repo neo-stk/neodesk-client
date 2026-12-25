@@ -419,7 +419,8 @@ pub enum HandOver {
     /// The secrets found in the profile.
     Secrets(Box<config::ProfileSecrets>),
     /// The answer: the public key (base64) of the process that holds the
-    /// device's secrets, once it holds them.
+    /// device's secrets, once it holds them. Empty while it left one that
+    /// takes the rights of Unlock.
     Held(String),
     /// The ID and settings of a profile that still holds the device's key,
     /// sent by the person's server process on Linux and macOS before the
@@ -1406,8 +1407,16 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
             .unwrap_or_default();
             allow_err!(stream.send(&Data::NdSupport(answer)).await);
         }
-        Data::HandOverSecrets(HandOver::Secrets(secrets)) => {
-            if let Some(public_key) = take_handed_over_secrets(*secrets) {
+        Data::HandOverSecrets(HandOver::Secrets(mut secrets)) => {
+            let left = !peer.may_change_locked() && leave_locked_secrets(&mut secrets);
+            if left {
+                peer.refused("the password, 2FA secret or unlock PIN of an older profile");
+            }
+            if let Some(mut public_key) = take_handed_over_secrets(*secrets) {
+                // Without the key the copies stay in the profile
+                if left {
+                    public_key.clear();
+                }
                 allow_err!(
                     stream
                         .send(&Data::HandOverSecrets(HandOver::Held(public_key)))
@@ -2551,7 +2560,11 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
                 Config::get_service_config().map(|config| Box::new((config, Config2::get())));
             Data::SyncServiceConfig(config)
         }
-        Data::HandOverSecrets(HandOver::Secrets(secrets)) if peer.is_service_peer() => {
+        Data::HandOverSecrets(HandOver::Secrets(mut secrets)) if peer.is_service_peer() => {
+            // Only a service that has no key yet takes over a whole profile
+            if Config::get_existing_key_pair().is_some() && leave_locked_secrets(&mut secrets) {
+                log::warn!("Left the password, 2FA secret or unlock PIN of an older profile: only an administrator sets them");
+            }
             let Some(public_key) = take_handed_over_secrets(*secrets) else {
                 return;
             };
@@ -2638,6 +2651,23 @@ fn take_profile_settings(config: Config, mut config2: Config2) -> bool {
     true
 }
 
+/// Takes out of `secrets` what only the rights of Unlock may set: the
+/// permanent password, the secret options and the unlock PIN. Whether this
+/// process has none of its own for one of them, so that one is not held
+/// anywhere but in the profile.
+fn leave_locked_secrets(secrets: &mut config::ProfileSecrets) -> bool {
+    let password = secrets.permanent_password.take().is_some()
+        && !Config::is_disable_change_permanent_password()
+        && !Config::has_permanent_password();
+    let options = std::mem::take(&mut secrets.options)
+        .keys()
+        .any(|key| Config::get_option(key).is_empty());
+    let pin = secrets.unlock_pin.take().is_some()
+        && !Config::is_disable_unlock_pin()
+        && Config::get_unlock_pin().is_empty();
+    password || options || pin
+}
+
 /// The holder's side of [`Data::HandOverSecrets`]: takes each secret only
 /// when this process holds the device's secrets and has none of that kind
 /// yet, and answers with its public key (base64). None in a process that
@@ -2681,8 +2711,9 @@ fn take_handed_over_secrets(secrets: config::ProfileSecrets) -> Option<String> {
 /// each only when it has none of that kind yet, so an install keeps the
 /// identity the server knows; the copies leave the profile once the service
 /// answers that it holds the secrets. Without such copies this process only
-/// learns the service's public key. Without an answer (an older service) the
-/// copies stay until a later start.
+/// learns the service's public key. Without an answer (an older service), or
+/// with one without a key (it takes a password, a 2FA secret or an unlock PIN
+/// only from an administrator's window), the copies stay until a later start.
 pub async fn settle_device_secrets(conn: &mut ConnectionTmpl<ConnClient>) {
     if Config::holds_secrets() {
         return;
@@ -2696,21 +2727,7 @@ pub async fn settle_device_secrets(conn: &mut ConnectionTmpl<ConnClient>) {
         return;
     }
     let Some(secrets) = Config::secrets_in_files() else {
-        if conn
-            .send(&Data::Config((IPC_PUBLIC_KEY.to_owned(), None)))
-            .await
-            .is_ok()
-        {
-            if let Ok(Some(Data::Config((name, Some(public_key))))) =
-                conn.next_timeout(1_000).await
-            {
-                if name == IPC_PUBLIC_KEY {
-                    if let Ok(public_key) = crate::decode64(public_key) {
-                        Config::set_holder_public_key(public_key);
-                    }
-                }
-            }
-        }
+        learn_public_key(conn).await;
         return;
     };
     log::info!("This profile holds copies of the device's secrets: {secrets:?}");
@@ -2726,7 +2743,27 @@ pub async fn settle_device_secrets(conn: &mut ConnectionTmpl<ConnClient>) {
             held = Some(public_key);
         }
     }
-    after_hand_over(held);
+    if !after_hand_over(held) {
+        learn_public_key(conn).await;
+    }
+}
+
+/// Asks the service for the device's public key and keeps it for this
+/// process.
+async fn learn_public_key(conn: &mut ConnectionTmpl<ConnClient>) {
+    if conn
+        .send(&Data::Config((IPC_PUBLIC_KEY.to_owned(), None)))
+        .await
+        .is_ok()
+    {
+        if let Ok(Some(Data::Config((name, Some(public_key))))) = conn.next_timeout(1_000).await {
+            if name == IPC_PUBLIC_KEY {
+                if let Ok(public_key) = crate::decode64(public_key) {
+                    Config::set_holder_public_key(public_key);
+                }
+            }
+        }
+    }
 }
 
 /// Takes the secrets out of this profile once the holder answered with its
@@ -4413,6 +4450,54 @@ pub(crate) mod device_key_tests {
             Config::get_key_pair().0 == own_key.0,
             "the service took a handed-over key while it had one"
         );
+    }
+
+    /// What an older profile holds is no administrator's word: the service
+    /// that holds the lock takes the password, the 2FA secret and the PIN of
+    /// one only from a process with the rights of Unlock, and the copies stay
+    /// until then. The root service asks the same once it has a key.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_profile_sets_no_locked_secret_without_the_rights_of_unlock() {
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        let own_key = own_key_pair();
+        ipc_lock::forget_unlocked();
+        Config::set_permanent_password("");
+        Config::set_option(keys::OPTION_2FA.to_owned(), "".to_owned());
+        Config::set_unlock_pin("");
+        let handed = || {
+            let mut secrets = TestSecrets::new("handed-password").handed();
+            secrets.unlock_pin = Some("2468".to_owned());
+            request(&Data::HandOverSecrets(HandOver::Secrets(Box::new(secrets))))
+        };
+        let held = |postfix: &'static str| {
+            start_test_listener(postfix);
+            let answers = ask(postfix, &[handed()]).expect("the test IPC server answers");
+            match answer_of(answers.first()) {
+                Some(Data::HandOverSecrets(HandOver::Held(key))) => key,
+                other => panic!("the service answered {other:?}"),
+            }
+        };
+        let public_key = crate::encode64(&own_key.1);
+        for (postfix, answer) in [
+            (ipc_lock::TEST_LOCKED_POSTFIX, ""),
+            (ipc_lock::TEST_SESSION_HOST_POSTFIX, public_key.as_str()),
+        ] {
+            assert_eq!(held(postfix), answer, "{postfix}");
+            assert!(!Config::has_permanent_password(), "{postfix}: the password");
+            assert!(Config::get_option(keys::OPTION_2FA).is_empty(), "{postfix}: the 2FA secret");
+            assert!(Config::get_unlock_pin().is_empty(), "{postfix}: the unlock PIN");
+        }
+        assert!(!after_hand_over(Some(String::new())), "the copies left the profile");
+
+        // The service has its own: the copies are of no use any more
+        Config::set_permanent_password("own-password");
+        Config::set_option(keys::OPTION_2FA.to_owned(), test_2fa().0);
+        Config::set_unlock_pin("1357");
+        assert_eq!(held(ipc_lock::TEST_LOCKED_POSTFIX), public_key);
+        assert_eq!(Config::get_unlock_pin(), "1357");
+        Config::set_unlock_pin("");
     }
 
     #[test]
