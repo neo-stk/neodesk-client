@@ -41,9 +41,15 @@ pub enum Read {
     /// Opened and authenticated by the seal: the inner HTTP status and body.
     /// The caller parses and applies it, and notes the body's flag.
     Opened { status: u16, body: String },
-    /// This server seals these calls, but there is no key or the seal was
-    /// refused: keep the last rules in force, never read unsealed.
+    /// The server was reached but seals these calls and wouldn't or couldn't
+    /// here (no key, a refused envelope, an unsealed answer): keep the last
+    /// rules in force, never read unsealed.
     Hold,
+    /// No answer from the server at all — a connection or DNS failure, a
+    /// timeout, a redirect to a sign-in page, or a 5xx from something in
+    /// front: behave as an unreachable server does today (the last rule keeps
+    /// its own fifteen-minute window, no longer).
+    Unreachable,
     /// Read it unsealed and signed as before: this server isn't known to seal
     /// (no mark and no first-read hint), or a first sealed read was refused
     /// and the app falls back once so a forged hint can't cut it off.
@@ -80,8 +86,10 @@ pub async fn read(
     match tokio::time::timeout(limit, read_inner(kind, url, method, body, token, limit)).await {
         Ok(read) => read,
         Err(_) => {
-            log::debug!("the sealed {} read did not finish in time; keeping the last rules", kind.label());
-            Read::Hold
+            // No answer within the caller's limit: an unreachable server, as
+            // today — not a hold.
+            log::debug!("the sealed {} read did not finish in time", kind.label());
+            Read::Unreachable
         }
     }
 }
@@ -95,13 +103,18 @@ async fn read_inner(
     limit: Duration,
 ) -> Read {
     let mark = neodesk::server_seals_rule_reads();
-    let key = neodesk::telemetry_server_key().await.ok().flatten();
+    let key_result = neodesk::telemetry_server_key().await;
+    // The key fetch reached the server when it answered at all (a key, or a
+    // 404); an error there is a server that couldn't be reached.
+    let reached = key_result.is_ok();
+    let key = key_result.ok().flatten();
     let can_seal = key.as_ref().map_or(false, |k| k.hybrid.is_some());
     let hint = key.as_ref().map_or(false, |k| k.seals_rule_reads_hint);
     match decide(mark, can_seal, hint) {
         Decision::Unsealed => Read::Unsealed,
+        Decision::Hold if !reached => Read::Unreachable,
         Decision::Hold => {
-            // Known to seal but no accepted key: keep the last rules.
+            // Reached but there's no key to seal with: keep the last rules.
             hold(kind, "no accepted server key to seal the rule read with");
             Read::Hold
         }
@@ -111,11 +124,16 @@ async fn read_inner(
                     cleared(kind);
                     Read::Opened { status, body }
                 }
-                Err(err) if mark => {
-                    hold(kind, &format!("the sealed rule read didn't go through ({err})"));
+                // No answer from the server: as today, whatever the mark says.
+                Err(SendFail::Unreachable(err)) => {
+                    log::debug!("the sealed {} read got no answer: {err}", kind.label());
+                    Read::Unreachable
+                }
+                Err(SendFail::Reached(err)) if mark => {
+                    hold(kind, &format!("the server wouldn't seal the rule read ({err})"));
                     Read::Hold
                 }
-                Err(err) => {
+                Err(SendFail::Reached(err)) => {
                     // No mark: a refused first sealed read falls back to signed
                     // over https once, so a stripped-in or forged hint can't
                     // cut the computer off from its rules.
@@ -155,11 +173,19 @@ fn decide(mark: bool, can_seal: bool, hint: bool) -> Decision {
     }
 }
 
-/// Why a sealed send failed, and whether it is safe to send again. Only a
-/// request the server did not run may go again, or a POST report could land
-/// twice: a refused envelope number and a renewed server key both mean the
-/// server never opened it. Anything else (a timeout, a lost answer, another
-/// status) may have run, so it waits for the next tick.
+/// How a sealed send ended, after the retries: the server was reached but
+/// wouldn't seal here, or it couldn't be reached at all. The two differ for a
+/// session — a reached server keeps the last rule in force, an unreachable one
+/// behaves as today (its fifteen-minute window).
+enum SendFail {
+    /// Reached: it answered, but not with a sealed answer (a refused number it
+    /// would keep refusing, an unsealed answer, another 4xx).
+    Reached(hbb_common::anyhow::Error),
+    /// No answer: a connection or DNS failure, a timeout, a redirect, a 5xx.
+    Unreachable(hbb_common::anyhow::Error),
+}
+
+/// Why one send attempt failed, before the retries decide what to do.
 enum SendError {
     /// The server refused the number (401 secure_envelope_rejected): it did
     /// not run the request, so a fresh number is safe.
@@ -167,18 +193,11 @@ enum SendError {
     /// The server renewed the key the request was sealed to: it could not open
     /// the request, so the key is fetched anew and the request sent once more.
     KeyGone,
-    /// Anything else: the server may have run it, so it is not sent again now.
-    Other(hbb_common::anyhow::Error),
-}
-
-impl From<SendError> for hbb_common::anyhow::Error {
-    fn from(err: SendError) -> Self {
-        match err {
-            SendError::NumberRefused => anyhow!("the server refused the sealed request's number"),
-            SendError::KeyGone => anyhow!("the server's telemetry key is gone"),
-            SendError::Other(err) => err,
-        }
-    }
+    /// Reached, but the answer can't be used (an unsealed answer, another 4xx);
+    /// the server may have run it, so it is not sent again now.
+    Reached(hbb_common::anyhow::Error),
+    /// No answer from the server at all; not sent again now.
+    Unreachable(hbb_common::anyhow::Error),
 }
 
 /// Seals and sends the request and opens the answer. Only a request the server
@@ -191,20 +210,26 @@ async fn send(
     token: &str,
     key: &neodesk::SealingKey,
     limit: Duration,
-) -> ResultType<(u16, String)> {
+) -> Result<(u16, String), SendFail> {
+    let settle = |err: SendError| match err {
+        SendError::Reached(err) => SendFail::Reached(err),
+        SendError::Unreachable(err) => SendFail::Unreachable(err),
+        SendError::NumberRefused => SendFail::Reached(anyhow!("the server refused the number")),
+        SendError::KeyGone => SendFail::Reached(anyhow!("the server's telemetry key is gone")),
+    };
     match send_once(url, method, body.clone(), token, key, limit).await {
         Ok(answer) => Ok(answer),
         Err(SendError::NumberRefused) => {
-            Ok(send_once(url, method, body, token, key, limit).await?)
+            send_once(url, method, body, token, key, limit).await.map_err(settle)
         }
         Err(SendError::KeyGone) => {
             // The server renewed its key; fetch the current one and try once.
-            match neodesk::telemetry_server_key().await?.filter(|k| k.hybrid.is_some()) {
-                Some(fresh) => Ok(send_once(url, method, body, token, &fresh, limit).await?),
-                None => bail!("the server's telemetry key is gone"),
+            match neodesk::telemetry_server_key().await.ok().flatten().filter(|k| k.hybrid.is_some()) {
+                Some(fresh) => send_once(url, method, body, token, &fresh, limit).await.map_err(settle),
+                None => Err(SendFail::Unreachable(anyhow!("the server's telemetry key is gone"))),
             }
         }
-        Err(SendError::Other(err)) => Err(err),
+        Err(other) => Err(settle(other)),
     }
 }
 
@@ -224,31 +249,70 @@ async fn send_once(
         .unwrap_or_else(|| json!({}));
     let call = Call {
         method: method.to_uppercase(),
-        path: crate::common::api_path(url).map_err(SendError::Other)?,
+        path: crate::common::api_path(url).map_err(SendError::Reached)?,
         authorization: format!("Bearer {token}"),
         channel: channel(),
     };
+    // post's error is a transport failure or a redirect: no answer. Its Ok is
+    // an HTTP answer, whatever the status.
     let exchange = async {
-        let sealed = crate::telemetry::seal_rule_read(&payload, key, &device_id, &call)
-            .map_err(|err| anyhow!("rule read encryption failed: {err}"))?;
+        let sealed = match crate::telemetry::seal_rule_read(&payload, key, &device_id, &call) {
+            Ok(sealed) => sealed,
+            Err(err) => return Sent::NoSeal(anyhow!("rule read encryption failed: {err}")),
+        };
         let secure_body = json!({ "neodesk_envelope": sealed.envelope }).to_string();
-        let (status, text) = post(url, method, &secure_body, token, &device_id, limit).await?;
-        ResultType::<_>::Ok((status, text, sealed.reply))
+        match post(url, method, &secure_body, token, &device_id, limit).await {
+            Ok((status, text)) => Sent::Answer(status, text, sealed.reply),
+            Err(err) => Sent::NoAnswer(err),
+        }
     };
-    let (status, text, reply) =
-        crate::hbbs_http::sealed_turn::in_turn(exchange).await.map_err(SendError::Other)?;
+    let (status, text, reply) = match crate::hbbs_http::sealed_turn::in_turn(exchange).await {
+        Sent::Answer(status, text, reply) => (status, text, reply),
+        Sent::NoSeal(err) => return Err(SendError::Reached(err)),
+        Sent::NoAnswer(err) => return Err(SendError::Unreachable(err)),
+    };
     // The server renewed its hybrid key: it couldn't open the request, so it
     // didn't run it (this also forgets the cached key, as the heartbeat does).
     if neodesk::refetch_telemetry_key_if_gone(&text) {
         return Err(SendError::KeyGone);
     }
-    if status == 401 && is_envelope_rejected(&text) {
-        return Err(SendError::NumberRefused);
+    match classify(status, &text) {
+        StatusVerdict::Ok => open(&text, &reply).map_err(SendError::Reached),
+        StatusVerdict::NumberRefused => Err(SendError::NumberRefused),
+        StatusVerdict::Unreachable => Err(SendError::Unreachable(anyhow!("HTTP {status}"))),
+        StatusVerdict::Reached => Err(SendError::Reached(anyhow!("HTTP {status}"))),
     }
-    if !(200..300).contains(&status) {
-        return Err(SendError::Other(anyhow!("HTTP {status}")));
+}
+
+/// How a send attempt ends inside the turn, so the turn's own errors
+/// (encryption, no answer) stay apart from the server's answer.
+enum Sent {
+    Answer(u16, String, crate::telemetry::ReplyKey),
+    NoSeal(hbb_common::anyhow::Error),
+    NoAnswer(hbb_common::anyhow::Error),
+}
+
+/// What an HTTP status (and the body) means for a sealed rule send. A 5xx is
+/// treated as no answer (something in front of the server), a 401 envelope
+/// refusal as a safe resend, another 4xx as reached-but-unusable.
+#[derive(Debug, PartialEq, Eq)]
+enum StatusVerdict {
+    Ok,
+    NumberRefused,
+    Unreachable,
+    Reached,
+}
+
+fn classify(status: u16, body: &str) -> StatusVerdict {
+    if status == 401 && is_envelope_rejected(body) {
+        StatusVerdict::NumberRefused
+    } else if (200..300).contains(&status) {
+        StatusVerdict::Ok
+    } else if (500..600).contains(&status) {
+        StatusVerdict::Unreachable
+    } else {
+        StatusVerdict::Reached
     }
-    open(&text, &reply).map_err(SendError::Other)
 }
 
 /// Whether the server's answer is its refusal of the envelope (a number it has
@@ -364,5 +428,23 @@ mod tests {
         assert!(!is_envelope_rejected(r#"{"ok":true}"#));
         assert!(!is_envelope_rejected("not json"));
         assert!(!is_envelope_rejected(""));
+    }
+
+    /// A 5xx is no answer (behave as today); a 401 envelope refusal is a safe
+    /// resend; another 4xx is reached-but-unusable (keep the last rules); a 2xx
+    /// opens. This is what tells a down server apart from one that won't seal.
+    #[test]
+    fn a_status_is_read_as_unreachable_or_reached() {
+        assert_eq!(classify(200, "{}"), StatusVerdict::Ok);
+        assert_eq!(
+            classify(401, r#"{"error":"secure_envelope_rejected"}"#),
+            StatusVerdict::NumberRefused
+        );
+        for down in [500, 502, 503, 504] {
+            assert_eq!(classify(down, ""), StatusVerdict::Unreachable, "{down}");
+        }
+        // A 401 that isn't the envelope refusal, and another 4xx: reached.
+        assert_eq!(classify(401, r#"{"error":"unauthorized"}"#), StatusVerdict::Reached);
+        assert_eq!(classify(404, ""), StatusVerdict::Reached);
     }
 }

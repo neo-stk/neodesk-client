@@ -116,15 +116,19 @@ pub async fn fetch() -> Option<Rule> {
             body
         }
         super::sealed_rule::Read::Hold => {
-            // Keep the last rule in force while holding, so a server set back
-            // to a version that doesn't seal doesn't drop a required recording
-            // for the mark's 24 hours (#1297): refresh it and act on it.
+            // The server was reached but wouldn't seal (set back to a version
+            // that doesn't seal): keep the last rule in force, so a required
+            // recording isn't dropped for the mark's 24 hours (#1297). Refresh
+            // it and act on it.
             let mut guard = RULE.lock().unwrap();
             if let Some((at, _)) = guard.as_mut() {
                 *at = Instant::now();
             }
             return guard.as_ref().map(|(_, rule)| rule.clone());
         }
+        // No answer from the server: behave as today — the last rule keeps its
+        // own fifteen-minute window, no longer (`current()`).
+        super::sealed_rule::Read::Unreachable => return current(),
         super::sealed_rule::Read::Unsealed => {
             let client = create_http_client_async_with_url(&url).await;
             let resp = client

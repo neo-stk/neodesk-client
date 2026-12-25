@@ -1130,7 +1130,8 @@ pub async fn sync_device_policy() {
             note_if_body_seals_rule_reads(body.as_bytes());
             body
         }
-        super::sealed_rule::Read::Hold => return,
+        // Held or unreachable: keep the last policy applied.
+        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => return,
         super::sealed_rule::Read::Unsealed => {
             let client = create_http_client_async_with_url(&url).await;
             let request = client

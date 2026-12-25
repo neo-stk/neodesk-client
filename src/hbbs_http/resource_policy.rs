@@ -299,7 +299,8 @@ async fn read_resource_policy(base: &str, device_id: &str, token: &str) -> Optio
             super::neodesk::note_if_body_seals_rule_reads(body.as_bytes());
             Some(body)
         }
-        super::sealed_rule::Read::Hold => None,
+        // Held or unreachable: keep the rules already applied.
+        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => None,
         super::sealed_rule::Read::Unsealed => {
             let client = resource_client(&url).await?;
             let resp = match client
@@ -392,7 +393,7 @@ async fn send_drive_events(base: &str, device_id: &str, token: &str) {
         super::sealed_rule::Read::Opened { status, .. } => {
             (200..300).contains(&status) || status == 404
         }
-        super::sealed_rule::Read::Hold => false,
+        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => false,
         super::sealed_rule::Read::Unsealed => {
             send_drive_events_over_https(&url, device_id, token, &body).await
         }
@@ -466,8 +467,9 @@ async fn report(base: &str, device_id: &str, token: &str, body: Value) {
             log::debug!("resource report HTTP {status}");
             false
         }
-        // Held: keep LAST_REPORT as it was so the next tick sends it again.
-        super::sealed_rule::Read::Hold => false,
+        // Held or unreachable: keep LAST_REPORT as it was so the next tick
+        // sends it again.
+        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => false,
         super::sealed_rule::Read::Unsealed => {
             report_over_https(&url, device_id, token, &body_text).await
         }
