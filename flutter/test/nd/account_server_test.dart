@@ -27,8 +27,8 @@ class _Client {
     apiServer: () async => api,
     signOut: (api) async {
       signedOutAt.add(api);
-      await answer;
       token = '';
+      await answer;
     },
   );
 }
@@ -87,6 +87,24 @@ void main() {
     await waiting;
     expect(second, isTrue);
     expect(client.signedOutAt, hasLength(1));
+  });
+
+  test('somebody who signs in during the sign-out stays signed in', () async {
+    final client =
+        _Client(token: 't', api: 'http://b', remembered: 'http://a');
+    final answer = Completer<void>();
+    client.answer = answer.future;
+    final first = client.guard.check();
+    final second = client.guard.check();
+    await pumpEventQueue();
+    client.token = 'new';
+    await client.guard.remember();
+    answer.complete();
+    expect(await first, isTrue);
+    expect(await second, isFalse);
+    expect(client.token, 'new');
+    expect(client.options[kAccountApiServerOption], 'http://b');
+    expect(client.signedOutAt, ['http://a']);
   });
 
   test('a check during a keep still sees a server changed since', () async {

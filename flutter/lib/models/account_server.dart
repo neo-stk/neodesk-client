@@ -61,11 +61,12 @@ class AccountServerGuard {
 
   /// Signs out when the account belongs to another server than the one the
   /// computer uses now. True when it signed out. A caller during another
-  /// check waits for that one: signed out there is signed out here, and
-  /// after a keep it looks itself, as the server may have changed since.
+  /// check waits for that one: signed out there is signed out here, unless
+  /// somebody signed in since, and after a keep it looks itself, as the
+  /// server may have changed.
   Future<bool> check() async {
     for (var other = _running; other != null; other = _running) {
-      if (await other) return true;
+      if (await other && token().isEmpty) return true;
     }
     final check = _check();
     _running = check;
@@ -88,7 +89,8 @@ class AccountServerGuard {
         return false;
       case AccountServerStep.signOut:
         await signOut(_normal(remembered));
-        await writeOption(kAccountApiServerOption, '');
+        // Somebody may have signed in at the new server meanwhile
+        if (token().isEmpty) await writeOption(kAccountApiServerOption, '');
         return true;
     }
   }

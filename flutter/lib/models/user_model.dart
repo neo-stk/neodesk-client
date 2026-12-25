@@ -104,8 +104,7 @@ class UserModel {
     networkError.value = '';
     networkErrorFromServer.value = false;
     if (await accountServer.check()) return;
-    final token = bind.mainGetLocalOption(key: 'access_token');
-    if (token == '') {
+    if (bind.mainGetLocalOption(key: 'access_token') == '') {
       await updateOtherModels();
       return;
     }
@@ -121,10 +120,7 @@ class UserModel {
       final http.Response response;
       try {
         response = await http.post(Uri.parse('$url/api/currentUser'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token'
-            },
+            headers: {'Content-Type': 'application/json', ...getHttpHeaders()},
             body: json.encode(body));
       } catch (e) {
         networkError.value = e.toString();
@@ -225,12 +221,19 @@ class UserModel {
     ]);
   }
 
+  /// Signs out. [apiServer] is the server of before when the computer just
+  /// moved to another one: the account is forgotten at once then.
   Future<void> logOut({String? apiServer}) async {
+    if (apiServer != null) {
+      serverSignOut.clear();
+      final own = bind.mainGetLocalOption(key: kAccountApiServerOption);
+      return _signOutAt(own.isEmpty ? apiServer : own);
+    }
     final tag = gFFI.dialogManager.showLoading(translate('Waiting'));
     try {
-      // Without a server given: at the account's own one
-      if (apiServer == null && await accountServer.check()) return;
-      final url = apiServer ?? await bind.mainGetApiServer();
+      // At the account's own server
+      if (await accountServer.check()) return;
+      final url = await bind.mainGetApiServer();
       final authHeaders = getHttpHeaders();
       authHeaders['Content-Type'] = "application/json";
       await http
