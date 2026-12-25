@@ -6,7 +6,10 @@
 use std::{
     fs,
     path::PathBuf,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant, SystemTime},
 };
 
@@ -954,6 +957,7 @@ pub async fn sync_device_enrollment() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     add_enrollment_fields(&mut body, &install_fields);
 
+    let body = fit_registration(body);
     let url = format!("{base}/api/devices/register");
     let client = create_http_client_async_with_url(&url).await;
     let request = enrollment::sign_request(
@@ -973,6 +977,7 @@ pub async fn sync_device_enrollment() {
     let status_code = resp.status();
     let text = resp.text().await.unwrap_or_default();
     log_plain_answer(status_code.as_u16(), &text);
+    note_registration_size(status_code.as_u16() == 413, body.to_string().len(), &url);
     if !(status_code.is_success() || matches!(status_code.as_u16(), 403 | 409)) {
         log::debug!("enrollment register HTTP {status_code}");
         return;
@@ -1013,6 +1018,63 @@ pub fn add_enrollment_fields(body: &mut Value, fields: &[(&'static str, String)]
 
 lazy_static::lazy_static! {
     static ref LAST_POLICY_POLL: Mutex<Option<Instant>> = Mutex::new(None);
+}
+
+/// The largest registration the servers since 4.0.0 take, in bytes. A larger
+/// one gets 413 and the computer never registers.
+const REGISTRATION_LIMIT: usize = 1024;
+/// The fields of a registration those servers read. Everything else is in the
+/// heartbeat and system information too.
+const REGISTRATION_READ: [&str; 12] = [
+    "device_id", "uuid", "hostname", "platform", "version", "device_type", "bundle_id", "tags",
+    "public_key", "token", "group", "admission",
+];
+/// How much of a computer's name stays in a registration that is too big.
+const REGISTRATION_HOSTNAME: usize = 63;
+
+/// Makes a registration fit [`REGISTRATION_LIMIT`]. A body that fits stays as
+/// it is. Otherwise these go, one after the other, until it does: what the app
+/// can do, everything else the server doesn't read, the end of a long computer
+/// name, the tags, the folder. The ID, the key, the token and the admission
+/// always stay.
+fn fit_registration(mut body: Value) -> Value {
+    let size = |body: &Value| body.to_string().len();
+    for step in 0..5 {
+        if size(&body) <= REGISTRATION_LIMIT {
+            break;
+        }
+        let Some(fields) = body.as_object_mut() else {
+            break;
+        };
+        match step {
+            0 => drop(fields.remove("capabilities")),
+            1 => fields.retain(|name, _| REGISTRATION_READ.contains(&name.as_str())),
+            2 => {
+                if let Some(Value::String(name)) = fields.get_mut("hostname") {
+                    let mut end = REGISTRATION_HOSTNAME.min(name.len());
+                    while !name.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    name.truncate(end);
+                }
+            }
+            3 => drop(fields.remove("tags")),
+            _ => drop(fields.remove("group")),
+        }
+    }
+    body
+}
+
+/// Says once that the server refuses this computer's registration for its
+/// size, and again only after one went through.
+fn note_registration_size(refused: bool, size: usize, url: &str) {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if SAID.swap(refused, Ordering::Relaxed) != refused && refused {
+        log::error!(
+            "{url} refuses this computer's registration as too large ({size} bytes), so it can't join. \
+             A proxy in front of the server or the server itself limits the size of requests"
+        );
+    }
 }
 
 /// How often the Companion reads its policy.
@@ -1554,6 +1616,56 @@ mod tests {
     use super::*;
     #[cfg(not(target_os = "ios"))]
     use hbb_common::tokio;
+
+    fn registration(hostname: &str, abilities: usize) -> Value {
+        serde_json::json!({
+            "device_id": "1234567890123456", "uuid": "u".repeat(64), "hostname": hostname,
+            "platform": "windows", "version": "1.17.10-test.1234", "device_type": CLIENT_PRODUCT,
+            "tags": "neodesk-support,incoming-only", "public_key": "k".repeat(44),
+            "token": "t".repeat(128), "group": "g".repeat(128), "admission": "a".repeat(128),
+            "product_sku": PRODUCT_SKU_SUPPORT, "conn_mode": CONN_MODE_INCOMING_ONLY,
+            "app_name": "A".repeat(100), "companion": true, "fleet_admin": true,
+            "capabilities": (0..abilities).map(|i| format!("some_ability_v{i}")).collect::<Vec<_>>(),
+            "enrollment_status": "pending", "branding_revision": "123456", "branding_source": "server",
+            "effective_conn_mode": CONN_MODE_INCOMING_ONLY, "policy_revision": 123456,
+            "policy_status": "rejected", "last_command_id": "c".repeat(64), "policy_error": "e".repeat(200),
+            "shell_user": "s".repeat(64), "shell_root": false,
+        })
+    }
+
+    #[test]
+    fn a_registration_fits_the_released_servers() {
+        // The longest name, with characters of several bytes, and quotes,
+        // which JSON writes with two; and far more abilities than there are
+        for hostname in ["h".repeat(255), "\u{fc}".repeat(127), "\"".repeat(255)] {
+            for abilities in [0, 30, 60, 500] {
+                let whole = registration(&hostname, abilities);
+                let sent = fit_registration(whole.clone());
+                assert!(sent.to_string().len() <= REGISTRATION_LIMIT, "{} bytes", sent.to_string().len());
+                for field in ["device_id", "uuid", "public_key", "device_type", "token", "admission"] {
+                    assert_eq!(sent[field], whole[field], "{field}");
+                }
+                let name = sent["hostname"].as_str().unwrap();
+                assert!(!name.is_empty() && hostname.starts_with(name));
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_registration_that_is_too_big_changes() {
+        let mut small = registration("desk-1", 5);
+        for field in ["admission", "policy_error", "last_command_id", "app_name", "group"] {
+            small.as_object_mut().unwrap().remove(field);
+        }
+        assert!(small.to_string().len() <= REGISTRATION_LIMIT);
+        assert_eq!(fit_registration(small.clone()), small);
+        // The abilities go first, and nothing else when that is enough
+        let mut large = small.clone();
+        large["capabilities"] = serde_json::json!(vec!["some_ability_v1"; 60]);
+        let sent = fit_registration(large);
+        small.as_object_mut().unwrap().remove("capabilities");
+        assert_eq!(sent, small);
+    }
 
     /// A store whose read and write are far apart, as the config's are
     /// (the config writes its file).
