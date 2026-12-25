@@ -898,9 +898,6 @@ void TryCreateStartServiceByShell(LPWSTR svcName, LPWSTR svcBinary, LPWSTR szSvc
 
     WcaLog(LOGMSG_STANDARD, "TryCreateStartServiceByShell, service: %ls", svcName);
 
-    TryStopDeleteServiceByShell(svcName);
-    // Do not check the result here
-
     i = 0;
     j = 0;
     // svcBinary is a string with double quotes, we need to escape it for shell arguments.
@@ -930,13 +927,20 @@ void TryCreateStartServiceByShell(LPWSTR svcName, LPWSTR svcBinary, LPWSTR szSvc
         }
     }
 
-    hr = StringCchPrintfW(szCmd, cchCmd, L"create \"%ls\" binpath= \"%ls\" start= auto DisplayName= \"%ls\"", svcName, szNewBin, szSvcDisplayName);
+    // A service that is there is kept: one that is still starting can't be
+    // stopped, and deleting it would only mark it, so it could not be created.
+    hr = StringCchPrintfW(szCmd, cchCmd, L"config \"%ls\" binpath= \"%ls\" start= auto DisplayName= \"%ls\"", svcName, szNewBin, szSvcDisplayName);
     if (FAILED(hr)) {
         WcaLog(LOGMSG_STANDARD, "Failed to make command: %ls", svcName);
         return;
     }
-    if (RunSc(szCmd)) {
-        WcaLog(LOGMSG_STANDARD, "Service \"%ls\" is created with shell.", svcName);
+    if (!RunSc(szCmd)) {
+        // There is none, or one that is about to be deleted
+        TryStopDeleteServiceByShell(svcName);
+        hr = StringCchPrintfW(szCmd, cchCmd, L"create \"%ls\" binpath= \"%ls\" start= auto DisplayName= \"%ls\"", svcName, szNewBin, szSvcDisplayName);
+        if (SUCCEEDED(hr) && RunSc(szCmd)) {
+            WcaLog(LOGMSG_STANDARD, "Service \"%ls\" is created with shell.", svcName);
+        }
     }
 
     hr = StringCchPrintfW(
