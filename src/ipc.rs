@@ -1433,6 +1433,11 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                     peer.refused("a change to the proxy");
                     return;
                 }
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                if crate::response::servers_locked() && !peer.may_override_response() {
+                    peer.refused("a change to the proxy while the device's IT blocks or isolates it");
+                    return;
+                }
                 let _nat = CheckTestNatType::new();
                 if data.proxy.is_empty() {
                     Config::set_socks(None);
@@ -1693,7 +1698,12 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
             // server's sealed decisions (#1017)
             keep_service_owned(&mut config2.options, &Config::get_options());
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-            keep_response_lock(&mut config2.options, &Config2::get().options, peer);
+            {
+                keep_response_lock(&mut config2.options, &Config2::get().options, peer);
+                if crate::response::servers_locked() && !peer.may_override_response() {
+                    keep_proxy(&mut config2);
+                }
+            }
             let _chk = CheckIfRestart::new();
             Config::set_from_other_process(config);
             Config2::set_from_other_process(config2);
@@ -2514,6 +2524,24 @@ fn keep_response_lock(
     }
 }
 
+/// The proxy in `sent` stays this process's own: the way to the server is
+/// under the same rule as the server while the device's IT blocks or isolates
+/// it. Of the whole config only, the options have none.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn keep_proxy(sent: &mut Config2) {
+    let kept = serde_json::to_value(&*sent).and_then(|mut value| {
+        value["socks"] = serde_json::to_value(Config2::get())?["socks"].take();
+        serde_json::from_value(value)
+    });
+    match kept {
+        Ok(kept) => *sent = kept,
+        Err(err) => {
+            log::error!("The config that was sent can't be read, this one stays: {err}");
+            *sent = Config2::get();
+        }
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
     let public_config = || {
@@ -2533,6 +2561,7 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
                 if crate::response::servers_locked() && stream.peer_uid() != Some(0) {
                     crate::settings_lock::keep_servers(&mut config2.options, &Config::get_options());
                     crate::response::keep_unpaused(&mut config2.options, &Config2::get().options, true, false);
+                    keep_proxy(&mut config2);
                 }
                 // The service keeps its own trusted devices, like every process;
                 // only the floor crosses, and the service raises it itself for an
@@ -5016,8 +5045,9 @@ pub(crate) mod device_key_tests {
     }
 
     /// The PIN unlocks the settings, but while the device's IT blocks or
-    /// isolates the computer only an administrator changes its servers or
-    /// pauses it, also with a whole config.
+    /// isolates the computer only an administrator changes its servers and its
+    /// proxy or pauses it, also with a whole config. The person's server
+    /// process doesn't either at the root service.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_whole_config_leaves_the_servers_of_a_blocked_computer() {
@@ -5027,8 +5057,12 @@ pub(crate) mod device_key_tests {
         Config::set_option(SERVER.to_owned(), "desk.example.com".to_owned());
         Config::set_option("stop-service".to_owned(), String::new());
         Config::set_unlock_pin("2468");
+        let proxy = |proxy: &str| config::Socks5Server { proxy: proxy.to_owned(), ..Default::default() };
+        Config::set_socks(Some(proxy("proxy.example.com:1080")));
         let send = || {
-            let mut config2 = Config2::get_for_other_process();
+            let mut config2 = serde_json::to_value(Config2::get_for_other_process()).unwrap();
+            config2["socks"] = serde_json::to_value(proxy("other.example:1")).unwrap();
+            let mut config2: Config2 = serde_json::from_value(config2).unwrap();
             for (key, value) in [(SERVER, "other.example"), ("stop-service", "Y"), ("theme", "dark")] {
                 config2.options.insert(key.to_owned(), value.to_owned());
             }
@@ -5039,23 +5073,34 @@ pub(crate) mod device_key_tests {
             let answers = ask(ipc_lock::TEST_LOCKED_POSTFIX, &[pin]).expect("the test IPC server answers");
             assert!(matches!(answer_of(answers.first()), Some(Data::SettingsLock(SettingsLock::Answer(true)))));
         };
-        let now = || [SERVER, "stop-service", "theme"].map(Config::get_option);
-        for postfix in [ipc_lock::TEST_LOCKED_POSTFIX, ipc_lock::TEST_SERVICE_POSTFIX] {
+        let now = || {
+            let proxy = Config::get_socks().map(|socks| socks.proxy).unwrap_or_default();
+            ([SERVER, "stop-service", "theme"].map(Config::get_option), proxy)
+        };
+        let of = |options: [&str; 3], proxy: &str| (options.map(str::to_owned), proxy.to_owned());
+        for postfix in
+            [ipc_lock::TEST_LOCKED_POSTFIX, ipc_lock::TEST_SERVICE_POSTFIX, ipc_lock::TEST_SESSION_HOST_POSTFIX]
+        {
             Config::set_option("theme".to_owned(), String::new());
             ipc_lock::forget_unlocked();
             start_test_listener(postfix);
             let blocked = crate::response::block_for_test();
             if postfix == ipc_lock::TEST_LOCKED_POSTFIX {
                 unlock();
+                ask(postfix, &[request(&Data::Socks(Some(proxy("other.example:1")))), send()])
+            } else {
+                ask(postfix, &[send()])
             }
-            ask(postfix, &[send()]).expect("the test IPC server answers");
+            .expect("the test IPC server answers");
             drop(blocked);
-            assert_eq!(now(), ["desk.example.com", "", "dark"], "{postfix}");
+            assert_eq!(now(), of(["desk.example.com", "", "dark"], "proxy.example.com:1080"), "{postfix}");
         }
         // Without a block the PIN is enough
+        Config::set_unlock_pin("2468");
         unlock();
         ask(ipc_lock::TEST_LOCKED_POSTFIX, &[send()]).expect("the test IPC server answers");
-        assert_eq!(now(), ["other.example", "Y", "dark"]);
+        assert_eq!(now(), of(["other.example", "Y", "dark"], "other.example:1"));
+        Config::set_socks(None);
         Config::set_unlock_pin("");
     }
 
