@@ -30,6 +30,14 @@ void main() {
               .isPlainHttp,
           isTrue);
       expect(
+          InviteInput.parse('neodesk://join/h.example/7KQ4-M2XD?HTTP=1')
+              .isPlainHttp,
+          isTrue);
+      expect(
+          InviteInput.parse('neodesk://join/h.example/7KQ4-M2XD?http=1&http=0')
+              .isPlainHttp,
+          isTrue);
+      expect(
           InviteInput.parse('https://h.example/join/7KQ4-M2XD?http=0')
               .isPlainHttp,
           isFalse);
