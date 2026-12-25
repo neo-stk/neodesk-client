@@ -349,24 +349,46 @@ pub mod client {
             .to_owned())
     }
 
+    /// How long to scroll unscaled after KWin gave no answer, before asking
+    /// again: the wheel waits for each answer.
+    const KWIN_ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// The portal scroll units per wheel step, kept once they are known.
+    struct ScrollUnits {
+        known: Option<i32>,
+        asked: Option<std::time::Instant>,
+    }
+
+    impl ScrollUnits {
+        fn get(&mut self, now: std::time::Instant, ask: impl FnOnce() -> Option<i32>) -> i32 {
+            let due = self.asked.map_or(true, |at| now.duration_since(at) >= KWIN_ASK_AGAIN);
+            if self.known.is_none() && due {
+                self.asked = Some(now);
+                self.known = ask();
+            }
+            self.known.unwrap_or(1)
+        }
+    }
+
     fn portal_scroll_steps(conn: &SyncConnection, length: i32) -> i32 {
-        static UNITS_PER_STEP: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
-        let units = *UNITS_PER_STEP.get_or_init(|| {
+        static UNITS_PER_STEP: std::sync::Mutex<ScrollUnits> =
+            std::sync::Mutex::new(ScrollUnits { known: None, asked: None });
+        let units = UNITS_PER_STEP.lock().unwrap().get(std::time::Instant::now(), || {
             let is_kde = std::env::var(XDG_CURRENT_DESKTOP)
                 .map(|desktop| desktop == DISPLAY_DESKTOP_KDE)
                 .unwrap_or(false);
             if !is_kde {
-                return 1;
+                return Some(1);
             }
             match kwin_version(conn) {
                 Ok(version) => {
                     let units = kwin_fake_input_units_per_step(&version);
                     log::info!("KWin {version:?}: {units} portal scroll unit(s) per wheel step");
-                    units
+                    Some(units)
                 }
                 Err(e) => {
                     log::warn!("Failed to get the KWin version, portal scroll is not scaled: {e}");
-                    1
+                    None
                 }
             }
         });
@@ -440,6 +462,19 @@ pub mod client {
             assert_eq!(units("6.8.80"), 1);
             assert_eq!(units("6.9.0"), 1);
             assert_eq!(units(""), 1);
+        }
+
+        #[test]
+        fn asks_kwin_again_after_no_answer() {
+            use super::{ScrollUnits, KWIN_ASK_AGAIN};
+
+            let mut units = ScrollUnits { known: None, asked: None };
+            let start = std::time::Instant::now();
+            assert_eq!(units.get(start, || None), 1);
+            assert_eq!(units.get(start, || panic!("asked again at once")), 1);
+            let later = start + KWIN_ASK_AGAIN;
+            assert_eq!(units.get(later, || Some(10)), 10);
+            assert_eq!(units.get(later + KWIN_ASK_AGAIN, || panic!("asked although known")), 10);
         }
     }
 
