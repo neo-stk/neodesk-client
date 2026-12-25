@@ -2836,11 +2836,12 @@ pub fn main_get_common(key: String) -> String {
     if key == "nd-screenshot" {
         return crate::nd_screenshot::take_json();
     }
-    // Whether an organization's server manages this computer
-    // (onboard::device_managed), for Settings and the scam warning
+    // Whether an organization's server manages this computer and an
+    // administrator allowed it (onboard::server_stands_for_callers), for
+    // Settings and the scam warning
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if key == "nd-device-managed" {
-        return crate::onboard::device_managed().to_string();
+        return crate::onboard::server_stands_for_callers_in(&crate::ui_interface::options()).to_string();
     }
     // Whether the Server page offers to allow the server full rights, the
     // offer taken, and the command for it where the page can't ask for the

@@ -5306,6 +5306,43 @@ pub(crate) mod device_key_tests {
         assert!(answers.map_or(true, |answers| answers.is_empty()));
     }
 
+    /// A server the computer had before the service kept the note about it is
+    /// allowed from the service's first start on, and the person's server
+    /// process gets that with the settings, before it asks the server for work.
+    /// One that is set later is not (server_rights.rs).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_server_from_before_the_note_keeps_its_rights() {
+        use crate::server_rights::{self, OPTION};
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        let _installed = server_rights::test_installed(true);
+        own_key_pair();
+        let postfix = ipc_lock::TEST_SESSION_HOST_POSTFIX;
+        start_test_listener(postfix);
+        // Settings as 1.7.0 left them, and the first start of the service after
+        let start = |key: &str| {
+            let mut options = Config::get_options();
+            options.remove(OPTION);
+            options.insert("key".to_owned(), key.to_owned());
+            Config::set_options(options);
+            server_rights::settle_before_ipc(crate::POSTFIX_SERVICE);
+            let answers = ask(postfix, &[request(&Data::SyncServiceConfig(None))]).expect("the test IPC server answers");
+            match answer_of(answers.first()) {
+                Some(Data::SyncServiceConfig(Some(configs))) => configs.1.options,
+                _ => panic!("the service did not answer with its config"),
+            }
+        };
+        let taken = start("MINE");
+        assert!(server_rights::granted_in(&taken), "the server keeps its rights");
+        assert!(!server_rights::withheld() && !server_rights::undecided());
+
+        let mut taken = start("");
+        assert_eq!(taken.get(OPTION).map(String::as_str), Some(server_rights::OPEN));
+        taken.insert("key".to_owned(), "MINE".to_owned());
+        assert_ne!(taken.get(OPTION), taken.get("key"));
+    }
+
     /// A root service without a config of its own: on a Mac that comes from
     /// 1.5.0 its server process took that empty config over its own, and
     /// the computer lost its server (neodeskapp/neodesk#642). The requests

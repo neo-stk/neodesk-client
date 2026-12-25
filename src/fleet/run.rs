@@ -58,12 +58,17 @@ impl Task {
     }
 }
 
-pub(super) fn admin_required() -> Refusal {
+fn admin_required() -> Refusal {
     refuse(
         "permission_denied",
         "not_elevated",
         "This device can't run tasks that need administrator rights.",
     )
+}
+
+/// No administrator allowed the server (server_rights::withheld).
+pub(super) fn not_allowed(why: &str) -> Refusal {
+    refuse("permission_denied", "not_elevated", why)
 }
 
 /// Why a task does not start

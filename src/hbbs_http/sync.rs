@@ -1802,6 +1802,7 @@ mod host_option_tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_strategy_keeps_a_record_written_while_it_is_applied() {
+        let _allowed = crate::server_rights::test_granted(true);
         use crate::ipc::device_key_tests::{ConfigFilesGuard, DEVICE_KEY_TEST_LOCK};
         let _lock = DEVICE_KEY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _files = ConfigFilesGuard::new();
