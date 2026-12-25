@@ -231,33 +231,66 @@ trait StateStore {
 struct StateFolder;
 
 impl StateFolder {
-    fn folder() -> Result<hbb_common::audit::Folder, String> {
-        hbb_common::audit::Folder::open_or_create(&agent::download_dir()).map_err(|err| {
+    fn folder(dir: &std::path::Path) -> Result<hbb_common::audit::Folder, String> {
+        hbb_common::audit::Folder::open_or_create(dir).map_err(|err| {
             hbb_common::audit::file::unavailable_reason(&err).unwrap_or_else(|| err.to_string())
         })
     }
-}
 
-impl StateStore for StateFolder {
-    fn read(&self) -> Result<Option<Managed>, String> {
-        let bytes = Self::folder()?
+    /// Only a new record or a download makes the folder: looking for a record
+    /// doesn't bring it back after the agent was removed.
+    fn missing(dir: &std::path::Path) -> bool {
+        matches!(std::fs::symlink_metadata(dir), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+    }
+
+    fn read_at(dir: &std::path::Path) -> Result<Option<Managed>, String> {
+        if Self::missing(dir) {
+            return Ok(None);
+        }
+        let bytes = Self::folder(dir)?
             .read_state(STATE_FILE)
             .map_err(|err| err.to_string())?;
         // A file that doesn't parse is no record: nothing is NeoDesk's
         Ok(bytes.and_then(|b| Managed::parse(&b)))
     }
 
-    fn write(&self, state: Option<&Managed>) -> Result<(), String> {
-        let folder = Self::folder()?;
-        match state {
-            Some(m) => folder.write_state_mode(
-                STATE_FILE,
-                &m.json(),
-                hbb_common::audit::StateMode::Private,
-            ),
-            None => folder.remove_state(STATE_FILE),
+    /// Removes the record, and the folder with it when nothing else is in it.
+    fn forget_at(dir: &std::path::Path) -> Result<(), String> {
+        if Self::missing(dir) {
+            return Ok(());
         }
-        .map_err(|err| err.to_string())
+        let folder = Self::folder(dir)?;
+        folder
+            .remove_state(STATE_FILE)
+            .map_err(|err| err.to_string())?;
+        // It passed the checks of folder(), so it is NeoDesk's. remove_dir
+        // takes only an empty one; a folder that stays does no harm
+        let ours = folder.still_ours();
+        drop(folder);
+        if ours {
+            let _ = std::fs::remove_dir(dir);
+        }
+        Ok(())
+    }
+}
+
+impl StateStore for StateFolder {
+    fn read(&self) -> Result<Option<Managed>, String> {
+        Self::read_at(&agent::download_dir())
+    }
+
+    fn write(&self, state: Option<&Managed>) -> Result<(), String> {
+        let dir = agent::download_dir();
+        match state {
+            Some(m) => Self::folder(&dir)?
+                .write_state_mode(
+                    STATE_FILE,
+                    &m.json(),
+                    hbb_common::audit::StateMode::Private,
+                )
+                .map_err(|err| err.to_string()),
+            None => Self::forget_at(&dir),
+        }
     }
 }
 
@@ -2299,6 +2332,19 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    /// Looking for NeoDesk's record, which happens again and again, doesn't
+    /// make the folder that went with the agent.
+    #[test]
+    fn looking_for_the_record_makes_no_folder() {
+        let dir = std::env::temp_dir().join(format!(
+            "neodesk-wazuh-none-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        assert_eq!(StateFolder::read_at(&dir).map(|m| m.is_none()), Ok(true));
+        assert_eq!(StateFolder::forget_at(&dir), Ok(()));
+        assert!(!dir.exists());
     }
 
     /// An agent's folder with a stock ossec.conf and an old key.
