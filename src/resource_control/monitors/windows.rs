@@ -373,10 +373,10 @@ impl Screens for Windows {
     }
 
     fn set_light(&mut self, id: &str, percent: u8) -> Result<(), String> {
-        let quoted = id.replace('\'', "''");
+        let quoted = crate::fleet::quote::ps_quote(id);
         powershell(&format!(
             "$m = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | \
-             Where-Object {{ $_.InstanceName -eq '{quoted}' }}; \
+             Where-Object {{ $_.InstanceName -eq {quoted} }}; \
              if (-not $m) {{ throw 'no such screen' }}; \
              Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{Timeout=[uint32]0; Brightness=[byte]{percent}}} -ErrorAction Stop | Out-Null"
         ))?;
