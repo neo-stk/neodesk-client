@@ -308,6 +308,9 @@ rename):
 | `policy` | Optional: the name of the policy file NeoDesk placed. A job that names another policy or none removes it once it finished. |
 | `servers` | The managers an isolation keeps reachable, 1 to 4, each `address` (checked as `manager.address`), `port` and `protocol` (`tcp` or `udp`): after `ensure` the job's manager, after `manage` those of the agent's own configuration, read at the adoption and kept by later ones. |
 
+The folder goes with the record when nothing else is in it. A new record or a
+download makes it again, looking for a record doesn't.
+
 The client writes it only when an `ensure` or a `manage` finished: the
 agent is connected with this job's block and with the key the record
 names. A record that lacks a member, has
