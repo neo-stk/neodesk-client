@@ -493,10 +493,22 @@ pub(crate) fn start_mode(facts: &StartFacts) -> (StartMode, Option<Invite>, Opti
     let companion_link = pending.as_ref().map_or(false, |invite| {
         invite.kind == Some(Kind::Support) && (facts.companion_takes)(invite)
     });
-    let quick = facts.quick_env
+    let quick = (facts.quick_env && !started_by_the_person(facts.args, facts.windows))
         || (!companion_link
             && pending.as_ref().map_or(false, |invite| invite.kind == Some(Kind::Support)));
     (config_mode(quick), pending, file_name)
+}
+
+/// Whether the person or another program started this process, and not quick
+/// support: quick support gives its processes a switch such as `--cm`, never a
+/// link alone, and on Windows never nothing. A browser that quick support
+/// opened passes NEODESK_QUICK_SUPPORT on to what is started from it.
+fn started_by_the_person(args: &[String], windows: bool) -> bool {
+    match args {
+        [] => windows,
+        [arg] => crate::common::is_supported_uni_link(arg),
+        _ => false,
+    }
 }
 
 /// The IPC path a quick support process uses instead of `path`: the same
