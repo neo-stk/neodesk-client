@@ -123,7 +123,10 @@ class _FirstStartViewState extends State<FirstStartView> {
   /// The invite or the server field names the docs' example server.
   bool _docsInvite = false;
   bool _docsServer = false;
-  bool _confirmInsecure = false;
+
+  /// The console on plain HTTP the warning names, null while none shows.
+  /// Continue anyway joins this one only.
+  String? _insecureHost;
   bool _busy = false;
 
   InviteInput get _parsed => InviteInput.parse(_input.text);
@@ -184,10 +187,12 @@ class _FirstStartViewState extends State<FirstStartView> {
     setState(() {
       _error = null;
       _docsInvite = false;
+      _insecureHost = null;
     });
   }
 
-  Future<void> _submit({bool insecureOk = false}) async {
+  /// [insecureOk] is the console on plain HTTP the person agreed to.
+  Future<void> _submit({String? insecureOk}) async {
     if (!_canContinue) return;
     final p = _parsed;
     if (p.kind == InviteKind.invalid) {
@@ -204,14 +209,12 @@ class _FirstStartViewState extends State<FirstStartView> {
     }
     // A bare code goes to the server typed next to it: that address says
     // whether the join is plain HTTP.
-    final target = p.needsServer
-        ? InviteInput.parse(joinLinkFor(_server.text, p.displayCode ?? ''))
-        : p;
-    if (target.isPlainHttp && !insecureOk) {
-      setState(() {
-        _confirmInsecure = true;
-        _errorServer = target.host;
-      });
+    final link = p.needsServer
+        ? joinLinkFor(_server.text, p.displayCode ?? '')
+        : _input.text.trim();
+    final target = InviteInput.parse(link);
+    if (target.isPlainHttp && insecureOk != target.host) {
+      setState(() => _insecureHost = target.host);
       return;
     }
     Future<void> go() async {
@@ -219,15 +222,12 @@ class _FirstStartViewState extends State<FirstStartView> {
       setState(() {
         _busy = true;
         _error = null;
-        _confirmInsecure = false;
+        _insecureHost = null;
       });
       if (p.kind == InviteKind.supportLink) {
-        await widget.service.redeemSupport(_input.text.trim());
-      } else if (p.needsServer) {
-        await widget.service
-            .redeemJoin(joinLinkFor(_server.text, p.displayCode ?? ''));
+        await widget.service.redeemSupport(link);
       } else {
-        await widget.service.redeemJoin(_input.text.trim());
+        await widget.service.redeemJoin(link);
       }
       if (mounted) setState(() => _busy = false);
     }
@@ -269,7 +269,7 @@ class _FirstStartViewState extends State<FirstStartView> {
           onChanged: (_) => setState(() {
             _error = null;
             _docsInvite = false;
-            _confirmInsecure = false;
+            _insecureHost = null;
           }),
           onSubmitted: (_) {
             if (p.needsServer && _server.text.trim().isEmpty) {
@@ -295,29 +295,29 @@ class _FirstStartViewState extends State<FirstStartView> {
             error: _docsServer ? tr(docsExampleServerKey) : null,
             onChanged: (_) => setState(() {
               _docsServer = false;
-              _confirmInsecure = false;
+              _insecureHost = null;
             }),
             onSubmitted: (_) => _submit(),
           ),
         ],
-        if (_confirmInsecure) ...[
+        if (_insecureHost != null) ...[
           const SizedBox(height: 20),
           NdNotice(
             tone: NdTone.warning,
-            text: tr('nd-invite-insecure', [_errorServer ?? p.host ?? '']),
+            text: tr('nd-invite-insecure', [_insecureHost]),
           ),
           const SizedBox(height: 16),
           Row(children: [
             NdButton(
                 label: tr('nd-continue-anyway'),
                 size: NdButtonSize.lg,
-                onPressed: () => _submit(insecureOk: true)),
+                onPressed: () => _submit(insecureOk: _insecureHost)),
             const SizedBox(width: 8),
             NdButton(
                 label: translate('Cancel'),
                 size: NdButtonSize.lg,
                 kind: NdButtonKind.ghost,
-                onPressed: () => setState(() => _confirmInsecure = false)),
+                onPressed: () => setState(() => _insecureHost = null)),
           ]),
         ] else ...[
           const SizedBox(height: 20),
