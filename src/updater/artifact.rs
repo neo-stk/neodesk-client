@@ -1,10 +1,10 @@
 use super::release::{
-    find_newest_release, release_download_url, release_list_file_url, releases_page_url,
-    verified_package, version_of_tag, NewRelease, UpdateChannel, MANIFEST_FILE,
+    find_newest_release, manifest_file, release_download_url, release_list_file_url,
+    releases_page_url, verified_package, version_of_tag, NewRelease, UpdateChannel,
     RELEASE_PUBLIC_KEY, RELEASE_REPO, SUMS_FILE, SUMS_SIGNATURE_FILE,
 };
 use super::download::Source;
-use crate::update_metadata::{UpdateArtifactQuery, VerifiedUpdateArtifact};
+use crate::update_metadata::{UpdateArtifactQuery, UpdateProduct, VerifiedUpdateArtifact};
 use hbb_common::{bail, ResultType};
 use std::{
     io::Read,
@@ -76,6 +76,7 @@ pub(crate) fn current_update_format(update_msi: bool) -> &'static str {
 
 pub fn current_update_artifact_query(update_msi: bool) -> UpdateArtifactQuery<'static> {
     UpdateArtifactQuery {
+        product: UpdateProduct::Desktop,
         platform: current_update_platform(),
         arch: current_update_arch(),
         format: current_update_format(update_msi),
@@ -111,8 +112,10 @@ pub(super) fn verified_update_artifact_from_release_page_url(
     let sums = fetch_update_sidecar_bytes(Source::GitHub, &release_download_url(&tag, SUMS_FILE))?;
     let signature =
         fetch_update_sidecar_bytes(Source::GitHub, &release_download_url(&tag, SUMS_SIGNATURE_FILE))?;
-    let manifest =
-        fetch_update_sidecar_bytes(Source::GitHub, &release_download_url(&tag, MANIFEST_FILE))?;
+    let manifest = fetch_update_sidecar_bytes(
+        Source::GitHub,
+        &release_download_url(&tag, manifest_file(query.product)),
+    )?;
     verified_package(
         &tag,
         &sums,

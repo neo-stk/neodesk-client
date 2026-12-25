@@ -286,6 +286,7 @@ fn check_update(manually: bool) -> ResultType<()> {
             return Ok(());
         }
         let query = crate::update_metadata::UpdateArtifactQuery {
+            product: crate::update_metadata::UpdateProduct::Desktop,
             platform: current_update_platform(),
             arch: current_update_arch(),
             format: update_format,
