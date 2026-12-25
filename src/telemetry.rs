@@ -993,6 +993,12 @@ fn collect_processes() -> Value {
 }
 
 fn command_output(program: &str, args: &[&str]) -> Result<String, &'static str> {
+    full_output(program, args).map(trim_output)
+}
+
+/// All a program printed, for a list that is read from it: a cut text
+/// would miss its end.
+fn full_output(program: &str, args: &[&str]) -> Result<String, &'static str> {
     let output = Command::new(program)
         .args(args)
         .output()
@@ -1000,16 +1006,14 @@ fn command_output(program: &str, args: &[&str]) -> Result<String, &'static str> 
     if !output.status.success() {
         return Err("permission_denied");
     }
-    Ok(trim_output(
-        String::from_utf8_lossy(&output.stdout).to_string(),
-    ))
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 fn collect_services() -> Value {
     #[cfg(windows)]
-    let result = command_output("sc.exe", &["query", "state=", "all"]);
+    let result = full_output("sc.exe", &["query", "state=", "all"]);
     #[cfg(target_os = "linux")]
-    let result = command_output(
+    let result = full_output(
         "systemctl",
         &[
             "list-units",
@@ -1020,7 +1024,7 @@ fn collect_services() -> Value {
         ],
     );
     #[cfg(target_os = "macos")]
-    let result = command_output("launchctl", &["list"]);
+    let result = full_output("launchctl", &["list"]);
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let result: Result<String, &'static str> = Err("unsupported");
 
