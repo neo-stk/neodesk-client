@@ -1166,6 +1166,29 @@ fn activity_snapshot(app_name: String) -> Value {
     })
 }
 
+/// The program of the window in front, asked of xdotool: the window's class,
+/// and with an xdotool that can't tell it the name of the window's process.
+/// Never the title, which names the document, page or mail that is open.
+#[cfg(target_os = "linux")]
+fn active_program(
+    xdotool: impl Fn(&[&str]) -> Result<String, &'static str>,
+) -> Result<String, &'static str> {
+    if let Ok(class) = xdotool(&["getactivewindow", "getwindowclassname"]) {
+        if !class.trim().is_empty() {
+            return Ok(class);
+        }
+    }
+    let pid = xdotool(&["getactivewindow", "getwindowpid"])?;
+    let pid: u32 = pid.trim().parse().map_err(|_| "unavailable")?;
+    // A window from a sandbox names its process by the sandbox's own numbers,
+    // which are mostly the kernel's outside. Those have no command line.
+    let read = |name: &str| fs::read_to_string(format!("/proc/{pid}/{name}")).unwrap_or_default();
+    if read("cmdline").is_empty() {
+        return Err("unavailable");
+    }
+    Ok(read("comm"))
+}
+
 fn collect_activity() -> Value {
     let result = {
         #[cfg(windows)]
@@ -1182,7 +1205,7 @@ fn collect_activity() -> Value {
         }
         #[cfg(target_os = "linux")]
         {
-            command_output("xdotool", &["getactivewindow", "getwindowname"])
+            active_program(|args| command_output("xdotool", args))
         }
         #[cfg(target_os = "macos")]
         {
@@ -1973,6 +1996,26 @@ mod tests {
         assert_eq!(end["data"]["data"], STANDARD.encode(b"last"), "{end}");
         assert_eq!(end["data"]["total_bytes"], huge);
         assert_eq!((&past["data"]["offset_bytes"], &past["data"]["data"]), (&json!(huge), &json!("")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn app_usage_names_the_program_and_not_the_window() {
+        let own = std::process::id().to_string();
+        let xdotool = |class: Result<&'static str, &'static str>, pid: &str| {
+            let pid = pid.to_owned();
+            move |args: &[&str]| match args {
+                ["getactivewindow", "getwindowclassname"] => class.map(str::to_owned),
+                ["getactivewindow", "getwindowpid"] => Ok(pid.clone()),
+                ["getactivewindow", "getwindowname"] => Ok("Salaries.odt - Writer".to_owned()),
+                _ => Err("unsupported"),
+            }
+        };
+        assert_eq!(active_program(xdotool(Ok("libreoffice-writer"), &own)).unwrap(), "libreoffice-writer");
+        // An older xdotool doesn't know the class
+        let comm = fs::read_to_string("/proc/self/comm").unwrap();
+        assert_eq!(active_program(xdotool(Err("permission_denied"), &own)).unwrap(), comm);
+        assert!(active_program(xdotool(Ok(""), "none")).is_err());
     }
 
     #[test]
