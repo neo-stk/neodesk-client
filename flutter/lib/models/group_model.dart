@@ -44,11 +44,13 @@ class GroupModel {
 
   Future<void> pull({force = true, quiet = false}) async {
     if (bind.isDisableGroupPanel()) return;
-    if (!gFFI.userModel.isLogin || groupLoading.value) return;
+    if (!gFFI.userModel.isLogin) return;
     if (gFFI.userModel.networkError.isNotEmpty) return;
     if (!force && initialized) return;
     // The account's token goes to its own server only (account_server.dart).
     if (await gFFI.userModel.accountServer.check()) return;
+    // Asked after the wait: another pull may have started meanwhile
+    if (groupLoading.value) return;
     if (!quiet) {
       groupLoading.value = true;
       groupLoadError.value = "";
