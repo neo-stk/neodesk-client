@@ -1245,11 +1245,16 @@ fn apply_join(joined: &Joined, device_id: &str) -> Result<(), OnboardError> {
 /// (server_rights.rs). Anyone else can't replace the key or the API address of
 /// a server that is allowed.
 fn take_join_options(changes: Vec<(String, String)>) -> Result<(), OnboardError> {
-    if crate::platform::is_installed() && crate::core_main::is_root() {
+    if crate::core_main::by_administrator() {
         if let Err(err) = crate::ipc::command::hand_over(crate::ipc::command::Change::Options(changes)) {
             log::warn!("Join settings not saved: {err}");
         }
         return Ok(());
+    }
+    // Before the options are read, which are stored as a whole below. An app
+    // that runs has a note of its own, and answers with it
+    if !crate::core_main::is_root() {
+        crate::server_rights::settle_before_join();
     }
     let current = crate::ipc::get_options();
     let mut options = current.clone();
@@ -2057,6 +2062,22 @@ pub fn device_managed() -> bool {
     is_installed_companion() || Config::get_option(OPTION_ORG_MANAGED) == "Y"
 }
 
+/// Whether the server stands for who connects: the scam warning stays away,
+/// and privacy mode and blocked input are on by default (scam_guard.rs). On a
+/// managed device ([`device_managed`]) once an administrator allowed its
+/// server (server_rights.rs). The installed Companion's server always does:
+/// only an administrator installs it.
+pub fn server_stands_for_callers() -> bool {
+    device_managed() && (is_installed_companion() || crate::server_rights::granted())
+}
+
+/// [`server_stands_for_callers`] by the service's `options`, as the window has
+/// them.
+pub fn server_stands_for_callers_in(options: &std::collections::HashMap<String, String>) -> bool {
+    let managed = options.get(OPTION_ORG_MANAGED).map_or(false, |v| v == "Y");
+    is_installed_companion() || (managed && crate::server_rights::granted_in(options))
+}
+
 /// Keeps the options only the service writes as the service has them in
 /// options another process hands it (the window's settings).
 pub fn keep_service_options(
@@ -2421,8 +2442,7 @@ fn cli_join_refusal(invite: &Invite) -> Option<String> {
 /// `--join` with a join link or code: joins, prints the result and exits.
 fn cli_join(invite: Invite) -> Option<CoreMainAction> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let _user_main_ipc_scope = (crate::platform::is_installed() && crate::platform::is_root())
-        .then(crate::ipc::UserMainIpcScope::new);
+    let _user_main_ipc_scope = crate::core_main::by_administrator().then(crate::ipc::UserMainIpcScope::new);
     let server = invite
         .console
         .clone()

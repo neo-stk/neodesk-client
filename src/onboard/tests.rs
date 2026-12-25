@@ -2802,6 +2802,35 @@ fn the_state_of_the_companions_program_names_its_offer() {
     assert_eq!(state["companionInstall"], "");
 }
 
+/// A join with no app running, on settings without the note about the server
+/// (server_rights.rs): the joined server isn't allowed by it, and one the
+/// computer had before stays allowed.
+#[test]
+fn a_join_allows_no_server_and_keeps_the_one_from_before() {
+    use crate::server_rights::{import_allows, OPEN, OPTION};
+    use hbb_common::config::Config;
+    if crate::core_main::is_root() {
+        return; // An administrator's join is another matter
+    }
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    for (had, joined, noted, allowed) in [
+        ("", "NEW", OPEN, false),
+        ("OLD", "OLD", "OLD", true),
+        ("OLD", "NEW", "OLD", false),
+    ] {
+        let mut options = Config::get_options();
+        options.remove(OPTION);
+        options.insert("key".to_owned(), had.to_owned());
+        Config::set_options(options);
+        super::take_join_options(vec![("key".to_owned(), joined.to_owned())]).unwrap();
+        assert_eq!(Config::get_option("key"), joined);
+        assert_eq!(Config::get_option(OPTION), noted, "{had:?} {joined}");
+        // What an administrator's install makes of these settings
+        assert_eq!(import_allows(true, &Config::get_option(OPTION), joined), allowed, "{had:?} {joined}");
+    }
+}
+
 /// neodeskapp/neodesk#1017: the server's decision about unattended access
 /// sits in the service's option. Only a sealed answer's field changes it,
 /// an answer without the field (an older server, or none while the device

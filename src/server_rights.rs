@@ -4,8 +4,9 @@
 //! The service runs as LocalSystem or root, and takes tasks from the
 //! computer's server. Who sets the first server needs no rights, so people
 //! can set up NeoDesk in the app. Such a server gets the screen, the
-//! keyboard and the mouse, and learns how the computer is doing. Tasks with
-//! full rights it gets only once an administrator allowed it: by setting the
+//! keyboard and the mouse, and learns how the computer is doing. Tasks, files
+//! and the device password, whoever a task runs as, it gets once an
+//! administrator allowed it: by setting the
 //! server (the command line, an installer, a window with administrator
 //! rights), or afterwards with `--allow-server` or the button on the Server
 //! page. The unlock PIN and an unlocked page don't count, as those run as the
@@ -19,6 +20,11 @@
 //!
 //! The server of a computer from before this version counts as allowed
 //! ([`settle`]): nobody can tell any more who set it.
+//!
+//! A copy that isn't installed, or a Mac's app without its background
+//! service, has no service that keeps an administrator's word. There only a
+//! server the build fixes is allowed: the person allows each session, or sets
+//! a password of their own.
 
 use hbb_common::{
     config::{
@@ -52,11 +58,27 @@ const SHOWN_NAME: usize = 60;
 
 /// Whether the server may use the service's full rights.
 pub fn granted() -> bool {
+    granted_by(|name| Config::get_option(name))
+}
+
+/// [`granted`] by the service's `options`, as the window has them.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+pub fn granted_in(options: &HashMap<String, String>) -> bool {
+    granted_by(|name| options.get(name).cloned().unwrap_or_default())
+}
+
+fn granted_by(option: impl Fn(&str) -> String) -> bool {
     #[cfg(test)]
     if let Some(granted) = TEST_GRANTED.with(|cell| cell.get()) {
         return granted;
     }
-    fixed_by_install() || is_granted(&Config::get_option(OPTION), &Config::get_option(OPTION_KEY))
+    fixed_by_install() || noted_by(option)
+}
+
+/// Whether the note of an administrator's word allows the server: only where
+/// a service keeps it.
+fn noted_by(option: impl Fn(&str) -> String) -> bool {
+    is_granted(&option(OPTION), &option(OPTION_KEY)) && installed()
 }
 
 /// Whether NeoDesk Headless takes no shell and no files session now. The word
@@ -69,14 +91,39 @@ pub fn closes_headless() -> bool {
 /// The answer to such a session.
 pub const HEADLESS_CLOSED: &str = "This computer's server is not allowed to manage it yet. An administrator has to run neodesk --allow-server there.";
 
-/// Whether this process has full rights that the server may not use. What it
-/// does on the server's word is then the list for the sign-in screen
-/// (telemetry.rs).
+/// Whether the server may not use this process's rights, the service's or the
+/// signed-in person's. What it does on the server's word is then the list for
+/// the sign-in screen (telemetry.rs).
 pub fn withheld() -> bool {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     return false;
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    return crate::fleet::host_is_elevated() && !granted();
+    return !granted();
+}
+
+/// What a task hears then.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn why_withheld() -> &'static str {
+    if installed() {
+        HEADLESS_CLOSED
+    } else {
+        NOT_INSTALLED
+    }
+}
+
+/// [`why_withheld`] where no service keeps an administrator's word.
+const NOT_INSTALLED: &str = "NeoDesk's service isn't installed on this computer, so the server can't run tasks there. Install it first.";
+
+/// Whether this process doesn't know yet whether the server is allowed: the
+/// service writes its note at its start ([`settle_before_ipc`]), and the server
+/// process of a signed-in person gets it with the settings. Work that comes
+/// before gets no answer, so the server sends it again.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+pub fn undecided() -> bool {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    return false;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return Config::get_option(OPTION).trim().is_empty() && !granted() && installed();
 }
 
 fn is_granted(allowed: &str, key: &str) -> bool {
@@ -97,6 +144,21 @@ fn fixed_by_install() -> bool {
 #[cfg(test)]
 thread_local! {
     static TEST_GRANTED: std::cell::Cell<Option<bool>> = std::cell::Cell::new(None);
+    static TEST_INSTALLED: std::cell::Cell<Option<bool>> = std::cell::Cell::new(None);
+}
+
+/// Sets for this thread's tests whether NeoDesk is installed, until the guard
+/// drops.
+#[cfg(test)]
+pub fn test_installed(installed: bool) -> impl Drop {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_INSTALLED.with(|cell| cell.set(None));
+        }
+    }
+    TEST_INSTALLED.with(|cell| cell.set(Some(installed)));
+    Reset
 }
 
 /// Sets the answer for this thread's tests until the guard drops.
@@ -113,20 +175,26 @@ pub fn test_granted(granted: bool) -> impl Drop {
 }
 
 /// Whether the server leaves the settings that only an administrator changes
-/// (settings_lock.rs) as they are: on an installed computer until it is
-/// allowed.
+/// (settings_lock.rs) as they are: until it is allowed.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn leaves_locked_settings() -> bool {
-    #[cfg(test)]
-    if let Some(granted) = TEST_GRANTED.with(|cell| cell.get()) {
-        return !granted;
-    }
-    installed() && !granted()
+    !granted()
 }
 
+/// Whether the service is there that keeps an administrator's word.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn installed() -> bool {
-    crate::headless::ENABLED || crate::platform::is_installed()
+    #[cfg(test)]
+    if let Some(installed) = TEST_INSTALLED.with(|cell| cell.get()) {
+        return installed;
+    }
+    crate::headless::ENABLED || crate::core_main::has_service()
+}
+
+/// A phone's app always is.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn installed() -> bool {
+    true
 }
 
 /// Before the process that keeps the settings takes any from others over the
@@ -134,9 +202,9 @@ fn installed() -> bool {
 /// before.
 pub fn settle_before_ipc(postfix: &str) {
     // The server process of an installed Linux or macOS client has a copy of
-    // the root service's settings
+    // the root service's settings. Without that service it looks itself
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if postfix.is_empty() && !crate::headless::ENABLED && crate::platform::is_installed() {
+    if postfix.is_empty() && !crate::headless::ENABLED && installed() {
         return;
     }
     let keeps_settings = postfix.is_empty() || postfix == crate::POSTFIX_SERVICE;
@@ -145,6 +213,13 @@ pub fn settle_before_ipc(postfix: &str) {
     if keeps_settings {
         settle();
     }
+}
+
+/// Runs before a person's join stores its server, so that [`settle`] sees the
+/// server that was set until then.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+pub fn settle_before_join() {
+    settle();
 }
 
 /// The first time this version runs, the server that is set counts as allowed.
@@ -165,8 +240,18 @@ fn settled(key: &str) -> String {
 /// service starts. `by_administrator`: the profile is an administrator's.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn note_import(by_administrator: bool) {
-    let key = if by_administrator { Config::get_option(OPTION_KEY) } else { String::new() };
-    Config::set_option(OPTION.to_owned(), settled(&key));
+    let key = Config::get_option(OPTION_KEY);
+    let allowed = import_allows(by_administrator, &Config::get_option(OPTION), &key);
+    Config::set_option(OPTION.to_owned(), settled(if allowed { key.as_str() } else { "" }));
+}
+
+/// Whether the server with `key` counts as allowed once an install took over a
+/// profile that has `noted` about it in [`OPTION`]: on an administrator's
+/// profile, unless it only joined the server by an invite. A profile from
+/// before this version has no note.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub fn import_allows(by_administrator: bool, noted: &str, key: &str) -> bool {
+    by_administrator && (noted.trim().is_empty() || is_granted(noted, key))
 }
 
 /// The server an administrator is shown, as the settings name it. It is handed
@@ -410,7 +495,7 @@ mod tests {
         pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect()
     }
 
-    fn granted_in(options: &HashMap<String, String>) -> bool {
+    fn noted_in(options: &HashMap<String, String>) -> bool {
         let get = |name: &str| options.get(name).map_or("", String::as_str);
         is_granted(get(OPTION), get(OPTION_KEY))
     }
@@ -429,7 +514,7 @@ mod tests {
         let mut sent = options(MINE);
         sent.insert(OPTION.to_owned(), "MINE".to_owned());
         keep(&mut sent, &current);
-        assert!(!granted_in(&sent));
+        assert!(!noted_in(&sent));
         // Nor before this version looked for the first time
         let mut sent = options(MINE);
         sent.insert(OPTION.to_owned(), "MINE".to_owned());
@@ -444,22 +529,22 @@ mod tests {
         let key = take_set_key(&mut set);
         keep(&mut set, &options(NONE));
         assert!(allow_set(&mut set, key));
-        assert!(granted_in(&set));
+        assert!(noted_in(&set));
         assert_eq!(set.get(SET_KEY), None);
         // The person moves it, where the lock lets them: open again
         let mut moved = set.clone();
         moved.insert("key".to_owned(), "OTHER".to_owned());
         keep(&mut moved, &set);
-        assert!(!granted_in(&moved));
+        assert!(!noted_in(&moved));
         // A new address of the same server is none
         let mut address = set.clone();
         address.insert("custom-rendezvous-server".to_owned(), "new.example".to_owned());
         keep(&mut address, &set);
-        assert!(granted_in(&address));
+        assert!(noted_in(&address));
         // The service kept its server where the strategy or IT holds it
         let mut kept = options(MINE);
         assert!(!allow_set(&mut kept, Some("OTHER".to_owned())));
-        assert!(!granted_in(&kept));
+        assert!(!noted_in(&kept));
     }
 
     /// The server of a person changes between the moment an administrator's
@@ -475,7 +560,7 @@ mod tests {
         let key = take_set_key(&mut sent);
         keep(&mut sent, &current);
         assert!(!allow_set(&mut sent, key));
-        assert!(!granted_in(&sent));
+        assert!(!noted_in(&sent));
     }
 
     fn hosts_of(id_server: &str, api: &str) -> Option<String> {
@@ -561,6 +646,65 @@ mod tests {
         // No server, or a service that doesn't know the question
         assert!(!waits(&options(NONE)));
         assert!(!waits(&options(MINE)));
+    }
+
+    /// The note of an administrator's word counts where NeoDesk is installed,
+    /// and a server the build fixes counts everywhere.
+    #[test]
+    fn a_copy_that_is_not_installed_gives_its_server_no_rights() {
+        let mut noted = options(MINE);
+        noted.insert(OPTION.to_owned(), "MINE".to_owned());
+        let allowed = || noted_by(|name| noted.get(name).cloned().unwrap_or_default());
+        {
+            let _installed = test_installed(true);
+            assert!(allowed());
+            let _open = test_granted(false);
+            assert!(withheld() && leaves_locked_settings());
+            assert_eq!(why_withheld(), HEADLESS_CLOSED);
+        }
+        let _copy = test_installed(false);
+        assert!(!allowed());
+        {
+            let _open = test_granted(false);
+            assert!(withheld() && leaves_locked_settings());
+            assert_eq!(why_withheld(), NOT_INSTALLED);
+        }
+        let _fixed = test_granted(true);
+        assert!(!withheld() && !leaves_locked_settings());
+    }
+
+    /// Where no service writes the note, the person's server process does.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn without_the_service_the_app_notes_that_no_server_is_allowed() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let start = || {
+            Config::set_option(OPTION.to_owned(), String::new());
+            Config::set_option(OPTION_KEY.to_owned(), String::new());
+            settle_before_ipc("");
+            Config::set_option(OPTION_KEY.to_owned(), "MINE".to_owned());
+            Config::get_option(OPTION)
+        };
+        {
+            let _installed = test_installed(true);
+            assert_eq!(start(), "", "the service's note is not this process's to write");
+        }
+        let _copy = test_installed(false);
+        assert_eq!(start(), OPEN);
+        assert!(!import_allows(true, &Config::get_option(OPTION), "MINE"));
+    }
+
+    /// Whoever installs a copy that joined by an invite is asked on the Server
+    /// page. A server they set themselves stays theirs.
+    #[test]
+    fn an_install_allows_only_what_the_administrator_set_before() {
+        assert!(import_allows(true, "MINE", "MINE"));
+        assert!(import_allows(true, "", "MINE"), "a profile from before the note");
+        assert!(!import_allows(true, OPEN, "MINE"));
+        assert!(!import_allows(true, "OTHER", "MINE"));
+        assert!(!import_allows(false, "MINE", "MINE"));
+        assert!(!import_allows(false, "", "MINE"));
     }
 
     #[test]

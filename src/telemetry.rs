@@ -1368,7 +1368,7 @@ fn command_refused(command: &str) -> bool {
 
 /// The commands the app answers at the sign-in screen of macOS and Linux
 /// (`common::serves_sign_in_screen`), and for a server that may not use its
-/// full rights (server_rights.rs). It can have full rights at the sign-in
+/// rights (server_rights.rs). It can have full rights at the sign-in
 /// screen, for the screen, the keyboard and the mouse, while it runs as the
 /// signed-in person otherwise. So whatever isn't named here, a new command too, waits for
 /// somebody to sign in or is refused.
@@ -1444,8 +1444,14 @@ pub fn process_commands_at(
                 }
             }
         }
+        // Until it is known whether the server is allowed, it hears nothing and
+        // sends the command again
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        if at_sign_in_screen(command_name) != AtSignInScreen::Runs && crate::server_rights::undecided() {
+            continue;
+        }
         // The same list where an administrator hasn't allowed the server to use
-        // the service's full rights. A fleet task hears so (fleet/mod.rs)
+        // this process's rights. A fleet task hears so (fleet/mod.rs)
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if at_sign_in_screen(command_name) == AtSignInScreen::Refused && crate::server_rights::withheld() {
             results.push(json!({
@@ -1757,6 +1763,7 @@ mod tests {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_fleet_command_sent_again_is_answered_again() {
+        let _allowed = crate::server_rights::test_granted(true);
         let command = json!({
             "id": 900_101,
             "command": "fleet.run",
@@ -1769,6 +1776,54 @@ mod tests {
             assert_eq!(results[0]["status"], "unsupported");
             assert_eq!(results[0]["result"]["run_id"], 7);
         }
+    }
+
+    /// A server that no administrator allowed hears how the computer is doing,
+    /// and nothing else. While that isn't known yet, it gets no answer.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn nothing_runs_for_a_server_that_is_not_allowed() {
+        let _turn = sampler_turn();
+        let _config = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _open = crate::server_rights::test_granted(false);
+        let file = std::env::temp_dir().join(format!("nd-copy-commands-{}", uuid::Uuid::new_v4()));
+        let script = format!("echo run > \"{}\"", file.display());
+        let work = [
+            ("files.browse", json!({"path": "."})),
+            ("files.read", json!({"path": "."})),
+            ("process.terminate", json!({"pid": 0})),
+            ("service.control", json!({"name": "", "action": "stop"})),
+            ("fleet.run", json!({"run_id": 8, "type": "script", "script": script, "timeout_seconds": 30})),
+            ("fleet.compliance", json!({})),
+            ("fleet.resources", json!({"revision": "r1", "resources": []})),
+        ];
+        let answers = |first: i64| {
+            let ids = first..;
+            let commands: Vec<_> = ids.zip(&work).map(|(id, (name, args))| json!({"id": id, "command": name, "args": args})).collect();
+            process_commands(&commands)
+        };
+        let note = |value: &str| Config::set_option(crate::server_rights::OPTION.to_owned(), value.to_owned());
+        for (installed, first) in [(true, 900_201), (false, 900_301)] {
+            let _installed = crate::server_rights::test_installed(installed);
+            if installed {
+                note("");
+                assert!(answers(first).is_empty(), "no answer before it is known");
+                let results = process_commands(&[json!({"id": first + 90, "command": "collect.metrics"})]);
+                assert_eq!(results[0]["status"], "ok");
+            }
+            note(crate::server_rights::OPEN);
+            let results = answers(first);
+            assert_eq!(results.len(), work.len());
+            for (result, (name, _)) in results.iter().zip(&work) {
+                assert_eq!(result["status"], "permission_denied", "{name}: {result}");
+                assert_eq!(result["result"]["code"], "not_elevated", "{name}");
+            }
+            let results = process_commands(&[json!({"id": first + 91, "command": "collect.metrics"})]);
+            assert_eq!(results[0]["status"], "ok");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!file.exists(), "no script runs");
     }
 
     /// L500: a process that does not run the server (the window) never

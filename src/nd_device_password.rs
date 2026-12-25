@@ -23,6 +23,10 @@
 //! taken first, so a computer that gets a new one is never without. A
 //! password set at the device stays. [`OPTION`] tells the window about it.
 //!
+//! A server that no administrator allowed sets none (server_rights.rs). One it
+//! set earlier stays, so nobody loses a computer, until it is cleared, changed
+//! at the device or ended by a move.
+//!
 //! Nothing here logs the hash or an answer.
 
 use crate::nd_packet;
@@ -230,9 +234,10 @@ pub fn report_of(taken: &Taken, current_fp: &str) -> Taken {
     out
 }
 
-/// Whether the console's password is the device's permanent password now.
+/// Whether the console's password is the device's permanent password now, also
+/// an earlier one than the one refused last ([`kept_after`]).
 pub fn console_password_in_use(taken: &Taken, current_fp: &str) -> bool {
-    taken.op == "set" && taken.state == "applied" && !taken.fp.is_empty() && taken.fp == current_fp
+    taken.op == "set" && matches!(taken.state.as_str(), "applied" | "refused") && !taken.fp.is_empty() && taken.fp == current_fp
 }
 
 fn load() -> Option<Taken> {
@@ -243,14 +248,23 @@ fn load() -> Option<Taken> {
     serde_json::from_str(&text).ok()
 }
 
+/// What is kept of `taken`: a refused packet leaves the permanent password as
+/// it is, so one that `previous` put there goes on being known as the console's.
+fn kept_after(taken: Taken, previous: &Taken) -> Taken {
+    if taken.state == "refused" && console_password_in_use(previous, &current_fingerprint()) {
+        Taken { op: "set".into(), fp: previous.fp.clone(), ..taken }
+    } else {
+        taken
+    }
+}
+
 fn save(taken: &Taken) {
     if let Ok(text) = serde_json::to_string(taken) {
         config::Status::set(STATUS_KEY, text);
     }
 }
 
-/// Whether the server may set the password. On this computer that needs
-/// administrator rights, so the server needs an administrator's word too
+/// Whether the server may set the password: with an administrator's word
 /// (server_rights.rs).
 fn may_set(withheld: bool) -> Result<(), &'static str> {
     if withheld {
@@ -384,6 +398,10 @@ fn handle_push(push: &Value, server_key: &str) {
     let Some(packet) = push.get("packet").and_then(Value::as_str) else {
         return;
     };
+    // Not answered, so the server sends it again
+    if crate::server_rights::undecided() {
+        return;
+    }
     // Another server's numbers mean nothing to this one
     let previous = load().filter(|taken| !taken.of_former_server(server_key)).unwrap_or_default();
     // Beside a packet of format 1 stands no format
@@ -421,14 +439,15 @@ fn handle_push(push: &Value, server_key: &str) {
         Err(refusal) => {
             log::warn!("The device password from the server was not taken: {}", refusal.reason());
             if serial_seen > previous.serial {
-                save(&Taken {
+                let refused = Taken {
                     serial: serial_seen,
                     op: String::new(),
                     state: "refused".into(),
                     reason: refusal.reason().into(),
                     fp: String::new(),
                     server: server_key.trim().to_owned(),
-                });
+                };
+                save(&kept_after(refused, &previous));
             }
             return;
         }
@@ -466,7 +485,7 @@ fn handle_push(push: &Value, server_key: &str) {
         taken.state,
         taken.reason
     );
-    save(&taken);
+    save(&kept_after(taken, &previous));
 }
 
 /// The `device_password` field of the next heartbeat, None before the
@@ -621,10 +640,18 @@ mod tests {
 
     /// The sealed field of a heartbeat answer that sets `password`.
     fn push_of(password: &str, serial: i64) -> Value {
+        push_until(password, serial, now_secs() + 600)
+    }
+
+    fn push_until(password: &str, serial: i64, not_after: i64) -> Value {
+        packet_of("set", password, serial, not_after)
+    }
+
+    fn packet_of(op: &str, password: &str, serial: i64, not_after: i64) -> Value {
         let (_, pk) = Config::get_key_pair();
         let h1 = STANDARD.encode(config::compute_permanent_password_h1(password, "salt"));
-        let plain = json!({"v": 1, "device_id": Config::get_id(), "op": "set", "salt": "salt", "h1": h1,
-            "serial": serial, "not_after": now_secs() + 600})
+        let plain = json!({"v": 1, "device_id": Config::get_id(), "op": op, "salt": "salt", "h1": h1,
+            "serial": serial, "not_after": not_after})
         .to_string();
         let xpk = sign::to_curve25519_pk(&sign::PublicKey::from_slice(&pk).unwrap()).unwrap();
         json!({"packet": STANDARD.encode(sealedbox::seal(plain.as_bytes(), &xpk))})
@@ -642,6 +669,7 @@ mod tests {
     fn a_former_servers_password_ends_with_the_new_servers_answer() {
         let _turn = crate::ipc::device_key_tests::lock();
         let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _allowed = crate::server_rights::test_granted(true);
         let start = || {
             Config::set_option(config::keys::OPTION_KEY.to_owned(), "server-a".to_owned());
             config::Status::set(STATUS_KEY, String::new());
@@ -690,6 +718,76 @@ mod tests {
         note_answer(None, "server-a", true);
         assert_eq!(current_fingerprint(), fp_of("of-a"));
 
+        config::Status::set(STATUS_KEY, String::new());
+    }
+
+    /// A server that no administrator allowed sets no password. One it set
+    /// before stays and goes on being the console's. The person's own stays too.
+    #[test]
+    fn a_server_that_is_not_allowed_sets_no_password_and_an_earlier_one_stays() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        Config::set_option(crate::onboard::unattended_off::OPTION.to_owned(), String::new());
+        let note = |value: &str| Config::set_option(crate::server_rights::OPTION.to_owned(), value.to_owned());
+        let said = || {
+            let report = report().unwrap();
+            let text = |name: &str| report[name].as_str().unwrap().to_owned();
+            (report["serial"].as_i64().unwrap(), text("state"), text("reason"))
+        };
+        let refused = |serial: i64, reason: &str| (serial, "refused".to_owned(), reason.to_owned());
+        for installed in [false, true] {
+            let _installed = crate::server_rights::test_installed(installed);
+            Config::set_option(config::keys::OPTION_KEY.to_owned(), "server-a".to_owned());
+            config::Status::set(STATUS_KEY, String::new());
+            let earlier = |serial: i64| {
+                let _allowed = crate::server_rights::test_granted(true);
+                note_answer(Some(&push_of("of-a", serial)), "server-a", true);
+            };
+            earlier(5);
+            note(crate::server_rights::OPEN);
+            let open = crate::server_rights::test_granted(false);
+            assert!(!crate::onboard::permanent_password_refused());
+            assert_eq!(said(), (5, "applied".to_owned(), String::new()));
+            // A newer one is refused, and the one before stays the console's
+            let stays = || {
+                assert_eq!(current_fingerprint(), fp_of("of-a"));
+                assert!(console_password_active());
+                assert_eq!(Config::get_option(OPTION), "active");
+            };
+            note_answer(Some(&push_of("newer", 6)), "server-a", true);
+            assert_eq!(said(), refused(6, "not_elevated"));
+            stays();
+            note_answer(Some(&push_until("late", 7, 1)), "server-a", true);
+            assert_eq!(said(), refused(7, "expired"));
+            stays();
+            // The console still removes it, and so does a move
+            note_answer(Some(&packet_of("clear", "", 8, now_secs() + 600)), "server-a", true);
+            assert_eq!(current_fingerprint(), "");
+            drop(open);
+            earlier(9);
+            let _open = crate::server_rights::test_granted(false);
+            note_answer(Some(&push_of("newer", 10)), "server-a", true);
+            stays();
+            Config::set_option(config::keys::OPTION_KEY.to_owned(), "server-b".to_owned());
+            note_answer(Some(&push_of("of-b", 1)), "server-b", true);
+            assert_eq!(current_fingerprint(), "", "a former server's password ends");
+
+            assert!(Config::set_permanent_password("my own"));
+            let own = current_fingerprint();
+            note_answer(Some(&push_of("of-b", 2)), "server-b", true);
+            assert_eq!(said(), refused(2, "not_elevated"));
+            assert_eq!(current_fingerprint(), own, "the person's password stays");
+            assert!(!console_password_active());
+            // Not known yet whether it is allowed: the server sends it again
+            if installed {
+                note("");
+                note_answer(Some(&push_of("of-b", 3)), "server-b", true);
+                assert_eq!(said(), refused(2, "not_elevated"));
+                note(crate::server_rights::OPEN);
+                note_answer(Some(&push_of("of-b", 3)), "server-b", true);
+                assert_eq!(said(), refused(3, "not_elevated"));
+            }
+        }
         config::Status::set(STATUS_KEY, String::new());
     }
 

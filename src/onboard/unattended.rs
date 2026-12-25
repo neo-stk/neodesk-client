@@ -670,6 +670,7 @@ mod full_client_tests {
     /// device's switch keep it off, as does quick support.
     #[test]
     fn the_full_client_vouches_only_when_the_policy_offers_it() {
+        let _allowed = crate::server_rights::test_granted(true);
         use FullClientApproval::*;
         let on = AccessPolicy { unattended_enabled: true, ..Default::default() };
         assert_eq!(full_client_approval_of(&policy(Some("unattended"), Some(None))), Vouched);

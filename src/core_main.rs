@@ -342,10 +342,7 @@ pub fn core_main() -> Option<CoreMainAction> {
         // Example: `sudo rustdesk --option custom-rendezvous-server` should query the
         // user's IPC instead of root's `/tmp/<app>-0/ipc`; `connect()` still limits this
         // routing to empty-postfix main IPC only.
-        let _user_main_ipc_scope = if crate::platform::is_installed()
-            && is_root()
-            && is_service_settings_command(&args)
-        {
+        let _user_main_ipc_scope = if by_administrator() && is_service_settings_command(&args) {
             Some(crate::ipc::UserMainIpcScope::new())
         } else {
             None
@@ -646,7 +643,7 @@ pub fn core_main() -> Option<CoreMainAction> {
             // service's full rights (server_rights.rs)
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
-                if !(crate::platform::is_installed() && is_root()) {
+                if !by_administrator() {
                     cli_refuse(CLI_NEEDS_ADMIN);
                 }
                 // The Server page of a Mac names the server its prompt showed
@@ -1162,17 +1159,23 @@ fn try_send_by_dbus(uni_links: String) -> Option<Vec<String>> {
 /// outgoing only) runs the server itself.
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn holds_device_secrets() -> bool {
-    #[cfg(target_os = "macos")]
-    let installed =
-        crate::platform::is_installed() && crate::platform::macos::is_installed_daemon(false);
-    #[cfg(target_os = "linux")]
-    let installed = crate::platform::linux::has_installed_service();
-    #[cfg(windows)]
-    let installed = crate::platform::is_installed();
     crate::onboard::is_quick_support()
         || config::is_outgoing_only()
         || crate::platform::is_root()
-        || !installed
+        || !has_service()
+}
+
+/// Whether the client is installed with its service, which also keeps what an
+/// administrator decides (server_rights.rs). A Mac's app has none before its
+/// background service is installed.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) fn has_service() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::platform::is_installed() && crate::platform::macos::is_installed_daemon(false);
+    #[cfg(target_os = "linux")]
+    return crate::platform::linux::has_installed_service();
+    #[cfg(windows)]
+    return crate::platform::is_installed();
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1184,6 +1187,23 @@ pub(crate) fn is_root() -> bool {
     }
     #[allow(unreachable_code)]
     crate::platform::is_root()
+}
+
+/// Whether an administrator gives this command: with administrator rights
+/// where NeoDesk is installed, and as root for NeoDesk Headless on Linux
+/// wherever the program lies, as in a container that holds nothing else.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn by_administrator() -> bool {
+    is_administrators(
+        is_root(),
+        crate::platform::is_installed(),
+        cfg!(target_os = "linux") && crate::headless::ENABLED,
+    )
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn is_administrators(root: bool, installed: bool, headless: bool) -> bool {
+    root && (installed || headless)
 }
 
 /// Whether an administrator's command reads or changes the settings of the
@@ -1311,6 +1331,19 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    /// Root is the administrator of an installed client, and of NeoDesk
+    /// Headless without an install too. Nobody else is, and root isn't for
+    /// another build that isn't installed.
+    #[test]
+    fn root_is_the_administrator_of_headless_without_an_install() {
+        assert!(is_administrators(true, true, false));
+        assert!(is_administrators(true, false, true));
+        assert!(!is_administrators(true, false, false));
+        for (installed, headless) in [(true, false), (false, true), (true, true), (false, false)] {
+            assert!(!is_administrators(false, installed, headless), "{installed} {headless}");
+        }
     }
 
     /// `--option allow-auto-update N` on a computer whose server manages it

@@ -11,7 +11,8 @@
 //!   [`super::unattended`]).
 //! - A managed device never warns: the installed Companion, and a full client
 //!   enrolled in its server that reads the organization's device policy
-//!   over HTTPS ([`super::device_managed`]). An organization's helpdesk
+//!   over HTTPS, once an administrator allowed that server
+//!   ([`super::server_stands_for_callers`]). An organization's helpdesk
 //!   sees no warning on its own devices.
 //! - Quick support never warns: the person started it from their support's
 //!   link or code, and only a confirmed caller or the one-time password gets
@@ -55,7 +56,8 @@ pub struct Session {
     pub quick_support: bool,
     /// The server vouched for the caller.
     pub vouched: bool,
-    /// The device is managed by its server ([`super::device_managed`]).
+    /// The device is managed by a server that stands for its callers
+    /// ([`super::server_stands_for_callers`]).
     pub managed: bool,
     pub login: Login,
 }

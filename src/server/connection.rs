@@ -3327,7 +3327,7 @@ impl Connection {
 
     /// Privacy mode and blocking the person's input (onboard/scam_guard.rs):
     /// off by default for a caller the server did not vouch for on a device
-    /// no server manages, unless the device's option turns them on (the
+    /// no allowed server manages, unless the device's option turns them on (the
     /// owner in Settings, or the organization's access rule). Runs once per
     /// connection, before the connection window hears of the session and
     /// before the session starts, so a switch the person turns on in the
@@ -3340,7 +3340,7 @@ impl Connection {
         self.nd_hiding_guarded = true;
         use crate::onboard::scam_guard::{choice_of, hiding_allowed};
         let vouched = self.nd_caller.is_some();
-        let managed = crate::onboard::device_managed();
+        let managed = crate::onboard::server_stands_for_callers();
         #[cfg(feature = "flutter")]
         let access_mode = Config::get_option("access-mode");
         #[cfg(not(feature = "flutter"))]
@@ -3428,7 +3428,7 @@ impl Connection {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let ask_always = false;
         // The scam warning (onboard/scam_guard.rs): before the first
-        // request nobody vouches for on a device no server manages, and as
+        // request nobody vouches for on a device no allowed server manages, and as
         // the first such session with the one-time password starts
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let scam_warning = {
@@ -3443,7 +3443,7 @@ impl Connection {
             eligible(Trigger::Session(Session {
                 quick_support: crate::onboard::is_quick_support(),
                 vouched,
-                managed: crate::onboard::device_managed(),
+                managed: crate::onboard::server_stands_for_callers(),
                 login,
             }))
         };

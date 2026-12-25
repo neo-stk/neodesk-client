@@ -1056,6 +1056,7 @@ admission=3f9c"));
 
     #[test]
     fn the_full_client_keeps_its_own_settings_and_names_the_rule() {
+        let _allowed = crate::server_rights::test_granted(true);
         let _one = POLICY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         // The IPC tests replace the whole config meanwhile otherwise
         let _config = crate::ipc::device_key_tests::DEVICE_KEY_TEST_LOCK
@@ -1069,8 +1070,18 @@ admission=3f9c"));
         assert_eq!(Config::get_option("approve-mode"), "password");
         assert_eq!(Config::get_option(ORG_APPROVAL_OPTION), "ask_always");
         assert_eq!(unattended_policy().org.unwrap().operators, ["anna"]);
-        // A device policy answered: the device counts as managed
+        // A device policy answered: the device counts as managed. Its server
+        // stands for the callers only once it is allowed
         assert!(super::super::device_managed());
+        assert!(super::super::server_stands_for_callers());
+        assert!(super::super::server_stands_for_callers_in(&Config::get_options()));
+        {
+            let _open = crate::server_rights::test_granted(false);
+            assert!(super::super::device_managed());
+            assert!(!super::super::server_stands_for_callers());
+            assert!(!super::super::server_stands_for_callers_in(&Config::get_options()));
+        }
+        let _allowed = crate::server_rights::test_granted(true);
         // Attended with the device's unattended access: the vouched path
         note_access_policy(Some(&json!({"unattended_enabled": true})));
         apply_full_client_policy(&json!({"policies": {"connection": {"mode": "attended"}}}));
