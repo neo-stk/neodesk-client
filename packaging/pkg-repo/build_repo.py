@@ -408,8 +408,9 @@ Fingerprint: {fpr}
 
 The package is "neodesk" for the desktop app and "neodesk-headless" for the
 service-only build on servers without a desktop. The two can't be installed
-together and never replace each other: installing or updating one leaves the
-other alone.
+together, and an update never swaps one for the other. Installing the other
+package removes the first; apt and dnf ask before they do it, and "apt install
+-y" does it without asking.
 
 Debian, Ubuntu and derivatives (amd64, arm64):
   sudo install -d -m 0755 /etc/apt/keyrings
