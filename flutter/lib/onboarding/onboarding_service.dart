@@ -565,7 +565,9 @@ class InviteInput {
       } else if ((uri.scheme == 'https' || uri.scheme == 'http') &&
           uri.host.isNotEmpty &&
           segs.length >= 2) {
-        final host = uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+        // Uri.host names an IPv6 address without its brackets
+        final name = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+        final host = uri.hasPort ? '$name:${uri.port}' : name;
         final kind = segs[segs.length - 2] == 'join'
             ? InviteKind.joinLink
             : (segs[segs.length - 2] == 's' ? InviteKind.supportLink : null);
