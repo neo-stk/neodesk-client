@@ -737,17 +737,31 @@ fn run_with(policy: &Policy, elevated: bool) -> Value {
     report_body(policy, &outcomes)
 }
 
+/// Goes with `--lift-resource-rules` when the app stays on the computer.
+pub const KEEP_DRIVE_LOG: &str = "keep-drive-log";
+
 /// Puts back what rules changed, as when the server sends none: for the
 /// uninstaller (--lift-resource-rules), which runs as SYSTEM from the MSI
 /// and as an elevated administrator from the exe.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn lift() {
+    lift_with(false);
+}
+
+/// `--lift-resource-rules` with what comes after it: an install over the app
+/// and a service that is only switched off keep the drive log's state.
+pub fn lift_command(args: &[String]) {
+    lift_with(args.iter().any(|arg| arg == KEEP_DRIVE_LOG));
+}
+
+fn lift_with(keep_drive_log: bool) {
     #[cfg(windows)]
     let elevated = is_elevated() || crate::platform::windows::is_elevated(None).unwrap_or(false);
     #[cfg(not(windows))]
     let elevated = is_elevated();
     if elevated {
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-        drives::lift();
+        drives::lift(keep_drive_log);
         run_with(&Policy::default(), true);
     }
 }

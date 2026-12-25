@@ -451,9 +451,14 @@ mod host {
         });
     }
 
-    /// The uninstall: nothing of the watcher stays.
-    pub fn lift() {
+    /// The rules go: this process saves nothing any more. What is saved goes
+    /// too, unless the app stays (`keep`): the drives and reports of the time
+    /// in between belong in the log.
+    pub fn lift(keep: bool) {
         with_host(|host| host.lifted = true);
+        if keep {
+            return;
+        }
         match remove() {
             Err(err) if err.kind() != NotFound => {
                 log::warn!("resource control: the drive list could not be removed: {err}")
@@ -680,6 +685,18 @@ mod tests {
         watch.set_rules(usb.clone());
         watch.look(&[stick("a", 1, 2)], &usb, "t2");
         assert_eq!(watch.pending.len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_an_uninstall_removes_what_is_saved() {
+        let saved = hbb_common::config::Config::file().with_file_name("resource-drives.json");
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::write(&saved, Watch::default().text()).unwrap();
+        lift(true);
+        assert!(saved.exists());
+        lift(false);
+        assert!(!saved.exists());
     }
 
     #[test]

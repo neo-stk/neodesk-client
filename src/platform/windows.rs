@@ -2867,8 +2867,13 @@ fn get_uninstall(kill_self: bool, for_reinstall: bool) -> ResultType<String> {
     let mut uninstall_printer_cmd = "".to_string();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_path) = exe.to_str() {
+            let keep = if for_reinstall {
+                format!(" {}", crate::resource_control::KEEP_DRIVE_LOG)
+            } else {
+                String::new()
+            };
             uninstall_cert_cmd = format!(
-                "\"{exe_path}\" --lift-resource-rules\n    \"{exe_path}\" --uninstall-cert"
+                "\"{exe_path}\" --lift-resource-rules{keep}\n    \"{exe_path}\" --uninstall-cert"
             );
             if !for_reinstall {
                 uninstall_printer_cmd = format!("\"{}\" --uninstall-remote-printer", &exe_path);

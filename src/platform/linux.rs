@@ -3731,7 +3731,8 @@ pub fn uninstall_service(show_new_window: bool, _: bool) -> bool {
     let app_name = crate::get_exe_name();
     // systemctl kill rustdesk --tray, execute cp first
     if !run_cmds_privileged(&format!(
-        "{cp} systemctl disable {app_name}; systemctl stop {app_name}; /usr/bin/{app_name} --lift-resource-rules;"
+        "{cp} systemctl disable {app_name}; systemctl stop {app_name}; /usr/bin/{app_name} --lift-resource-rules {};",
+        crate::resource_control::KEEP_DRIVE_LOG
     )) {
         Config::set_option("stop-service".into(), "".into());
         return true;
