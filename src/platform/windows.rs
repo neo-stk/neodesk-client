@@ -6585,7 +6585,7 @@ pub fn companion_install_file_text() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?.to_path_buf();
     let path = dir.join(install_file::FILE_NAME);
-    let meta = fs::symlink_metadata(&path).ok()?;
+    fs::symlink_metadata(&path).ok()?;
     let roots: Vec<String> = [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86]
         .iter()
         .filter_map(|id| installer_shell::get_known_folder(id).ok())
@@ -6598,34 +6598,42 @@ pub fn companion_install_file_text() -> Option<String> {
         );
         return None;
     }
-    const REPARSE_POINT: u32 = 0x400;
-    use std::os::windows::fs::MetadataExt;
-    let dir_meta = fs::symlink_metadata(&dir).ok()?;
-    if !meta.file_type().is_file()
-        || meta.file_attributes() & REPARSE_POINT != 0
-        || dir_meta.file_attributes() & REPARSE_POINT != 0
-    {
-        log::warn!("Ignored {}: not a plain file", path.display());
+    admins_file_text(&path)
+}
+
+/// The text of the file at `path` when it is a plain file and only the
+/// system, administrators and TrustedInstaller can change it and its folder.
+pub(crate) fn admins_file_text(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    let checked = if meta.file_type().is_file() {
+        admins_alone(path.parent()?).and_then(|()| admins_alone(path))
+    } else {
+        Err(anyhow!("not a plain file"))
+    };
+    if let Err(err) = checked {
+        log::warn!("Ignored {}: {err}", path.display());
         return None;
     }
-    for object in [&dir, &path] {
-        match acl::owner_and_dacl(object) {
-            Ok((owner, dacl)) if install_file::only_admins_can_write(owner.as_deref(), dacl.as_deref()) => {}
-            Ok(_) => {
-                log::warn!(
-                    "Ignored {}: someone other than the system and administrators can change {}",
-                    path.display(),
-                    object.display()
-                );
-                return None;
-            }
-            Err(err) => {
-                log::warn!("Ignored {}: {err}", path.display());
-                return None;
-            }
-        }
+    fs::read_to_string(path).ok()
+}
+
+/// Whether `object` is no link and only the system, administrators and
+/// TrustedInstaller can change it; the error says why not.
+pub(crate) fn admins_alone(object: &Path) -> ResultType<()> {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    if fs::symlink_metadata(object)?.file_attributes() & REPARSE_POINT != 0 {
+        bail!("{} is a link", object.display());
     }
-    fs::read_to_string(&path).ok()
+    let (owner, dacl) = acl::owner_and_dacl(object)?;
+    if !crate::onboard::install_file::only_admins_can_write(owner.as_deref(), dacl.as_deref()) {
+        bail!(
+            "someone other than the system and administrators can change {}, its owner is {}",
+            object.display(),
+            owner.as_deref().unwrap_or("unknown")
+        );
+    }
+    Ok(())
 }
 
 /// Writes the install-time file anew (the service, without the token once

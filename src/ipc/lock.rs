@@ -212,21 +212,53 @@ impl Drop for Process {
     }
 }
 
-/// An unlocked process on Linux and macOS: a process of the person's, as
-/// the server process holding the lock is.
+/// An unlocked process on Linux and macOS: its ID and when it started, as
+/// the system gives the ID to another process after it ended.
 #[cfg(not(windows))]
-struct Process(u32);
+struct Process {
+    pid: u32,
+    started: u64,
+}
 
 #[cfg(not(windows))]
 impl Process {
     fn open(pid: u32) -> Option<Self> {
-        let process = Self(pid);
-        process.runs().then_some(process)
+        started(pid).map(|started| Self { pid, started })
     }
 
     fn runs(&self) -> bool {
-        unsafe { hbb_common::libc::kill(self.0 as _, 0) == 0 }
+        started(self.pid) == Some(self.started)
     }
+}
+
+/// When the process `pid` started, in clock ticks since the computer did.
+/// None when there is none.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn started(pid: u32) -> Option<u64> {
+    stat_field(pid, 19)
+}
+
+/// When the process `pid` started, in microseconds. None when there is none.
+#[cfg(target_os = "macos")]
+fn started(pid: u32) -> Option<u64> {
+    use hbb_common::libc;
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid as _,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    (read == size).then(|| info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
+#[cfg(target_os = "ios")]
+fn started(_pid: u32) -> Option<u64> {
+    None
 }
 
 /// Only the server reached through the service's root-owned launcher can
@@ -290,10 +322,17 @@ pub(crate) fn descends_from(pid: u32, ancestor: u32) -> bool {
 /// The parent of the process `pid`, from /proc.
 #[cfg(target_os = "linux")]
 fn parent_of(pid: u32) -> Option<u32> {
+    stat_field(pid, 1)
+}
+
+/// The field `index` after the name in the stat line of the process `pid`:
+/// 1 is the parent, 19 the start.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn stat_field<T: std::str::FromStr>(pid: u32, index: usize) -> Option<T> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The name in brackets may hold blanks; the state and the parent follow
+    // The name in brackets may hold blanks
     let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(1)?.parse().ok()
+    rest.split_whitespace().nth(index)?.parse().ok()
 }
 
 fn is_unlocked(pid: u32) -> bool {
@@ -314,6 +353,10 @@ pub(crate) fn forget_unlocked() {
 /// Unlocks the process `pid`, a process of the client in the session of
 /// `by`. False when it is none.
 fn unlock(pid: u32, by: Option<u32>) -> bool {
+    // Opened first, so the checks are about the process that is kept
+    let Some(process) = Process::open(pid) else {
+        return false;
+    };
     #[cfg(windows)]
     {
         let session = crate::platform::windows::get_session_id_of_process;
@@ -336,14 +379,12 @@ fn unlock(pid: u32, by: Option<u32>) -> bool {
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let _ = by;
-    match Process::open(pid) {
-        Some(process) => {
-            UNLOCKED.lock().unwrap().add(pid, process);
-            log::info!("Unlocked the settings for the process {pid}");
-            true
-        }
-        None => false,
+    if !process.runs() {
+        return false;
     }
+    UNLOCKED.lock().unwrap().add(pid, process);
+    log::info!("Unlocked the settings for the process {pid}");
+    true
 }
 
 /// The holder's answer to a [`Data::SettingsLock`] message.
@@ -465,6 +506,26 @@ pub fn unlock_with_pin(pin: String) -> bool {
 /// Whether an unlock PIN is set.
 pub fn is_unlock_pin_set() -> bool {
     ask(SettingsLock::AskPin).unwrap_or(false)
+}
+
+#[cfg(all(test, unix))]
+mod unlocked_process_tests {
+    use super::*;
+
+    /// The unlock belongs to the process, not to its ID.
+    #[test]
+    fn an_unlock_does_not_pass_to_a_later_process_with_the_same_id() {
+        let pid = std::process::id();
+        let mut unlocked = Unlocked::default();
+        let earlier = Process { started: started(pid).unwrap() - 1, pid };
+        unlocked.add(pid, earlier);
+        // The later one is unlocked by its own Unlock only
+        unlocked.add(pid, Process::open(pid).unwrap());
+        assert!(unlocked.holds(pid, Process::runs));
+        let mut unlocked = Unlocked::default();
+        unlocked.add(pid, Process { started: started(pid).unwrap() - 1, pid });
+        assert!(!unlocked.holds(pid, Process::runs));
+    }
 }
 
 #[cfg(test)]

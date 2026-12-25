@@ -125,9 +125,28 @@ extern "system" {
     ) -> i32;
 }
 
+#[link(name = "advapi32")]
+extern "system" {
+    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        text: *const u16,
+        revision: u32,
+        descriptor: *mut *mut c_void,
+        size: *mut u32,
+    ) -> i32;
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     fn CloseHandle(handle: Handle) -> i32;
+    fn CreateDirectoryW(path: *const u16, attributes: *const SecurityAttributes) -> i32;
+    fn LocalFree(memory: *mut c_void) -> *mut c_void;
+}
+
+#[repr(C)]
+struct SecurityAttributes {
+    length: u32,
+    descriptor: *mut c_void,
+    inherit_handle: i32,
 }
 
 /// TOKEN_INFORMATION_CLASS TokenUser
@@ -401,27 +420,79 @@ pub fn install_file_path() -> std::path::PathBuf {
     std::path::Path::new(&base).join(crate::get_app_name()).join("neodesk-install.txt")
 }
 
+/// Makes `dir` a folder that belongs to Administrators, which they and SYSTEM
+/// alone can open, as the service makes its own (hbb_common
+/// config/service_dir.rs). One that others can change is moved aside first.
+fn own_folder(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    if std::fs::symlink_metadata(dir).is_ok() {
+        let Err(err) = crate::platform::windows::admins_alone(dir) else {
+            return Ok(());
+        };
+        let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let aside = dir.with_file_name(format!("{name}.untrusted-{}", hbb_common::get_time()));
+        log::warn!("{} moves to {}: {err}", dir.display(), aside.display());
+        std::fs::rename(dir, &aside)?;
+    }
+    let sddl: Vec<u16> = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)\0".encode_utf16().collect();
+    let path: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut descriptor = ptr::null_mut();
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut descriptor, ptr::null_mut()) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let attributes = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor,
+            inherit_handle: 0,
+        };
+        let made = match CreateDirectoryW(path.as_ptr(), &attributes) {
+            0 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        };
+        LocalFree(descriptor);
+        made
+    }
+}
+
 /// Writes the install-time file and takes its inherited rights away:
-/// Administrators (S-1-5-32-544) and SYSTEM (S-1-5-18) only.
+/// Administrators (S-1-5-32-544) and SYSTEM (S-1-5-18) only, and it belongs
+/// to Administrators: an owner may always change the rights, and Windows
+/// makes some administrators' accounts the owner of what they create. Next to
+/// it first, then in its place, so it never keeps another account's file.
 pub fn write_install_file(text: &str) -> std::io::Result<()> {
-    let path = install_file_path();
+    write_install_file_at(&install_file_path(), text)
+}
+
+fn write_install_file_at(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        own_folder(dir)?;
     }
-    std::fs::write(&path, text)?;
-    let status = std::process::Command::new("icacls")
-        .arg(&path)
-        .args(["/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F"])
-        .stdout(std::process::Stdio::null())
-        .status()?;
-    if !status.success() {
-        let _ = std::fs::remove_file(&path);
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "icacls did not restrict the install file",
-        ));
+    let next = path.with_extension("txt.new");
+    match std::fs::remove_file(&next) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+        _ => {}
     }
-    Ok(())
+    std::fs::write(&next, text)?;
+    let rights: [&[&str]; 2] = [
+        &["/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F"],
+        &["/setowner", "*S-1-5-32-544"],
+    ];
+    for args in rights {
+        let status = std::process::Command::new("icacls")
+            .arg(&next)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .status()?;
+        if !status.success() {
+            let _ = std::fs::remove_file(&next);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "icacls did not restrict the install file",
+            ));
+        }
+    }
+    std::fs::rename(&next, path)
 }
 
 /// Restarts the NeoDesk service (its name is the app's name) and waits
@@ -474,6 +545,45 @@ mod tests {
         for n in ["ops", "systemd", "CORP\\system-admin"] {
             assert!(!is_system_name(n), "{n}");
         }
+    }
+
+    /// The install-time file counts only where administrators alone can
+    /// change it. `--enroll` starts a folder of its own where others can.
+    #[test]
+    fn the_install_file_is_the_administrators_alone() {
+        if !crate::platform::is_elevated(None).unwrap_or(false) {
+            assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "a runner is elevated");
+            eprintln!("skipped: the folder belongs to administrators");
+            return;
+        }
+        use crate::platform::windows::{admins_alone, admins_file_text};
+        let refused = |path: &std::path::Path| admins_alone(path).err().map(|err| err.to_string());
+        let root = std::env::temp_dir().join(format!("nd-headless-{}", hbb_common::rand::random::<u32>()));
+        let dir = root.join("NeoDesk Headless");
+        let file = dir.join("neodesk-install.txt");
+        std::fs::create_dir_all(&dir).unwrap();
+        let open = std::process::Command::new("icacls")
+            .arg(&dir)
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)M"])
+            .status()
+            .unwrap();
+        assert!(open.success());
+        std::fs::write(&file, "server=other.example").unwrap();
+        let planted = admins_file_text(&file);
+        let written = write_install_file_at(&file, "server=desk.example.com");
+        let why = (refused(&dir), refused(&file));
+        let own = admins_file_text(&file);
+        let again = write_install_file_at(&file, "server=new.example.com");
+        let second = admins_file_text(&file);
+        let folders = std::fs::read_dir(&root).unwrap().count();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(planted, None);
+        written.unwrap();
+        assert_eq!(why, (None, None));
+        assert_eq!(own.as_deref(), Some("server=desk.example.com"));
+        again.unwrap();
+        assert_eq!(second.as_deref(), Some("server=new.example.com"));
+        assert_eq!(folders, 2, "the open folder moved aside, the own one stayed");
     }
 
     #[test]
