@@ -25,7 +25,7 @@ use super::link_schemes;
 /// SYSTEM write under HKLM\SOFTWARE.
 const COMPANION_KEY: &str = "SOFTWARE\\NeoDesk\\Companion";
 const COMPANION_EXE_VALUE: &str = "Exe";
-/// Set for a process that got its link from the other app.
+/// Set for a process that got its link from the other app ([`take_handed`]).
 const HANDED_LINK_ENV: &str = "NEODESK_LINK_HANDED";
 /// The names Desktop installs under, today's and before the rename.
 const DESKTOP_NAMES: [&str; 2] = ["NeoDesk Desktop", "NeoDesk Client"];
@@ -278,8 +278,17 @@ pub fn uninstall_commands(leaving: &str) -> String {
     }
 }
 
+/// Whether this process got its link from the other app. Takes the mark out
+/// of the environment, so nothing this process starts inherits it, such as a
+/// browser that opens links itself. Once, at the start.
+pub fn take_handed() -> bool {
+    let handed = std::env::var_os(HANDED_LINK_ENV).is_some();
+    std::env::remove_var(HANDED_LINK_ENV);
+    handed
+}
+
 /// In NeoDesk Desktop: starts the installed Companion with `link` when it
-/// is one of the Companion's links and wasn't handed on before
+/// is one of the Companion's links and wasn't handed on before (`handed`)
 /// (link_handover.rs [`hands_to_companion`]). Nothing in the link picks the
 /// program: it is the Companion's recorded exe, started directly (no shell)
 /// with the link as its one argument. True when the Companion took it.
@@ -289,14 +298,13 @@ pub fn uninstall_commands(leaving: &str) -> String {
 /// one of its own server.
 ///
 /// [`hands_to_companion`]: crate::platform::link_handover::hands_to_companion
-pub fn hand_to_companion(link: &str) -> bool {
+pub fn hand_to_companion(link: &str, handed: bool) -> bool {
     if crate::onboard::is_companion_package() {
         return false;
     }
     let Some(exe) = companion_exe() else {
         return false;
     };
-    let handed = std::env::var_os(HANDED_LINK_ENV).is_some();
     let own = std::env::current_exe()
         .ok()
         .map(|own| own.to_string_lossy().into_owned());
