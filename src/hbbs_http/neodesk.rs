@@ -62,6 +62,10 @@ const OPTION_BRANDING_POWERED_BY: &str = "branding-powered-by";
 const BRANDING_SOURCE_SERVER: &str = "server";
 /// The server's limit for the logo, 512 kB (512,000 bytes).
 const BRANDING_LOGO_MAX_BYTES: usize = 512_000;
+/// The largest branding answer: the logo and the icon in it, as base64, and
+/// the texts.
+const BRANDING_ANSWER_MAX_BYTES: usize = 4_000_000;
+const BRANDING_TIMEOUT: Duration = Duration::from_secs(120);
 const BRANDING_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const TELEMETRY_KEY_POLL_INTERVAL: Duration = Duration::from_secs(3600);
 const OPTION_ENROLLMENT_STATUS: &str = "neodesk-enrollment-status";
@@ -313,7 +317,7 @@ async fn fetch_branding(base: &str, conditional: bool) -> ResultType<Value> {
     let url = format!("{base}/api/branding");
     let client = create_http_client_async_with_url(&url).await;
     let revision = LocalConfig::get_option(OPTION_BRANDING_REVISION);
-    let mut request = client.get(&url);
+    let mut request = client.get(&url).timeout(BRANDING_TIMEOUT);
     if conditional && !revision.is_empty() && revision != "0" {
         request = request.header(reqwest::header::IF_NONE_MATCH, format!("\"{revision}\""));
     }
@@ -322,11 +326,13 @@ async fn fetch_branding(base: &str, conditional: bool) -> ResultType<Value> {
     if status == reqwest::StatusCode::NOT_MODIFIED {
         return Ok(serde_json::json!({ "revision": revision }));
     }
-    let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         bail!("branding fetch failed: HTTP {status}");
     }
-    Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
+    let Some(body) = super::body_up_to(resp, BRANDING_ANSWER_MAX_BYTES).await? else {
+        bail!("branding fetch failed: the answer is too large");
+    };
+    Ok(serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
 /// GET `{api}/api/server-key` — public key helpers for Network auto-fill UX.
@@ -1490,7 +1496,7 @@ async fn download_logo_url(url: &str) -> ResultType<PathBuf> {
         bail!("logo url must be http(s)");
     }
     let client = create_http_client_async_with_url(url).await;
-    let resp = client.get(url).send().await?;
+    let resp = client.get(url).timeout(BRANDING_TIMEOUT).send().await?;
     if !resp.status().is_success() {
         bail!("logo download failed: HTTP {}", resp.status());
     }
@@ -1504,8 +1510,8 @@ async fn download_logo_url(url: &str) -> ResultType<PathBuf> {
         .unwrap_or("image/png")
         .trim()
         .to_owned();
-    let bytes = resp.bytes().await?;
-    if bytes.is_empty() || bytes.len() > BRANDING_LOGO_MAX_BYTES {
+    let bytes = super::body_up_to(resp, BRANDING_LOGO_MAX_BYTES).await?.unwrap_or_default();
+    if bytes.is_empty() {
         bail!("logo size out of range");
     }
     let payload = BrandingLogoPayload {
@@ -1877,6 +1883,52 @@ mod tests {
     #[test]
     fn the_logo_limit_is_the_servers() {
         assert_eq!(BRANDING_LOGO_MAX_BYTES, 512_000);
+    }
+
+    /// Answers one request with `size` bytes, without saying how many come:
+    /// its address, and how many the other side took.
+    #[cfg(not(target_os = "ios"))]
+    fn sends(size: usize) -> (String, std::thread::JoinHandle<usize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let sent = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\n");
+            let part = [b'x'; 64_000];
+            let mut sent = 0;
+            while sent < size {
+                match stream.write(&part[..part.len().min(size - sent)]) {
+                    Ok(n) if n > 0 => sent += n,
+                    _ => break,
+                }
+            }
+            sent
+        });
+        (url, sent)
+    }
+
+    // The connection closes on another thread than the one that waits for it
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_download_stops_at_its_limit() {
+        // More than the connection's buffers hold
+        let endless = 100_000_000;
+        let (url, sent) = sends(endless);
+        assert!(download_logo_url(&url).await.is_err());
+        assert!(sent.join().unwrap() < endless, "the logo was read to its end");
+        let (url, sent) = sends(endless);
+        assert!(fetch_branding(&url, false).await.is_err());
+        assert!(sent.join().unwrap() < endless, "the branding was read to its end");
+
+        for (max, whole) in [(200_000, true), (199_999, false)] {
+            let (url, _) = sends(200_000);
+            let client = create_http_client_async_with_url(&url).await;
+            let answer = client.get(&url).send().await.unwrap();
+            let body = crate::hbbs_http::body_up_to(answer, max).await.unwrap();
+            assert_eq!(body.map(|b| b.len()), whole.then_some(200_000));
+        }
     }
 
     /// Requests to a server without a key go unsealed. At minimum 2 the server

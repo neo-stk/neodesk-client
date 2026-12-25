@@ -755,12 +755,9 @@ async fn fetch(id: &str, inline: bool) -> (u16, Option<Bytes>) {
     if status != 200 {
         return (status, None);
     }
-    if response.content_length().unwrap_or(0) > MAX_FILE_BYTES {
-        return (TOO_LARGE, None);
-    }
-    match response.bytes().await {
-        Ok(bytes) if bytes.len() as u64 <= MAX_FILE_BYTES => (200, Some(bytes)),
-        Ok(_) => (TOO_LARGE, None),
+    match crate::hbbs_http::body_up_to(response, MAX_FILE_BYTES as usize).await {
+        Ok(Some(bytes)) => (200, Some(bytes.into())),
+        Ok(None) => (TOO_LARGE, None),
         Err(_) => (0, None),
     }
 }

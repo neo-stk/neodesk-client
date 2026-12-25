@@ -28,7 +28,7 @@ pub const BASE: &str = "/api/tickets/nd";
 /// server's body limit (decimal: 35,000,000 bytes).
 pub const MAX_BODY: u64 = 35_000_000;
 /// The largest answer: a file of the ticket.
-const MAX_ANSWER: u64 = 50_000_000;
+const MAX_ANSWER: usize = 50_000_000;
 const TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Whether the window may send `method` to `path`: the list and a new
@@ -128,12 +128,9 @@ async fn request(method: &str, path: &str, body: Vec<u8>) -> (u16, Option<Bytes>
         }
     };
     let status = response.status().as_u16();
-    if response.content_length().unwrap_or(0) > MAX_ANSWER {
-        return (413, None);
-    }
-    match response.bytes().await {
-        Ok(bytes) if bytes.len() as u64 <= MAX_ANSWER => (status, Some(bytes)),
-        Ok(_) => (413, None),
+    match crate::hbbs_http::body_up_to(response, MAX_ANSWER).await {
+        Ok(Some(bytes)) => (status, Some(bytes.into())),
+        Ok(None) => (413, None),
         Err(_) => (0, None),
     }
 }
