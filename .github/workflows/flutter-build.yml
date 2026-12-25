@@ -89,7 +89,7 @@ env:
   # The Rust caches are saved by runs of the default branch only. Runs of
   # other branches and of tags read them and save none of their own.
   SAVE_BUILD_CACHES: ${{ !inputs.release-build && github.ref_name == github.event.repository.default_branch }}
-  VERSION: "1.7.0"
+  VERSION: "1.7.1"
   UPLOAD_ARTIFACT: "${{ inputs.upload-artifact }}"
   NEODESK_SUPPORT_CONFIG_B64: "${{ inputs.support-config-b64 }}"
   NEODESK_GENERIC_SUPPORT: "${{ inputs.generic-support && '1' || '' }}"
