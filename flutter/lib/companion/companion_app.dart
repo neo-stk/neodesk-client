@@ -132,12 +132,14 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
     noteBody: tr('nd-rcv-note-ticket-body'),
   );
   NdChatService get _chat => NdChatService.instance;
+  bool _maximized = false;
 
   @override
   void initState() {
     super.initState();
     windowManager.addListener(this);
     windowManager.setPreventClose(true);
+    windowManager.isMaximized().then(_setMaximized);
     ndCompanionOpen = _open;
     _chat.openLink = _open;
     _chat.model.onOtherFrame = (frame) {
@@ -160,6 +162,16 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
     router.open(page);
     windowOnTop(null);
   }
+
+  void _setMaximized(bool maximized) {
+    if (mounted) setState(() => _maximized = maximized);
+  }
+
+  @override
+  void onWindowMaximize() => _setMaximized(true);
+
+  @override
+  void onWindowUnmaximize() => _setMaximized(false);
 
   @override
   void onWindowClose() async {
@@ -206,6 +218,7 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
                 : const NdTitleBrand(title: 'NeoDesk Companion'),
             controls: NdWindowControls(
               height: 36,
+              maximized: _maximized,
               onMinimize: () => windowManager.minimize(),
               onMaximize: () async {
                 if (await windowManager.isMaximized()) {
