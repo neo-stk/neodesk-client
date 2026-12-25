@@ -653,6 +653,17 @@ void main() {
     });
   });
 
+  test('a link keeps the closing bracket it opens and leaves the sentence its own', () {
+    List<String?> links(String text) => [
+          for (final s in ndChatTextSpans(text, const TextStyle(), (_) {}))
+            if (s is TextSpan && s.recognizer != null) s.text
+        ];
+    const page = 'https://en.wikipedia.org/wiki/Foo_(bar)';
+    expect(links(page), [page]);
+    expect(links('(see $page).'), [page]);
+    expect(links('(see https://example.com/a)'), ['https://example.com/a']);
+  });
+
   testWidgets('a file sent while the server starts says to try again in a moment', (tester) async {
     await withChat(tester, before: (chat) => chat.files.failWith = 503, (chat) async {
       chat.open();

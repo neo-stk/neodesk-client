@@ -675,12 +675,16 @@ List<InlineSpan> ndChatTextSpans(
   var at = 0;
   for (final m in re.allMatches(text)) {
     var url = m.group(0)!;
-    // Punctuation after an address belongs to the sentence.
-    final trail = RegExp(r'[.,;:!?)\]]+$').firstMatch(url);
-    var end = m.end;
-    if (trail != null) {
-      url = url.substring(0, trail.start);
-      end -= trail.end - trail.start;
+    // Punctuation after an address belongs to the sentence, a closing
+    // bracket only when the address doesn't open it.
+    while (RegExp(r'[.,;:!?)\]]$').hasMatch(url)) {
+      final open = url.endsWith(')') ? '(' : url.endsWith(']') ? '[' : null;
+      if (open != null &&
+          open.allMatches(url).length >=
+              url[url.length - 1].allMatches(url).length) {
+        break;
+      }
+      url = url.substring(0, url.length - 1);
     }
     final uri = Uri.tryParse(url);
     if (uri == null || uri.host.isEmpty) continue;
@@ -691,7 +695,7 @@ List<InlineSpan> ndChatTextSpans(
       recognizer: TapGestureRecognizer()..onTap = () => open(uri),
       mouseCursor: SystemMouseCursors.click,
     ));
-    at = end;
+    at = m.start + url.length;
   }
   if (at < text.length) spans.add(TextSpan(text: text.substring(at)));
   return spans;
