@@ -1,4 +1,8 @@
-use super::{update_temp::create_update_temp_dmg_file, ResultType};
+use super::{
+    leftover_mount::{mounted_by_root_update, MOUNT_TEMPLATE},
+    update_temp::create_update_temp_dmg_file,
+    ResultType,
+};
 use hbb_common::{anyhow::anyhow, bail, log};
 use std::{
     io::{self, Write},
@@ -7,7 +11,6 @@ use std::{
     process::{Command, ExitStatus, Output},
 };
 
-const UPDATE_DMG_MOUNT_TEMPLATE: &str = "/tmp/.rustdeskmount-XXXXXX";
 // macOS 27.0 deprecates hdiutil; this is not diskutil's minimum supported version.
 // Source: hdiutil(1), WHAT'S NEW: https://keith.github.io/xcode-man-pages/hdiutil.1.html
 pub(super) const HDIUTIL_DEPRECATED_MACOS_VERSION: u32 = 27;
@@ -217,7 +220,7 @@ fn attach_dmg_readonly(
 
 pub(super) fn create_dmg_mount_point() -> ResultType<String> {
     let output = Command::new("/usr/bin/mktemp")
-        .args(["-d", UPDATE_DMG_MOUNT_TEMPLATE])
+        .args(["-d", MOUNT_TEMPLATE])
         .output()?;
     if !output.status.success() {
         bail!(
@@ -233,6 +236,48 @@ pub(super) fn create_dmg_mount_point() -> ResultType<String> {
         bail!("Failed to create a private DMG mount directory");
     }
     Ok(mount_point)
+}
+
+/// Unmounts the images of this app that an earlier update as root left
+/// mounted, because the service was ended in the middle of it. Only while
+/// holding the update lock, which every update as root takes: what is mounted
+/// then belongs to none that still runs.
+pub fn unmount_leftover_images() {
+    let app = format!("{}.app", crate::get_app_name());
+    for (mount_point, mounted_by) in mounted_volumes() {
+        if mounted_by_root_update(&mount_point, mounted_by)
+            && Path::new(&mount_point).join(&app).is_dir()
+        {
+            log::info!("[root-update] Unmounting {mount_point}, which an earlier update left");
+            drop(DmgGuard(Some(mount_point)));
+        }
+    }
+}
+
+/// Where each volume is mounted and the user who mounted it, from what the
+/// system remembers: a network volume that doesn't answer isn't asked.
+fn mounted_volumes() -> Vec<(String, u32)> {
+    use hbb_common::libc::{c_int, getfsstat, statfs, MNT_NOWAIT};
+
+    let count = unsafe { getfsstat(std::ptr::null_mut(), 0, MNT_NOWAIT) };
+    if count <= 0 {
+        return Vec::new();
+    }
+    // Some more, for what is mounted between the two calls
+    let mut volumes: Vec<statfs> = Vec::with_capacity(count as usize + 8);
+    let size = volumes.capacity() * std::mem::size_of::<statfs>();
+    let filled = unsafe { getfsstat(volumes.as_mut_ptr(), size as c_int, MNT_NOWAIT) };
+    if filled <= 0 {
+        return Vec::new();
+    }
+    unsafe { volumes.set_len((filled as usize).min(volumes.capacity())) };
+    volumes
+        .iter()
+        .map(|volume| {
+            let name = unsafe { std::ffi::CStr::from_ptr(volume.f_mntonname.as_ptr()) };
+            (name.to_string_lossy().into_owned(), volume.f_owner)
+        })
+        .collect()
 }
 
 fn remove_dmg_mount_point(mount_point: &str) {

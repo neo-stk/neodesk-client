@@ -34,6 +34,9 @@ mod settings_import;
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "macos/bundle_layout.rs"]
 mod macos_bundle_layout;
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "macos/leftover_mount.rs"]
+mod macos_leftover_mount;
 
 #[cfg(target_os = "macos")]
 pub mod delegate;

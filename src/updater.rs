@@ -672,6 +672,8 @@ pub fn check_update_as_root() -> ResultType<bool> {
         log::info!("[root-update] Not the NeoDesk Desktop build, skipping its updates.");
         return Ok(false);
     }
+    // Before their folders go, which hold the images
+    crate::platform::unmount_leftover_images();
     // Clean up only old temp dirs from previous failed updates. The detached
     // installer keeps using its update directory after this process exits and
     // releases the advisory lock, so a newly-started daemon must not remove a
