@@ -299,6 +299,10 @@ class NdChatModel extends ChangeNotifier {
   bool _disposed = false;
 
   bool connected = false;
+
+  /// Counts the connections, so the window can load again what failed
+  /// before the newest one.
+  int connections = 0;
   NdChatAvailability availability = NdChatAvailability.unknown;
   String deviceId = '';
 
@@ -598,6 +602,7 @@ class NdChatModel extends ChangeNotifier {
 
   void _onWelcome(Map v) {
     connected = true;
+    connections++;
     availability = NdChatAvailability.available;
     _attempt = 0;
     _startTries = 0;

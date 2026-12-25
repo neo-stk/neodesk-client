@@ -2,6 +2,7 @@
 // section 9): what the person sees, the keyboard, the screen reader labels,
 // German, and the client's small windows.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -26,6 +27,9 @@ class Actions {
   final opened = <Uri>[];
   final helperAsked = <String>[];
   Uint8List? helperBytes;
+
+  /// Holds the helper's picture until it is completed.
+  Completer<void>? helperHold;
   final picturesAsked = <String>[];
   Uint8List? pictureBytes;
   String? saveTo = '/home/me/Downloads/report.pdf';
@@ -43,6 +47,7 @@ class Actions {
         openLink: opened.add,
         helperPicture: (version) async {
           helperAsked.add(version);
+          await helperHold?.future;
           return helperBytes;
         },
       );
@@ -629,6 +634,64 @@ void main() {
       await tester.pump();
       expect(chat.actions.saved, hasLength(1));
       expect(find.text('Saved to /home/me/Downloads/report.pdf'), findsOneWidget);
+    });
+  });
+
+  testWidgets('pictures that failed to load are asked for again after a reconnect', (tester) async {
+    await withChat(tester, (chat) async {
+      void open() {
+        chat.open(messages: [
+          {...msg(1, text: ''), 'attachments': [file('error.png', 48213, picture: true)]},
+        ]);
+        chat.serve({'type': 'helper', 'name': 'Anna Weber', 'state': 'open', 'picture': 'v1'});
+      }
+
+      open();
+      await tester.pump();
+      await tester.pump();
+      expect(chat.actions.picturesAsked, ['error.png']);
+      expect(chat.actions.helperAsked, ['v1']);
+
+      chat.actions.pictureBytes = chat.actions.helperBytes = base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC');
+      for (var i = 0; i < 2; i++) {
+        chat.server.last.drop();
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+        open();
+        await tester.pump();
+        await tester.pump();
+      }
+      expect(chat.actions.picturesAsked, ['error.png', 'error.png']);
+      expect(chat.actions.helperAsked, ['v1', 'v1']);
+      expect(find.byKey(const ValueKey('nd-avatar-picture')), findsOneWidget);
+    });
+  });
+
+  testWidgets("a reconnect while the helper's picture loads starts no second download", (tester) async {
+    await withChat(tester, (chat) async {
+      void open() {
+        chat.open();
+        chat.serve({'type': 'helper', 'name': 'Anna Weber', 'state': 'open', 'picture': 'v1'});
+      }
+
+      chat.actions.helperHold = Completer<void>();
+      chat.actions.helperBytes = base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC');
+      open();
+      await tester.pump();
+      chat.server.last.drop();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      open();
+      await tester.pump();
+      await tester.pump();
+      expect(chat.model.connections, 2);
+      expect(chat.actions.helperAsked, ['v1']);
+      chat.actions.helperHold!.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('nd-avatar-picture')), findsOneWidget);
     });
   });
 

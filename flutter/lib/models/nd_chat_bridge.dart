@@ -126,7 +126,7 @@ class NdChatService with WindowListener {
 
   _BridgeSocket? _socket;
   final _files = _BridgeFiles();
-  final _pictures = <String, Uint8List?>{};
+  final _pictures = <String, Uint8List>{};
   bool _started = false;
 
   late final NdChatModel model = NdChatModel(
@@ -256,7 +256,7 @@ class NdChatService with WindowListener {
   }
 
   /// The helper's picture of a version, kept like the pictures of
-  /// messages; a failed fetch is tried again with the next frame.
+  /// messages; a failed fetch is tried again when it is asked for again.
   Future<Uint8List?> _helperPicture(String version) async {
     final key = 'helper:$version';
     if (_pictures[key] != null) return _pictures[key];
@@ -268,7 +268,7 @@ class NdChatService with WindowListener {
       final status =
           await _files.download(kNdChatHelperPicture, inline: true, toPath: path);
       final bytes = status == 200 ? await File(path).readAsBytes() : null;
-      _pictures[key] = bytes;
+      if (bytes != null) _pictures[key] = bytes;
       return bytes;
     } catch (_) {
       return null;
@@ -276,14 +276,14 @@ class NdChatService with WindowListener {
   }
 
   Future<Uint8List?> _picture(NdChatFile file) async {
-    if (_pictures.containsKey(file.id)) return _pictures[file.id];
+    if (_pictures[file.id] != null) return _pictures[file.id];
     try {
       final dir = await getTemporaryDirectory();
       final path = '${dir.path}${Platform.pathSeparator}nd-chat'
           '${Platform.pathSeparator}${file.id}';
       final status = await _files.download(file.id, inline: true, toPath: path);
       final bytes = status == 200 ? await File(path).readAsBytes() : null;
-      _pictures[file.id] = bytes;
+      if (bytes != null) _pictures[file.id] = bytes;
       return bytes;
     } catch (_) {
       return null;
