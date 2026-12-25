@@ -237,6 +237,13 @@ pub fn report_of(taken: &Taken, current_fp: &str) -> Taken {
     out
 }
 
+/// Removes the permanent password; a profile that still has it doesn't bring
+/// it back.
+fn remove_password() -> bool {
+    crate::ipc::note_held_secrets();
+    Config::set_permanent_password("")
+}
+
 /// Whether the console's password is the device's permanent password now,
 /// also when the device refused a later packet.
 pub fn console_password_in_use(taken: &Taken, current_fp: &str) -> bool {
@@ -362,7 +369,7 @@ fn pass_password_to_service() {}
 /// next answer.
 fn end_former(former_fp: String, server_key: &str) {
     if !former_fp.is_empty() && former_fp == current_fingerprint() {
-        if !Config::set_permanent_password("") {
+        if !remove_password() {
             log::warn!("The former server's device password could not be removed: {}", refusal_of_store());
             if let Some(taken) = load().filter(|taken| !taken.of_former_server(server_key)) {
                 save(&Taken { former_fp, ..taken });
@@ -469,7 +476,7 @@ fn handle_push(push: &Value, server_key: &str) {
             // stays
             let current = current_fingerprint();
             if console_password_in_use(&previous, &current) {
-                if Config::set_permanent_password("") {
+                if remove_password() {
                     Ok(String::new())
                 } else {
                     Err(refusal_of_store())

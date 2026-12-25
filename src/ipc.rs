@@ -1560,6 +1560,9 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                     }
                     return;
                 }
+                if crate::settings_lock::is_locked_config(&name) {
+                    note_held_secrets();
+                }
                 let mut updated = true;
                 if name == "id" {
                     // An empty id would wipe the local id and unconfirm the key (cf. #15626).
@@ -2685,31 +2688,89 @@ fn take_profile_settings(config: Config, mut config2: Config2) -> bool {
     true
 }
 
+/// The status that names the kinds of secrets this computer's service once
+/// had, as [`crate::settings_lock::LOCKED_CONFIG`] names them.
+const HELD_SECRETS: &str = "held-secrets";
+
+/// Notes which of the permanent password, the 2FA secret and the unlock PIN
+/// this process has, before a change of them, and answers all it ever had.
+/// One of these that was removed stays removed: an older profile's copy
+/// doesn't take its place.
+pub(crate) fn note_held_secrets() -> Vec<String> {
+    let has: &[(&str, bool)] = if Config::holds_secrets() && !Config::secrets_in_memory() {
+        &[
+            ("permanent-password", Config::has_local_permanent_password()),
+            (keys::OPTION_2FA, !Config::get_option(keys::OPTION_2FA).is_empty()),
+            ("unlock-pin", !Config::get_unlock_pin().is_empty()),
+        ]
+    } else {
+        &[]
+    };
+    note_held(has)
+}
+
+/// Adds the kinds of `now` that are there to [`HELD_SECRETS`] and answers all.
+fn note_held(now: &[(&str, bool)]) -> Vec<String> {
+    let noted = config::Status::get(HELD_SECRETS);
+    let mut held: Vec<String> = noted.split(',').filter(|kind| !kind.is_empty()).map(str::to_owned).collect();
+    for (kind, has) in now {
+        if *has && !held.iter().any(|noted| noted == kind) {
+            held.push((*kind).to_owned());
+        }
+    }
+    config::Status::set(HELD_SECRETS, held.join(","));
+    held
+}
+
+/// An install took over the settings of a person who is no administrator:
+/// takes their unlock PIN out of this process's settings file, and their
+/// window doesn't bring it later either.
+pub(crate) fn leave_imported_pin() -> ResultType<()> {
+    let file = Config2::file();
+    let mut settings = serde_json::to_value(config::load_path::<Config2>(file.clone()))?;
+    if settings["unlock_pin"] == "" {
+        return Ok(());
+    }
+    settings["unlock_pin"] = "".into();
+    config::store_path(file, serde_json::from_value::<Config2>(settings)?)?;
+    note_held(&[("unlock-pin", true)]);
+    log::info!("The unlock PIN of the profile was not taken over: only an administrator sets it");
+    Ok(())
+}
+
+/// Takes out of `secrets` the kinds this process has or once had.
+fn leave_held_secrets(secrets: &mut config::ProfileSecrets) {
+    for kind in note_held_secrets() {
+        match kind.as_str() {
+            "permanent-password" => secrets.permanent_password = None,
+            "unlock-pin" => secrets.unlock_pin = None,
+            option => drop(secrets.options.remove(option)),
+        }
+    }
+}
+
 /// Takes out of `secrets` what only the rights of Unlock may set: the
-/// permanent password, the secret options and the unlock PIN. Whether this
-/// process has none of its own for one of them, so that one is not held
-/// anywhere but in the profile.
+/// permanent password, the secret options and the unlock PIN. Whether one of
+/// them is not held anywhere but in the profile.
 fn leave_locked_secrets(secrets: &mut config::ProfileSecrets) -> bool {
+    leave_held_secrets(secrets);
     let password = secrets.permanent_password.take().is_some()
         && !Config::is_disable_change_permanent_password()
         && !Config::has_permanent_password();
-    let options = std::mem::take(&mut secrets.options)
-        .keys()
-        .any(|key| Config::get_option(key).is_empty());
-    let pin = secrets.unlock_pin.take().is_some()
-        && !Config::is_disable_unlock_pin()
-        && Config::get_unlock_pin().is_empty();
+    let options = !std::mem::take(&mut secrets.options).is_empty();
+    let pin = secrets.unlock_pin.take().is_some() && !Config::is_disable_unlock_pin();
     password || options || pin
 }
 
 /// The holder's side of [`Data::HandOverSecrets`]: takes each secret only
-/// when this process holds the device's secrets and has none of that kind
-/// yet, and answers with its public key (base64). None in a process that
+/// when this process holds the device's secrets and never had one of that
+/// kind, and answers with its public key (base64). None in a process that
 /// does not hold the secrets.
-fn take_handed_over_secrets(secrets: config::ProfileSecrets) -> Option<String> {
+fn take_handed_over_secrets(mut secrets: config::ProfileSecrets) -> Option<String> {
     if !Config::holds_secrets() || Config::secrets_in_memory() {
         return None;
     }
+    leave_held_secrets(&mut secrets);
     if let Some(key_pair) = secrets.key_pair {
         if Config::adopt_key_pair_if_none(key_pair) {
             log::info!("Took the device key that a profile of an older version held");
@@ -3913,6 +3974,7 @@ pub(crate) mod device_key_tests {
 
     impl ConfigFilesGuard {
         pub(crate) fn new() -> Self {
+            config::Status::set(HELD_SECRETS, String::new());
             Self {
                 files: [Config::file(), Config2::file()]
                     .into_iter()
@@ -3943,6 +4005,7 @@ pub(crate) mod device_key_tests {
             }
             // The on-disk fixture was restored and may carry another key.
             Config::set_holds_secrets(true);
+            config::Status::set(HELD_SECRETS, String::new());
         }
     }
 
@@ -4532,6 +4595,61 @@ pub(crate) mod device_key_tests {
         assert_eq!(held(ipc_lock::TEST_LOCKED_POSTFIX), public_key);
         assert_eq!(Config::get_unlock_pin(), "1357");
         Config::set_unlock_pin("");
+    }
+
+    /// A password, a 2FA secret and a PIN that were removed at the service
+    /// stay removed: the copy in an older profile doesn't bring them back,
+    /// also from an administrator's window, and leaves the profile.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_removed_secret_does_not_come_back_from_a_profile() {
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        let mut handed = TestSecrets::new("handed-password").handed();
+        handed.unlock_pin = Some("2468".to_owned());
+        let own = TestSecrets::new("own-password").hold();
+        Config::set_unlock_pin("1357");
+        start_test_listener("_held_and_removed");
+        let clear = |name: &str| request(&Data::Config((name.to_owned(), Some(String::new()))));
+        let answers = ask(
+            "_held_and_removed",
+            &[
+                clear("permanent-password"),
+                clear(keys::OPTION_2FA),
+                clear("unlock-pin"),
+                request(&Data::HandOverSecrets(HandOver::Secrets(Box::new(handed)))),
+            ],
+        )
+        .expect("the test IPC server answers");
+        assert!(
+            answers.iter().any(|answer| matches!(
+                answer_of(Some(answer)),
+                Some(Data::HandOverSecrets(HandOver::Held(key))) if key == crate::encode64(&own.key_pair.1)
+            )),
+            "the copies stay in the profile"
+        );
+        assert!(!Config::has_local_permanent_password(), "the password");
+        assert!(Config::get_option(keys::OPTION_2FA).is_empty(), "the 2FA secret");
+        assert!(Config::get_unlock_pin().is_empty(), "the unlock PIN");
+    }
+
+    /// An install takes over the settings of a person without administrator
+    /// rights, but not their unlock PIN, also not from their window later.
+    #[test]
+    fn an_install_leaves_the_pin_of_a_person_without_rights() {
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        Config::set_option("theme".to_owned(), "dark".to_owned());
+        Config::set_unlock_pin("2468");
+        leave_imported_pin().unwrap();
+        let file = serde_json::to_value(config::load_path::<Config2>(Config2::file())).unwrap();
+        assert_eq!((&file["unlock_pin"], &file["options"]["theme"]), (&"".into(), &"dark".into()));
+
+        Config::set_unlock_pin("");
+        let pin = || config::ProfileSecrets { unlock_pin: Some("2468".to_owned()), ..Default::default() };
+        assert!(!leave_locked_secrets(&mut pin()), "the copy would stay in the profile");
+        take_handed_over_secrets(pin());
+        assert_eq!(Config::get_unlock_pin(), "");
     }
 
     #[test]
