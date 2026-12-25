@@ -37,6 +37,25 @@ pub use http_client::{
 };
 pub use http_client::{create_http_client_with_url_strict, create_pinned_https_client, same_https_origin};
 
+/// The body of `response`, None when it is larger than `max` bytes: it is
+/// read in parts, and no further than that.
+pub async fn body_up_to(
+    mut response: reqwest::Response,
+    max: usize,
+) -> reqwest::Result<Option<Vec<u8>>> {
+    if response.content_length().unwrap_or(0) > max as u64 {
+        return Ok(None);
+    }
+    let mut body = Vec::new();
+    while let Some(part) = response.chunk().await? {
+        if part.len() > max - body.len() {
+            return Ok(None);
+        }
+        body.extend_from_slice(&part);
+    }
+    Ok(Some(body))
+}
+
 #[derive(Debug)]
 pub enum HbbHttpResponse<T> {
     ErrorFormat,

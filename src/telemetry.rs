@@ -1166,6 +1166,29 @@ fn activity_snapshot(app_name: String) -> Value {
     })
 }
 
+/// The program of the window in front, asked of xdotool: the window's class,
+/// and with an xdotool that can't tell it the name of the window's process.
+/// Never the title, which names the document, page or mail that is open.
+#[cfg(target_os = "linux")]
+fn active_program(
+    xdotool: impl Fn(&[&str]) -> Result<String, &'static str>,
+) -> Result<String, &'static str> {
+    if let Ok(class) = xdotool(&["getactivewindow", "getwindowclassname"]) {
+        if !class.trim().is_empty() {
+            return Ok(class);
+        }
+    }
+    let pid = xdotool(&["getactivewindow", "getwindowpid"])?;
+    let pid: u32 = pid.trim().parse().map_err(|_| "unavailable")?;
+    // A window from a sandbox names its process by the sandbox's own numbers,
+    // which are mostly the kernel's outside. Those have no command line.
+    let read = |name: &str| fs::read_to_string(format!("/proc/{pid}/{name}")).unwrap_or_default();
+    if read("cmdline").is_empty() {
+        return Err("unavailable");
+    }
+    Ok(read("comm"))
+}
+
 fn collect_activity() -> Value {
     let result = {
         #[cfg(windows)]
@@ -1182,7 +1205,7 @@ fn collect_activity() -> Value {
         }
         #[cfg(target_os = "linux")]
         {
-            command_output("xdotool", &["getactivewindow", "getwindowname"])
+            active_program(|args| command_output("xdotool", args))
         }
         #[cfg(target_os = "macos")]
         {
@@ -1255,6 +1278,23 @@ fn browse_files(args: &Value) -> Value {
     })
 }
 
+/// At most `length` bytes of the file at `path` from `offset`, with where
+/// they start and the size of the file.
+fn read_part(path: &std::path::Path, offset: u64, length: u64) -> std::io::Result<(u64, u64, Vec<u8>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let total = fs::metadata(path)?;
+    if !total.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let total = total.len();
+    let start = offset.min(total);
+    let mut file = fs::File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(length).read_to_end(&mut bytes)?;
+    Ok((start, total, bytes))
+}
+
 fn read_file(args: &Value) -> Value {
     let path = match safe_file_path(args.get("path").and_then(Value::as_str)) {
         Ok(path) => path,
@@ -1265,20 +1305,18 @@ fn read_file(args: &Value) -> Value {
         .get("length_bytes")
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_FILE_READ as u64)
-        .min(MAX_FILE_READ as u64) as usize;
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
+        .min(MAX_FILE_READ as u64);
+    let (start, total, bytes) = match read_part(&path, offset, requested) {
+        Ok(part) => part,
         Err(_) => return json!({"status": "permission_denied", "data": {}}),
     };
-    let start = (offset as usize).min(bytes.len());
-    let end = start.saturating_add(requested).min(bytes.len());
     json!({
         "status": "ok",
         "data": {
             "path": path.to_string_lossy(),
             "offset_bytes": start,
-            "total_bytes": bytes.len(),
-            "data": STANDARD.encode(&bytes[start..end]),
+            "total_bytes": total,
+            "data": STANDARD.encode(&bytes),
         },
     })
 }
@@ -1936,6 +1974,48 @@ mod tests {
         let entry = &listed["data"]["entries"][0];
         assert_eq!(entry["size_bytes"], 11, "{listed}");
         assert!(entry.get("size").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_part_of_a_huge_file_is_read_alone() {
+        use std::io::{Seek, SeekFrom, Write};
+        let Some(home) = home_directory() else { return };
+        let path = home.join(format!(".neodesk-huge-test-{}", std::process::id()));
+        // Takes no space on the disk and fits in no memory
+        let huge = 8_u64 << 40;
+        let mut file = fs::File::create(&path).unwrap();
+        let sparse = file
+            .set_len(huge)
+            .and_then(|_| file.seek(SeekFrom::Start(huge - 4)))
+            .and_then(|_| file.write_all(b"last"));
+        let end = read_file(&json!({"path": path.to_string_lossy(), "offset_bytes": huge - 4, "length_bytes": 10}));
+        let past = read_file(&json!({"path": path.to_string_lossy(), "offset_bytes": huge + 4}));
+        fs::remove_file(&path).ok();
+        sparse.unwrap();
+        assert_eq!(end["data"]["data"], STANDARD.encode(b"last"), "{end}");
+        assert_eq!(end["data"]["total_bytes"], huge);
+        assert_eq!((&past["data"]["offset_bytes"], &past["data"]["data"]), (&json!(huge), &json!("")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn app_usage_names_the_program_and_not_the_window() {
+        let own = std::process::id().to_string();
+        let xdotool = |class: Result<&'static str, &'static str>, pid: &str| {
+            let pid = pid.to_owned();
+            move |args: &[&str]| match args {
+                ["getactivewindow", "getwindowclassname"] => class.map(str::to_owned),
+                ["getactivewindow", "getwindowpid"] => Ok(pid.clone()),
+                ["getactivewindow", "getwindowname"] => Ok("Salaries.odt - Writer".to_owned()),
+                _ => Err("unsupported"),
+            }
+        };
+        assert_eq!(active_program(xdotool(Ok("libreoffice-writer"), &own)).unwrap(), "libreoffice-writer");
+        // An older xdotool doesn't know the class
+        let comm = fs::read_to_string("/proc/self/comm").unwrap();
+        assert_eq!(active_program(xdotool(Err("permission_denied"), &own)).unwrap(), comm);
+        assert!(active_program(xdotool(Ok(""), "none")).is_err());
     }
 
     #[test]

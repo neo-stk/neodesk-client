@@ -456,7 +456,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                 crate::response::release_offline();
                 // The uninstaller: USB storage and optical drives as they
                 // were before the server's rules (resource_control)
-                crate::resource_control::lift();
+                crate::resource_control::lift_command(&args[1..]);
                 return None;
             } else if args[0] == "--settle-links" {
                 // The MSI's install: neodesk:// and the marker font next to
@@ -580,7 +580,7 @@ pub fn core_main() -> Option<CoreMainAction> {
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             crate::response::release_offline();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            crate::resource_control::lift();
+            crate::resource_control::lift_command(&args[1..]);
             return None;
         } else if args[0] == "--uninstall-service" {
             log::info!("start --uninstall-service");
