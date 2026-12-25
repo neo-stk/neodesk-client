@@ -205,6 +205,10 @@ pub enum FS {
     ReadDir {
         dir: String,
         include_hidden: bool,
+        /// The home folder when there is no such one for the account that
+        /// reads: only it may look
+        #[serde(default)]
+        or_home: bool,
     },
     RemoveDir {
         path: String,

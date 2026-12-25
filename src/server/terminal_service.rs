@@ -1233,6 +1233,17 @@ impl TerminalServiceProxy {
                 cmd.env("LC_CTYPE", "en_US.UTF-8");
                 log::debug!("Set LC_CTYPE=en_US.UTF-8 for macOS PTY");
             }
+
+            // At the login window this process is root. A shell there is one
+            // of a session the server vouched for, as its account
+            if crate::common::serves_sign_in_screen() {
+                let granted = crate::signed_out::granted(&self.service_id)
+                    .ok_or_else(|| anyhow!("nobody is signed in on this Mac"))?;
+                let (program, args) = crate::signed_out::command(&granted, None)?;
+                cmd = CommandBuilder::new(&program);
+                cmd.args(&args);
+                cmd.env("TERM", term);
+            }
         }
 
         // Note: On Windows with user_token, we use helper mode (handle_open_with_helper)

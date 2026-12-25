@@ -581,7 +581,7 @@ pub struct Connection {
     file_remove_log_control: FileRemoveLogControl,
     last_supported_encoding: Option<SupportedEncoding>,
     services_subed: bool,
-    delayed_read_dir: Option<(String, bool)>,
+    delayed_read_dir: Option<(String, bool, bool)>,
     #[cfg(target_os = "macos")]
     retina: Retina,
     follow_remote_cursor: bool,
@@ -647,6 +647,9 @@ pub struct Connection {
     // NeoDesk Headless (A282): the account the server vouched the terminal
     // to run as
     nd_shell_run_as: Option<String>,
+    /// A session on a managed Mac while nobody is signed in (signed_out.rs)
+    #[cfg(target_os = "macos")]
+    nd_signed_out: Option<crate::signed_out::Granted>,
     // The device audit file (device_audit.rs)
     nd_audit: NdAudit,
 }
@@ -1010,6 +1013,8 @@ impl Connection {
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             nd_hiding_guarded: false,
             nd_shell_run_as: None,
+            #[cfg(target_os = "macos")]
+            nd_signed_out: None,
             nd_audit: NdAudit {
                 via: audit_via,
                 ..Default::default()
@@ -1624,6 +1629,12 @@ impl Connection {
                 }
                 _ = second_timer.tick() => {
                     conn.nd_sync_recorded();
+                    #[cfg(target_os = "macos")]
+                    if conn.nd_signed_out.as_ref().map_or(false, crate::signed_out::over) {
+                        conn.send_close_reason_no_retry("Somebody signed in on this Mac, so this session ended.").await;
+                        conn.on_close("somebody signed in", false).await;
+                        break;
+                    }
                     #[cfg(windows)]
                     conn.portable_check();
                     #[cfg(all(target_os = "windows", feature = "flutter"))]
@@ -2619,6 +2630,15 @@ impl Connection {
                 return false;
             }
         }
+        #[cfg(target_os = "macos")]
+        if crate::common::serves_sign_in_screen() && self.file_transfer.is_some() {
+            if let Err(err) = self.start_signed_out_files() {
+                log::warn!("signed out: {err}");
+                self.send_login_error(format!("Can't open the files here: {err}")).await;
+                sleep(1.).await;
+                return false;
+            }
+        }
         if self.require_2fa.is_some() && !self.is_recent_session(true) && !self.from_switch {
             self.require_2fa.as_ref().map(|totp| {
                 let bot = crate::auth_2fa::TelegramBot::get();
@@ -2909,6 +2929,12 @@ impl Connection {
                 // }|| self.tx_to_cm.send(ipc::Data::Test).is_err() {
                 username = "".to_owned();
             }
+            // The caller's app takes an empty name for a computer that opens
+            // no files now
+            #[cfg(target_os = "macos")]
+            if let Some(granted) = self.nd_signed_out.as_ref() {
+                username = granted.run_as.clone();
+            }
         }
         // Terminal feature is supported on desktop only
         #[allow(unused_mut)]
@@ -3024,7 +3050,11 @@ impl Connection {
         self.update_scoped_login_options().await;
         if let Some((dir, show_hidden)) = self.file_transfer.clone() {
             self.keyboard = false;
-            let is_existing_dir = !dir.is_empty() && std::path::Path::new(&dir).is_dir();
+            // Only the helper looks whether the folder is there, with the
+            // rights of the session's account: this process may be root, and
+            // its answer would tell of folders the account can't see
+            let or_home = crate::common::need_fs_cm_send_files();
+            let is_existing_dir = !dir.is_empty() && (or_home || std::path::Path::new(&dir).is_dir());
             let is_allowed_dir =
                 is_existing_dir && crate::common::is_peer_path_allowed(&dir, false);
             #[cfg(target_os = "android")]
@@ -3036,9 +3066,9 @@ impl Connection {
             }
             let dir = if is_allowed_dir { &dir } else { "" };
             if !wait_session_id_confirm {
-                self.read_dir(dir, show_hidden);
+                self.read_dir(dir, show_hidden, or_home);
             } else {
-                self.delayed_read_dir = Some((dir.to_owned(), show_hidden));
+                self.delayed_read_dir = Some((dir.to_owned(), show_hidden, or_home));
             }
         } else if self.terminal {
             self.keyboard = false;
@@ -4164,10 +4194,102 @@ impl Connection {
         Ok(())
     }
 
+    /// Whether a terminal or file login at the sign-in screen may be asked
+    /// about. Only a managed Mac asks.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn nd_may_ask_signed_out(&self, lr: &LoginRequest) -> Result<(), &'static str> {
+        #[cfg(target_os = "macos")]
+        if crate::root_channel::managing_server().is_some() {
+            return crate::signed_out::may_ask(
+                self.stream.is_secured(),
+                self.nd_relay_uuid.as_deref().unwrap_or(""),
+                &lr.nd_caller_secret,
+                &lr.password,
+            );
+        }
+        let _ = lr;
+        Err(NOBODY_SIGNED_IN)
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn nd_may_ask_signed_out(&self, _lr: &LoginRequest) -> Result<(), &'static str> {
+        Err(NOBODY_SIGNED_IN)
+    }
+
+    /// Whether a message is part of the session the server vouched for while
+    /// nobody is signed in: the terminal's of a terminal, the files' of a
+    /// file session, and nothing once somebody signed in.
+    fn nd_signed_out_takes(&self, _msg: &Message) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.nd_signed_out.as_ref().map_or(false, |granted| !crate::signed_out::over(granted)) {
+            return match _msg.union.as_ref() {
+                Some(message::Union::TerminalAction(_)) => self.terminal,
+                Some(message::Union::FileAction(_) | message::Union::FileResponse(_)) => self.file_transfer.is_some(),
+                _ => false,
+            };
+        }
+        false
+    }
+
+    /// A relayed terminal or file login at the login window of a managed Mac
+    /// (signed_out.rs). Returns whether the connection goes on.
+    #[cfg(target_os = "macos")]
+    async fn nd_signed_out_login(&mut self, secret: &str) -> bool {
+        use crate::headless::Kind;
+        let kind = if self.terminal { Kind::Terminal } else { Kind::Files };
+        let session = self.nd_relay_uuid.clone().unwrap_or_default();
+        match crate::signed_out::login(&session, secret, kind).await {
+            Ok(granted) => {
+                self.nd_shell_run_as = Some(granted.run_as.clone());
+                self.nd_signed_out = Some(granted);
+                // It ends with this connection, so no other one takes it over
+                self.terminal_persistent = false;
+                self.terminal_service_id = String::new();
+                self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
+                self.require_2fa.take();
+                self.send_logon_response_and_keep_alive().await
+            }
+            Err(words) => {
+                self.nd_audit.next_refusal = Some(hbb_common::audit::Refusal::BlockedByPolicy);
+                self.send_login_error(words).await;
+                sleep(1.).await;
+                false
+            }
+        }
+    }
+
+    /// The file helper of such a session, where the connection manager would
+    /// be.
+    #[cfg(target_os = "macos")]
+    fn start_signed_out_files(&mut self) -> ResultType<()> {
+        let Some(granted) = self.nd_signed_out.as_ref() else {
+            bail!("nobody is signed in");
+        };
+        let (program, args) = crate::signed_out::command(granted, Some(self.inner.id()))?;
+        let mut command = std::process::Command::new(program);
+        command.args(args);
+        let Some(para) = self.start_cm_ipc_para.take() else {
+            bail!("the session already has a helper");
+        };
+        let (child, stream) = super::file_helper::start(command)?;
+        super::CHILD_PROCESS.lock().unwrap().push(child);
+        tokio::spawn(async move {
+            if let Err(err) = super::file_helper::bridge(stream, para.rx_to_cm, para.tx_from_cm).await {
+                log::info!("signed out: the file helper's bridge ends: {err}");
+            }
+        });
+        Ok(())
+    }
+
     fn try_start_cm_ipc(&mut self) {
         // NeoDesk Headless has no connection manager; a file session gets
         // its helper once it is let in (start_file_helper)
         if crate::headless::ENABLED {
+            return;
+        }
+        // Nor has a session at a Mac's login window (nd_signed_out_login)
+        #[cfg(target_os = "macos")]
+        if crate::common::serves_sign_in_screen() && (self.terminal || self.file_transfer.is_some()) {
             return;
         }
         if let Some(p) = self.start_cm_ipc_para.take() {
@@ -4218,7 +4340,10 @@ impl Connection {
             if let Some(message) = self.authorized_scope_violation(&msg) {
                 return self.handle_authorized_scope_violation(message).await;
             }
-            if crate::common::serves_sign_in_screen() && message_needs_person(&msg) {
+            if crate::common::serves_sign_in_screen()
+                && message_needs_person(&msg)
+                && !self.nd_signed_out_takes(&msg)
+            {
                 log::warn!("#{} Left out: nobody is signed in", self.inner.id);
                 return true;
             }
@@ -4246,9 +4371,11 @@ impl Connection {
                 return false;
             }
             if crate::common::serves_sign_in_screen() && login_needs_person(lr.union.as_ref()) {
-                self.send_login_error(NOBODY_SIGNED_IN).await;
-                sleep(1.).await;
-                return false;
+                if let Err(words) = self.nd_may_ask_signed_out(&lr) {
+                    self.send_login_error(words).await;
+                    sleep(1.).await;
+                    return false;
+                }
             }
             // Whoever gets a shell or the files of NeoDesk Headless comes with
             // the server's word, so an administrator has to allow it first
@@ -4421,6 +4548,13 @@ impl Connection {
                         return true;
                     }
                 }
+            }
+
+            // A managed Mac while nobody is signed in: the server's word alone
+            // lets a terminal or a file session in, and nothing below may
+            #[cfg(target_os = "macos")]
+            if crate::common::serves_sign_in_screen() && (self.terminal || self.file_transfer.is_some()) {
+                return self.nd_signed_out_login(&lr.nd_caller_secret).await;
             }
 
             // Unattended access on the Companion (A279): a relayed caller the
@@ -5045,7 +5179,7 @@ impl Connection {
                     if handle_fa {
                         if self.delayed_read_dir.is_some() {
                             if let Some(file_action::Union::ReadDir(rd)) = fa.union {
-                                self.delayed_read_dir = Some((rd.path, rd.include_hidden));
+                                self.delayed_read_dir = Some((rd.path, rd.include_hidden, false));
                             }
                             return true;
                         }
@@ -5155,7 +5289,7 @@ impl Connection {
                                 self.read_empty_dirs(&rd.path, rd.include_hidden);
                             }
                             Some(file_action::Union::ReadDir(rd)) => {
-                                self.read_dir(&rd.path, rd.include_hidden);
+                                self.read_dir(&rd.path, rd.include_hidden, false);
                             }
                             Some(file_action::Union::AllFiles(f)) => {
                                 if crate::common::need_fs_cm_send_files() {
@@ -5610,8 +5744,8 @@ impl Connection {
                                 return false;
                             }
                             if self.file_transfer.is_some() {
-                                if let Some((dir, show_hidden)) = self.delayed_read_dir.take() {
-                                    self.read_dir(&dir, show_hidden);
+                                if let Some((dir, show_hidden, or_home)) = self.delayed_read_dir.take() {
+                                    self.read_dir(&dir, show_hidden, or_home);
                                 }
                             } else if self.view_camera {
                                 self.try_sub_camera_displays();
@@ -5712,6 +5846,11 @@ impl Connection {
         _username: &str,
         _password: &str,
     ) -> Option<&'static str> {
+        // This process is root at the login window, where only a session the
+        // server vouched for gets a terminal, as an account of its own
+        if crate::common::serves_sign_in_screen() && self.nd_signed_out.is_none() {
+            return Some(NOBODY_SIGNED_IN);
+        }
         self.terminal_user_token = Some(TerminalUserToken::SelfUser);
         None
     }
@@ -7072,6 +7211,10 @@ impl Connection {
         }
         self.closed = true;
         self.nd_audit_closed(reason);
+        #[cfg(target_os = "macos")]
+        if let Some(granted) = self.nd_signed_out.take() {
+            crate::signed_out::end(&granted);
+        }
         #[cfg(windows)]
         self.privacy_preparation.take();
         // If voice A,B -> C, and A,B has voice call
@@ -7355,11 +7498,12 @@ impl Connection {
         });
     }
 
-    fn read_dir(&mut self, dir: &str, include_hidden: bool) {
+    fn read_dir(&mut self, dir: &str, include_hidden: bool, or_home: bool) {
         let dir = dir.to_string();
         self.send_fs(ipc::FS::ReadDir {
             dir,
             include_hidden,
+            or_home,
         });
     }
 
@@ -7387,6 +7531,12 @@ impl Connection {
         path: String,
         check_file_limit: bool,
     ) {
+        if crate::common::need_fs_cm_send_files() && matches!(data_source, fs::DataSource::FilePath(_)) {
+            // The helper's work, with the rights of the session's account
+            log::error!("#{} Left out: this process opens no files", self.inner.id());
+            self.send(fs::new_error(id, "Permission denied", -1)).await;
+            return;
+        }
         match fs::TransferJob::new_read(
             id,
             job_type,
@@ -8040,6 +8190,9 @@ impl Connection {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn update_terminal_persistence(&mut self, persistent: bool) {
+        // A session while nobody is signed in ends with its connection
+        #[cfg(target_os = "macos")]
+        let persistent = persistent && self.nd_signed_out.is_none();
         self.terminal_persistent = persistent;
         terminal_service::set_persistent(&self.terminal_service_id, persistent).ok();
     }
@@ -8057,6 +8210,10 @@ impl Connection {
         }
         if let Some(run_as) = self.nd_shell_run_as.as_deref() {
             crate::headless::note_run_as(&self.terminal_service_id, run_as);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(granted) = self.nd_signed_out.as_ref() {
+            crate::signed_out::note(&self.terminal_service_id, granted);
         }
         let s = Box::new(terminal_service::new(
             self.terminal_service_id.clone(),

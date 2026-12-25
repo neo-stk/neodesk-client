@@ -238,7 +238,7 @@ mod tests {
             assert!(account.to_lowercase().ends_with(&format!("\\{}", user.to_lowercase())), "{account}");
 
             let mut conn = connected(server).await.expect("the helper connects");
-            let open = ask(&mut conn, ipc::FS::ReadDir { dir: PROBE.to_owned(), include_hidden: false }).await;
+            let open = ask(&mut conn, ipc::FS::ReadDir { dir: PROBE.to_owned(), include_hidden: false, or_home: false }).await;
             let names: Vec<_> = open.file_response().dir().entries.iter().map(|e| e.name.clone()).collect();
             assert!(names.contains(&"open.txt".to_owned()), "{names:?} {open:?}");
 
@@ -248,7 +248,7 @@ mod tests {
 
             let refused = ask(
                 &mut conn,
-                ipc::FS::ReadDir { dir: secret.to_string_lossy().into_owned(), include_hidden: false },
+                ipc::FS::ReadDir { dir: secret.to_string_lossy().into_owned(), include_hidden: false, or_home: false },
             )
             .await;
             assert!(!refused.file_response().error().error.is_empty(), "{refused:?}");

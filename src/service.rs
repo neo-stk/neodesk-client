@@ -35,6 +35,15 @@ fn main() {
     if args.get(1).map(String::as_str) == Some(librustdesk::platform::macos::LOCK_SESSION_ARG) {
         std::process::exit(librustdesk::platform::macos::lock_session_helper());
     }
+    // A session while nobody is signed in, which the app at the login window
+    // starts, and its file helper once root's rights are gone
+    if args.get(1).map(String::as_str) == Some(librustdesk::platform::macos::as_account::ARG) {
+        std::process::exit(librustdesk::platform::macos::as_account::run(&args[2..]));
+    }
+    if args.get(1).map(String::as_str) == Some(librustdesk::platform::macos::as_account::FILES_ARG) {
+        librustdesk::platform::macos::as_account::run_files(&args[2..]);
+        return;
+    }
     crate::common::init_crypto();
     crate::common::load_custom_client();
     if args.len() > 1 && args[1] == "--write-plists" {

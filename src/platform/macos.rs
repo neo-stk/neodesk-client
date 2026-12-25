@@ -11,6 +11,8 @@ pub mod peer_code;
 mod renamed_bundle;
 mod run_copy;
 pub mod settings_import;
+pub mod as_account;
+mod session_mark;
 pub mod service_copy;
 mod update_temp;
 mod verified_dmg;
@@ -447,7 +449,13 @@ fn install_daemon(wait: bool, given: Option<crate::onboard::install_file::Instal
     } else {
         cleanup
     };
-    let managed = given.or_else(|| crate::onboard::mac_managed_file(is_root()));
+    // An install from the app keeps what an administrator said there about
+    // sessions while nobody is signed in; a command says everything itself
+    let managed = given.or_else(|| {
+        let file = crate::onboard::mac_managed_file(is_root())?;
+        let before = companion_install_file_text().map(|text| crate::onboard::install_file::InstallFile::parse(&text));
+        Some(before.map_or_else(|| file.clone(), |before| file.clone().with_shell_of(&before)))
+    });
     let cleanup = match &managed {
         Some(file) => format!(
             "{cleanup}{}",
@@ -1192,6 +1200,59 @@ fn console_session_user() -> Option<(String, u32)> {
     real_console_user(name, uid)
 }
 
+/// Whether somebody is signed in at the console. While macOS doesn't say who
+/// owns it, somebody is.
+pub fn somebody_is_signed_in() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::metadata("/dev/console") {
+        Ok(console) if console.uid() == 0 => console_session_user().is_some(),
+        _ => true,
+    }
+}
+
+/// Whether anybody has a session on this Mac, at the screen, behind it after
+/// fast user switching, or one that never was on it, as macOS's own remote
+/// management opens. Asks other programs, so not every moment. What can't be
+/// told counts as a session.
+pub fn anybody_has_a_session() -> bool {
+    if somebody_is_signed_in() {
+        return true;
+    }
+    // The window server's own list, which names sessions `who` may not
+    let ioreg = std::process::Command::new("/usr/sbin/ioreg").args(["-n", "Root", "-d1"]).output();
+    match ioreg {
+        Ok(out) if out.status.success() => {
+            if console_lock::names_an_account(&String::from_utf8_lossy(&out.stdout)) {
+                return true;
+            }
+        }
+        _ => return true,
+    }
+    let who = std::process::Command::new("/usr/bin/who").output();
+    let Some(names) = who.ok().filter(|out| out.status.success()).map(|out| names_in_who(&String::from_utf8_lossy(&out.stdout)))
+    else {
+        return true;
+    };
+    names.iter().any(|name| {
+        // Somebody who came over SSH alone has no such domain, and only then
+        // it isn't found. Any other answer counts
+        let Some(account) = as_account::uid_of(name) else { return true };
+        std::process::Command::new("/bin/launchctl")
+            .args(["print", &format!("gui/{account}")])
+            .output()
+            .map_or(true, |out| out.status.success() || !says_no_domain(&String::from_utf8_lossy(&out.stderr)))
+    })
+}
+
+fn says_no_domain(launchctl: &str) -> bool {
+    launchctl.contains("Could not find domain")
+}
+
+/// The accounts in what `who` prints, each once.
+fn names_in_who(text: &str) -> std::collections::BTreeSet<String> {
+    text.lines().filter_map(|line| line.split_whitespace().next()).map(str::to_owned).collect()
+}
+
 /// The login window records itself as `loginwindow` with uid 0.
 fn real_console_user(name: String, uid: u32) -> Option<(String, u32)> {
     (uid != 0 && !name.is_empty() && name != "loginwindow").then_some((name, uid))
@@ -1425,6 +1486,7 @@ pub fn start_os_service() {
     crate::updater::start_auto_update_macos();
     crate::hbbs_http::resource_policy::start_root_service();
     crate::root_channel::start_root_service();
+    crate::signed_out::start_in_service();
     crate::device_audit::stop_on_sigterm();
     crate::device_audit::start(true);
     crate::device_audit::service_started();
@@ -3214,5 +3276,14 @@ mod console_user_tests {
         let login_window = || Some(("loginwindow".to_owned(), 0));
         assert_eq!(user_behind_root_owner(|| Some(0), login_window), None);
         assert_eq!(user_behind_root_owner(|| Some(0), || None), None);
+    }
+
+    #[test]
+    fn who_names_each_account_once() {
+        let text = "anna  console  Dec 25 09:00 \nben   console  Dec 25 09:10 \nanna  ttys001  Dec 25 09:12 (192.0.2.7)\n";
+        assert_eq!(names_in_who(text).into_iter().collect::<Vec<_>>(), ["anna", "ben"]);
+        assert!(names_in_who("").is_empty());
+        assert!(says_no_domain("Could not find domain for user gui: 501"));
+        assert!(!says_no_domain("") && !says_no_domain("Operation not permitted"));
     }
 }

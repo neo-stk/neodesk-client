@@ -66,6 +66,8 @@ mod nd_chat;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod headless;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod signed_out;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod nd_screenshot;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod nd_tickets;

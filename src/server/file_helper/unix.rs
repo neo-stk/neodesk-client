@@ -4,11 +4,8 @@
 
 use std::{
     ffi::CString,
-    os::{
-        fd::{FromRawFd, OwnedFd},
-        unix::{net::UnixStream as StdUnixStream, process::CommandExt},
-    },
-    process::{Child, Command, Stdio},
+    os::unix::process::CommandExt,
+    process::{Child, Command},
 };
 
 use hbb_common::{anyhow::anyhow, bail, log, tokio::net::UnixStream, ResultType};
@@ -69,14 +66,10 @@ pub fn spawn(user: &str, conn_id: i32) -> ResultType<(Child, ConnectionTmpl<Unix
     if !current.is_root() && current != acct.uid {
         bail!("this service can't start a helper as {user}");
     }
-    let (ours, theirs) = StdUnixStream::pair()?;
     let exe = std::env::current_exe()?;
     let mut cmd = Command::new(exe);
     cmd.arg(super::ARG)
         .arg(conn_id.to_string())
-        .stdin(Stdio::from(OwnedFd::from(theirs)))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .env_clear()
         .env("HOME", &acct.home)
         .env("USER", user)
@@ -86,24 +79,10 @@ pub fn spawn(user: &str, conn_id: i32) -> ResultType<(Child, ConnectionTmpl<Unix
     if current.is_root() {
         drop_to(&mut cmd, &acct);
     }
-    let child = cmd.spawn().map_err(|e| anyhow!("the file helper did not start as {user}: {e}"))?;
-    ours.set_nonblocking(true)?;
-    let stream = UnixStream::from_std(ours)?;
+    let (child, stream) =
+        super::socket::start(cmd).map_err(|e| anyhow!("the file helper did not start as {user}: {e}"))?;
     log::info!("NeoDesk Headless: file helper {} runs as {user}", child.id());
-    Ok((child, ConnectionTmpl::new(stream)))
-}
-
-/// `neodesk --file-helper <conn id>`: the helper itself, on the socket it
-/// got as standard input. Ends with the connection.
-pub fn run(args: &[String]) {
-    let conn_id = super::conn_id_of(args);
-    super::block_on(async move {
-        // Standard input is our end of the socket pair
-        let std_stream = unsafe { StdUnixStream::from_raw_fd(0) };
-        std_stream.set_nonblocking(true)?;
-        let stream = ConnectionTmpl::new(UnixStream::from_std(std_stream)?);
-        super::serve(stream, conn_id).await
-    });
+    Ok((child, stream))
 }
 
 #[cfg(test)]

@@ -242,6 +242,31 @@ fn left_now(paired: &Paired) -> Option<&'static str> {
     left(paired, paired_now().as_ref(), &Config::get_option(keys::OPTION_KEY), &api)
 }
 
+/// The server that manages this Mac, with the key and the address from root's
+/// file, while the app is with it too (signed_out.rs).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct ManagingServer {
+    pub api: String,
+    pub key: sign::PublicKey,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn managing_server() -> Option<ManagingServer> {
+    let paired = paired_now()?;
+    left_now(&paired).is_none().then(|| ManagingServer { api: paired.api, key: paired.key })
+}
+
+/// The service's signature of `text`, for a process that runs as root. None
+/// without a key: this one makes none, which is the service's to do.
+#[cfg(target_os = "macos")]
+pub fn service_signature(text: &[u8]) -> Option<String> {
+    use crate::platform::macos::{is_private_to_root, service_key_path};
+    let path = service_key_path();
+    let kept = is_private_to_root(&path).then(|| std::fs::read(&path).ok())??;
+    let secret = sign::SecretKey::from_slice(&STANDARD.decode(kept.trim_ascii()).ok()?)?;
+    Some(STANDARD.encode(sign::sign_detached(text, &secret).as_ref()))
+}
+
 /// Before the service works for the server with `key`: what it kept of a
 /// former one goes. A new address of the same server changes nothing, and a
 /// file that is missing for a while neither. Which tasks ran stays known for
@@ -545,6 +570,11 @@ async fn ask_server(
     }
     if let Some(missing) = app_missing {
         payload["app_missing"] = json!(missing);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (user, root) = crate::signed_out::own_word();
+        payload["shell"] = json!({"user": user, "root": root});
     }
     let (mut envelope, reply) = seal(&payload, &server_key, &device_id, key, next_sequence()?)
         .map_err(|err| hbb_common::anyhow::anyhow!(err))?;
