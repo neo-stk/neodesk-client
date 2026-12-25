@@ -290,7 +290,7 @@ async fn read_resource_policy(base: &str, device_id: &str, token: &str) -> Optio
     use super::signed_answer::{self, Kind};
     let (nonce, nonce_text) = signed_answer::nonce();
     let url = format!("{base}/api/nd/resource-policy?nonce={nonce_text}");
-    match super::sealed_rule::read(Kind::ResourcePolicy, &url, "GET", None, token).await {
+    match super::sealed_rule::read(Kind::ResourcePolicy, &url, "GET", None, token, TIMEOUT).await {
         super::sealed_rule::Read::Opened { status, body } => {
             if !(200..300).contains(&status) {
                 log::debug!("resource rules HTTP {status}");
@@ -385,6 +385,7 @@ async fn send_drive_events(base: &str, device_id: &str, token: &str) {
         "POST",
         Some(body.to_string()),
         token,
+        TIMEOUT,
     )
     .await
     {
@@ -456,6 +457,7 @@ async fn report(base: &str, device_id: &str, token: &str, body: Value) {
         "POST",
         Some(body_text.clone()),
         token,
+        TIMEOUT,
     )
     .await
     {

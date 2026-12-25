@@ -101,7 +101,7 @@ pub async fn fetch() -> Option<Rule> {
     let device_id = Config::get_id();
     let (nonce, nonce_text) = signed_answer::nonce();
     let url = format!("{base}/api/nd/recording-rule?nonce={nonce_text}");
-    let text = match super::sealed_rule::read(Kind::RecordingRule, &url, "GET", None, &token).await {
+    let text = match super::sealed_rule::read(Kind::RecordingRule, &url, "GET", None, &token, FRESH_TIMEOUT).await {
         super::sealed_rule::Read::Opened { status, body } => {
             // A server from before recordings answers 404; then the rule goes.
             if status == 404 {
@@ -115,7 +115,16 @@ pub async fn fetch() -> Option<Rule> {
             super::neodesk::note_if_body_seals_rule_reads(body.as_bytes());
             body
         }
-        super::sealed_rule::Read::Hold => return None,
+        super::sealed_rule::Read::Hold => {
+            // Keep the last rule in force while holding, so a server set back
+            // to a version that doesn't seal doesn't drop a required recording
+            // for the mark's 24 hours (#1297): refresh it and act on it.
+            let mut guard = RULE.lock().unwrap();
+            if let Some((at, _)) = guard.as_mut() {
+                *at = Instant::now();
+            }
+            return guard.as_ref().map(|(_, rule)| rule.clone());
+        }
         super::sealed_rule::Read::Unsealed => {
             let client = create_http_client_async_with_url(&url).await;
             let resp = client

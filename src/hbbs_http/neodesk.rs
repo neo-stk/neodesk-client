@@ -1121,7 +1121,7 @@ pub async fn sync_device_policy() {
     let url = format!("{base}/api/nd/device-policy?nonce={nonce_text}");
     // Sealed when this server seals the rule reads (#1297), else signed over
     // https as before. A held read keeps the last policy in force.
-    let text = match super::sealed_rule::read(Kind::DevicePolicy, &url, "GET", None, token).await {
+    let text = match super::sealed_rule::read(Kind::DevicePolicy, &url, "GET", None, token, Duration::from_secs(15)).await {
         super::sealed_rule::Read::Opened { status, body } => {
             if !(200..300).contains(&status) {
                 log::debug!("device policy HTTP {status}");
