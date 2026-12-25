@@ -1121,6 +1121,11 @@ fn strategy_option_locked(key: &str) -> bool {
     if key == crate::headless::OPTION_SHELL_ROOT {
         return true;
     }
+    // The shell rules come with the device policy alone
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if key == crate::headless::OPTION_ORG_SHELL {
+        return true;
+    }
     // What only the service writes for itself: the record of the display
     // settings Windows privacy mode changed, which it writes back beneath HKLM
     if config::HOST_OPTIONS.contains(&key) {

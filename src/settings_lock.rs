@@ -247,7 +247,7 @@ fn same(a: &str, b: &str) -> bool {
 /// The processes of the client that were unlocked, each with a handle `H`
 /// that tells whether it still runs. On Windows the handle is the process
 /// itself, which also keeps its ID from going to another process while the
-/// service holds it.
+/// service holds it; elsewhere it knows when the process started.
 pub struct Unlocked<H> {
     processes: Vec<(u32, H)>,
 }
@@ -262,9 +262,9 @@ impl<H> Default for Unlocked<H> {
 
 impl<H> Unlocked<H> {
     pub fn add(&mut self, pid: u32, process: H) {
-        if !self.processes.iter().any(|(id, _)| *id == pid) {
-            self.processes.push((pid, process));
-        }
+        // An entry with this ID may be of a process that ended
+        self.processes.retain(|(id, _)| *id != pid);
+        self.processes.push((pid, process));
     }
 
     /// Whether the process `pid` was unlocked and still runs. Forgets the

@@ -466,17 +466,38 @@ impl Enforcer for System {
         self.release_platform()
     }
 
-    fn rules_present(&mut self) -> bool {
+    fn rules_present(&mut self) -> Option<bool> {
+        // None when the firewall can't be listed at all: that must not be
+        // taken for "no rules", or a start that can't list yet would drop an
+        // isolation it should keep.
         #[cfg(target_os = "linux")]
-        let present = find(&["nft"])
-            .map_or(false, |nft| run(&nft, &["list", "table", "inet", rules::NFT_TABLE], None).is_ok());
+        {
+            // `list tables` tells a working firewall with no NeoDesk table
+            // (Some(false)) from one that can't be listed (None); `nft` not
+            // installed means no rules can be there.
+            let Some(nft) = find(&["nft"]) else {
+                return Some(false);
+            };
+            match run(&nft, &["list", "tables"], None) {
+                Ok(out) => Some(out.lines().any(|line| {
+                    line.split_whitespace().collect::<Vec<_>>()
+                        == ["table", "inet", rules::NFT_TABLE]
+                })),
+                Err(_) => None,
+            }
+        }
         #[cfg(windows)]
-        let present = windows_rule_names().map_or(false, |names| !names.is_empty());
+        {
+            windows_rule_names().ok().map(|names| !names.is_empty())
+        }
         #[cfg(target_os = "macos")]
-        let present = pf_rules().map_or(false, |rules| !rules.is_empty());
+        {
+            pf_rules().ok().map(|rules| !rules.is_empty())
+        }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        let present = false;
-        present
+        {
+            Some(false)
+        }
     }
 }
 

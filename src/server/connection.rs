@@ -2625,6 +2625,15 @@ impl Connection {
             self.send_login_error(PERMANENT_PASSWORD_REFUSED).await;
             return false;
         }
+        // NeoDesk Headless: whatever let the caller in, no terminal while the
+        // organization turns the shell off
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Some(words) = self.nd_shell_off() {
+            self.nd_audit.next_refusal = Some(hbb_common::audit::Refusal::BlockedByPolicy);
+            self.send_login_error(words).await;
+            sleep(1.).await;
+            return false;
+        }
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         self.nd_guard_hiding();
         // NeoDesk Headless: a file session works in a helper that runs as
@@ -4153,6 +4162,13 @@ impl Connection {
             }
         }
         self.video_ack_required = lr.video_ack_required;
+    }
+
+    /// Why this terminal session opens no shell on NeoDesk Headless
+    /// ([`crate::headless::shell_off`]).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn nd_shell_off(&self) -> Option<String> {
+        (crate::headless::ENABLED && self.terminal).then(crate::headless::shell_off).flatten()
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -8245,7 +8261,14 @@ impl Connection {
             user_token.to_terminal_service_token(),
         );
 
-        let handled = proxy.handle_action(&action);
+        // Shells opened before the organization turned them off go on
+        let off = matches!(action.union, Some(terminal_action::Union::Open(_)))
+            .then(|| self.nd_shell_off())
+            .flatten();
+        let handled = match off {
+            Some(words) => Err(hbb_common::anyhow::anyhow!(words)),
+            None => proxy.handle_action(&action),
+        };
         if let Ok(Some(response)) = &handled {
             self.nd_audit_terminal_response(response);
         }

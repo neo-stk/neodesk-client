@@ -1039,6 +1039,13 @@ pub(crate) fn import_config(path: &str, administrator: bool) {
     log::info!("import config from {path:?}");
     let outcome = config::Config::import_profile(std::path::Path::new(path));
     log::info!("import config: {outcome:?}");
+    // Before anything here reads the settings that were taken over
+    if matches!(outcome, config::ProfileImport::Imported { config2: true, .. }) && !administrator {
+        if let Err(err) = crate::ipc::leave_imported_pin() {
+            log::error!("The unlock PIN of the profile can't be taken out of the settings file: {err}");
+            config::Config::set_unlock_pin("");
+        }
+    }
     if outcome != config::ProfileImport::KeptServiceConfig {
         crate::server_rights::note_import(administrator);
     }

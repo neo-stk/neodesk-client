@@ -419,7 +419,8 @@ pub enum HandOver {
     /// The secrets found in the profile.
     Secrets(Box<config::ProfileSecrets>),
     /// The answer: the public key (base64) of the process that holds the
-    /// device's secrets, once it holds them.
+    /// device's secrets, once it holds them. Empty while it left one that
+    /// takes the rights of Unlock.
     Held(String),
     /// The ID and settings of a profile that still holds the device's key,
     /// sent by the person's server process on Linux and macOS before the
@@ -1406,8 +1407,16 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
             .unwrap_or_default();
             allow_err!(stream.send(&Data::NdSupport(answer)).await);
         }
-        Data::HandOverSecrets(HandOver::Secrets(secrets)) => {
-            if let Some(public_key) = take_handed_over_secrets(*secrets) {
+        Data::HandOverSecrets(HandOver::Secrets(mut secrets)) => {
+            let left = !peer.may_change_locked() && leave_locked_secrets(&mut secrets);
+            if left {
+                peer.refused("the password, 2FA secret or unlock PIN of an older profile");
+            }
+            if let Some(mut public_key) = take_handed_over_secrets(*secrets) {
+                // Without the key the copies stay in the profile
+                if left {
+                    public_key.clear();
+                }
                 allow_err!(
                     stream
                         .send(&Data::HandOverSecrets(HandOver::Held(public_key)))
@@ -1422,6 +1431,11 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
             Some(data) => {
                 if !peer.may_change_locked() {
                     peer.refused("a change to the proxy");
+                    return;
+                }
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                if crate::response::servers_locked() && !peer.may_override_response() {
+                    peer.refused("a change to the proxy while the device's IT blocks or isolates it");
                     return;
                 }
                 let _nat = CheckTestNatType::new();
@@ -1546,6 +1560,9 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                     }
                     return;
                 }
+                if crate::settings_lock::is_locked_config(&name) {
+                    note_held_secrets();
+                }
                 let mut updated = true;
                 if name == "id" {
                     // An empty id would wipe the local id and unconfirm the key (cf. #15626).
@@ -1638,33 +1655,8 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                         ));
                     }
                 }
-                // While the device's IT blocks or isolates it, its servers
-                // change only through an administrator of the device, and
-                // such a change releases both first (response/mod.rs)
                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                match crate::response::server_change(
-                    &mut value,
-                    &Config::get_options(),
-                    crate::response::servers_locked(),
-                    peer.may_override_response(),
-                ) {
-                    crate::response::ServerChange::Release => {
-                        crate::response::release_local("server change");
-                    }
-                    crate::response::ServerChange::Refused => {
-                        peer.refused("a change of the servers while the device's IT blocks or isolates it");
-                    }
-                    crate::response::ServerChange::Free => {}
-                }
-                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-                if crate::response::keep_unpaused(
-                    &mut value,
-                    &Config::get_options(),
-                    crate::response::servers_locked(),
-                    peer.may_override_response(),
-                ) {
-                    peer.refused("Pause while the device's IT blocks or isolates it");
-                }
+                keep_response_lock(&mut value, &Config::get_options(), peer);
                 let _chk = CheckIfRestart::new();
                 let _nat = CheckTestNatType::new();
                 if let Some(v) = value.get("privacy-mode-impl-key") {
@@ -1708,6 +1700,13 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
             // The whole config, but not what only the service writes: the
             // server's sealed decisions (#1017)
             keep_service_owned(&mut config2.options, &Config::get_options());
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            {
+                keep_response_lock(&mut config2.options, &Config2::get().options, peer);
+                if crate::response::servers_locked() && !peer.may_override_response() {
+                    keep_proxy(&mut config2);
+                }
+            }
             let _chk = CheckIfRestart::new();
             Config::set_from_other_process(config);
             Config2::set_from_other_process(config2);
@@ -2502,6 +2501,50 @@ pub(crate) fn keep_service_owned(
     crate::onboard::keep_service_options(incoming, current);
 }
 
+/// While the device's IT blocks or isolates it, its servers change only
+/// through an administrator of the device, and such a change releases both
+/// first (response/mod.rs). Nobody else pauses it either. Both hold for
+/// options and for a whole config.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn keep_response_lock(
+    sent: &mut HashMap<String, String>,
+    current: &HashMap<String, String>,
+    peer: &Peer,
+) {
+    use crate::response::{keep_unpaused, server_change, servers_locked, ServerChange};
+    let by_admin = peer.may_override_response();
+    match server_change(sent, current, servers_locked(), by_admin) {
+        ServerChange::Release => {
+            crate::response::release_local("server change");
+        }
+        ServerChange::Refused => {
+            peer.refused("a change of the servers while the device's IT blocks or isolates it");
+        }
+        ServerChange::Free => {}
+    }
+    if keep_unpaused(sent, current, servers_locked(), by_admin) {
+        peer.refused("Pause while the device's IT blocks or isolates it");
+    }
+}
+
+/// The proxy in `sent` stays this process's own: the way to the server is
+/// under the same rule as the server while the device's IT blocks or isolates
+/// it. Of the whole config only, the options have none.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn keep_proxy(sent: &mut Config2) {
+    let kept = serde_json::to_value(&*sent).and_then(|mut value| {
+        value["socks"] = serde_json::to_value(Config2::get())?["socks"].take();
+        serde_json::from_value(value)
+    });
+    match kept {
+        Ok(kept) => *sent = kept,
+        Err(err) => {
+            log::error!("The config that was sent can't be read, this one stays: {err}");
+            *sent = Config2::get();
+        }
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
     let public_config = || {
@@ -2520,6 +2563,8 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
                 // Nor where an isolated computer may still connect to
                 if crate::response::servers_locked() && stream.peer_uid() != Some(0) {
                     crate::settings_lock::keep_servers(&mut config2.options, &Config::get_options());
+                    crate::response::keep_unpaused(&mut config2.options, &Config2::get().options, true, false);
+                    keep_proxy(&mut config2);
                 }
                 // The service keeps its own trusted devices, like every process;
                 // only the floor crosses, and the service raises it itself for an
@@ -2537,6 +2582,7 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
                 // What only the service writes (the server's sealed
                 // decisions, #1017) stays the service's
                 keep_service_owned(&mut config2.options, &Config::get_options());
+                keep_response_lock(&mut config2.options, &Config2::get().options, peer);
                 if !kept.is_empty() {
                     peer.refused(&format!("a change to {}", kept.join(", ")));
                 }
@@ -2551,7 +2597,11 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
                 Config::get_service_config().map(|config| Box::new((config, Config2::get())));
             Data::SyncServiceConfig(config)
         }
-        Data::HandOverSecrets(HandOver::Secrets(secrets)) if peer.is_service_peer() => {
+        Data::HandOverSecrets(HandOver::Secrets(mut secrets)) if peer.is_service_peer() => {
+            // Only a service that has no key yet takes over a whole profile
+            if Config::get_existing_key_pair().is_some() && leave_locked_secrets(&mut secrets) {
+                log::warn!("Left the password, 2FA secret or unlock PIN of an older profile: only an administrator sets them");
+            }
             let Some(public_key) = take_handed_over_secrets(*secrets) else {
                 return;
             };
@@ -2638,14 +2688,89 @@ fn take_profile_settings(config: Config, mut config2: Config2) -> bool {
     true
 }
 
+/// The status that names the kinds of secrets this computer's service once
+/// had, as [`crate::settings_lock::LOCKED_CONFIG`] names them.
+const HELD_SECRETS: &str = "held-secrets";
+
+/// Notes which of the permanent password, the 2FA secret and the unlock PIN
+/// this process has, before a change of them, and answers all it ever had.
+/// One of these that was removed stays removed: an older profile's copy
+/// doesn't take its place.
+pub(crate) fn note_held_secrets() -> Vec<String> {
+    let has: &[(&str, bool)] = if Config::holds_secrets() && !Config::secrets_in_memory() {
+        &[
+            ("permanent-password", Config::has_local_permanent_password()),
+            (keys::OPTION_2FA, !Config::get_option(keys::OPTION_2FA).is_empty()),
+            ("unlock-pin", !Config::get_unlock_pin().is_empty()),
+        ]
+    } else {
+        &[]
+    };
+    note_held(has)
+}
+
+/// Adds the kinds of `now` that are there to [`HELD_SECRETS`] and answers all.
+fn note_held(now: &[(&str, bool)]) -> Vec<String> {
+    let noted = config::Status::get(HELD_SECRETS);
+    let mut held: Vec<String> = noted.split(',').filter(|kind| !kind.is_empty()).map(str::to_owned).collect();
+    for (kind, has) in now {
+        if *has && !held.iter().any(|noted| noted == kind) {
+            held.push((*kind).to_owned());
+        }
+    }
+    config::Status::set(HELD_SECRETS, held.join(","));
+    held
+}
+
+/// An install took over the settings of a person who is no administrator:
+/// takes their unlock PIN out of this process's settings file, and their
+/// window doesn't bring it later either.
+pub(crate) fn leave_imported_pin() -> ResultType<()> {
+    let file = Config2::file();
+    let mut settings = serde_json::to_value(config::load_path::<Config2>(file.clone()))?;
+    if settings["unlock_pin"] == "" {
+        return Ok(());
+    }
+    settings["unlock_pin"] = "".into();
+    config::store_path(file, serde_json::from_value::<Config2>(settings)?)?;
+    note_held(&[("unlock-pin", true)]);
+    log::info!("The unlock PIN of the profile was not taken over: only an administrator sets it");
+    Ok(())
+}
+
+/// Takes out of `secrets` the kinds this process has or once had.
+fn leave_held_secrets(secrets: &mut config::ProfileSecrets) {
+    for kind in note_held_secrets() {
+        match kind.as_str() {
+            "permanent-password" => secrets.permanent_password = None,
+            "unlock-pin" => secrets.unlock_pin = None,
+            option => drop(secrets.options.remove(option)),
+        }
+    }
+}
+
+/// Takes out of `secrets` what only the rights of Unlock may set: the
+/// permanent password, the secret options and the unlock PIN. Whether one of
+/// them is not held anywhere but in the profile.
+fn leave_locked_secrets(secrets: &mut config::ProfileSecrets) -> bool {
+    leave_held_secrets(secrets);
+    let password = secrets.permanent_password.take().is_some()
+        && !Config::is_disable_change_permanent_password()
+        && !Config::has_permanent_password();
+    let options = !std::mem::take(&mut secrets.options).is_empty();
+    let pin = secrets.unlock_pin.take().is_some() && !Config::is_disable_unlock_pin();
+    password || options || pin
+}
+
 /// The holder's side of [`Data::HandOverSecrets`]: takes each secret only
-/// when this process holds the device's secrets and has none of that kind
-/// yet, and answers with its public key (base64). None in a process that
+/// when this process holds the device's secrets and never had one of that
+/// kind, and answers with its public key (base64). None in a process that
 /// does not hold the secrets.
-fn take_handed_over_secrets(secrets: config::ProfileSecrets) -> Option<String> {
+fn take_handed_over_secrets(mut secrets: config::ProfileSecrets) -> Option<String> {
     if !Config::holds_secrets() || Config::secrets_in_memory() {
         return None;
     }
+    leave_held_secrets(&mut secrets);
     if let Some(key_pair) = secrets.key_pair {
         if Config::adopt_key_pair_if_none(key_pair) {
             log::info!("Took the device key that a profile of an older version held");
@@ -2681,8 +2806,9 @@ fn take_handed_over_secrets(secrets: config::ProfileSecrets) -> Option<String> {
 /// each only when it has none of that kind yet, so an install keeps the
 /// identity the server knows; the copies leave the profile once the service
 /// answers that it holds the secrets. Without such copies this process only
-/// learns the service's public key. Without an answer (an older service) the
-/// copies stay until a later start.
+/// learns the service's public key. Without an answer (an older service), or
+/// with one without a key (it takes a password, a 2FA secret or an unlock PIN
+/// only from an administrator's window), the copies stay until a later start.
 pub async fn settle_device_secrets(conn: &mut ConnectionTmpl<ConnClient>) {
     if Config::holds_secrets() {
         return;
@@ -2696,21 +2822,7 @@ pub async fn settle_device_secrets(conn: &mut ConnectionTmpl<ConnClient>) {
         return;
     }
     let Some(secrets) = Config::secrets_in_files() else {
-        if conn
-            .send(&Data::Config((IPC_PUBLIC_KEY.to_owned(), None)))
-            .await
-            .is_ok()
-        {
-            if let Ok(Some(Data::Config((name, Some(public_key))))) =
-                conn.next_timeout(1_000).await
-            {
-                if name == IPC_PUBLIC_KEY {
-                    if let Ok(public_key) = crate::decode64(public_key) {
-                        Config::set_holder_public_key(public_key);
-                    }
-                }
-            }
-        }
+        learn_public_key(conn).await;
         return;
     };
     log::info!("This profile holds copies of the device's secrets: {secrets:?}");
@@ -2726,7 +2838,27 @@ pub async fn settle_device_secrets(conn: &mut ConnectionTmpl<ConnClient>) {
             held = Some(public_key);
         }
     }
-    after_hand_over(held);
+    if !after_hand_over(held) {
+        learn_public_key(conn).await;
+    }
+}
+
+/// Asks the service for the device's public key and keeps it for this
+/// process.
+async fn learn_public_key(conn: &mut ConnectionTmpl<ConnClient>) {
+    if conn
+        .send(&Data::Config((IPC_PUBLIC_KEY.to_owned(), None)))
+        .await
+        .is_ok()
+    {
+        if let Ok(Some(Data::Config((name, Some(public_key))))) = conn.next_timeout(1_000).await {
+            if name == IPC_PUBLIC_KEY {
+                if let Ok(public_key) = crate::decode64(public_key) {
+                    Config::set_holder_public_key(public_key);
+                }
+            }
+        }
+    }
 }
 
 /// Takes the secrets out of this profile once the holder answered with its
@@ -3842,6 +3974,7 @@ pub(crate) mod device_key_tests {
 
     impl ConfigFilesGuard {
         pub(crate) fn new() -> Self {
+            config::Status::set(HELD_SECRETS, String::new());
             Self {
                 files: [Config::file(), Config2::file()]
                     .into_iter()
@@ -3872,6 +4005,7 @@ pub(crate) mod device_key_tests {
             }
             // The on-disk fixture was restored and may carry another key.
             Config::set_holds_secrets(true);
+            config::Status::set(HELD_SECRETS, String::new());
         }
     }
 
@@ -4415,6 +4549,109 @@ pub(crate) mod device_key_tests {
         );
     }
 
+    /// What an older profile holds is no administrator's word: the service
+    /// that holds the lock takes the password, the 2FA secret and the PIN of
+    /// one only from a process with the rights of Unlock, and the copies stay
+    /// until then. The root service asks the same once it has a key.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_profile_sets_no_locked_secret_without_the_rights_of_unlock() {
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        let own_key = own_key_pair();
+        ipc_lock::forget_unlocked();
+        Config::set_permanent_password("");
+        Config::set_option(keys::OPTION_2FA.to_owned(), "".to_owned());
+        Config::set_unlock_pin("");
+        let handed = || {
+            let mut secrets = TestSecrets::new("handed-password").handed();
+            secrets.unlock_pin = Some("2468".to_owned());
+            request(&Data::HandOverSecrets(HandOver::Secrets(Box::new(secrets))))
+        };
+        let held = |postfix: &'static str| {
+            start_test_listener(postfix);
+            let answers = ask(postfix, &[handed()]).expect("the test IPC server answers");
+            match answer_of(answers.first()) {
+                Some(Data::HandOverSecrets(HandOver::Held(key))) => key,
+                other => panic!("the service answered {other:?}"),
+            }
+        };
+        let public_key = crate::encode64(&own_key.1);
+        for (postfix, answer) in [
+            (ipc_lock::TEST_LOCKED_POSTFIX, ""),
+            (ipc_lock::TEST_SESSION_HOST_POSTFIX, public_key.as_str()),
+        ] {
+            assert_eq!(held(postfix), answer, "{postfix}");
+            assert!(!Config::has_permanent_password(), "{postfix}: the password");
+            assert!(Config::get_option(keys::OPTION_2FA).is_empty(), "{postfix}: the 2FA secret");
+            assert!(Config::get_unlock_pin().is_empty(), "{postfix}: the unlock PIN");
+        }
+        assert!(!after_hand_over(Some(String::new())), "the copies left the profile");
+
+        // The service has its own: the copies are of no use any more
+        Config::set_permanent_password("own-password");
+        Config::set_option(keys::OPTION_2FA.to_owned(), test_2fa().0);
+        Config::set_unlock_pin("1357");
+        assert_eq!(held(ipc_lock::TEST_LOCKED_POSTFIX), public_key);
+        assert_eq!(Config::get_unlock_pin(), "1357");
+        Config::set_unlock_pin("");
+    }
+
+    /// A password, a 2FA secret and a PIN that were removed at the service
+    /// stay removed: the copy in an older profile doesn't bring them back,
+    /// also from an administrator's window, and leaves the profile.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_removed_secret_does_not_come_back_from_a_profile() {
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        let mut handed = TestSecrets::new("handed-password").handed();
+        handed.unlock_pin = Some("2468".to_owned());
+        let own = TestSecrets::new("own-password").hold();
+        Config::set_unlock_pin("1357");
+        start_test_listener("_held_and_removed");
+        let clear = |name: &str| request(&Data::Config((name.to_owned(), Some(String::new()))));
+        let answers = ask(
+            "_held_and_removed",
+            &[
+                clear("permanent-password"),
+                clear(keys::OPTION_2FA),
+                clear("unlock-pin"),
+                request(&Data::HandOverSecrets(HandOver::Secrets(Box::new(handed)))),
+            ],
+        )
+        .expect("the test IPC server answers");
+        assert!(
+            answers.iter().any(|answer| matches!(
+                answer_of(Some(answer)),
+                Some(Data::HandOverSecrets(HandOver::Held(key))) if key == crate::encode64(&own.key_pair.1)
+            )),
+            "the copies stay in the profile"
+        );
+        assert!(!Config::has_local_permanent_password(), "the password");
+        assert!(Config::get_option(keys::OPTION_2FA).is_empty(), "the 2FA secret");
+        assert!(Config::get_unlock_pin().is_empty(), "the unlock PIN");
+    }
+
+    /// An install takes over the settings of a person without administrator
+    /// rights, but not their unlock PIN, also not from their window later.
+    #[test]
+    fn an_install_leaves_the_pin_of_a_person_without_rights() {
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        Config::set_option("theme".to_owned(), "dark".to_owned());
+        Config::set_unlock_pin("2468");
+        leave_imported_pin().unwrap();
+        let file = serde_json::to_value(config::load_path::<Config2>(Config2::file())).unwrap();
+        assert_eq!((&file["unlock_pin"], &file["options"]["theme"]), (&"".into(), &"dark".into()));
+
+        Config::set_unlock_pin("");
+        let pin = || config::ProfileSecrets { unlock_pin: Some("2468".to_owned()), ..Default::default() };
+        assert!(!leave_locked_secrets(&mut pin()), "the copy would stay in the profile");
+        take_handed_over_secrets(pin());
+        assert_eq!(Config::get_unlock_pin(), "");
+    }
+
     #[test]
     fn the_profile_copies_leave_once_the_service_holds_the_secrets() {
         let _lock = lock();
@@ -4922,6 +5159,66 @@ pub(crate) mod device_key_tests {
             Config::get_option("custom-rendezvous-server"),
             "evil.example"
         );
+        Config::set_unlock_pin("");
+    }
+
+    /// The PIN unlocks the settings, but while the device's IT blocks or
+    /// isolates the computer only an administrator changes its servers and its
+    /// proxy or pauses it, also with a whole config. The person's server
+    /// process doesn't either at the root service.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_whole_config_leaves_the_servers_of_a_blocked_computer() {
+        const SERVER: &str = "custom-rendezvous-server";
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        Config::set_option(SERVER.to_owned(), "desk.example.com".to_owned());
+        Config::set_option("stop-service".to_owned(), String::new());
+        Config::set_unlock_pin("2468");
+        let proxy = |proxy: &str| config::Socks5Server { proxy: proxy.to_owned(), ..Default::default() };
+        Config::set_socks(Some(proxy("proxy.example.com:1080")));
+        let send = || {
+            let mut config2 = serde_json::to_value(Config2::get_for_other_process()).unwrap();
+            config2["socks"] = serde_json::to_value(proxy("other.example:1")).unwrap();
+            let mut config2: Config2 = serde_json::from_value(config2).unwrap();
+            for (key, value) in [(SERVER, "other.example"), ("stop-service", "Y"), ("theme", "dark")] {
+                config2.options.insert(key.to_owned(), value.to_owned());
+            }
+            request(&Data::SyncConfig(Some(Box::new((Config::get(), config2)))))
+        };
+        let unlock = || {
+            let pin = request(&Data::SettingsLock(SettingsLock::Pin("2468".to_owned())));
+            let answers = ask(ipc_lock::TEST_LOCKED_POSTFIX, &[pin]).expect("the test IPC server answers");
+            assert!(matches!(answer_of(answers.first()), Some(Data::SettingsLock(SettingsLock::Answer(true)))));
+        };
+        let now = || {
+            let proxy = Config::get_socks().map(|socks| socks.proxy).unwrap_or_default();
+            ([SERVER, "stop-service", "theme"].map(Config::get_option), proxy)
+        };
+        let of = |options: [&str; 3], proxy: &str| (options.map(str::to_owned), proxy.to_owned());
+        for postfix in
+            [ipc_lock::TEST_LOCKED_POSTFIX, ipc_lock::TEST_SERVICE_POSTFIX, ipc_lock::TEST_SESSION_HOST_POSTFIX]
+        {
+            Config::set_option("theme".to_owned(), String::new());
+            ipc_lock::forget_unlocked();
+            start_test_listener(postfix);
+            let blocked = crate::response::block_for_test();
+            if postfix == ipc_lock::TEST_LOCKED_POSTFIX {
+                unlock();
+                ask(postfix, &[request(&Data::Socks(Some(proxy("other.example:1")))), send()])
+            } else {
+                ask(postfix, &[send()])
+            }
+            .expect("the test IPC server answers");
+            drop(blocked);
+            assert_eq!(now(), of(["desk.example.com", "", "dark"], "proxy.example.com:1080"), "{postfix}");
+        }
+        // Without a block the PIN is enough
+        Config::set_unlock_pin("2468");
+        unlock();
+        ask(ipc_lock::TEST_LOCKED_POSTFIX, &[send()]).expect("the test IPC server answers");
+        assert_eq!(now(), of(["other.example", "Y", "dark"], "other.example:1"));
+        Config::set_socks(None);
         Config::set_unlock_pin("");
     }
 

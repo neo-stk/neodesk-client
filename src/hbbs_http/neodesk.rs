@@ -804,6 +804,8 @@ pub(crate) fn record_enrollment_answer(
         enrollment::TokenChange::Replace(token) => {
             enrollment::store_token(&token, device_id, api);
             forget_telemetry_server_key();
+            // Its policy is read at once
+            *LAST_POLICY_POLL.lock().unwrap() = None;
             log::info!("NeoDesk device token stored");
         }
         enrollment::TokenChange::Clear => enrollment::clear_token(),
@@ -1180,6 +1182,17 @@ pub async fn sync_device_policy() {
     let token = (!base.is_empty() && !device_id.is_empty())
         .then(|| stored.usable_for(&device_id, &base))
         .flatten();
+    // Whose policy it is: the server's key, or its address without one
+    let server = match Config::get_option(keys::OPTION_KEY).trim() {
+        "" => base.clone(),
+        key => key.to_owned(),
+    };
+    if crate::headless::ENABLED {
+        let rejected = token.is_none() && LocalConfig::get_option(OPTION_ENROLLMENT_STATUS) == "rejected";
+        if crate::headless::forget_former_policy(&server, rejected) {
+            *LAST_POLICY_POLL.lock().unwrap() = None;
+        }
+    }
     if !policy_reader(companion || crate::headless::ENABLED, &base, token.is_some()) {
         if !companion {
             crate::onboard::companion::forget_full_client_policy();
@@ -1248,7 +1261,7 @@ pub async fn sync_device_policy() {
     };
     match serde_json::from_str::<Value>(&text) {
         Ok(answer) if crate::headless::ENABLED => {
-            crate::headless::apply_policy(&answer);
+            crate::headless::apply_policy(&answer, &server);
             crate::onboard::companion::apply_full_client_policy(&answer);
         }
         Ok(answer) if companion => crate::onboard::companion::apply_policy(&answer),
