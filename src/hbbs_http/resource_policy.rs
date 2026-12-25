@@ -380,9 +380,8 @@ async fn send_drive_events(base: &str, device_id: &str, token: &str) {
     let url = format!("{base}/api/nd/resource-policy/events");
     let body = resource_control::drives::body(&events);
     // Sealed when this server seals these calls (#1297), else over https. A
-    // server without the route (404) and a successful send both clear them; a
     // held or failed send leaves them to go again.
-    let delivered = match super::sealed_rule::read(
+    let status = match super::sealed_rule::read(
         super::signed_answer::Kind::ResourcePolicy,
         &url,
         "POST",
@@ -392,32 +391,33 @@ async fn send_drive_events(base: &str, device_id: &str, token: &str) {
     )
     .await
     {
-        super::sealed_rule::Read::Opened { status, .. } => {
-            (200..300).contains(&status) || status == 404
-        }
-        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => false,
+        super::sealed_rule::Read::Opened { status, .. } => Some(status),
+        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => None,
         super::sealed_rule::Read::Unsealed => {
             send_drive_events_over_https(&url, device_id, token, &body).await
         }
     };
-    if delivered {
+    let Some(status) = status else {
+        return;
+    };
+    if (200..300).contains(&status) || status == 404 {
         log::info!("drive events reported: {}", serde_json::Value::Array(events.clone()));
-        resource_control::drives::sent(events.len());
+    } else {
+        log::debug!("drive events HTTP {status}");
     }
+    resource_control::drives::answered(events.len(), status);
 }
 
-/// Sends the drive events over https, as before: whether they need no resend
-/// (the server took them, or has no route for them).
+/// Sends the drive events over https, as before: the status of the server's
+/// answer, None without one.
 async fn send_drive_events_over_https(
     url: &str,
     device_id: &str,
     token: &str,
     body: &Value,
-) -> bool {
-    let Some(client) = resource_client(url).await else {
-        return false;
-    };
-    match client
+) -> Option<u16> {
+    match resource_client(url)
+        .await?
         .post(url)
         .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
         .header("X-Device-Id", device_id)
@@ -428,20 +428,12 @@ async fn send_drive_events_over_https(
     {
         Ok(resp) if reqwest::Url::parse(url).ok().as_ref() != Some(resp.url()) => {
             log::debug!("drive events: redirected");
-            false
+            None
         }
-        Ok(resp) if resp.status().is_success() => true,
-        Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
-            log::debug!("drive events: the server has no route for them");
-            true
-        }
-        Ok(resp) => {
-            log::debug!("drive events HTTP {}", resp.status());
-            false
-        }
+        Ok(resp) => Some(resp.status().as_u16()),
         Err(err) => {
             log::debug!("drive events skipped: {err}");
-            false
+            None
         }
     }
 }

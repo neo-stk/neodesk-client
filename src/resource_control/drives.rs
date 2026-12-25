@@ -31,6 +31,9 @@ pub const LOOK_EVERY: Duration = Duration::from_secs(5);
 pub const MAX_PENDING: usize = 200;
 /// Events in one request
 pub const MAX_BATCH: usize = 50;
+/// Bytes of the events in one request: the server takes 16,384 for the whole
+/// body, and 50 long names in another script than Latin are more
+pub const MAX_BATCH_BYTES: usize = 12_000;
 const MAX_LABEL: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -188,6 +191,10 @@ pub struct Watch {
     pub pending: Vec<Value>,
     /// The API the pending reports are for
     pub server: String,
+    /// So many of the next reports go one by one: the server refused them
+    /// together
+    #[serde(skip)]
+    alone: usize,
 }
 
 impl Watch {
@@ -260,14 +267,44 @@ impl Watch {
         changed
     }
 
-    /// The reports to send now.
+    /// The reports to send now, at least one when any waits.
     pub fn batch(&self) -> Vec<Value> {
-        self.pending.iter().take(MAX_BATCH).cloned().collect()
+        let most = if self.alone > 0 { 1 } else { MAX_BATCH };
+        let mut out: Vec<Value> = Vec::new();
+        let mut bytes = 0;
+        for event in self.pending.iter().take(most) {
+            bytes += event.to_string().len() + 1;
+            if bytes > MAX_BATCH_BYTES && !out.is_empty() {
+                break;
+            }
+            out.push(event.clone());
+        }
+        out
     }
 
     /// The server took the first `n` reports.
     pub fn sent(&mut self, n: usize) {
         self.pending.drain(..n.min(self.pending.len()));
+        self.alone = self.alone.saturating_sub(n);
+    }
+
+    /// The server answered the first `n` reports with `status`. One that it
+    /// refuses for what is in it would be refused each time and hold up the
+    /// ones behind it, so it is dropped and returned. After any other error
+    /// the reports are sent again.
+    pub fn answered(&mut self, n: usize, status: u16) -> Option<Value> {
+        match status {
+            // 404: a server without the route
+            200..=299 | 404 => self.sent(n),
+            400 | 413 if n > 1 => self.alone = n,
+            400 | 413 => {
+                let refused = self.pending.first().cloned();
+                self.sent(1);
+                return refused;
+            }
+            _ => {}
+        }
+        None
     }
 }
 
@@ -451,17 +488,19 @@ mod host {
         })
     }
 
-    /// The server took the first `n` reports of due().
-    pub fn sent(n: usize) {
+    /// The server answered the first `n` reports of due() with `status`.
+    pub fn answered(n: usize, status: u16) {
         with_host(|host| {
-            host.watch.sent(n);
+            if let Some(report) = host.watch.answered(n, status) {
+                log::warn!("drive event dropped, the server refused it with HTTP {status}: {report}");
+            }
             host.keep();
         });
     }
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-pub use host::{due, lift, sent, set_rules};
+pub use host::{answered, due, lift, set_rules};
 
 #[cfg(test)]
 mod tests {
@@ -602,6 +641,30 @@ mod tests {
     }
 
     #[test]
+    fn a_report_the_server_refuses_holds_up_no_other() {
+        let mut watch = Watch {
+            pending: (0..4).map(|i| json!(i)).collect(),
+            ..Watch::default()
+        };
+        for status in [401, 403, 429, 500, 503] {
+            assert_eq!(watch.answered(4, status), None);
+            assert_eq!(watch.batch().len(), 4, "HTTP {status}: sent again");
+        }
+        // One by one, until each of them had its answer
+        assert_eq!(watch.answered(4, 400), None);
+        watch.pending.push(json!(4));
+        watch.pending.push(json!(5));
+        assert_eq!(watch.batch(), [json!(0)]);
+        assert_eq!(watch.answered(1, 200), None);
+        assert_eq!(watch.batch(), [json!(1)]);
+        assert_eq!(watch.answered(1, 503), None);
+        assert_eq!(watch.answered(1, 413), Some(json!(1)));
+        assert_eq!(watch.answered(1, 200), None);
+        assert_eq!(watch.answered(1, 200), None);
+        assert_eq!(watch.batch(), [json!(4), json!(5)]);
+    }
+
+    #[test]
     fn a_switch_turned_on_reports_the_drives_that_are_there() {
         let usb = Logging {
             usb: true,
@@ -661,6 +724,17 @@ mod tests {
         watch.look(&many, &logging, "t");
         assert_eq!(watch.pending.len(), MAX_PENDING);
         assert_eq!(watch.batch().len(), MAX_BATCH);
+        // The server's limit is in bytes
+        let names: Vec<Drive> = (0..MAX_BATCH)
+            .map(|i| Drive {
+                label: "\u{76d8}".repeat(MAX_LABEL),
+                ..stick(&format!("n{i}"), 1, 2)
+            })
+            .collect();
+        watch.pending.clear();
+        watch.look(&names, &logging, "2026-12-25T18:00:00Z");
+        let batch = watch.batch();
+        assert!(batch.len() > 1 && body(&batch).to_string().len() < 16_384);
         let mut long = stick("x", 1, 2);
         long.label = format!("a\nb{}", "c".repeat(300));
         let e = event(&long, "allowed", "t");
