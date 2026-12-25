@@ -249,6 +249,12 @@ pub struct SealingKey {
     pub public_key: String,
     /// The key of format 2 (telemetry_hybrid.rs); None from an older server
     pub hybrid: Option<Vec<u8>>,
+    /// The unsigned hint that the server seals the rule reads (#1297). It
+    /// rides in the key answer, where whoever reads inside the TLS connection
+    /// could strip it, so it may only make the app seal more (seal the first
+    /// read): it never sets or clears the sticky mark, which comes from a
+    /// verified signed answer ([`note_server_seals_rule_reads`]).
+    pub seals_rule_reads_hint: bool,
 }
 
 /// The server's telemetry key as it was fetched.
@@ -393,6 +399,54 @@ pub(crate) fn only_hybrid_keys() -> bool {
     crate::kx_minimum::minimum() >= kx2::VERSION
 }
 
+/// Whether this server seals the rule reads and their reports (#1297), so the
+/// app sends them in an envelope and never in the clear: its minimum says so,
+/// or it said so within the day inside a signature this app verified
+/// ([`note_server_seals_rule_reads`]). Kept per server key, so a move to
+/// another server starts afresh. Once true, a rule read with no key to seal
+/// with waits with the last rules in force; it never falls back to an
+/// unsealed read or to no rules.
+pub(crate) fn server_seals_rule_reads() -> bool {
+    let now = hbb_common::get_time() / 1000;
+    let server_key = Config::get_option(keys::OPTION_KEY);
+    only_hybrid_keys() || had_signed_key(&LocalConfig::get_option(RULES_SEALED), &server_key, now)
+}
+
+/// Remembers that this server seals the rule reads, learned from a verified
+/// answer whose body carried "seals_rule_reads". Kept per server key for a
+/// day, like the hybrid mark; after that, with no fresh word, the app finds
+/// its way back to an unsealed read of a server set back to an older version.
+pub(crate) fn note_server_seals_rule_reads() {
+    let server_key = Config::get_option(keys::OPTION_KEY);
+    if server_key.is_empty() {
+        return;
+    }
+    let now = hbb_common::get_time() / 1000;
+    let noted = format!("{server_key} {now}");
+    if LocalConfig::get_option(RULES_SEALED) != noted {
+        LocalConfig::set_option(RULES_SEALED.to_owned(), noted);
+    }
+}
+
+/// Remembers that this server seals the rule reads when the verified body of a
+/// rule answer carries `"seals_rule_reads": true`. The body is verified either
+/// by the answer's signature ([`super::signed_answer::trusted`]) or by the
+/// seal that opened it, so acting on the word rests on the server's key. An
+/// older server leaves the word out and the mark is not set.
+pub(crate) fn note_if_body_seals_rule_reads(body: &[u8]) {
+    if body_seals_rule_reads(body) {
+        note_server_seals_rule_reads();
+    }
+}
+
+/// Whether a rule answer's body carries `"seals_rule_reads": true`.
+fn body_seals_rule_reads(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|value| value.get("seals_rule_reads").and_then(Value::as_bool))
+        == Some(true)
+}
+
 /// How old the key is: the longer of what the two clocks say. `Instant`
 /// stands still while the computer sleeps on Linux and macOS, so a laptop
 /// would wake with a key the server replaced long ago; the wall clock can be
@@ -414,8 +468,24 @@ const TELEMETRY_KEY_HYBRID: &str = "neodesk-telemetry-key-hybrid";
 /// signature even when it is not the one that seals heartbeats (#731).
 const RULES_SIGNED: &str = "neodesk-rules-signed";
 
+/// The server last said, inside a signature this app verified, that it seals
+/// the rule reads (the body's "seals_rule_reads", #1297), as
+/// "<server key> <unix seconds>". Kept per server key, for a day like the
+/// hybrid mark, so once this app knows a server seals these it holds its
+/// rule reads for the seal and never sends them unsealed. Learned only from
+/// a verified answer: the key answer's hint is unsigned and sets nothing.
+const RULES_SEALED: &str = "neodesk-rules-sealed";
+
 /// How long after a signed key an answer without one is taken for an error.
 const TELEMETRY_KEY_SIGNED_FOR: i64 = 24 * 3600;
+
+/// The error when the server 404s the telemetry key while this app remembers a
+/// signed key from it. It is the server reached, not an unreachable one, so
+/// [`super::sealed_rule`] keeps a rule in force on it (#1297); the two places
+/// and the test share this text, since a reworded one would quietly bring the
+/// fifteen-minute lapse back.
+pub(crate) const ANSWERED_WITHOUT_KEY: &str =
+    "the API server answered without its telemetry key";
 
 /// Whether `noted` ([`TELEMETRY_KEY_SIGNED`]) says that `server_key` signed a
 /// telemetry key within the last day. A time ahead of the clock counts as
@@ -531,7 +601,7 @@ pub async fn telemetry_server_key() -> ResultType<Option<SealingKey>> {
         if only_hybrid_keys()
             || had_signed_key(&LocalConfig::get_option(TELEMETRY_KEY_SIGNED), &server_key, now)
         {
-            bail!("the API server answered without its telemetry key: HTTP {status}");
+            bail!("{ANSWERED_WITHOUT_KEY}: HTTP {status}");
         }
         *TELEMETRY_KEY_ABSENT.lock().unwrap() = Some((base, Instant::now()));
         return Ok(None);
@@ -650,6 +720,9 @@ pub(crate) fn read_key_answer(
         id: id.to_owned(),
         public_key: public_key.to_owned(),
         hybrid,
+        // Unsigned, so only an early hint (see the field's doc).
+        seals_rule_reads_hint: answer.get("seals_rule_reads").and_then(Value::as_bool)
+            == Some(true),
     })
 }
 
@@ -1116,34 +1189,53 @@ pub async fn sync_device_policy() {
     use super::signed_answer::{self, Kind};
     let (nonce, nonce_text) = signed_answer::nonce();
     let url = format!("{base}/api/nd/device-policy?nonce={nonce_text}");
-    let client = create_http_client_async_with_url(&url).await;
-    let request = client
-        .get(&url)
-        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-        .header("X-Device-Id", &device_id);
-    let resp = match request.send().await {
-        Ok(resp) => resp,
-        Err(err) => {
-            log::debug!("Companion policy skipped: {err}");
-            return;
+    // Sealed when this server seals the rule reads (#1297), else signed over
+    // https as before. A held read keeps the last policy in force.
+    let text = match super::sealed_rule::read(Kind::DevicePolicy, &url, "GET", None, token, Duration::from_secs(15)).await {
+        super::sealed_rule::Read::Opened { status, body } => {
+            if !(200..300).contains(&status) {
+                log::debug!("device policy HTTP {status}");
+                return;
+            }
+            note_if_body_seals_rule_reads(body.as_bytes());
+            body
+        }
+        // Held or unreachable: keep the last policy applied.
+        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => return,
+        super::sealed_rule::Read::Unsealed => {
+            let client = create_http_client_async_with_url(&url).await;
+            let request = client
+                .get(&url)
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("X-Device-Id", &device_id);
+            let resp = match request.send().await {
+                Ok(resp) => resp,
+                Err(err) => {
+                    log::debug!("Companion policy skipped: {err}");
+                    return;
+                }
+            };
+            if !resp.status().is_success() {
+                log::debug!("Companion policy HTTP {}", resp.status());
+                return;
+            }
+            let status = resp.status().as_u16();
+            let (signature, signed_at) = signed_answer::read_signature(&resp);
+            let Ok(text) = resp.text().await else {
+                log::debug!("Companion policy unreadable");
+                return;
+            };
+            // A server that has shown a hybrid key must sign; an unsigned
+            // answer from such a server is ignored (docs/signed-answers.md).
+            // GET: no request body.
+            if !signed_answer::trusted(Kind::DevicePolicy, &device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()) {
+                log::warn!("device policy not signed by the server; ignoring it");
+                return;
+            }
+            note_if_body_seals_rule_reads(text.as_bytes());
+            text
         }
     };
-    if !resp.status().is_success() {
-        log::debug!("Companion policy HTTP {}", resp.status());
-        return;
-    }
-    let status = resp.status().as_u16();
-    let (signature, signed_at) = signed_answer::read_signature(&resp);
-    let Ok(text) = resp.text().await else {
-        log::debug!("Companion policy unreadable");
-        return;
-    };
-    // A server that has shown a hybrid key must sign; an unsigned answer from
-    // such a server is ignored (docs/signed-answers.md). GET: no request body.
-    if !signed_answer::trusted(Kind::DevicePolicy, &device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()) {
-        log::warn!("device policy not signed by the server; ignoring it");
-        return;
-    }
     match serde_json::from_str::<Value>(&text) {
         Ok(answer) if crate::headless::ENABLED => {
             crate::headless::apply_policy(&answer);
@@ -1770,6 +1862,7 @@ mod tests {
                     id: "old".into(),
                     public_key: "key".into(),
                     hybrid: None,
+                    seals_rule_reads_hint: false,
                 },
                 from: "http://127.0.0.1:21121".into(),
                 fetched_at: Instant::now(),
@@ -1851,6 +1944,39 @@ mod tests {
             assert_eq!(read.is_ok(), lesser);
             assert!(read.map_or(true, |key| key.hybrid.is_none()));
         }
+    }
+
+    /// The key answer's `seals_rule_reads` is read as the first-read hint, and
+    /// it is unsigned: adding it doesn't touch either signature the answer has
+    /// (#1297). A wrong type or false is no hint.
+    #[test]
+    fn the_key_answer_carries_the_unsigned_seal_hint() {
+        use crate::telemetry_hybrid::tests::{signer, vectors};
+        let v = vectors();
+        let (server, _) = signer(&v, "neodesk telemetry2 key");
+        let message = &v["messages"]["server_key"];
+        let nonce = URL_SAFE_NO_PAD.decode(message["nonce"].as_str().unwrap()).unwrap();
+        let answer = &message["answer"];
+        assert!(!read_key_answer(answer, &nonce, &server, false).unwrap().seals_rule_reads_hint);
+        let mut hinted = answer.clone();
+        hinted["seals_rule_reads"] = serde_json::json!(true);
+        assert!(read_key_answer(&hinted, &nonce, &server, false).unwrap().seals_rule_reads_hint);
+        for off in [serde_json::json!(false), serde_json::json!("true"), serde_json::json!(1)] {
+            let mut answer = answer.clone();
+            answer["seals_rule_reads"] = off.clone();
+            assert!(!read_key_answer(&answer, &nonce, &server, false).unwrap().seals_rule_reads_hint, "{off}");
+        }
+    }
+
+    /// The sticky mark is set only from a body that carries the signed word.
+    #[test]
+    fn the_signed_word_in_a_body_is_read() {
+        assert!(body_seals_rule_reads(br#"{"mode":"always","seals_rule_reads":true}"#));
+        assert!(!body_seals_rule_reads(br#"{"mode":"always"}"#));
+        assert!(!body_seals_rule_reads(br#"{"seals_rule_reads":false}"#));
+        assert!(!body_seals_rule_reads(br#"{"seals_rule_reads":"true"}"#));
+        assert!(!body_seals_rule_reads(b"not json"));
+        assert!(!body_seals_rule_reads(b"[1,2,3]"));
     }
 
     #[test]

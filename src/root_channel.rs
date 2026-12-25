@@ -1052,6 +1052,7 @@ mod tests {
             id: "k1".to_owned(),
             public_key: STANDARD.encode(server_public.0),
             hybrid: None,
+            seals_rule_reads_hint: false,
         };
         let (envelope, reply) = seal(&payload, &server, "123456789", &key, 5).unwrap();
         assert!(matches!(reply, Reply::Box(..)));

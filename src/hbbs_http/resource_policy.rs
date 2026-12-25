@@ -254,42 +254,9 @@ async fn resource_client(url: &str) -> Option<reqwest::Client> {
 }
 
 async fn fetch_and_report(base: &str, device_id: &str, token: &str) {
-    use super::signed_answer::{self, Kind};
-    let (nonce, nonce_text) = signed_answer::nonce();
-    let url = format!("{base}/api/nd/resource-policy?nonce={nonce_text}");
-    let Some(client) = resource_client(&url).await else {
+    let Some(text) = read_resource_policy(base, device_id, token).await else {
         return;
     };
-    let resp = match client
-        .get(&url)
-        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-        .header("X-Device-Id", device_id)
-        .timeout(TIMEOUT)
-        .send()
-        .await
-    {
-        Ok(resp) => resp,
-        Err(err) => {
-            log::debug!("resource rules skipped: {err}");
-            return;
-        }
-    };
-    if !resp.status().is_success() || reqwest::Url::parse(&url).ok().as_ref() != Some(resp.url()) {
-        log::debug!("resource rules HTTP {}", resp.status());
-        return;
-    }
-    let status = resp.status().as_u16();
-    let (signature, signed_at) = signed_answer::read_signature(&resp);
-    let Ok(text) = resp.text().await else {
-        log::debug!("resource rules unreadable");
-        return;
-    };
-    // A server that has shown a hybrid key must sign; an unsigned answer
-    // from such a server is ignored (docs/signed-answers.md). GET: no body.
-    if !signed_answer::trusted(Kind::ResourcePolicy, device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()) {
-        log::warn!("resource rules not signed by the server; ignoring them");
-        return;
-    }
     let Some(policy) = serde_json::from_str::<Value>(&text).ok().and_then(|answer| {
         if answer.get("device_id").and_then(Value::as_str) != Some(device_id) {
             return None;
@@ -313,7 +280,66 @@ async fn fetch_and_report(base: &str, device_id: &str, token: &str) {
     let Some(body) = apply(policy).await else {
         return;
     };
-    report(&client, base, device_id, token, body).await;
+    report(base, device_id, token, body).await;
+}
+
+/// Reads the rules, sealed when this server seals them (#1297), else signed
+/// over https as before. None keeps the last rules in force (held, or an
+/// answer that wasn't the server's).
+async fn read_resource_policy(base: &str, device_id: &str, token: &str) -> Option<String> {
+    use super::signed_answer::{self, Kind};
+    let (nonce, nonce_text) = signed_answer::nonce();
+    let url = format!("{base}/api/nd/resource-policy?nonce={nonce_text}");
+    match super::sealed_rule::read(Kind::ResourcePolicy, &url, "GET", None, token, TIMEOUT).await {
+        super::sealed_rule::Read::Opened { status, body } => {
+            if !(200..300).contains(&status) {
+                log::debug!("resource rules HTTP {status}");
+                return None;
+            }
+            super::neodesk::note_if_body_seals_rule_reads(body.as_bytes());
+            Some(body)
+        }
+        // Held or unreachable: keep the rules already applied.
+        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => None,
+        super::sealed_rule::Read::Unsealed => {
+            let client = resource_client(&url).await?;
+            let resp = match client
+                .get(&url)
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("X-Device-Id", device_id)
+                .timeout(TIMEOUT)
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(err) => {
+                    log::debug!("resource rules skipped: {err}");
+                    return None;
+                }
+            };
+            if !resp.status().is_success()
+                || reqwest::Url::parse(&url).ok().as_ref() != Some(resp.url())
+            {
+                log::debug!("resource rules HTTP {}", resp.status());
+                return None;
+            }
+            let status = resp.status().as_u16();
+            let (signature, signed_at) = signed_answer::read_signature(&resp);
+            let Ok(text) = resp.text().await else {
+                log::debug!("resource rules unreadable");
+                return None;
+            };
+            // A server that has shown a hybrid key must sign; an unsigned
+            // answer from such a server is ignored (docs/signed-answers.md).
+            // GET: no request body.
+            if !signed_answer::trusted(Kind::ResourcePolicy, device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()) {
+                log::warn!("resource rules not signed by the server; ignoring them");
+                return None;
+            }
+            super::neodesk::note_if_body_seals_rule_reads(text.as_bytes());
+            Some(text)
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -331,12 +357,7 @@ async fn windows_hotplug(base: &str, device_id: &str, token: &str) {
         .map(|(_, _, policy)| policy.clone());
     if let Some(policy) = cached {
         if let Some(body) = apply(policy).await {
-            let needs_report = report_due(LAST_REPORT.lock().unwrap().as_ref(), &body);
-            if needs_report {
-                if let Some(client) = resource_client(base).await {
-                    report(&client, base, device_id, token, body).await;
-                }
-            }
+            report(base, device_id, token, body).await;
         }
     }
 }
@@ -355,57 +376,139 @@ async fn send_drive_events(base: &str, device_id: &str, token: &str) {
         return;
     }
     let url = format!("{base}/api/nd/resource-policy/events");
-    let Some(client) = resource_client(&url).await else {
-        return;
+    let body = resource_control::drives::body(&events);
+    // Sealed when this server seals these calls (#1297), else over https. A
+    // server without the route (404) and a successful send both clear them; a
+    // held or failed send leaves them to go again.
+    let delivered = match super::sealed_rule::read(
+        super::signed_answer::Kind::ResourcePolicy,
+        &url,
+        "POST",
+        Some(body.to_string()),
+        token,
+        TIMEOUT,
+    )
+    .await
+    {
+        super::sealed_rule::Read::Opened { status, .. } => {
+            (200..300).contains(&status) || status == 404
+        }
+        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => false,
+        super::sealed_rule::Read::Unsealed => {
+            send_drive_events_over_https(&url, device_id, token, &body).await
+        }
+    };
+    if delivered {
+        log::info!("drive events reported: {}", serde_json::Value::Array(events.clone()));
+        resource_control::drives::sent(events.len());
+    }
+}
+
+/// Sends the drive events over https, as before: whether they need no resend
+/// (the server took them, or has no route for them).
+async fn send_drive_events_over_https(
+    url: &str,
+    device_id: &str,
+    token: &str,
+    body: &Value,
+) -> bool {
+    let Some(client) = resource_client(url).await else {
+        return false;
     };
     match client
-        .post(&url)
+        .post(url)
         .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
         .header("X-Device-Id", device_id)
-        .json(&resource_control::drives::body(&events))
+        .json(body)
         .timeout(TIMEOUT)
         .send()
         .await
     {
-        Ok(resp) if reqwest::Url::parse(&url).ok().as_ref() != Some(resp.url()) => {
+        Ok(resp) if reqwest::Url::parse(url).ok().as_ref() != Some(resp.url()) => {
             log::debug!("drive events: redirected");
+            false
         }
-        Ok(resp) if resp.status().is_success() => {
-            log::info!("drive events reported: {}", serde_json::Value::Array(events.clone()));
-            resource_control::drives::sent(events.len());
-        }
+        Ok(resp) if resp.status().is_success() => true,
         Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
             log::debug!("drive events: the server has no route for them");
-            resource_control::drives::sent(events.len());
+            true
         }
-        Ok(resp) => log::debug!("drive events HTTP {}", resp.status()),
-        Err(err) => log::debug!("drive events skipped: {err}"),
+        Ok(resp) => {
+            log::debug!("drive events HTTP {}", resp.status());
+            false
+        }
+        Err(err) => {
+            log::debug!("drive events skipped: {err}");
+            false
+        }
     }
 }
 
-async fn report(client: &reqwest::Client, base: &str, device_id: &str, token: &str, body: Value) {
+/// Reports the outcome of the rules, sealed when this server seals these calls
+/// (#1297), else over https as before. A held report waits for the next tick.
+async fn report(base: &str, device_id: &str, token: &str, body: Value) {
     if !report_due(LAST_REPORT.lock().unwrap().as_ref(), &body) {
         return;
     }
     let url = format!("{base}/api/nd/resource-policy/report");
+    let body_text = body.to_string();
+    let sent = match super::sealed_rule::read(
+        super::signed_answer::Kind::ResourcePolicy,
+        &url,
+        "POST",
+        Some(body_text.clone()),
+        token,
+        TIMEOUT,
+    )
+    .await
+    {
+        super::sealed_rule::Read::Opened { status, .. } if (200..300).contains(&status) => true,
+        super::sealed_rule::Read::Opened { status, .. } => {
+            log::debug!("resource report HTTP {status}");
+            false
+        }
+        // Held or unreachable: keep LAST_REPORT as it was so the next tick
+        // sends it again.
+        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => false,
+        super::sealed_rule::Read::Unsealed => {
+            report_over_https(&url, device_id, token, &body_text).await
+        }
+    };
+    if sent {
+        log::info!("resource rules reported: {body}");
+        *LAST_REPORT.lock().unwrap() = Some(body);
+    }
+}
+
+/// The report over https, as before: whether the server took it.
+async fn report_over_https(url: &str, device_id: &str, token: &str, body_text: &str) -> bool {
+    let Some(client) = resource_client(url).await else {
+        return false;
+    };
     match client
-        .post(&url)
+        .post(url)
         .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
         .header("X-Device-Id", device_id)
-        .json(&body)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body_text.to_owned())
         .timeout(TIMEOUT)
         .send()
         .await
     {
         Ok(resp)
             if resp.status().is_success()
-                && reqwest::Url::parse(&url).ok().as_ref() == Some(resp.url()) =>
+                && reqwest::Url::parse(url).ok().as_ref() == Some(resp.url()) =>
         {
-            log::info!("resource rules reported: {body}");
-            *LAST_REPORT.lock().unwrap() = Some(body);
+            true
         }
-        Ok(resp) => log::debug!("resource report HTTP {}", resp.status()),
-        Err(err) => log::debug!("resource report skipped: {err}"),
+        Ok(resp) => {
+            log::debug!("resource report HTTP {}", resp.status());
+            false
+        }
+        Err(err) => {
+            log::debug!("resource report skipped: {err}");
+            false
+        }
     }
 }
 

@@ -1774,6 +1774,19 @@ fn path_on_api_server(url: &url::Url, api: &str) -> String {
         .unwrap_or_else(|| path.to_owned())
 }
 
+/// The path and query of `url` as the server's own API gets them, for a
+/// sealed call's binding (telemetry_hybrid.rs). Errors when the url isn't a
+/// path of the API.
+#[cfg(not(target_os = "ios"))]
+pub(crate) fn api_path(url: &str) -> ResultType<String> {
+    let parsed = url::Url::parse(url)?;
+    let path = path_on_api_server(&parsed, &configured_api_server());
+    if !path.starts_with("/api/") {
+        bail!("not a path of the API: {}", parsed.path());
+    }
+    Ok(path)
+}
+
 /// The API call `method` `url` with `headers` as the server sees it, which a
 /// request sealed in format 2 is bound to (telemetry_hybrid.rs). The path is
 /// what reqwest and the TCP proxy send: the parsed URL's, not the text of the
@@ -1798,7 +1811,7 @@ fn sealed_call(
         method: method.to_uppercase(),
         path,
         authorization,
-        root: false,
+        channel: crate::telemetry_hybrid::Channel::App,
     })
 }
 

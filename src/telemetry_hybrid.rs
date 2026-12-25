@@ -11,7 +11,7 @@ use hbb_common::{
 };
 use serde_json::{json, Value};
 
-use crate::telemetry::ROOT_CHANNEL;
+use crate::telemetry::{ROOT_CHANNEL, SERVICE_CHANNEL};
 
 const SERVER_KEY: &str = "neodesk telemetry2 key";
 const REQUEST: &str = "neodesk telemetry2 request";
@@ -19,11 +19,32 @@ const REQUEST_SIGNED: &str = "neodesk telemetry2 request signed";
 /// The same for a request of the root service (root_channel.rs)
 const ROOT_REQUEST: &str = "neodesk telemetry2 root request";
 const ROOT_REQUEST_SIGNED: &str = "neodesk telemetry2 root request signed";
+/// The same for a rule read or report a device's background service seals
+/// with the device's key but a count of its own (#1297). The label is part of
+/// what is signed, so such a request can't pass for a heartbeat or another
+/// channel, nor one of those for this.
+const SERVICE_REQUEST: &str = "neodesk telemetry2 service request";
+const SERVICE_REQUEST_SIGNED: &str = "neodesk telemetry2 service request signed";
 const ANSWER: &str = "neodesk telemetry2 answer";
 const ANSWER_SIGNED: &str = "neodesk telemetry2 answer signed";
 
 /// The key comes from a new ciphertext each time and seals one message.
 const NONCE: secretbox::Nonce = secretbox::Nonce([0; secretbox::NONCEBYTES]);
+
+/// Which channel a request is sealed on. Each keeps a count of its own on the
+/// server, and the channel is part of what is signed, so a request of one
+/// never passes for another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    /// The app's own requests, signed with the device's key
+    App,
+    /// The root service's requests, signed with the service's own key
+    /// (root_channel.rs)
+    Root,
+    /// A device service's rule reads and reports, signed with the device's key
+    /// but a count of its own (#1297)
+    Service,
+}
 
 /// The API call a request is sealed for. It opens only as that one.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,9 +55,8 @@ pub struct Call {
     pub path: String,
     /// The value of the Authorization header, empty without one
     pub authorization: String,
-    /// Whether the background service of a Mac asks as root, in a channel of
-    /// its own, and not the app
-    pub root: bool,
+    /// Which channel it is sealed on
+    pub channel: Channel,
 }
 
 impl Call {
@@ -45,24 +65,33 @@ impl Call {
             method: "POST".to_owned(),
             path: "/api/heartbeat".to_owned(),
             authorization: String::new(),
-            root: false,
+            channel: Channel::App,
         }
     }
 
     /// A request of the root service (docs/root-channel.md)
     pub fn root() -> Self {
         Self {
-            root: true,
+            channel: Channel::Root,
             ..Self::heartbeat()
         }
     }
 
     /// The labels of the request's key and of its signature
     fn labels(&self) -> (&'static str, &'static str) {
-        if self.root {
-            (ROOT_REQUEST, ROOT_REQUEST_SIGNED)
-        } else {
-            (REQUEST, REQUEST_SIGNED)
+        match self.channel {
+            Channel::App => (REQUEST, REQUEST_SIGNED),
+            Channel::Root => (ROOT_REQUEST, ROOT_REQUEST_SIGNED),
+            Channel::Service => (SERVICE_REQUEST, SERVICE_REQUEST_SIGNED),
+        }
+    }
+
+    /// The plaintext `channel` the envelope carries, None for the app's own.
+    fn channel_name(&self) -> Option<&'static str> {
+        match self.channel {
+            Channel::App => None,
+            Channel::Root => Some(ROOT_CHANNEL),
+            Channel::Service => Some(SERVICE_CHANNEL),
         }
     }
 }
@@ -133,8 +162,8 @@ pub fn seal(
         "ciphertext": STANDARD.encode(&sealed),
         "signature": STANDARD.encode(signature.as_ref()),
     });
-    if call.root {
-        envelope["channel"] = json!(ROOT_CHANNEL);
+    if let Some(channel) = call.channel_name() {
+        envelope["channel"] = json!(channel);
     }
     Ok((envelope, reply))
 }
@@ -291,7 +320,7 @@ pub(crate) mod tests {
                 method: text("method"),
                 path: text("path"),
                 authorization: text("authorization"),
-                root: false,
+                channel: Channel::App,
             };
             let theirs = &message["body"]["neodesk_envelope"];
             assert_eq!(open_request(theirs, &call, &device, &server).unwrap(), plain.as_bytes());
@@ -308,13 +337,39 @@ pub(crate) mod tests {
                 Call { method: "DELETE".into(), ..call.clone() },
                 Call { path: format!("{}&x=1", call.path), ..call.clone() },
                 Call { authorization: "Bearer other".into(), ..call.clone() },
-                // The app's request is none of the root service's
-                Call { root: true, ..call.clone() },
+                // The app's request is none of the other channels'
+                Call { channel: Channel::Root, ..call.clone() },
+                Call { channel: Channel::Service, ..call.clone() },
             ] {
                 assert_eq!(open_request(&ours, &other, &device, &server), None, "{other:?}");
             }
         }
         assert_eq!(Call::heartbeat().path, v["messages"]["heartbeat"]["path"]);
+    }
+
+    /// A rule read on the service channel (#1297) is signed with the device's
+    /// key and carries `channel: "service"`, and opens only as a service call,
+    /// not as the app's own.
+    #[test]
+    fn a_service_request_opens_only_as_the_service_channel() {
+        let v = vectors();
+        let (device, device_secret) = signer(&v, REQUEST_SIGNED);
+        let server = key_of(&v["kem"][0]);
+        let call = Call {
+            method: "GET".into(),
+            path: "/api/nd/resource-policy".into(),
+            authorization: "Bearer token".into(),
+            channel: Channel::Service,
+        };
+        let (envelope, _) =
+            seal(b"{}", "123456789", &device_secret, 88, server.public_key(), &call).unwrap();
+        assert_eq!(envelope["channel"].as_str(), Some("service"));
+        assert_eq!(open_request(&envelope, &call, &device, &server).unwrap(), b"{}");
+        // The service channel's label keeps it apart from the other channels.
+        for other in [Channel::App, Channel::Root] {
+            let as_other = Call { channel: other, ..call.clone() };
+            assert_eq!(open_request(&envelope, &as_other, &device, &server), None, "{other:?}");
+        }
     }
 
     #[test]

@@ -48,6 +48,10 @@ const RESPONSE_SECRET_KEY: &str = "neodesk-telemetry-response-secret-key";
 const TELEMETRY_SERVER_KEY_ID: &str = "neodesk-telemetry-server-key-id";
 /// The channel of the root service's sealed requests (root_channel.rs)
 pub(crate) const ROOT_CHANNEL: &str = "root";
+/// The channel of a device service's sealed rule reads and reports (#1297):
+/// the Linux and macOS background service seals these with the device's key
+/// but a count of its own, so it never shares the heartbeat process's number.
+pub(crate) const SERVICE_CHANNEL: &str = "service";
 const CONNECTION_MODE_NORMAL: &str = "normal";
 const CONNECTION_MODE_INCOMING_ONLY: &str = "incoming-only";
 const CONNECTION_MODE_COMMAND_ID_MAX: usize = 128;
@@ -422,6 +426,41 @@ pub fn seal_payload(
     })
 }
 
+/// Seals a rule read or report (#1297) on the channel `call` names. On the
+/// device channel (`Channel::App`) this is the usual [`seal_payload`], which
+/// the heartbeat-sealing process runs with the device's sequence. On the
+/// service channel (`Channel::Service`) the Linux or macOS background service
+/// seals with the device's key but a count of its own, so it never shares the
+/// heartbeat process's number; it needs no [`crate::common::seals_neodesk_requests`],
+/// only the device's key. A rule read is sealed only when the server has a
+/// hybrid key, so there is no format-1 branch here.
+pub(crate) fn seal_rule_read(
+    payload: &Value,
+    key: &SealingKey,
+    device_id: &str,
+    call: &Call,
+) -> Result<Sealed, String> {
+    if call.channel != crate::telemetry_hybrid::Channel::Service {
+        return seal_payload(payload, key, device_id, call);
+    }
+    let Some(server_key) = &key.hybrid else {
+        return Err("the server has no hybrid key to seal the rule read with".to_owned());
+    };
+    let payload = serde_json::to_vec(payload).map_err(|err| err.to_string())?;
+    let (envelope, reply) = telemetry_hybrid::seal(
+        &payload,
+        device_id,
+        &device_signing_key()?,
+        service_sequence()?,
+        server_key,
+        call,
+    )?;
+    Ok(Sealed {
+        envelope,
+        reply: ReplyKey::OneTime(reply),
+    })
+}
+
 /// Seals a request in format 1. `response_key` is a key of the caller for
 /// the answer; without one it goes to the key in the local config.
 pub(crate) fn seal_payload_with_response_key(
@@ -561,6 +600,29 @@ pub fn carry_sequence_from_profile(profile_config: &std::path::Path) {
 
 fn sequence_file() -> PathBuf {
     Config::path(format!("{}_sequence", *config::APP_NAME.read().unwrap()))
+}
+
+/// How far ahead of its own clock the server takes a service number, as the
+/// root channel does (root_channel.rs).
+const SERVICE_SEQUENCE_AHEAD: u64 = 24 * 3600 * 1000;
+
+/// The next number of the service channel's sealed rule reads (#1297), from a
+/// counter file of its own next to the config. It follows the clock, like the
+/// root channel: a number the clock can't have reached is forgotten, so the
+/// count stays in order over a restart and a clock that went backward, and a
+/// lost counter starts above what the server has seen. The channel is new, so
+/// there is no older-version floor to carry.
+fn service_sequence() -> Result<u64, String> {
+    let app = config::APP_NAME.read().unwrap().clone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64);
+    crate::hbbs_http::seal_sequence::next_by_clock(
+        &Config::path(format!("{app}_service_sequence")),
+        now,
+        SERVICE_SEQUENCE_AHEAD,
+    )
+    .map_err(|err| format!("service sequence counter unavailable: {err}"))
 }
 
 fn response_keypair() -> Result<(box_::PublicKey, box_::SecretKey), String> {
@@ -1786,6 +1848,7 @@ mod tests {
                 id: "key-id".to_owned(),
                 public_key: STANDARD.encode([7u8; 32]),
                 hybrid,
+                seals_rule_reads_hint: false,
             };
             let refused = seal_payload(&json!({}), &key, "523280558", &Call::heartbeat()).err().unwrap();
             assert!(refused.contains("server process"), "{refused}");

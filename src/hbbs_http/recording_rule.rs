@@ -101,31 +101,65 @@ pub async fn fetch() -> Option<Rule> {
     let device_id = Config::get_id();
     let (nonce, nonce_text) = signed_answer::nonce();
     let url = format!("{base}/api/nd/recording-rule?nonce={nonce_text}");
-    let client = create_http_client_async_with_url(&url).await;
-    let resp = client
-        .get(&url)
-        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-        .header("X-Device-Id", &device_id)
-        .timeout(FRESH_TIMEOUT)
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        log::debug!("recording rule HTTP {}", resp.status());
-        if resp.status().as_u16() == 404 {
-            *RULE.lock().unwrap() = None;
+    let text = match super::sealed_rule::read(Kind::RecordingRule, &url, "GET", None, &token, FRESH_TIMEOUT).await {
+        super::sealed_rule::Read::Opened { status, body } => {
+            // A server from before recordings answers 404; then the rule goes.
+            if status == 404 {
+                *RULE.lock().unwrap() = None;
+                return None;
+            }
+            if !(200..300).contains(&status) {
+                log::debug!("recording rule HTTP {status}");
+                return None;
+            }
+            super::neodesk::note_if_body_seals_rule_reads(body.as_bytes());
+            body
         }
-        return None;
-    }
-    let status = resp.status().as_u16();
-    let (signature, signed_at) = signed_answer::read_signature(&resp);
-    let text = resp.text().await.ok()?;
-    // A server that has shown a hybrid key must sign; an unsigned answer from
-    // such a server is ignored (docs/signed-answers.md). GET: no request body.
-    if !signed_answer::trusted(Kind::RecordingRule, &device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()) {
-        log::warn!("recording rule not signed by the server; ignoring it");
-        return None;
-    }
+        super::sealed_rule::Read::Hold => {
+            // The server was reached but wouldn't seal (set back to a version
+            // that doesn't seal): keep the last rule in force, so a required
+            // recording isn't dropped for the mark's 24 hours (#1297). Refresh
+            // it and act on it.
+            let mut guard = RULE.lock().unwrap();
+            if let Some((at, _)) = guard.as_mut() {
+                *at = Instant::now();
+            }
+            return guard.as_ref().map(|(_, rule)| rule.clone());
+        }
+        // No answer from the server: behave as today — the last rule keeps its
+        // own fifteen-minute window, no longer (`current()`).
+        super::sealed_rule::Read::Unreachable => return current(),
+        super::sealed_rule::Read::Unsealed => {
+            let client = create_http_client_async_with_url(&url).await;
+            let resp = client
+                .get(&url)
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("X-Device-Id", &device_id)
+                .timeout(FRESH_TIMEOUT)
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                log::debug!("recording rule HTTP {}", resp.status());
+                if resp.status().as_u16() == 404 {
+                    *RULE.lock().unwrap() = None;
+                }
+                return None;
+            }
+            let status = resp.status().as_u16();
+            let (signature, signed_at) = signed_answer::read_signature(&resp);
+            let text = resp.text().await.ok()?;
+            // A server that has shown a hybrid key must sign; an unsigned
+            // answer from such a server is ignored (docs/signed-answers.md).
+            // GET: no request body.
+            if !signed_answer::trusted(Kind::RecordingRule, &device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()) {
+                log::warn!("recording rule not signed by the server; ignoring it");
+                return None;
+            }
+            super::neodesk::note_if_body_seals_rule_reads(text.as_bytes());
+            text
+        }
+    };
     let rule = serde_json::from_str::<Rule>(&text).ok()?;
     *RULE.lock().unwrap() = Some((Instant::now(), rule.clone()));
     Some(rule)
