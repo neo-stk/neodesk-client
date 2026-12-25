@@ -4341,6 +4341,7 @@ dependencies = [
  "anyhow",
  "cfg-if 1.0.0",
  "core-foundation 0.9.4",
+ "log",
  "windows 0.48.0",
  "zbus",
 ]

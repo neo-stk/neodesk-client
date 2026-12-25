@@ -119,7 +119,10 @@ impl Drop for Awake {
     fn drop(&mut self) {
         if self.options.display {
             if let (Some(p), Some(cookie)) = (self.screensaver_proxy.as_ref(), self.cookie) {
-                p.un_inhibit(cookie).unwrap()
+                // The screen saver service or the whole session bus may be gone
+                if let Err(err) = p.un_inhibit(cookie) {
+                    log::warn!("The screen saver could not be allowed again: {err}");
+                }
             }
         }
     }
