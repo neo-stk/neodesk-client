@@ -233,6 +233,7 @@ pub fn merge_device_identity(target: &mut Value) {
 
 lazy_static::lazy_static! {
     static ref BRANDING_POLLS: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+    static ref BRANDING_FROM: Mutex<BrandingFrom> = Mutex::new(BrandingFrom::Any);
     static ref TELEMETRY_SERVER_KEY: Mutex<Option<TelemetryServerKey>> = Mutex::new(None);
     /// When the server last said that the key is gone and it was fetched
     /// again ([`refetch_telemetry_key_if_gone`]).
@@ -1633,6 +1634,42 @@ pub async fn sync_client_branding() {
     sync_client_branding_from(&api_base()).await;
 }
 
+/// Whose branding this process takes. Quick support's config folder still has
+/// the server of the session before when it opens an invite.
+#[derive(Debug, PartialEq, Eq)]
+enum BrandingFrom {
+    /// The server the app is on, whichever that is.
+    Any,
+    /// Nobody's: the server of the invite isn't known yet.
+    Nobody,
+    /// Only the API at this base, the invite's.
+    Only(String),
+}
+
+impl BrandingFrom {
+    fn takes(&self, base: &str) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Nobody => false,
+            Self::Only(own) => own == base,
+        }
+    }
+}
+
+/// Quick support opens an invite: no server's branding until
+/// [`take_branding_of_invite`].
+pub fn drop_branding_for_invite() {
+    *BRANDING_FROM.lock().unwrap() = BrandingFrom::Nobody;
+    clear_server_branding();
+}
+
+/// The app is on the invite's server now: its branding, and no other's. The
+/// window may still name the former server for a moment.
+pub fn take_branding_of_invite() {
+    *BRANDING_FROM.lock().unwrap() = BrandingFrom::Only(api_base());
+    BRANDING_POLLS.lock().unwrap().clear();
+}
+
 /// Whether to ask the API at `base` for its branding now, and notes that it
 /// was asked: once per [`BRANDING_POLL_INTERVAL`] and API, so a server the
 /// app has just moved to is asked at once.
@@ -1651,6 +1688,9 @@ fn branding_poll_due(polls: &mut Vec<(String, Instant)>, base: &str, now: Instan
 /// never reaches the window.
 pub async fn sync_client_branding_from(base: &str) {
     let base = base.trim_end_matches('/').to_owned();
+    if !BRANDING_FROM.lock().unwrap().takes(&base) {
+        return;
+    }
     if base.is_empty() || crate::is_public(&base) {
         if is_server_managed() {
             clear_server_branding();
@@ -1689,6 +1729,10 @@ pub async fn sync_client_branding_from(base: &str) {
             return;
         }
     };
+    // An invite may have come in while the answer was on its way
+    if !BRANDING_FROM.lock().unwrap().takes(&base) {
+        return;
+    }
     let local_rev = LocalConfig::get_option(OPTION_BRANDING_REVISION);
     if !full
         && !payload.revision.is_empty()
@@ -1729,6 +1773,15 @@ mod tests {
             "policy_status": "rejected", "last_command_id": "c".repeat(64), "policy_error": "e".repeat(200),
             "shell_user": "s".repeat(64), "shell_root": false,
         })
+    }
+
+    #[test]
+    fn quick_support_takes_only_the_branding_of_the_invites_server() {
+        let (old, new) = ("https://old.example", "https://new.example");
+        assert!(BrandingFrom::Any.takes(old));
+        assert!(!BrandingFrom::Nobody.takes(old));
+        let invite = BrandingFrom::Only(new.to_owned());
+        assert!(invite.takes(new) && !invite.takes(old) && !invite.takes(""));
     }
 
     #[test]
