@@ -5,8 +5,8 @@
 //! account's login shell or the file helper. Whatever doesn't work ends it:
 //! nothing goes on with root's rights.
 
-use super::session_mark::{self, Note, Noted, Programs};
-use crate::signed_out::{anybody_has_a_session, may_run_as, own_word, Account, SESSION_OPEN};
+use super::session_mark::{self, Note, Noted, Programs, Screen};
+use crate::signed_out::{anybody_has_a_session, may_run_as, on_ssh, own_word, Account, SESSION_OPEN};
 use hbb_common::{anyhow::anyhow, bail, libc, ResultType};
 use std::{
     ffi::{CString, OsStr},
@@ -102,6 +102,47 @@ struct AuditPinfoAddr {
     flags: u64,
 }
 
+// sys/proc_info.h: struct proc_bsdinfo
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct BsdInfo {
+    flags: u32,
+    status: u32,
+    xstatus: u32,
+    pid: u32,
+    ppid: u32,
+    uid: u32,
+    gid: u32,
+    ruid: u32,
+    rgid: u32,
+    svuid: u32,
+    svgid: u32,
+    reserved: u32,
+    comm: [u8; 16],
+    name: [u8; 32],
+    nfiles: u32,
+    pgid: u32,
+    pjobc: u32,
+    e_tdev: u32,
+    e_tpgid: u32,
+    nice: i32,
+    start_tvsec: u64,
+    start_tvusec: u64,
+}
+
+// sys/resource.h: struct rusage_info_v0
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct UsageInfo {
+    uuid: [u8; 16],
+    times_and_memory: [u64; 8],
+    /// In the units of mach_absolute_time
+    start: u64,
+    exit: u64,
+}
+
+const PROC_PIDTBSDINFO: i32 = 3;
+const RUSAGE_INFO_V0: i32 = 0;
 const AU_IPV4: u32 = 4;
 const AU_ASSIGN_ASID: i32 = -1;
 const A_GETPINFO_ADDR: i32 = 28;
@@ -111,6 +152,10 @@ extern "C" {
     fn setaudit_addr(info: *const AuditInfoAddr, length: i32) -> i32;
     fn auditon(cmd: i32, data: *mut libc::c_void, length: u32) -> i32;
     fn proc_listallpids(buffer: *mut libc::c_void, size: i32) -> i32;
+    fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut libc::c_void, size: i32) -> i32;
+    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut libc::c_void) -> i32;
+    fn proc_name(pid: i32, buffer: *mut libc::c_void, size: u32) -> i32;
+    fn mach_absolute_time() -> u64;
     fn sysctlbyname(
         name: *const libc::c_char,
         old: *mut libc::c_void,
@@ -181,19 +226,44 @@ impl Programs for ThisMac {
         }
     }
 
-    fn session_of(&self, pid: i32) -> std::io::Result<Option<i32>> {
-        let mut info = AuditPinfoAddr { pid, ..Default::default() };
+    fn about(&self, pid: i32) -> std::io::Result<Option<session_mark::Program>> {
+        let gone_or = |err: std::io::Error| {
+            if err.raw_os_error() == Some(libc::ESRCH) && pid != std::process::id() as i32 {
+                return Ok(None);
+            }
+            // It didn't just end: this Mac doesn't say
+            Err(err)
+        };
+        let mut audit = AuditPinfoAddr { pid, ..Default::default() };
         let size = std::mem::size_of::<AuditPinfoAddr>() as u32;
         // SAFETY: the structure is the one of the command, in its size
-        if unsafe { auditon(A_GETPINFO_ADDR, &mut info as *mut _ as _, size) } == 0 {
-            return Ok(Some(info.asid));
+        if unsafe { auditon(A_GETPINFO_ADDR, &mut audit as *mut _ as _, size) } != 0 {
+            return gone_or(std::io::Error::last_os_error());
         }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::ESRCH) && pid != std::process::id() as i32 {
-            return Ok(None);
+        let mut info = BsdInfo::default();
+        let size = std::mem::size_of::<BsdInfo>() as i32;
+        // SAFETY: as above
+        if unsafe { proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &mut info as *mut _ as _, size) } != size {
+            return gone_or(std::io::Error::last_os_error());
         }
-        // It didn't just end: this Mac doesn't say
-        Err(err)
+        let mut usage = UsageInfo::default();
+        // SAFETY: as above
+        let read = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V0, &mut usage as *mut _ as _) } == 0;
+        Ok(Some(session_mark::Program {
+            session: audit.asid,
+            parent: info.ppid as i32,
+            account: info.ruid,
+            began: (read && usage.start != 0).then_some(usage.start),
+        }))
+    }
+
+    fn at_screen(&self) -> Option<Screen> {
+        let (sessions, accounts) = super::sessions_at_screen()?.into_iter().unzip();
+        Some(Screen { sessions, accounts })
+    }
+
+    fn now(&self) -> u64 {
+        unsafe { mach_absolute_time() }
     }
 
     fn stop(&self, pid: i32) {
@@ -272,8 +342,15 @@ fn forget(file: &Path) {
     std::fs::remove_file(file).ok();
 }
 
+fn set_aside(file: &Path) {
+    let new = file.file_name().and_then(|name| session_mark::set_aside_file(name.to_str()?));
+    if let Some(new) = new {
+        std::fs::rename(file, file.with_file_name(new)).ok();
+    }
+}
+
 pub fn end_those_over(signed_in: bool) -> Vec<String> {
-    session_mark::end_those_over(&ThisMac, notes(), signed_in, pause, forget)
+    session_mark::end_those_over(&ThisMac, notes(), signed_in, None, pause, forget, set_aside)
 }
 
 /// Gives up the sessions with this mark and ends those that are open. A step
@@ -284,9 +361,7 @@ pub fn end_marked(mark: &str) -> Vec<String> {
         std::fs::write(&file, "")?;
         Ok(file)
     });
-    let of_mark = |note: &Noted| note.file.file_name().map_or(false, |name| name.to_string_lossy().starts_with(mark));
-    let ours = notes().into_iter().filter(of_mark).collect();
-    let mut wrong = session_mark::end_those_over(&ThisMac, ours, true, pause, forget);
+    let mut wrong = session_mark::end_those_over(&ThisMac, notes(), false, Some(mark), pause, forget, set_aside);
     match written {
         Ok(file) => {
             std::thread::spawn(move || {
@@ -460,6 +535,8 @@ fn start(name: &str, note: &str, what: &[String]) -> ResultType<()> {
     if boot.is_empty() {
         bail!("this Mac doesn't name its start");
     }
+    let since = ThisMac.about(std::process::id() as i32)?.and_then(|own| own.began);
+    let since = since.ok_or_else(|| anyhow!("this Mac doesn't say when a program began"))?;
     let session = enter_new_session(account.uid)?;
     let file = folder()?.join(note);
     std::fs::OpenOptions::new()
@@ -467,10 +544,10 @@ fn start(name: &str, note: &str, what: &[String]) -> ResultType<()> {
         .create_new(true)
         .mode(0o600)
         .open(&file)?
-        .write_all(session_mark::note_text(session, opener, &boot).as_bytes())?;
+        .write_all(session_mark::note_text(session, opener, account.uid, since, &boot).as_bytes())?;
     // The note is there from here on, so root's service ends this session at a
     // sign-in, and the app when its caller goes. What came before is seen here
-    if let Err(err) = may_go_on(note, session) {
+    if let Err(err) = may_go_on(note, session, &account) {
         forget(&file);
         return Err(err);
     }
@@ -482,7 +559,29 @@ fn start(name: &str, note: &str, what: &[String]) -> ResultType<()> {
     Err(become_program(&program, disclaim))
 }
 
-fn may_go_on(note: &str, session: i32) -> ResultType<()> {
+/// Whether somebody is signed in over SSH as the account: the end of a session
+/// would end their programs too. What can't be told counts. Not for root,
+/// whose other programs a session leaves alone.
+pub fn is_on_ssh(account: &Account) -> bool {
+    if account.uid == 0 {
+        return false;
+    }
+    let Ok(pids) = ThisMac.pids() else { return true };
+    pids.into_iter().filter(|pid| *pid > 1).any(|pid| match ThisMac.about(pid) {
+        Ok(Some(program)) => program.account == account.uid && name_of(program.parent).starts_with("sshd"),
+        Ok(None) => false,
+        Err(_) => true,
+    })
+}
+
+fn name_of(pid: i32) -> String {
+    let mut name = [0u8; 64];
+    // SAFETY: the buffer has the size that is named
+    let length = unsafe { proc_name(pid, name.as_mut_ptr() as _, name.len() as u32) };
+    String::from_utf8_lossy(&name[..length.clamp(0, name.len() as i32) as usize]).into_owned()
+}
+
+fn may_go_on(note: &str, session: i32, account: &Account) -> ResultType<()> {
     if let Err(why) = session_mark::can_be_ended(&ThisMac, session) {
         bail!("it couldn't be ended again: {why}");
     }
@@ -491,6 +590,9 @@ fn may_go_on(note: &str, session: i32) -> ResultType<()> {
     }
     if anybody_has_a_session() {
         bail!(SESSION_OPEN);
+    }
+    if is_on_ssh(account) {
+        bail!("{}", on_ssh(&account.name));
     }
     Ok(())
 }

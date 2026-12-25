@@ -125,6 +125,11 @@ fn words(reason: &str, kind: Kind) -> String {
 /// Why a Mac whose login window shows still refuses.
 pub const SESSION_OPEN: &str = "somebody still has a session open on this Mac, maybe in the background";
 
+/// Why a Mac refuses while somebody works as the session's account.
+pub fn on_ssh(account: &str) -> String {
+    format!("somebody is signed in over SSH as {account}, and the end of this session would end their programs. Use an account of its own for this")
+}
+
 const ROOT_NOT_ALLOWED: &str = "this Mac allows no session as root. Install its service again with --allow-root-shell";
 
 /// An account of this Mac, as the system has it.
@@ -252,7 +257,11 @@ mod on_a_mac {
         // Looked up before the caller is let in, so they hear why not. The
         // step that gives root's rights up looks again
         let found = as_account::find(&run_as);
-        may_run_as(&run_as, found.as_ref(), own_word().1).map_err(|why| {
+        let may = may_run_as(&run_as, found.as_ref(), own_word().1).and_then(|()| match &found {
+            Some(account) if as_account::is_on_ssh(account) => Err(on_ssh(&account.name)),
+            _ => Ok(()),
+        });
+        may.map_err(|why| {
             log::warn!("signed out: refused {}: {why}", kind.wire());
             words_of(&why, kind)
         })?;

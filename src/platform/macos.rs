@@ -1219,14 +1219,9 @@ pub fn anybody_has_a_session() -> bool {
         return true;
     }
     // The window server's own list, which names sessions `who` may not
-    let ioreg = std::process::Command::new("/usr/sbin/ioreg").args(["-n", "Root", "-d1"]).output();
-    match ioreg {
-        Ok(out) if out.status.success() => {
-            if console_lock::names_an_account(&String::from_utf8_lossy(&out.stdout)) {
-                return true;
-            }
-        }
-        _ => return true,
+    let Some(ioreg) = window_servers_list() else { return true };
+    if console_lock::names_an_account(&ioreg) {
+        return true;
     }
     let who = std::process::Command::new("/usr/bin/who").output();
     let Some(names) = who.ok().filter(|out| out.status.success()).map(|out| names_in_who(&String::from_utf8_lossy(&out.stdout)))
@@ -1234,18 +1229,25 @@ pub fn anybody_has_a_session() -> bool {
         return true;
     };
     names.iter().any(|name| {
-        // Somebody who came over SSH alone has no such domain, and only then
-        // it isn't found. Any other answer counts
+        // Somebody who came over SSH alone has none. Any other answer than
+        // that counts
         let Some(account) = as_account::uid_of(name) else { return true };
         std::process::Command::new("/bin/launchctl")
             .args(["print", &format!("gui/{account}")])
             .output()
-            .map_or(true, |out| out.status.success() || !says_no_domain(&String::from_utf8_lossy(&out.stderr)))
+            .map_or(true, |out| out.status.success() || !console_lock::says_no_session(&String::from_utf8_lossy(&out.stderr), &ioreg))
     })
 }
 
-fn says_no_domain(launchctl: &str) -> bool {
-    launchctl.contains("Could not find domain")
+fn window_servers_list() -> Option<String> {
+    let out = std::process::Command::new("/usr/sbin/ioreg").args(["-n", "Root", "-d1"]).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The audit session and the user ID of everybody at the screen or behind it,
+/// the login window included. None when that can't be told.
+pub(crate) fn sessions_at_screen() -> Option<Vec<(i32, u32)>> {
+    console_lock::audit_sessions(&window_servers_list()?)
 }
 
 /// The accounts in what `who` prints, each once.
@@ -3283,7 +3285,5 @@ mod console_user_tests {
         let text = "anna  console  Dec 25 09:00 \nben   console  Dec 25 09:10 \nanna  ttys001  Dec 25 09:12 (192.0.2.7)\n";
         assert_eq!(names_in_who(text).into_iter().collect::<Vec<_>>(), ["anna", "ben"]);
         assert!(names_in_who("").is_empty());
-        assert!(says_no_domain("Could not find domain for user gui: 501"));
-        assert!(!says_no_domain("") && !says_no_domain("Operation not permitted"));
     }
 }
