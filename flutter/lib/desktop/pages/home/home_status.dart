@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/desktop/pages/home/home_widgets.dart';
 import 'package:flutter_hbb/models/state_model.dart' show SvcStatus;
+import 'package:flutter_hbb/onboarding/onboarding_service.dart'
+    show serverHostOf;
 
 /// What the service reports, as the status line reads it.
 class HomeStatusFacts {
@@ -64,14 +66,7 @@ String homeServerName(
     {required String apiServer, required String idServer, String company = ''}) {
   final name = company.trim();
   if (name.isNotEmpty && name.toLowerCase() != 'neodesk') return name;
-  var host = apiServer.trim();
-  if (host.isEmpty) host = idServer.trim();
-  host = host.replaceFirst(RegExp(r'^[a-z]+://'), '');
-  final slash = host.indexOf('/');
-  if (slash > 0) host = host.substring(0, slash);
-  final colon = host.lastIndexOf(':');
-  if (colon > 0 && !host.contains(']')) host = host.substring(0, colon);
-  return host;
+  return serverHostOf(apiServer.trim().isNotEmpty ? apiServer : idServer);
 }
 
 Map<String, dynamic> _standingOf(String raw) {

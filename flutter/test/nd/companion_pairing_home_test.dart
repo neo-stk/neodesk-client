@@ -147,6 +147,12 @@ void main() {
       expect(homeServerName(apiServer: '', idServer: '$_relay:21116'), _relay);
       expect(homeServerName(apiServer: '', idServer: ''), '');
     });
+
+    test('an IPv6 address stays whole', () {
+      for (final id in ['2001:db8::1', '[2001:db8::1]:21116']) {
+        expect(homeServerName(apiServer: '', idServer: id), '2001:db8::1');
+      }
+    });
   });
 
   for (final (lang, title, show, hide, ready, approval) in [
