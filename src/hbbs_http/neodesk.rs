@@ -476,6 +476,14 @@ const RULES_SEALED: &str = "neodesk-rules-sealed";
 /// How long after a signed key an answer without one is taken for an error.
 const TELEMETRY_KEY_SIGNED_FOR: i64 = 24 * 3600;
 
+/// The error when the server 404s the telemetry key while this app remembers a
+/// signed key from it. It is the server reached, not an unreachable one, so
+/// [`super::sealed_rule`] keeps a rule in force on it (#1297); the two places
+/// and the test share this text, since a reworded one would quietly bring the
+/// fifteen-minute lapse back.
+pub(crate) const ANSWERED_WITHOUT_KEY: &str =
+    "the API server answered without its telemetry key";
+
 /// Whether `noted` ([`TELEMETRY_KEY_SIGNED`]) says that `server_key` signed a
 /// telemetry key within the last day. A time ahead of the clock counts as
 /// none: the clock was set back.
@@ -590,7 +598,7 @@ pub async fn telemetry_server_key() -> ResultType<Option<SealingKey>> {
         if only_hybrid_keys()
             || had_signed_key(&LocalConfig::get_option(TELEMETRY_KEY_SIGNED), &server_key, now)
         {
-            bail!("the API server answered without its telemetry key: HTTP {status}");
+            bail!("{ANSWERED_WITHOUT_KEY}: HTTP {status}");
         }
         *TELEMETRY_KEY_ABSENT.lock().unwrap() = Some((base, Instant::now()));
         return Ok(None);

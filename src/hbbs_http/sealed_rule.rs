@@ -67,7 +67,7 @@ fn key_reached(result: &ResultType<Option<neodesk::SealingKey>>) -> bool {
         Ok(_) => true,
         Err(err) => {
             err.downcast_ref::<NoKey>().is_some()
-                || err.to_string().contains("answered without its telemetry key")
+                || err.to_string().contains(neodesk::ANSWERED_WITHOUT_KEY)
         }
     }
 }
@@ -483,7 +483,7 @@ mod tests {
         assert!(key_reached(&Ok(None)));
         assert!(key_reached(&Err(NoKey::Busy.into())));
         assert!(key_reached(&Err(NoKey::Refused("set back before the hybrid key".into()).into())));
-        assert!(key_reached(&Err(anyhow!("the API server answered without its telemetry key: HTTP 404"))));
+        assert!(key_reached(&Err(anyhow!("{}: HTTP 404", neodesk::ANSWERED_WITHOUT_KEY))));
         // No answer: a 5xx, a transport failure, a non-JSON body.
         assert!(!key_reached(&Err(anyhow!("telemetry key fetch failed: HTTP 503"))));
         assert!(!key_reached(&Err(anyhow!("error sending request for url"))));
