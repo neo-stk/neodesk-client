@@ -173,20 +173,16 @@ pub fn proxy_endpoint(address: &str) -> Result<(String, u16), String> {
     Ok((host, port))
 }
 
-/// A Windows share: \\server\share with an optional path after it
+/// A Windows share: \\server\share with an optional path after it. None with a
+/// character no Windows path has.
 pub fn unc_path(address: &str) -> Option<String> {
     let address = address.trim().replace('/', "\\");
     let rest = address.strip_prefix("\\\\")?;
     let mut parts = rest.split('\\');
     let server = parts.next()?;
     let share = parts.next()?;
-    let valid = |part: &str| {
-        !part.is_empty()
-            && !part
-                .chars()
-                .any(|c| c.is_control() || "\"<>|*?".contains(c))
-    };
-    if !valid(server) || !valid(share) || address.len() > 260 {
+    let no_path = |c: char| c.is_control() || "\"<>|*?".contains(c);
+    if server.is_empty() || share.is_empty() || rest.contains(no_path) || address.len() > 260 {
         return None;
     }
     Some(address.trim_end_matches('\\').to_owned())
@@ -257,13 +253,13 @@ fn validate(resource: &Resource) -> Result<(), String> {
         Kind::Dns => dns_servers(&resource.address).map(|_| ()),
         Kind::Proxy => proxy_endpoint(&resource.address).map(|_| ()),
         Kind::NetworkDrive => unc_path(&resource.address).map(|_| ()).ok_or_else(|| {
-            "A network drive's address is a share like \\\\server\\share.".to_owned()
+            "A network drive's address is a share like \\\\server\\share, without \" < > | * or ?.".to_owned()
         }),
         Kind::Printer => {
             if unc_path(&resource.address).is_some() || host_name(&resource.address).is_some() {
                 Ok(())
             } else {
-                Err("A printer's address is \\\\server\\printer or the printer's host name or IP address.".to_owned())
+                Err("A printer's address is \\\\server\\printer, without \" < > | * or ?, or the printer's host name or IP address.".to_owned())
             }
         }
         Kind::Vpn => {
@@ -515,6 +511,14 @@ mod windows_backend {
         format!("NeoDesk_{address}")
     }
 
+    /// Removes the printer of exactly this name (-Name takes a pattern)
+    fn remove_printer(name: &str) -> String {
+        format!(
+            "Get-Printer -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -eq {name} }} | Remove-Printer -ErrorAction SilentlyContinue",
+            name = q(name)
+        )
+    }
+
     impl Backend for Windows {
         fn add(
             &mut self,
@@ -556,8 +560,8 @@ if (-not (Get-PrinterPort -Name $port -ErrorAction SilentlyContinue)) {{ Add-Pri
 $drivers = 'Microsoft IPP Class Driver', 'Microsoft PCL6 Class Driver', 'Microsoft PS Class Driver', 'Generic / Text Only'
 $driver = $drivers | Where-Object {{ Get-PrinterDriver -Name $_ -ErrorAction SilentlyContinue }} | Select-Object -First 1
 if (-not $driver) {{ Add-PrinterDriver -Name 'Microsoft IPP Class Driver'; $driver = 'Microsoft IPP Class Driver' }}
-$printer = Get-Printer -Name $name -ErrorAction SilentlyContinue
-if ($printer) {{ Set-Printer -Name $name -PortName $port }} else {{ Add-Printer -Name $name -PortName $port -DriverName $driver }}
+$printer = Get-Printer -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -eq $name }}
+if ($printer) {{ $printer | Set-Printer -PortName $port }} else {{ Add-Printer -Name $name -PortName $port -DriverName $driver }}
 "#,
                             port = q(&port_name(&address)),
                             name = q(&name),
@@ -661,21 +665,22 @@ Get-ChildItem Registry::HKEY_USERS | Where-Object {{ $_.PSChildName -match '^S-1
             match Kind::parse(&applied.kind) {
                 Some(Kind::Printer) => {
                     if let Some(path) = applied.handle.strip_prefix("unc:") {
+                        // Without a path there is nothing to remove
+                        let Some(path) = unc_path(path) else {
+                            return Ok(());
+                        };
                         win::ps(&format!(
                             "$r = Start-Process -FilePath rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry /gd /q /n\"' + {p} + '\"') -Wait -PassThru",
-                            p = q(path)
+                            p = q(&path)
                         ))?;
-                        let _ = win::ps_as_user(&format!(
-                            "Remove-Printer -Name {p} -ErrorAction SilentlyContinue",
-                            p = q(path)
-                        ));
+                        let _ = win::ps_as_user(&remove_printer(&path));
                         Ok(())
                     } else {
                         let name = applied.handle.strip_prefix("tcp:").unwrap_or(&applied.name);
                         let address = host_name(&applied.address).unwrap_or_default();
                         win::ps(&format!(
-                            "Remove-Printer -Name {name} -ErrorAction SilentlyContinue\nRemove-PrinterPort -Name {port} -ErrorAction SilentlyContinue",
-                            name = q(name),
+                            "{remove}\nRemove-PrinterPort -Name {port} -ErrorAction SilentlyContinue",
+                            remove = remove_printer(name),
                             port = q(&port_name(&address))
                         ))
                         .map(|_| ())
@@ -1086,6 +1091,39 @@ mod tests {
         assert!(!fake.calls.iter().any(|call| call.starts_with("dns")));
     }
 
+    /// An address with a character that has no place in it is refused by
+    /// itself, and the rest of the list is set up.
+    #[test]
+    fn an_entry_that_is_no_path_leaves_the_others_alone() {
+        let mut fake = Fake::default();
+        let list = args(
+            "r1",
+            vec![
+                drive(1, r"\\srv\home$"),
+                drive(2, r#"\\srv\a\b" c"#),
+                drive(3, r"\\srv\Büro 2"),
+            ],
+        );
+        let (saved, _, result) = reconcile(&list, &Saved::default(), &mut fake);
+        assert_eq!(ids(&saved), vec![1, 3]);
+        assert_eq!(fake.calls, vec!["add 1", "add 3"]);
+        let refused: Vec<_> = result["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["status"] == "error")
+            .collect();
+        assert_eq!(refused.len(), 1, "{result}");
+        assert_eq!(refused[0]["id"], 2);
+        assert!(
+            refused[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("without \""),
+            "{result}"
+        );
+    }
+
     #[test]
     fn a_removal_that_fails_is_tried_again_next_time() {
         let saved = Saved {
@@ -1200,6 +1238,19 @@ mod tests {
         assert!(unc_path("\\\\srv").is_none());
         assert!(unc_path("C:\\x").is_none());
         assert!(unc_path("\\\\srv\\a\"b").is_none());
+        for part in ["a\"b", "a<b", "a|b", "a*", "a?", "a\tb"] {
+            assert!(
+                unc_path(&format!("\\\\srv\\share\\{part}")).is_none(),
+                "{part:?}"
+            );
+        }
+        for path in [
+            r"\\srv\home$",
+            r"\\srv\share\O'Neill & Söhne\Büro 2 [neu]",
+            "\\\\srv\\Chef\u{2019}s \u{201a}Ablage\u{2018}",
+        ] {
+            assert_eq!(unc_path(path).as_deref(), Some(path));
+        }
         assert_eq!(drive_letter("z:"), Some('Z'));
         assert_eq!(drive_letter("Q"), Some('Q'));
         assert_eq!(drive_letter("Team"), None);
