@@ -40,6 +40,9 @@ const MAX_COMMAND_OUTPUT: usize = 16_000;
 /// the server's limits (1 MB is 1,000,000 bytes).
 const MAX_FILE_READ: usize = 1_000_000;
 const DEFAULT_FILE_READ: usize = 64_000;
+/// How long a restart waits for a service to stop
+#[cfg(windows)]
+const SERVICE_STOP_WAIT: Duration = Duration::from_secs(30);
 const HARDWARE_COLLECTION_INTERVAL: Duration = Duration::from_secs(3600);
 const TELEMETRY_SEQUENCE: &str = "neodesk-telemetry-sequence";
 const TELEMETRY_RESPONSE_SEQUENCE: &str = "neodesk-telemetry-response-sequence";
@@ -1321,6 +1324,12 @@ fn read_file(args: &Value) -> Value {
     })
 }
 
+#[cfg(windows)]
+fn service_stopped(name: &str) -> bool {
+    command_output("sc.exe", &["query", name])
+        .map_or(false, |raw| parse_service_rows(&raw).iter().any(|row| row["status"] == "STOPPED"))
+}
+
 fn service_control(args: &Value) -> Value {
     let name = match args.get("name").and_then(Value::as_str) {
         Some(name) if !name.is_empty() && name.len() <= 128 => name,
@@ -1338,7 +1347,17 @@ fn service_control(args: &Value) -> Value {
         "start" => command_output("sc.exe", &["start", name]),
         "stop" => command_output("sc.exe", &["stop", name]),
         "restart" => {
-            let _ = command_output("sc.exe", &["stop", name]);
+            // sc returns while the service still stops, and one that has not
+            // stopped can't be started
+            if command_output("sc.exe", &["stop", name]).is_ok() {
+                let asked = Instant::now();
+                while !service_stopped(name) {
+                    if asked.elapsed() >= SERVICE_STOP_WAIT {
+                        return json!({"status": "timeout", "data": {}});
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
             command_output("sc.exe", &["start", name])
         }
         "startup" => {
