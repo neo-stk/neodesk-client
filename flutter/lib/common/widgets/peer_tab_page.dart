@@ -280,6 +280,7 @@ class _PeerTabPageState extends State<PeerTabPage>
       offstage: model.currentTab != index.index,
       child: Tooltip(
         message: translate('Refresh'),
+        excludeFromSemantics: true,
         child: RefreshWidget(
             onPressed: () {
               if (gFFI.peerTabModel.currentTab < entries.length) {
@@ -885,7 +886,6 @@ class _PeerViewDropdownState extends State<PeerViewDropdown> {
               ))));
     }
 
-    var menuPos = RelativeRect.fromLTRB(0, 0, 0, 0);
     return _hoverAction(
         context: context,
         toolTip: translate('Change view'),
@@ -897,14 +897,9 @@ class _PeerViewDropdownState extends State<PeerViewDropdown> {
                   : NdIcons.viewAgenda,
           size: 18,
         ),
-        onTapDown: (details) {
-          final x = details.globalPosition.dx;
-          final y = details.globalPosition.dy;
-          menuPos = RelativeRect.fromLTRB(x, y, x, y);
-        },
         onTap: () => showMenu(
               context: context,
-              position: menuPos,
+              position: _menuUnder(context),
               items: items,
               elevation: 8,
             ));
@@ -965,7 +960,6 @@ class _PeerSortDropdownState extends State<PeerSortDropdown> {
               ))));
     }
 
-    var menuPos = RelativeRect.fromLTRB(0, 0, 0, 0);
     return _hoverAction(
       context: context,
       toolTip: translate('Sort by'),
@@ -973,14 +967,9 @@ class _PeerSortDropdownState extends State<PeerSortDropdown> {
         NdIcons.sort,
         size: 18,
       ),
-      onTapDown: (details) {
-        final x = details.globalPosition.dx;
-        final y = details.globalPosition.dy;
-        menuPos = RelativeRect.fromLTRB(x, y, x, y);
-      },
       onTap: () => showMenu(
         context: context,
-        position: menuPos,
+        position: _menuUnder(context),
         items: items,
         elevation: 8,
       ),
@@ -1024,36 +1013,27 @@ class RefreshWidgetState extends State<RefreshWidget> {
     }
 
     // Drawn like the other list header buttons; only the icon turns.
-    return FocusableActionDetector(
-      mouseCursor: SystemMouseCursors.click,
-      onShowHoverHighlight: (v) {
-        if (mounted) setState(() => hover = v);
-      },
-      actions: {
-        ActivateIntent:
-            CallbackAction<ActivateIntent>(onInvoke: (_) => press()),
-      },
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: press,
-        child: Container(
-          width: 30,
-          height: 30,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: hover ? c.hover : Colors.transparent,
-            borderRadius: NdSize.r,
-          ),
-          child: AnimatedRotation(
-              turns: turns,
-              duration: const Duration(milliseconds: 200),
-              onEnd: () {
-                if (widget.spinning?.value == true && mounted) {
-                  setState(() => turns += 1.0);
-                }
-              },
-              child: widget.child),
+    return NdPressable(
+      label: translate('Refresh'),
+      onHover: (v) => setState(() => hover = v),
+      onPressed: press,
+      child: Container(
+        width: 30,
+        height: 30,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: hover ? c.hover : Colors.transparent,
+          borderRadius: NdSize.r,
         ),
+        child: AnimatedRotation(
+            turns: turns,
+            duration: const Duration(milliseconds: 200),
+            onEnd: () {
+              if (widget.spinning?.value == true && mounted) {
+                setState(() => turns += 1.0);
+              }
+            },
+            child: widget.child),
       ),
     );
   }
@@ -1068,12 +1048,10 @@ Widget _hoverAction(
     required Widget child,
     required Function() onTap,
     required String toolTip,
-    GestureTapDownCallback? onTapDown,
     RxBool? hoverableWhenfalse}) {
   return PeerListAction(
     tooltip: toolTip,
     onTap: onTap,
-    onTapDown: onTapDown,
     on: hoverableWhenfalse,
     child: child,
   );
@@ -1085,13 +1063,11 @@ class PeerListAction extends StatefulWidget {
     required this.tooltip,
     required this.onTap,
     required this.child,
-    this.onTapDown,
     this.on,
   });
 
   final String tooltip;
   final Function() onTap;
-  final GestureTapDownCallback? onTapDown;
   final RxBool? on;
   final Widget child;
 
@@ -1105,39 +1081,44 @@ class _PeerListActionState extends State<PeerListAction> {
   @override
   Widget build(BuildContext context) {
     final c = context.nd;
-    Widget box(bool on) => Container(
-          width: 30,
-          height: 30,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: on ? c.accentTint : (_hover ? c.hover : Colors.transparent),
-            borderRadius: NdSize.r,
-          ),
-          child: IconTheme.merge(
-            data: IconThemeData(size: 18, color: on ? c.accent : c.textMuted),
-            child: widget.child,
+    Widget button(bool? on) => NdPressable(
+          label: widget.tooltip,
+          toggled: on,
+          onHover: (v) => setState(() => _hover = v),
+          onPressed: () => widget.onTap(),
+          child: Tooltip(
+            message: widget.tooltip,
+            excludeFromSemantics: true,
+            child: Container(
+              width: 30,
+              height: 30,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: on == true
+                    ? c.accentTint
+                    : (_hover ? c.hover : Colors.transparent),
+                borderRadius: NdSize.r,
+              ),
+              child: IconTheme.merge(
+                data: IconThemeData(
+                    size: 18, color: on == true ? c.accent : c.textMuted),
+                child: widget.child,
+              ),
+            ),
           ),
         );
-    return Tooltip(
-      message: widget.tooltip,
-      child: FocusableActionDetector(
-        mouseCursor: SystemMouseCursors.click,
-        onShowHoverHighlight: (v) => setState(() => _hover = v),
-        actions: {
-          ActivateIntent:
-              CallbackAction<ActivateIntent>(onInvoke: (_) => widget.onTap()),
-        },
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
-          onTapDown: widget.onTapDown,
-          child: widget.on == null
-              ? box(false)
-              : Obx(() => box(widget.on!.value == false)),
-        ),
-      ),
-    );
+    return widget.on == null
+        ? button(null)
+        : Obx(() => button(!widget.on!.value));
   }
+}
+
+/// Where a menu of the button at [context] opens: right under it, also when
+/// it was pressed with the keyboard.
+RelativeRect _menuUnder(BuildContext context) {
+  final box = context.findRenderObject() as RenderBox;
+  final at = box.localToGlobal(Offset(0, box.size.height));
+  return RelativeRect.fromLTRB(at.dx, at.dy, at.dx, at.dy);
 }
 
 class PullDownMenuEntryImpl extends StatelessWidget
