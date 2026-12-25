@@ -1,7 +1,6 @@
-//! Whether the session at the screen is locked, and whether anybody has one at
-//! all, from `ioreg -n Root -d1`. It
-//! lists every session of the Mac, also those somebody switched away from, which
-//! are locked too.
+//! Whether the session at the screen is locked, whether anybody has one at all,
+//! and which ones there are, from `ioreg -n Root -d1`. It lists every session of
+//! the Mac, also those somebody switched away from, which are locked too.
 //!
 //! Std only, so its tests also run on their own:
 //! `rustc --edition 2021 --test src/platform/macos/console_lock.rs`.
@@ -35,6 +34,36 @@ pub fn names_an_account(ioreg: &str) -> bool {
     })
 }
 
+/// The audit session and the user ID of every session in the list, the login
+/// window's too. None when there is no list, or an entry doesn't say.
+pub fn audit_sessions(ioreg: &str) -> Option<Vec<(i32, u32)>> {
+    let (_, users) = ioreg.split_once("\"IOConsoleUsers\"")?;
+    let users = users.lines().next().unwrap_or(users);
+    let number = |session: &str, key: &str| {
+        let (_, rest) = session.split_once(&format!("\"{key}\"="))?;
+        rest.split([',', '}']).next()?.trim().parse::<i64>().ok()
+    };
+    users
+        .split('{')
+        .skip(1)
+        .map(|session| {
+            let audit = number(session, "kCGSSessionAuditIDKey")?.try_into().ok()?;
+            Some((audit, number(session, "kCGSSessionUserIDKey")?.try_into().ok()?))
+        })
+        .collect()
+}
+
+/// Whether launchctl's answer about an account's session at the screen says
+/// that there is none. It has no such domain for an account that runs nothing.
+/// For one that is there over SSH alone it "does not support" the question,
+/// which counts only when `ioreg` has its list and names nobody in it.
+pub fn says_no_session(launchctl: &str, ioreg: &str) -> bool {
+    launchctl.contains("Could not find domain")
+        || launchctl.contains("Domain does not support specified action")
+            && ioreg.contains("\"IOConsoleUsers\"")
+            && !names_an_account(ioreg)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,6 +82,23 @@ mod tests {
         assert!(is_locked(&list(&[session("ben", "No", ""), session("ana", "Yes", locked)])));
         assert!(is_locked("\"CGSSessionScreenIsLocked\"=true"));
         assert!(!is_locked(""));
+    }
+
+    /// As macOS 15.8 prints them.
+    #[test]
+    fn sessions_and_answers_as_a_mac_prints_them() {
+        let ioreg = "+-o Root  <class IORegistryEntry, id 0x100000100, retain 8>\n    {\n      \"IOConsoleLocked\" = No\n      \"IOConsoleUsers\" = ({\"kCGSSessionOnConsoleKey\"=Yes,\"kSCSecuritySessionID\"=100002,\"kCGSSessionSystemSafeBoot\"=No,\"kCGSessionLoginDoneKey\"=Yes,\"kCGSSessionIDKey\"=257,\"kCGSSessionUserNameKey\"=\"ana\",\"kCGSSessionGroupIDKey\"=20,\"kCGSessionLongUserNameKey\"=\"Ana\",\"kCGSSessionAuditIDKey\"=100002,\"kCGSSessionLoginwindowSafeLogin\"=No,\"kCGSSessionUserIDKey\"=501})\n    }\n";
+        assert_eq!(audit_sessions(ioreg), Some(vec![(100_002, 501)]));
+        assert_eq!(audit_sessions("\"IOConsoleUsers\" = ()\n"), Some(vec![]));
+        assert_eq!(audit_sessions("\"IOConsoleUsers\" = ({\"kCGSSessionUserIDKey\"=501})\n"), None);
+        assert_eq!(audit_sessions("+-o Root\n"), None);
+
+        let nobody = "\"IOConsoleUsers\" = ()\n";
+        let over_ssh = "Could not print domain: 125: Domain does not support specified action";
+        assert!(says_no_session("Bad request.\nCould not find domain for user gui: 502", nobody));
+        assert!(says_no_session(over_ssh, nobody));
+        assert!(!says_no_session(over_ssh, ioreg) && !says_no_session(over_ssh, "+-o Root\n"));
+        assert!(!says_no_session("", nobody) && !says_no_session("Operation not permitted", nobody));
     }
 
     #[test]

@@ -239,15 +239,24 @@ one.
   of a signed-in person can't ask.
 - **Nobody signed in** also means nobody in the background. While somebody
   still has a session open there, as after fast user switching, the Mac
-  refuses and says so.
-- **The end.** The session ends when somebody signs in, or when somebody's
-  session begins elsewhere on the Mac, with the programs it started. Each session is an audit session of its own, whose number its
-  programs inherit and only root can change. Root notes the number before the
-  session gives root's rights up, and both the app at the login window and the
-  background service end everything that has it: all of it is stopped first and
-  then killed, so nothing starts anew meanwhile. A Mac that doesn't tell the
-  numbers opens no session. What was started with `sudo`, or handed to
-  launchd, can go on.
+  refuses and says so. It also refuses while somebody is signed in over SSH as
+  the session's own account.
+- **The end.** The session ends when its caller leaves, when somebody signs in,
+  or when somebody's session begins elsewhere on the Mac. Both the app at the
+  login window and the background service stop everything that belongs to it
+  first and then kill it, so nothing starts anew meanwhile. To it belong:
+  - what has its number: each session is an audit session of its own, whose
+    number its programs inherit and only root can change. Root notes it before
+    the session gives root's rights up, and a Mac that doesn't tell the numbers
+    opens no session
+  - what descends from those programs
+  - what else its account started since the session began, once no other session
+    of that account is open. Programs of a session at the screen are left out.
+    This never applies to a session as root.
+- **What goes on.** The end stops what runs. It leaves the account's settings
+  alone, so jobs scheduled with cron, `at` or launchd run again at their next
+  time. What was started with `sudo` or as another account, and detached itself
+  from the session, goes on.
 - **What macOS keeps back.** On a Mac with FileVault nothing answers after a
   start until somebody unlocks the disk. The session gives up what macOS's
   privacy settings allow NeoDesk, so macOS may refuse it folders it protects,
