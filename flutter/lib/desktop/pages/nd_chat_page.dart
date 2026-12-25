@@ -514,7 +514,7 @@ class _NdChatPageState extends State<NdChatPage> {
     final now = _m.localNow.toLocal();
     final today = DateTime(now.year, now.month, now.day);
     if (d == today) return tr('nd-chat-today');
-    if (d == today.subtract(const Duration(days: 1))) {
+    if (d == DateTime(now.year, now.month, now.day - 1)) {
       return tr('nd-chat-yesterday');
     }
     return NdFormat.date(d);
