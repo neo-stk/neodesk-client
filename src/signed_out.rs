@@ -140,8 +140,8 @@ pub struct Account {
     pub gid: u32,
     pub home: std::path::PathBuf,
     pub shell: std::path::PathBuf,
-    /// It can't sign in any more (`;DisabledUser;`)
-    pub disabled: bool,
+    /// macOS lets nobody sign in as it: it is disabled, or has expired
+    pub shut_out: bool,
 }
 
 /// Whether a session may run as the account the system found under `name`.
@@ -158,8 +158,8 @@ pub fn may_run_as(name: &str, found: Option<&Account>, allow_root: bool) -> Resu
         // Root itself is disabled on a new Mac, which is about signing in
         return if allow_root { Ok(()) } else { Err(ROOT_NOT_ALLOWED.to_owned()) };
     }
-    if account.disabled {
-        return Err(format!("the account {name} is disabled on this Mac"));
+    if account.shut_out {
+        return Err(format!("the account {name} is disabled on this Mac or has expired"));
     }
     Ok(())
 }
@@ -514,13 +514,13 @@ mod tests {
 
     #[test]
     fn the_account_has_to_be_there_enabled_and_no_root_without_the_macs_word() {
-        let account = |uid, disabled| Account {
+        let account = |uid, shut_out| Account {
             name: "ops".to_owned(),
             uid,
             gid: 20,
             home: "/Users/ops".into(),
             shell: "/bin/zsh".into(),
-            disabled,
+            shut_out,
         };
         assert_eq!(may_run_as("ops", Some(&account(501, false)), false), Ok(()));
         assert!(may_run_as("ops", None, true).unwrap_err().contains("doesn't exist"));

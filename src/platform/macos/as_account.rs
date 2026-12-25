@@ -16,7 +16,6 @@ use std::{
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
-    process::Command,
     time::Duration,
 };
 
@@ -45,7 +44,7 @@ pub fn find(name: &str) -> Option<Account> {
             gid: entry.pw_gid,
             home: path(entry.pw_dir),
             shell: path(entry.pw_shell),
-            disabled: is_disabled(&name),
+            shut_out: is_shut_out(&name),
             name,
         })
     }
@@ -55,13 +54,16 @@ pub fn uid_of(name: &str) -> Option<u32> {
     find(name).map(|account| account.uid)
 }
 
-/// Whether an administrator disabled the account. One that can't be asked
-/// about counts as disabled.
-fn is_disabled(name: &str) -> bool {
-    let read = Command::new("/usr/bin/dscl").args(["/Search", "-read", &format!("/Users/{name}"), "AuthenticationAuthority"]).output();
-    match read {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).contains(";DisabledUser;"),
-        _ => true,
+/// Whether the account is shut out: disabled, expired, or anything else for
+/// which macOS lets nobody sign in as it. One that can't be asked about counts
+/// as shut out.
+fn is_shut_out(name: &str) -> bool {
+    match super::sign_in_allowed::sign_in_allowed(name) {
+        Ok(()) => false,
+        Err(why) => {
+            hbb_common::log::info!("signed out: nobody can sign in as {name}: {why}");
+            true
+        }
     }
 }
 

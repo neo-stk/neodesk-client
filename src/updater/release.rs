@@ -7,8 +7,12 @@
 //! with each package's size. A package is installed only when the signature
 //! holds, the manifest's hash is in the signed list, and the package's hash
 //! in the manifest matches the signed list.
+//!
+//! The same release carries NeoDesk Headless, with a manifest of its own
+//! (`neodesk-headless-manifest.json`) in the same signed list. A query names
+//! the product, and gets a package of that product or none.
 
-use crate::update_metadata::{UpdateArtifactQuery, VerifiedUpdateArtifact};
+use crate::update_metadata::{UpdateArtifactQuery, UpdateProduct, VerifiedUpdateArtifact};
 use hbb_common::{
     anyhow::{anyhow, Context},
     base64::{engine::general_purpose::STANDARD, Engine as _},
@@ -28,6 +32,9 @@ pub(crate) const RELEASE_LIST_MAX_PAGES: u32 = 10;
 pub(crate) const SUMS_FILE: &str = "SHA256SUMS";
 pub(crate) const SUMS_SIGNATURE_FILE: &str = "SHA256SUMS.sig";
 pub(crate) const MANIFEST_FILE: &str = "neodesk-desktop-manifest.json";
+/// The manifest of the release's NeoDesk Headless packages
+/// (scripts/write_headless_manifest.py).
+pub(crate) const HEADLESS_MANIFEST_FILE: &str = "neodesk-headless-manifest.json";
 /// The newest Stable and the newest Beta desktop release, in the form of the
 /// GitHub API's release list. The release workflow puts it on the latest
 /// release, where a check reads it without the API's limit of 60 requests
@@ -426,22 +433,60 @@ struct ManifestAsset {
     size: u64,
 }
 
+/// The release file with the names, hashes and sizes of `product`'s packages.
+pub(crate) fn manifest_file(product: UpdateProduct) -> &'static str {
+    match product {
+        UpdateProduct::Desktop => MANIFEST_FILE,
+        UpdateProduct::Headless => HEADLESS_MANIFEST_FILE,
+    }
+}
+
 /// The package file of `version` for a platform, as the release workflow
-/// names them (neodesk-1.5.0-rc.9-windows-x86_64.msi).
-pub fn package_file_name(version: &str, query: &UpdateArtifactQuery<'_>) -> String {
-    format!(
-        "{}-{version}-{}-{}.{}",
-        hbb_common::config::EXE_NAME,
-        query.platform,
-        query.arch,
-        query.format
-    )
+/// names them (neodesk-1.5.0-rc.9-windows-x86_64.msi). Fails when the
+/// product has no such package.
+pub fn package_file_name(version: &str, query: &UpdateArtifactQuery<'_>) -> ResultType<String> {
+    match query.product {
+        UpdateProduct::Desktop => Ok(format!(
+            "{}-{version}-{}-{}.{}",
+            hbb_common::config::EXE_NAME,
+            query.platform,
+            query.arch,
+            query.format
+        )),
+        UpdateProduct::Headless => headless_package_file_name(version, query),
+    }
+}
+
+/// NeoDesk Headless's packages have the names of their package formats
+/// (packaging/headless/build-packages.sh).
+fn headless_package_file_name(
+    version: &str,
+    query: &UpdateArtifactQuery<'_>,
+) -> ResultType<String> {
+    let UpdateArtifactQuery {
+        platform,
+        arch,
+        format,
+        ..
+    } = *query;
+    let deb_arch = match (platform, arch) {
+        ("linux", "x86_64") => "amd64",
+        ("linux", "aarch64") => "arm64",
+        _ => bail!("NeoDesk Headless has no update package for {platform} {arch}"),
+    };
+    Ok(match format {
+        "deb" => format!("neodesk-headless_{version}_{deb_arch}.deb"),
+        "rpm" => format!("neodesk-headless-{version}.{arch}.rpm"),
+        "tar.gz" => format!("neodesk-headless-{version}-linux-{arch}.tar.gz"),
+        _ => bail!("NeoDesk Headless has no {format} package"),
+    })
 }
 
 /// The package of release `tag` for `query`, checked against the release's
 /// signed SHA256SUMS: the release is newer than `running_version` (an older
 /// signed release handed in by its address is no update), the signature, the
-/// manifest's hash and version, and the package's hash in both lists.
+/// hash and version of the product's manifest, and the package's hash in both
+/// lists.
 pub fn verified_package(
     tag: &str,
     sums: &[u8],
@@ -459,7 +504,7 @@ pub fn verified_package(
     }
     let hashes = verify_signed_sums(sums, signature, public_key)?;
     let manifest_hash = crate::update_hash::sha256_reader_hex(&mut &manifest[..])?;
-    if hashes.get(MANIFEST_FILE) != Some(&manifest_hash) {
+    if hashes.get(manifest_file(query.product)) != Some(&manifest_hash) {
         bail!("the release manifest is not the one SHA256SUMS lists");
     }
     let manifest: Manifest =
@@ -470,7 +515,7 @@ pub fn verified_package(
             manifest.version
         );
     }
-    let file_name = package_file_name(&version, query);
+    let file_name = package_file_name(&version, query)?;
     let sha256 = hashes
         .get(&file_name)
         .ok_or_else(|| anyhow!("release {version} has no {file_name}"))?;
@@ -737,6 +782,7 @@ mod tests {
     const TAG: &str = "desktop-v1.5.0-rc.9";
     const RUNNING: &str = "1.5.0-rc.8";
     const QUERY: UpdateArtifactQuery<'static> = UpdateArtifactQuery {
+        product: UpdateProduct::Desktop,
         platform: "windows",
         arch: "x86_64",
         format: "exe",
@@ -888,6 +934,244 @@ mod tests {
             ..QUERY
         };
         assert!(verified_package(TAG, &f.sums, &signature, &f.manifest, &msi, &f.public, RUNNING).is_err());
+    }
+
+    const HEADLESS_TAG: &str = "desktop-v1.7.2";
+    const HEADLESS_RUNNING: &str = "1.7.1";
+
+    fn headless(arch: &'static str, format: &'static str) -> UpdateArtifactQuery<'static> {
+        UpdateArtifactQuery {
+            product: UpdateProduct::Headless,
+            platform: "linux",
+            arch,
+            format,
+        }
+    }
+
+    /// A different hash for each package.
+    fn hash_of(name: &str) -> String {
+        crate::update_hash::sha256_reader_hex(&mut name.as_bytes()).unwrap()
+    }
+
+    /// A manifest of `names`, as the release scripts write them.
+    fn manifest_of(version: &str, names: &[&str]) -> Vec<u8> {
+        let assets = names
+            .iter()
+            .map(|name| {
+                format!(r#"{{"name":"{name}","sha256":"{}","size":{}}}"#, hash_of(name), name.len())
+            })
+            .collect::<Vec<_>>();
+        format!(
+            r#"{{"schema_version":1,"version":"{version}","assets":[{}]}}"#,
+            assets.join(",")
+        )
+        .into_bytes()
+    }
+
+    const HEADLESS_NAMES: [&str; 6] = [
+        "neodesk-headless_1.7.2_amd64.deb",
+        "neodesk-headless_1.7.2_arm64.deb",
+        "neodesk-headless-1.7.2.x86_64.rpm",
+        "neodesk-headless-1.7.2.aarch64.rpm",
+        "neodesk-headless-1.7.2-linux-x86_64.tar.gz",
+        "neodesk-headless-1.7.2-linux-aarch64.tar.gz",
+    ];
+    const DESKTOP_NAMES: [&str; 3] = [
+        "neodesk-1.7.2-linux-x86_64.deb",
+        "neodesk-1.7.2-linux-x86_64.rpm",
+        "neodesk-1.7.2-windows-x86_64.msi",
+    ];
+
+    /// Release 1.7.2 with both products, signed.
+    struct BothProducts {
+        public: [u8; 32],
+        secret: sign::SecretKey,
+        desktop: Vec<u8>,
+        headless: Vec<u8>,
+        sums: Vec<u8>,
+    }
+
+    /// SHA256SUMS over `packages` and both manifests.
+    fn sums_of(packages: &[&str], desktop: &[u8], headless: &[u8]) -> Vec<u8> {
+        let mut sums = String::new();
+        for name in packages {
+            sums += &format!("{}  {name}\n", hash_of(name));
+        }
+        for (name, manifest) in [
+            ("neodesk-desktop-manifest.json", desktop),
+            ("neodesk-headless-manifest.json", headless),
+        ] {
+            let hash = crate::update_hash::sha256_reader_hex(&mut &manifest[..]).unwrap();
+            sums += &format!("{hash}  {name}\n");
+        }
+        sums.into_bytes()
+    }
+
+    fn both_products() -> BothProducts {
+        hbb_common::sodiumoxide::init().unwrap();
+        let (public, secret) = sign::gen_keypair();
+        let desktop = manifest_of("1.7.2", &DESKTOP_NAMES);
+        let headless = manifest_of("1.7.2", &HEADLESS_NAMES);
+        let sums = sums_of(&[&DESKTOP_NAMES[..], &HEADLESS_NAMES[..]].concat(), &desktop, &headless);
+        BothProducts {
+            public: public.0,
+            secret,
+            desktop,
+            headless,
+            sums,
+        }
+    }
+
+    impl BothProducts {
+        /// What `query` gets from the release with `sums`, signed with the
+        /// release's key, and `manifest`.
+        fn check(
+            &self,
+            sums: &[u8],
+            manifest: &[u8],
+            query: &UpdateArtifactQuery<'_>,
+            running: &str,
+        ) -> ResultType<VerifiedUpdateArtifact> {
+            let signature = sign_sums(sums, &self.secret);
+            verified_package(HEADLESS_TAG, sums, &signature, manifest, query, &self.public, running)
+        }
+    }
+
+    #[test]
+    fn headless_gets_its_own_package_of_the_signed_release() {
+        let r = both_products();
+        for (arch, format, name) in [
+            ("x86_64", "deb", HEADLESS_NAMES[0]),
+            ("aarch64", "deb", HEADLESS_NAMES[1]),
+            ("x86_64", "rpm", HEADLESS_NAMES[2]),
+            ("aarch64", "rpm", HEADLESS_NAMES[3]),
+            ("x86_64", "tar.gz", HEADLESS_NAMES[4]),
+            ("aarch64", "tar.gz", HEADLESS_NAMES[5]),
+        ] {
+            let package = r
+                .check(&r.sums, &r.headless, &headless(arch, format), HEADLESS_RUNNING)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert_eq!(package.version, "1.7.2");
+            assert_eq!(
+                package.url,
+                format!("https://github.com/neodeskapp/neodesk-client/releases/download/desktop-v1.7.2/{name}")
+            );
+            assert_eq!(package.sha256, hash_of(name));
+            assert_eq!(package.size, name.len() as u64);
+        }
+    }
+
+    #[test]
+    fn headless_refuses_a_release_that_is_not_newer() {
+        let r = both_products();
+        for running in ["1.7.2", "1.7.3", "1.8.0-rc.1", "27.1.0"] {
+            let err = r
+                .check(&r.sums, &r.headless, &headless("x86_64", "tar.gz"), running)
+                .err()
+                .unwrap_or_else(|| panic!("1.7.2 accepted on {running}"));
+            assert!(err.to_string().contains("not newer"), "{running}: {err}");
+        }
+    }
+
+    #[test]
+    fn headless_refuses_a_release_signed_with_another_key() {
+        let r = both_products();
+        let (_, other_secret) = sign::gen_keypair();
+        let signature = sign_sums(&r.sums, &other_secret);
+        let query = headless("x86_64", "deb");
+        let err = verified_package(
+            HEADLESS_TAG, &r.sums, &signature, &r.headless, &query, &r.public, HEADLESS_RUNNING,
+        )
+        .err().expect("refused");
+        assert!(err.to_string().contains("signature"), "{err}");
+    }
+
+    #[test]
+    fn a_product_never_takes_the_other_ones_manifest_or_package() {
+        let r = both_products();
+        let desktop_deb = UpdateArtifactQuery {
+            product: UpdateProduct::Desktop,
+            ..headless("x86_64", "deb")
+        };
+        // Both signed, but each only for its own product
+        for (query, manifest) in [
+            (headless("x86_64", "deb"), &r.desktop),
+            (desktop_deb, &r.headless),
+        ] {
+            let err = r.check(&r.sums, manifest, &query, HEADLESS_RUNNING).err().expect("refused");
+            assert!(err.to_string().contains("manifest is not the one"), "{err}");
+        }
+        assert_eq!(
+            r.check(&r.sums, &r.desktop, &desktop_deb, HEADLESS_RUNNING).unwrap().sha256,
+            hash_of("neodesk-1.7.2-linux-x86_64.deb")
+        );
+        // A signed Headless manifest that lists only Desktop's packages has
+        // nothing for Headless
+        let mixed = manifest_of("1.7.2", &DESKTOP_NAMES);
+        let sums = sums_of(&DESKTOP_NAMES, &r.desktop, &mixed);
+        for format in ["deb", "rpm"] {
+            let err = r
+                .check(&sums, &mixed, &headless("x86_64", format), HEADLESS_RUNNING)
+                .err().expect("refused");
+            assert!(err.to_string().contains("has no neodesk-headless"), "{err}");
+        }
+    }
+
+    #[test]
+    fn headless_needs_the_same_hash_in_both_lists() {
+        let r = both_products();
+        let query = headless("x86_64", "deb");
+        let name = HEADLESS_NAMES[0];
+        let sums = String::from_utf8(r.sums.clone()).unwrap();
+        let refused = |sums: &str, manifest: &[u8]| {
+            r.check(sums.as_bytes(), manifest, &query, HEADLESS_RUNNING)
+                .err().expect("refused").to_string()
+        };
+
+        // Another hash in the signed list than in the manifest
+        let err = refused(&sums.replace(&hash_of(name), &"0".repeat(64)), &r.headless);
+        assert!(err.contains("disagree"), "{err}");
+        // Not in the signed list
+        let err = refused(&sums.replace(&format!("{}  {name}\n", hash_of(name)), ""), &r.headless);
+        assert!(err.contains("has no neodesk-headless_1.7.2_amd64.deb"), "{err}");
+        // Not in the manifest
+        let short = manifest_of("1.7.2", &HEADLESS_NAMES[1..]);
+        let list = sums_of(&HEADLESS_NAMES, &r.desktop, &short);
+        let err = refused(std::str::from_utf8(&list).unwrap(), &short);
+        assert!(err.contains("manifest has no neodesk-headless_1.7.2_amd64.deb"), "{err}");
+        // A manifest changed after the signature
+        let changed = String::from_utf8(r.headless.clone())
+            .unwrap()
+            .replace(&hash_of(name), &"0".repeat(64));
+        let err = refused(&sums, changed.as_bytes());
+        assert!(err.contains("manifest is not the one"), "{err}");
+        // The list changed after the signature
+        let signature = sign_sums(&r.sums, &r.secret);
+        let tampered = sums.replace(&hash_of(name), &"0".repeat(64));
+        let err = verified_package(
+            HEADLESS_TAG, tampered.as_bytes(), &signature, &r.headless, &query, &r.public, HEADLESS_RUNNING,
+        )
+        .err().expect("refused");
+        assert!(err.to_string().contains("signature"), "{err}");
+    }
+
+    #[test]
+    fn headless_has_only_its_linux_packages() {
+        for (platform, arch, format) in [
+            ("windows", "x86_64", "zip"),
+            ("macos", "aarch64", "dmg"),
+            ("linux", "arm", "deb"),
+            ("linux", "x86_64", "exe"),
+            ("linux", "x86_64", "unknown"),
+        ] {
+            let query = UpdateArtifactQuery {
+                product: UpdateProduct::Headless,
+                platform,
+                arch,
+                format,
+            };
+            assert!(package_file_name("1.7.2", &query).is_err(), "{platform} {arch} {format}");
+        }
     }
 
     #[test]

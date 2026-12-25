@@ -74,8 +74,19 @@ struct TrustedUpdateKey {
     public_key: [u8; 32],
 }
 
+/// Which product's package an update asks for. One release carries both,
+/// each with its own manifest and its own package names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateProduct {
+    Desktop,
+    /// No updater asks for it yet, only the tests do.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Headless,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct UpdateArtifactQuery<'a> {
+    pub product: UpdateProduct,
     pub platform: &'a str,
     pub arch: &'a str,
     pub format: &'a str,
@@ -255,6 +266,10 @@ fn select_artifact<'a>(
     metadata: &'a UpdateMetadata,
     query: &UpdateArtifactQuery<'_>,
 ) -> ResultType<&'a UpdateArtifact> {
+    // This format names no product: everything in it is Desktop's
+    if query.product != UpdateProduct::Desktop {
+        return Err(anyhow!("this update metadata is for NeoDesk Desktop only"));
+    }
     let mut matches = metadata.artifacts.iter().filter(|artifact| {
         artifact.platform == query.platform
             && artifact.arch == query.arch
