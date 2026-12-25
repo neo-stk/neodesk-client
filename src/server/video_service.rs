@@ -66,7 +66,7 @@ type FrameFetchedNotifierSender = UnboundedSender<(i32, Option<Instant>)>;
 type FrameFetchedNotifierReceiver = Arc<TokioMutex<UnboundedReceiver<(i32, Option<Instant>)>>>;
 
 /// While one viewer's picture is far behind, the others get one this often.
-const FAR_BEHIND_INTERVAL: Duration = Duration::from_secs(4);
+const FAR_BEHIND_INTERVAL: Duration = Duration::from_millis(500);
 
 lazy_static::lazy_static! {
     static ref FRAME_FETCHED_NOTIFIERS: Mutex<HashMap<usize, (FrameFetchedNotifierSender, FrameFetchedNotifierReceiver)>> = Mutex::new(HashMap::default());
