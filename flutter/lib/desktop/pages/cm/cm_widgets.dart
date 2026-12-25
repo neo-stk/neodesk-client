@@ -444,6 +444,7 @@ class CmRequestBody extends StatefulWidget {
     this.warning,
     this.scamWarning = false,
     this.sessionType = ClientType.remote,
+    this.switchSides = false,
     this.focusOnArrival = false,
   });
 
@@ -460,6 +461,9 @@ class CmRequestBody extends StatefulWidget {
 
   /// The kind of session asked for: the scam warning words it for it.
   final ClientType sessionType;
+
+  /// The caller wants this computer to control theirs.
+  final bool switchSides;
   final bool focusOnArrival;
 
   @override
@@ -473,7 +477,8 @@ class _CmRequestBodyState extends State<CmRequestBody> {
   /// True while the title holds the focus it was given on arrival.
   bool _arrivalFocus = false;
 
-  String get _sentence => tr('nd-cm-request-title',
+  String get _sentence => tr(
+      widget.switchSides ? 'nd-cm-switch-title' : 'nd-cm-request-title',
       [cmWithOrganization(widget.name, widget.organization)]);
 
   @override
@@ -520,8 +525,10 @@ class _CmRequestBodyState extends State<CmRequestBody> {
             child: showRing ? NdFocusRing(child: title) : title,
           ),
         ),
-        const SizedBox(height: 6),
-        Text(tr('nd-cm-request-note'), style: t.small),
+        if (!widget.switchSides) ...[
+          const SizedBox(height: 6),
+          Text(tr('nd-cm-request-note'), style: t.small),
+        ],
         if (widget.scamWarning) ...[
           const SizedBox(height: 12),
           NdScamWarning(type: widget.sessionType),

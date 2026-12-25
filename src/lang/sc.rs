@@ -1017,6 +1017,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-refresh", "Annoa s'ischermu"),
         ("nd-tb-keep-open", "Mantene aberta s'istanga de trastes"),
         ("nd-cm-request-title", "{} si bolet connètere a custu elaboradore"),
+        ("nd-cm-switch-title", "{} bolet chi controles s’elaboradore suo"),
         ("nd-cm-request-note", "Podes cambiare su chi est permìtidu como o durante sa sessione."),
         ("nd-cm-may", "{} podet"),
         ("nd-cm-perm-input", "Impreare ratu e tecladu"),

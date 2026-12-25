@@ -83,6 +83,9 @@ pub(crate) mod ip_lists;
 mod login_failure_check;
 mod close_wait;
 mod permission_switch;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+pub(crate) mod switch_sides;
 #[cfg(target_os = "linux")]
 pub(crate) mod terminal_desktop;
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]

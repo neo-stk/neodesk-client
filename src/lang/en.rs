@@ -516,6 +516,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-refresh", "Refresh the screen"),
         ("nd-tb-keep-open", "Keep the toolbar open"),
         ("nd-cm-request-title", "{} wants to connect to this computer"),
+        ("nd-cm-switch-title", "{} wants you to control their computer"),
         ("nd-cm-request-note", "You can change what is allowed now or during the session."),
         ("nd-cm-may", "{} may"),
         ("nd-cm-perm-input", "Use mouse and keyboard"),

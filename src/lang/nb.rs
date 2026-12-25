@@ -1081,6 +1081,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-refresh", "Oppdater skjermen"),
         ("nd-tb-keep-open", "Hold verktøylinjen åpen"),
         ("nd-cm-request-title", "{} vil koble til denne datamaskinen"),
+        ("nd-cm-switch-title", "{} vil at du skal styre den andre datamaskinen"),
         ("nd-cm-request-note", "Du kan endre hva som er tillatt nå eller under sesjonen."),
         ("nd-cm-may", "{} kan"),
         ("nd-cm-perm-input", "Bruke mus og tastatur"),

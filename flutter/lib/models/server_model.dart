@@ -869,6 +869,11 @@ class Client {
   /// vouched for the caller and no server manages this computer
   /// (src/onboard/scam_guard.rs). It warns until the person understood it.
   bool scamWarning = false;
+
+  /// Not a session but a question: may this computer connect to the
+  /// caller's, to control it (src/server/switch_sides.rs)?
+  bool switchSides = false;
+
   /// The session is recorded: the caller records it, or this computer does
   /// for the server's recording rule. The bar and the card say so.
   bool recorded = false;
@@ -911,6 +916,7 @@ class Client {
     namedVia = json['named_via'] is String ? json['named_via'] : '';
     askAlways = json['ask_always'] == true;
     scamWarning = json['scam_warning'] == true;
+    switchSides = json['switch_sides'] == true;
     recorded = json['recorded'] == true;
     company = json['company'] is String ? json['company'] : null;
   }
@@ -943,6 +949,7 @@ class Client {
     data['named_via'] = namedVia;
     data['ask_always'] = askAlways;
     data['scam_warning'] = scamWarning;
+    data['switch_sides'] = switchSides;
     data['recorded'] = recorded;
     data['company'] = company;
     return data;

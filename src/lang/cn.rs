@@ -1017,6 +1017,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-refresh", "刷新屏幕"),
         ("nd-tb-keep-open", "保持工具栏展开"),
         ("nd-cm-request-title", "{} 想连接到此电脑"),
+        ("nd-cm-switch-title", "{} 想让你控制对方的电脑"),
         ("nd-cm-request-note", "你可以现在或在会话中更改允许的操作。"),
         ("nd-cm-may", "{} 可以"),
         ("nd-cm-perm-input", "使用鼠标和键盘"),
