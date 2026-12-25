@@ -33,8 +33,12 @@ const NODE_TYPE_AUTHENTICATION: u32 = 0x2201;
 struct Owned(Ref);
 
 impl Owned {
+    /// None for null, which must not become an `Owned`: that would release it.
     fn new(object: Ref) -> Option<Self> {
-        (!object.is_null()).then_some(Self(object))
+        if object.is_null() {
+            return None;
+        }
+        Some(Self(object))
     }
 }
 
