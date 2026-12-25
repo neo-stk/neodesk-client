@@ -481,10 +481,12 @@ impl Lasting {
                         let outcome =
                             if is_refusal(c) && state.block.is_none() { "refused" } else { "failed" };
                         if self.saved.isolation.is_none() {
-                            // Nothing was in force. A fresh isolation isn't
-                            // kept (the server resends it while it is
-                            // unconfirmed); but rules found on an unreadable
-                            // state stay and the next answer settles anew.
+                            // Nothing was in force. A fresh isolation that
+                            // can't be applied is reported failed and not
+                            // retried at the same revision (the server
+                            // isolates again); but rules found on an
+                            // unreadable state stay and the next answer
+                            // settles anew.
                             if settle {
                                 self.keep_unreadable(prev_revision);
                                 return false;
@@ -576,6 +578,14 @@ impl Lasting {
                         iso.allow_version = allow.version.clone();
                     }
                     self.lapse(c, &message, now);
+                } else {
+                    // The old rules are in force again: the isolation is no
+                    // longer out of force, even though the new list didn't
+                    // apply, so the report says isolated at once
+                    self.out_of_force = None;
+                    if let Some((outcome, c, message)) = self.lapsed.take() {
+                        self.set_outcome(&outcome, &c, &message);
+                    }
                 }
                 return true;
             }
@@ -1413,6 +1423,28 @@ mod tests {
         let addrs: BTreeSet<String> = rules.targets.iter().map(|t| t.addr.to_string()).collect();
         assert!(addrs.contains("192.0.2.99"), "the new address must be in force");
         assert_eq!(s.report(at(31))["isolated"], true);
+    }
+
+    #[test]
+    fn a_new_list_that_fails_while_the_old_stays_in_force_reports_isolated() {
+        let (mut s, mut fw) = (fresh(), Fake::default());
+        s.on_answer(Some(&state(2, false, true, None, 'c')), &me(), at(0), &mut fw);
+        s.on_answer(Some(&state(2, false, true, None, 'c')), &me(), at(10), &mut fw);
+        // The isolation lapses out of force
+        fw.out_of_force = Some(code::FIREWALL_UNAVAILABLE);
+        assert!(s.tick(at(15), &mut fw));
+        assert_eq!(s.report(at(16))["isolated"], false);
+        // The firewall is back, but a new list at the same revision can't be
+        // applied while the old rules stay in force
+        fw.out_of_force = None;
+        fw.fail_isolate = Some("failed");
+        fw.fail_once = true;
+        fw.keeps_on_failure = true;
+        fw.api_addr = Some("192.0.2.99");
+        s.on_answer(Some(&state(2, false, true, None, 'd')), &me(), at(20), &mut fw);
+        let r = s.report(at(21));
+        assert_eq!(r["isolated"], true, "the old rules are in force, the report must say so at once");
+        assert_eq!(r["outcome"], "done");
     }
 
     #[test]
