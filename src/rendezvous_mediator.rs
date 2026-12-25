@@ -21,19 +21,33 @@ use hbb_common::{
     rendezvous_proto::*,
     sleep,
     socket_client::{self, connect_tcp, is_ipv4, new_direct_udp_for, new_udp_for},
-    tokio::{self, select, sync::Mutex, time::interval},
+    tokio::{
+        self, select,
+        sync::{mpsc, Mutex},
+        time::interval,
+    },
     udp::FramedSocket,
     AddrMangle, IntoTargetAddr, ResultType, Stream, TargetAddr,
 };
 
 use crate::{
     check_port,
+    id_server_udp::{has_new_id, may_confirm, LastKey, NewId, Replies},
     server::{check_zombie, new as new_server, ConnectionMeta, ServerPtr},
 };
 
 type Message = RendezvousMessage;
 
 const FAST_RETRY_TIMEOUT: u64 = 3_000;
+/// How long the ID server has to answer over TCP about this device's ID.
+const CONFIRM_TIMEOUT: u64 = 8_000;
+/// How long it has of that to start the key exchange.
+const EXCHANGE_TIMEOUT: u64 = if cfg!(test) { 500 } else { 5_000 };
+/// How often it is asked at most.
+const CONFIRM_INTERVAL: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 10 });
+/// How long another answer to a RegisterPk can follow UUID_MISMATCH when the
+/// server can't be asked.
+const OTHER_ANSWER_TIME: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3_000 });
 
 fn reconnect_wait(elapsed: Duration, timeout_ms: u64) -> Duration {
     Duration::from_millis(timeout_ms).saturating_sub(elapsed)
@@ -82,29 +96,145 @@ async fn ask_to_move_device(
     uuid: &[u8],
     pk: &[u8],
 ) -> ResultType<register_pk_response::Result> {
-    let host = check_port(host, RENDEZVOUS_PORT);
-    let mut conn = connect_tcp(host, CONNECT_TIMEOUT).await?;
-    let key = crate::get_key(true).await;
-    crate::secure_tcp(&mut conn, &key).await?;
-    let mut msg_out = Message::new();
-    msg_out.set_register_pk(RegisterPk {
+    let register_pk = RegisterPk {
         old_id: from.to_owned(),
         id: id.to_owned(),
         uuid: uuid.to_vec().into(),
         pk: pk.to_vec().into(),
         ..Default::default()
-    });
+    };
+    match ask_over_tcp(host, register_pk, Some(CONNECT_TIMEOUT)).await? {
+        Some(answer) => Ok(answer),
+        None => bail!("no key exchange"),
+    }
+}
+
+/// The server's answer to `register_pk` over a connection of its own:
+/// encrypted with its key when it starts the key exchange within `exchange`
+/// ms, and None when it doesn't. Without `exchange` it isn't encrypted.
+async fn ask_over_tcp(
+    host: &str,
+    register_pk: RegisterPk,
+    exchange: Option<u64>,
+) -> ResultType<Option<register_pk_response::Result>> {
+    let host = check_port(host, RENDEZVOUS_PORT);
+    let mut conn = connect_tcp(host, CONNECT_TIMEOUT).await?;
+    if let Some(ms) = exchange {
+        let key = crate::get_key(true).await;
+        match hbb_common::timeout(ms, crate::secure_tcp(&mut conn, &key)).await {
+            Ok(done) => done?,
+            Err(_) => return Ok(None),
+        }
+    }
+    let mut msg_out = Message::new();
+    msg_out.set_register_pk(register_pk);
     conn.send(&msg_out).await?;
     match crate::common::get_next_nonkeyexchange_msg(&mut conn, None).await {
         Some(Message {
             union: Some(rendezvous_message::Union::RegisterPkResponse(rpr)),
             ..
-        }) => Ok(rpr
-            .result
-            .enum_value()
-            .unwrap_or(register_pk_response::Result::SERVER_ERROR)),
+        }) => Ok(Some(
+            rpr.result
+                .enum_value()
+                .unwrap_or(register_pk_response::Result::SERVER_ERROR),
+        )),
         _ => bail!("no answer"),
     }
+}
+
+/// How this device asks the server about its ID: encrypted with the server's
+/// key, or without encryption when it has none.
+async fn confirm_exchange() -> Option<u64> {
+    let key = crate::get_key(true).await;
+    crate::common::get_rs_pk(&key).map(|_| EXCHANGE_TIMEOUT)
+}
+
+/// This device's RegisterPk for `id`, as a move from `old_id` if there is one.
+fn register_pk_of(old_id: &str, id: &str) -> RegisterPk {
+    RegisterPk {
+        old_id: old_id.to_owned(),
+        id: id.to_owned(),
+        uuid: hbb_common::get_uuid().into(),
+        pk: Config::get_key_pair().1.into(),
+        no_register_device: Config::no_register_device(),
+        ..Default::default()
+    }
+}
+
+/// Whether the ID server at `host`, asked over TCP, turns this device down
+/// under `id` (UUID_MISMATCH). None when it can't be asked: it takes no
+/// registration over TCP, or has no key exchange. False when it isn't reached.
+async fn mismatch_confirmed(host: &str, id: &str) -> Option<bool> {
+    use register_pk_response::Result as Answer;
+    let exchange = confirm_exchange().await;
+    let asked = ask_over_tcp(host, register_pk_of("", id), exchange);
+    match hbb_common::timeout(CONFIRM_TIMEOUT, asked).await {
+        Ok(Ok(Some(Answer::UUID_MISMATCH))) => Some(true),
+        // It takes no registration over TCP
+        Ok(Ok(Some(Answer::NOT_SUPPORT))) if exchange.is_none() => None,
+        Ok(Ok(Some(_))) => Some(false),
+        Ok(Ok(None)) => None,
+        failed => {
+            log::warn!("Could not ask {host} about this device's ID: {failed:?}");
+            Some(false)
+        }
+    }
+}
+
+/// Whether the ID server at `host`, asked over TCP, has this device under `new`
+/// and no longer under `old`.
+async fn new_id_confirmed(host: &str, old: &str, new: &str) -> bool {
+    let exchange = confirm_exchange().await;
+    let mut answers = Vec::new();
+    for id in [old, new] {
+        let asked = ask_over_tcp(host, register_pk_of(id, id), exchange);
+        match hbb_common::timeout(CONFIRM_TIMEOUT, asked).await {
+            Ok(Ok(Some(answer))) => answers.push(answer),
+            failed => {
+                log::warn!("Could not ask {host} about the ID {id}: {failed:?}");
+                return false;
+            }
+        }
+    }
+    has_new_id(answers[0], answers[1])
+}
+
+/// Asks the server about this device's ID, beside the loop that reads its
+/// messages. The loop gets the result (`new_ids`).
+/// `again` is for a server that couldn't be asked just before: only the time
+/// for another answer counts.
+fn look_into_id(host: String, said: NewId, again: bool, new_ids: mpsc::UnboundedSender<NewId>) {
+    static LAST: [std::sync::Mutex<Option<Instant>>; 2] =
+        [std::sync::Mutex::new(None), std::sync::Mutex::new(None)];
+    let last = &LAST[matches!(said, NewId::Given { .. }) as usize];
+    let interval = if again { OTHER_ANSWER_TIME } else { CONFIRM_INTERVAL };
+    if !may_confirm(&mut last.lock().unwrap(), Instant::now(), interval) {
+        return;
+    }
+    tokio::spawn(async move {
+        let other_answer = Instant::now() + OTHER_ANSWER_TIME;
+        let result = match said {
+            NewId::Another { not, .. } => {
+                let asked = if again { None } else { mismatch_confirmed(&host, &not).await };
+                match asked {
+                    Some(true) => NewId::Another { not, confirmed: true },
+                    Some(false) => return,
+                    None => {
+                        tokio::time::sleep_until(other_answer.into()).await;
+                        NewId::Another { not, confirmed: false }
+                    }
+                }
+            }
+            NewId::Given { old, new } => {
+                if !new_id_confirmed(&host, &old, &new).await {
+                    log::warn!("The ID {new} isn't confirmed by {host}");
+                    return;
+                }
+                NewId::Given { old, new }
+            }
+        };
+        new_ids.send(result).ok();
+    });
 }
 
 /// The meta of a connection the ID server at `rendezvous` brought: peer to
@@ -126,6 +256,7 @@ fn connection_meta(
         is_kcp: false,
         nd_signed_id: Vec::new(),
         nd_caller_handshake: Vec::new(),
+        nd_takes_turns: false,
     }
 }
 
@@ -313,6 +444,10 @@ pub struct RendezvousMediator {
     host: String,
     host_prefix: String,
     keep_alive: i32,
+    /// Set while the server's messages come over UDP: where [`look_into_id`]
+    /// sends its result.
+    nd_udp: Option<mpsc::UnboundedSender<NewId>>,
+    nd_last_key: LastKey,
 }
 
 impl RendezvousMediator {
@@ -465,12 +600,16 @@ impl RendezvousMediator {
         let host = check_port(&host, RENDEZVOUS_PORT);
         log::info!("start udp: {host}");
         let (mut socket, mut addr) = new_udp_for(&host, CONNECT_TIMEOUT).await?;
+        let (new_ids, mut looked_into) = mpsc::unbounded_channel();
         let mut rz = Self {
             addr: addr.clone(),
             host: host.clone(),
             host_prefix: Self::get_host_prefix(&host),
             keep_alive: crate::DEFAULT_KEEP_ALIVE,
+            nd_udp: Some(new_ids),
+            nd_last_key: Default::default(),
         };
+        let mut replies = Replies::new(&addr);
 
         let mut timer = crate::rustdesk_interval(interval(crate::TIMER_OUT));
         const MIN_REG_TIMEOUT: i64 = 3_000;
@@ -519,13 +658,8 @@ impl RendezvousMediator {
                     match n {
                         Some(Ok((bytes, from))) => {
                             if let Ok(msg) = Message::parse_from_bytes(&bytes) {
-                                // The nudge counts only from the ID server
-                                if from != addr && msg.has_nd_heartbeat_now() {
-                                    log::debug!("Ignored a heartbeat nudge from {from:?}, not from the ID server");
-                                    continue;
-                                }
-                                if from != addr && msg.has_peer_discovery() {
-                                    log::warn!("Ignored a peer discovery message from {from:?}, not from the ID server");
+                                // Also finds the server's other address
+                                if !replies.count(&from, &msg) {
                                     continue;
                                 }
                                 rz.handle_resp(msg.union, Sink::Framed(&mut socket, &addr), &server, &mut update_latency).await?;
@@ -539,6 +673,9 @@ impl RendezvousMediator {
                         },
                     }
                 },
+                Some(new_id) = looked_into.recv() => {
+                    rz.take_new_id(new_id, Sink::Framed(&mut socket, &addr)).await?;
+                }
                 _ = timer.tick() => {
                     if SHOULD_EXIT.load(Ordering::SeqCst) {
                         break;
@@ -574,12 +711,16 @@ impl RendezvousMediator {
                                         socket = s;
                                         rz.addr = new_addr.clone();
                                         addr = new_addr;
+                                        replies = Replies::new(&addr);
                                     }
                                     last_dns_check = Instant::now();
                                 }
                             } else if fails >= MAX_FAILS1 {
                                 Config::update_latency(&host, 0);
                                 old_latency = 0;
+                            }
+                            if let Some(question) = replies.question() {
+                                Sink::Framed(&mut socket, &addr).send(&question).await?;
                             }
                         }
                         rz.register_peer(Sink::Framed(&mut socket, &addr)).await?;
@@ -613,6 +754,7 @@ impl RendezvousMediator {
             Some(rendezvous_message::Union::RegisterPkResponse(rpr)) => {
                 update_latency();
                 crate::hbbs_http::neodesk::note_register_pk_answer(rpr.result.enum_value().ok());
+                let turned_down = self.nd_last_key.answer(rpr.result.enum_value().ok());
                 match rpr.result.enum_value() {
                     Ok(register_pk_response::Result::OK) => {
                         Config::set_key_confirmed(true);
@@ -624,7 +766,16 @@ impl RendezvousMediator {
                         reset_needs_deploy_notification();
                     }
                     Ok(register_pk_response::Result::UUID_MISMATCH) => {
-                        self.handle_uuid_mismatch(sink).await?;
+                        match self.nd_udp.clone() {
+                            None => self.handle_uuid_mismatch(sink).await?,
+                            Some(new_ids) if turned_down => {
+                                let not = Config::get_id();
+                                let said = NewId::Another { not, confirmed: false };
+                                let again = self.nd_last_key != LastKey::TurnedDown(0);
+                                look_into_id(self.host.clone(), said, again, new_ids);
+                            }
+                            Some(_) => {}
+                        }
                     }
                     Ok(register_pk_response::Result::NOT_DEPLOYED) => {
                         if !NEEDS_DEPLOY.load(Ordering::SeqCst) {
@@ -691,10 +842,15 @@ impl RendezvousMediator {
                 crate::hbbs_http::sync::nudge();
             }
             Some(rendezvous_message::Union::PeerDiscovery(pd)) => {
-                if let Some(id) = id_change(&pd, &Config::get_id()) {
-                    log::info!("The console changed this device's ID to {id}");
-                    Config::set_key_confirmed(false);
-                    Config::set_id(&id);
+                let old = Config::get_id();
+                if let Some(new) = id_change(&pd, &old) {
+                    let given = NewId::Given { old, new };
+                    match &self.nd_udp {
+                        Some(new_ids) => {
+                            look_into_id(self.host.clone(), given, false, new_ids.clone())
+                        }
+                        None => self.take_new_id(given, sink).await?,
+                    }
                 }
             }
             _ => {}
@@ -713,6 +869,8 @@ impl RendezvousMediator {
             host: host.clone(),
             host_prefix: Self::get_host_prefix(&host),
             keep_alive: crate::DEFAULT_KEEP_ALIVE,
+            nd_udp: None,
+            nd_last_key: Default::default(),
         };
         let mut timer = crate::rustdesk_interval(interval(crate::TIMER_OUT));
         let mut last_register_sent: Option<Instant> = None;
@@ -840,10 +998,25 @@ impl RendezvousMediator {
             peer_addr,
             secure,
             is_ipv4(&self.addr),
-            meta,
+            self.with_turns(meta),
         )
         .await;
         Ok(())
+    }
+
+    /// The meta of a connection over the relay or IPv6. While the server's
+    /// messages come over UDP its login tries take turns (login_turns.rs).
+    fn with_turns(&self, meta: ConnectionMeta) -> ConnectionMeta {
+        ConnectionMeta {
+            nd_takes_turns: self.nd_udp.is_some(),
+            ..meta
+        }
+    }
+
+    /// Whether IPv6 is offered to the caller: over UDP not while there are
+    /// rules about addresses. IPv4 and the relay remain.
+    fn takes_ipv6(&self) -> bool {
+        self.nd_udp.is_none() || !crate::server::has_address_rules()
     }
 
     async fn handle_intranet(&self, fla: FetchLocalAddr, server: ServerPtr) -> ResultType<()> {
@@ -863,12 +1036,12 @@ impl RendezvousMediator {
             fla.controlled_context.clone().into_option(),
             &self.host,
         );
-        if peer_addr_v6.port() > 0 && !relay {
+        if peer_addr_v6.port() > 0 && !relay && self.takes_ipv6() {
             socket_addr_v6 = start_ipv6(
                 peer_addr_v6,
                 addr,
                 server.clone(),
-                meta.clone(),
+                self.with_turns(meta.clone()),
                 UDP_PUNCHES.take(),
             )
             .await;
@@ -965,7 +1138,7 @@ impl RendezvousMediator {
             || (config::is_disable_tcp_listen() && ph.udp_port <= 0);
         let punch_udp = !relay_v4 && ph.udp_port > 0;
         let punch_tcp = !relay_v4 && ph.udp_port <= 0;
-        let punch_v6 = peer_addr_v6.port() > 0 && !relay;
+        let punch_v6 = peer_addr_v6.port() > 0 && !relay && self.takes_ipv6();
         let (slot_udp, slot_v6) = UDP_PUNCHES.take_pair(punch_udp, punch_v6);
         let slot_tcp = punch_tcp.then(|| TCP_PUNCHES.take()).flatten();
         if punch_v6 {
@@ -973,7 +1146,7 @@ impl RendezvousMediator {
                 peer_addr_v6,
                 peer_addr,
                 server.clone(),
-                meta.clone(),
+                self.with_turns(meta.clone()),
                 slot_v6,
             )
             .await;
@@ -1102,6 +1275,7 @@ impl RendezvousMediator {
             ..Default::default()
         });
         socket.send(&msg_out).await?;
+        self.nd_last_key.sent();
         SENT_REGISTER_PK.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -1122,6 +1296,31 @@ impl RendezvousMediator {
         Config::set_host_key_confirmed(&self.host_prefix, false);
     }
 
+    /// Takes another ID, when this device still has the one it was about.
+    async fn take_new_id(&mut self, new_id: NewId, socket: Sink<'_>) -> ResultType<()> {
+        match new_id {
+            NewId::Another { not, confirmed } => {
+                if Config::get_id() != not {
+                    return Ok(());
+                }
+                let sure = if confirmed { Some(true) } else { self.nd_last_key.no_other_answer() };
+                match sure {
+                    Some(true) => self.handle_uuid_mismatch(socket).await?,
+                    Some(false) => self.register_pk(socket).await?,
+                    None => {} // another answer of the server came meanwhile
+                }
+            }
+            NewId::Given { old, new } => {
+                if Config::get_id() == old {
+                    log::info!("The console changed this device's ID to {new}");
+                    Config::set_key_confirmed(false);
+                    Config::set_id(&new);
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn handle_uuid_mismatch(&mut self, socket: Sink<'_>) -> ResultType<()> {
         {
             let mut solving = SOLVING_PK_MISMATCH.lock().await;
@@ -1129,6 +1328,7 @@ impl RendezvousMediator {
                 log::info!("UUID_MISMATCH received from {}", self.host);
                 Config::set_key_confirmed(false);
                 Config::update_id();
+                self.nd_last_key = Default::default();
                 *solving = self.host.clone();
             } else {
                 return Ok(());
@@ -1622,6 +1822,8 @@ mod tests {
             host: host.to_string(),
             host_prefix: "refused-key-test".to_owned(),
             keep_alive: 0,
+            nd_udp: None,
+            nd_last_key: Default::default(),
         };
         Config::set_key_confirmed(true);
         Config::set_host_key_confirmed("refused-key-test", true);
@@ -1671,6 +1873,8 @@ mod tests {
             host: host.to_string(),
             host_prefix: "approval-test".to_owned(),
             keep_alive: 0,
+            nd_udp: None,
+            nd_last_key: Default::default(),
         };
         let answer = |result: register_pk_response::Result| RendezvousMessage {
             union: Some(rendezvous_message::Union::RegisterPkResponse(RegisterPkResponse {
@@ -1708,6 +1912,269 @@ mod tests {
             config::get_online_state()
         );
         super::NEEDS_DEPLOY.store(false, Ordering::SeqCst);
+    }
+
+    fn message(union: hbb_common::rendezvous_proto::rendezvous_message::Union) -> RendezvousMessage {
+        RendezvousMessage { union: Some(union), ..Default::default() }
+    }
+
+    fn pk_answer(result: hbb_common::rendezvous_proto::register_pk_response::Result) -> RendezvousMessage {
+        use hbb_common::rendezvous_proto::{rendezvous_message::Union, RegisterPkResponse};
+        message(Union::RegisterPkResponse(RegisterPkResponse {
+            result: result.into(),
+            ..Default::default()
+        }))
+    }
+
+    /// The ID server's TCP side: encrypted with the key it gives this
+    /// device, it answers each RegisterPk with what `answer` says.
+    async fn tcp_server(
+        answer: fn(&hbb_common::rendezvous_proto::RegisterPk) -> hbb_common::rendezvous_proto::register_pk_response::Result,
+    ) -> String {
+        use hbb_common::{
+            config::Config,
+            rendezvous_proto::{rendezvous_message::Union, KeyExchange},
+            sodiumoxide::crypto::{box_, sign},
+            tcp::{new_listener, Encrypt, FramedStream},
+        };
+        let (pk, sk) = sign::gen_keypair();
+        Config::set_option("key".to_owned(), crate::encode64(pk.0));
+        let listener = new_listener("127.0.0.1:0", false).await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            while let Ok((stream, addr)) = listener.accept().await {
+                let mut stream = FramedStream::from(stream, addr);
+                let (our_pk, our_sk) = box_::gen_keypair();
+                stream
+                    .send(&message(Union::KeyExchange(KeyExchange {
+                        keys: vec![sign::sign(&our_pk.0, &sk).into()],
+                        ..Default::default()
+                    })))
+                    .await
+                    .unwrap();
+                while let Some(Ok(bytes)) = stream.next_timeout(3000).await {
+                    match RendezvousMessage::parse_from_bytes(&bytes).unwrap().union {
+                        Some(Union::KeyExchange(ex)) => {
+                            stream.set_key(Encrypt::decode(&ex.keys[1], &ex.keys[0], &our_sk).unwrap())
+                        }
+                        Some(Union::RegisterPk(rpk)) => {
+                            stream.send(&pk_answer(answer(&rpk))).await.unwrap()
+                        }
+                        other => panic!("unexpected {other:?}"),
+                    }
+                }
+            }
+        });
+        host
+    }
+
+    /// The device's ID after `rounds` of messages from the ID server at
+    /// `host`, each in answer to its last RegisterPk.
+    async fn id_after(host: &str, udp: bool, rounds: Vec<Vec<RendezvousMessage>>) -> String {
+        use hbb_common::{config::Config, udp::FramedSocket};
+        let mut socket = FramedSocket::new("127.0.0.1:0").await.unwrap();
+        let target = socket.local_addr().unwrap().into_target_addr().unwrap();
+        let mut mediator = RendezvousMediator {
+            addr: target.clone(),
+            host: host.to_owned(),
+            host_prefix: "id-test".to_owned(),
+            keep_alive: 0,
+            nd_udp: None,
+            nd_last_key: super::LastKey::Open(0),
+        };
+        Config::set_id("111222333");
+        super::NEEDS_DEPLOY.store(false, Ordering::SeqCst);
+        *super::SOLVING_PK_MISMATCH.lock().await = "".to_owned();
+        let server = crate::server::new_for_test();
+        for messages in rounds {
+            let (new_ids, mut looked_into) = super::mpsc::unbounded_channel();
+            mediator.nd_udp = udp.then_some(new_ids);
+            for message in messages {
+                let sink = super::Sink::Framed(&mut socket, &target);
+                mediator.handle_resp(message.union, sink, &server, &mut || {}).await.unwrap();
+            }
+            // Ends without a result when nothing looks into it any more
+            mediator.nd_udp = None;
+            if let Some(new_id) = looked_into.recv().await {
+                let sink = super::Sink::Framed(&mut socket, &target);
+                mediator.take_new_id(new_id, sink).await.unwrap();
+            }
+        }
+        *super::SOLVING_PK_MISMATCH.lock().await = "".to_owned();
+        Config::get_id()
+    }
+
+    fn new_id_from_console() -> RendezvousMessage {
+        message(hbb_common::rendezvous_proto::rendezvous_message::Union::PeerDiscovery(PeerDiscovery {
+            cmd: "change_id".to_owned(),
+            id: "office-pc".to_owned(),
+            misc: "111222333".to_owned(),
+            ..Default::default()
+        }))
+    }
+
+    #[tokio::test]
+    async fn the_id_changes_when_the_server_confirms_it() {
+        let _config = own_config();
+        use hbb_common::rendezvous_proto::register_pk_response::Result as Answer;
+        let mismatch = || vec![vec![pk_answer(Answer::UUID_MISMATCH)]];
+        let new_id = || vec![vec![new_id_from_console()]];
+        // The server has this device under its ID
+        let server = tcp_server(|rpk| match rpk.old_id.as_str() {
+            "" => Answer::OK,
+            "111222333" => Answer::ID_EXISTS,
+            _ => Answer::NOT_SUPPORT,
+        })
+        .await;
+        assert_eq!(id_after(&server, true, mismatch()).await, "111222333");
+        assert_eq!(id_after(&server, true, new_id()).await, "111222333");
+        // It has another device under it, and this one under the new ID
+        let server = tcp_server(|rpk| match rpk.old_id.as_str() {
+            "" => Answer::UUID_MISMATCH,
+            "office-pc" => Answer::ID_EXISTS,
+            _ => Answer::NOT_SUPPORT,
+        })
+        .await;
+        assert_ne!(id_after(&server, true, mismatch()).await, "111222333");
+        assert_eq!(id_after(&server, true, new_id()).await, "office-pc");
+        // It can't be reached now
+        let nobody = "127.0.0.1:9";
+        assert_eq!(id_after(nobody, true, mismatch()).await, "111222333");
+        assert_eq!(id_after(nobody, true, new_id()).await, "111222333");
+        // Over the encrypted connection the new ID is taken at once
+        assert_eq!(id_after(nobody, false, new_id()).await, "office-pc");
+    }
+
+    /// A cloned computer gets an ID of its own, and the others keep theirs.
+    #[tokio::test]
+    async fn a_server_without_a_key_exchange_gives_a_clone_its_own_id() {
+        let _config = own_config();
+        use hbb_common::{config::Config, rendezvous_proto::register_pk_response::Result as Answer};
+        let answers = |answers: &[Answer]| answers.iter().map(|a| pk_answer(*a)).collect::<Vec<_>>();
+        let turned_down = |times: usize| vec![answers(&[Answer::UUID_MISMATCH]); times];
+        // A server without a key exchange: it waits for the first message and
+        // takes no registration over TCP
+        let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false).await.unwrap();
+        let plain = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            while let Ok((stream, addr)) = listener.accept().await {
+                let mut stream = hbb_common::tcp::FramedStream::from(stream, addr);
+                tokio::spawn(async move {
+                    while let Some(Ok(_)) = stream.next().await {
+                        stream.send(&pk_answer(Answer::NOT_SUPPORT)).await.ok();
+                    }
+                });
+            }
+        });
+        for key in ["".to_owned(), crate::encode64([7u8; 32])] {
+            Config::set_option("key".to_owned(), key.clone());
+            assert_ne!(id_after(&plain, true, turned_down(3)).await, "111222333", "{key}");
+            assert_eq!(id_after(&plain, true, turned_down(2)).await, "111222333", "{key}");
+            for other in [Answer::OK, Answer::NOT_DEPLOYED] {
+                let mut both = turned_down(2);
+                both.push(answers(&[Answer::UUID_MISMATCH, other]));
+                assert_eq!(id_after(&plain, true, both).await, "111222333", "{key}");
+                let late = vec![answers(&[other, Answer::UUID_MISMATCH])];
+                assert_eq!(id_after(&plain, true, late).await, "111222333", "{key}");
+            }
+            // It is down
+            assert_eq!(id_after("127.0.0.1:9", true, turned_down(3)).await, "111222333", "{key}");
+        }
+        super::NEEDS_DEPLOY.store(false, Ordering::SeqCst);
+    }
+
+    /// The next message of the device on the server's UDP socket.
+    async fn from_device(
+        server: &tokio::net::UdpSocket,
+    ) -> (RendezvousMessage, std::net::SocketAddr) {
+        let mut buf = [0u8; 4096];
+        let (n, device) = hbb_common::timeout(10_000, server.recv_from(&mut buf))
+            .await
+            .expect("the device registers")
+            .unwrap();
+        (RendezvousMessage::parse_from_bytes(&buf[..n]).unwrap(), device)
+    }
+
+    /// A device that registers at `host` over UDP. Tests beside this one
+    /// restart the loop; it starts anew then, as in start_all.
+    fn device_at(host: String) -> tokio::task::JoinHandle<()> {
+        hbb_common::config::Config::set_key_confirmed(false);
+        super::NEEDS_DEPLOY.store(false, Ordering::SeqCst);
+        tokio::spawn(async move {
+            loop {
+                super::SHOULD_EXIT.store(false, Ordering::SeqCst);
+                let server = crate::server::new_for_test();
+                RendezvousMediator::start_udp(server, host.clone()).await.ok();
+            }
+        })
+    }
+
+    async fn confirmed_within(ms: u64) -> bool {
+        for _ in 0..ms / 50 {
+            if hbb_common::config::Config::get_key_confirmed() {
+                return true;
+            }
+            hbb_common::sleep(0.05).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn the_id_servers_answer_confirms_the_key() {
+        let _config = own_config();
+        use hbb_common::rendezvous_proto::register_pk_response::Result as Answer;
+        let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let other = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let device = device_at(server.local_addr().unwrap().to_string());
+        let (registration, mut address) = from_device(&server).await;
+        assert!(registration.has_register_pk());
+        let ok = pk_answer(Answer::OK).write_to_bytes().unwrap();
+        other.send_to(&ok, address).await.unwrap();
+        assert!(!confirmed_within(500).await, "the server didn't answer yet");
+        let mut counts = false;
+        for _ in 0..3 {
+            server.send_to(&ok, address).await.unwrap();
+            counts = confirmed_within(1_000).await;
+            if counts {
+                break;
+            }
+            address = from_device(&server).await.1;
+        }
+        assert!(counts, "the server's answer counts");
+        device.abort();
+    }
+
+    #[tokio::test]
+    async fn a_server_that_answers_from_another_address_keeps_its_devices() {
+        let _config = own_config();
+        use hbb_common::rendezvous_proto::register_pk_response::Result as Answer;
+        let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let second = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let device = device_at(server.local_addr().unwrap().to_string());
+        let answering = tokio::spawn(async move {
+            loop {
+                let (msg, address) = from_device(&server).await;
+                let answer = if msg.has_hc() { msg } else { pk_answer(Answer::OK) };
+                second.send_to(&answer.write_to_bytes().unwrap(), address).await.unwrap();
+            }
+        });
+        assert!(confirmed_within(20_000).await, "the server confirms the key");
+        answering.abort();
+        device.abort();
+    }
+
+    #[test]
+    fn login_tries_take_turns_while_messages_come_over_udp() {
+        let mediator = |udp: bool| RendezvousMediator {
+            addr: "127.0.0.1:21116".parse::<std::net::SocketAddr>().unwrap().into_target_addr().unwrap(),
+            host: String::new(),
+            host_prefix: String::new(),
+            keep_alive: 0,
+            nd_udp: udp.then(|| super::mpsc::unbounded_channel().0),
+            nd_last_key: Default::default(),
+        };
+        assert!(mediator(true).with_turns(connection_meta(None, None, "")).nd_takes_turns);
+        assert!(!mediator(false).with_turns(connection_meta(None, None, "")).nd_takes_turns);
     }
 
     // The pools are statics and the tests run in parallel: the ones that count them take turns.
@@ -1769,6 +2236,8 @@ mod tests {
             host: host.to_string(),
             host_prefix: String::new(),
             keep_alive: 0,
+            nd_udp: None,
+            nd_last_key: Default::default(),
         };
         let msg_punch = PunchHoleSent {
             socket_addr_v6: bytes::Bytes::from_static(b"v6"),

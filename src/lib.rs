@@ -77,6 +77,8 @@ mod nd_packet;
 mod nd_login_error;
 /// The oldest key exchange version the server accepts from a peer (kx_minimum.rs)
 mod kx_minimum;
+#[cfg(not(any(target_os = "ios")))]
+mod id_server_udp;
 /// Whether the server may use the service's full rights (server_rights.rs)
 mod server_rights;
 mod lang;

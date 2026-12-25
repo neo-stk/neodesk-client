@@ -924,6 +924,12 @@ pub fn org_policy_allows_switch(name: &str) -> bool {
     companion::session_rules().allows_switch(name)
 }
 
+/// Whether the organization has rules about IP ranges.
+pub fn org_policy_has_ip_rules() -> bool {
+    let rules = companion::session_rules();
+    rules.ranges.is_some() || rules.blocked.map_or(true, |blocked| !blocked.is_empty())
+}
+
 /// Why the organization's IP ranges keep a connection from `ip` out, None
 /// when they don't.
 pub fn org_policy_refuses_ip(ip: std::net::IpAddr) -> Option<crate::server::ip_lists::Refused> {

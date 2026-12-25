@@ -97,6 +97,9 @@ const MAX_UNAUTHORIZED_CONNS: usize = 64;
 /// of addresses passes it, and the bound above is what holds. Meaningful only while the
 /// address is the controller's own, which punch and relay messages carry today.
 const MAX_UNAUTHORIZED_CONNS_PER_ADDR: usize = 16;
+/// Of those, how many the callers that take turns (login_turns.rs) hold
+/// together, so that the others keep room.
+const MAX_UNAUTHORIZED_TURN_CONNS: usize = 32;
 /// The largest message a connection may send before it authorizes. Until then a peer sends only
 /// a public key, a login request, a test delay and a close reason, none of which carries an
 /// unbounded field - a server hands the login request's avatar out as a URL, and only a custom
@@ -125,13 +128,26 @@ struct UnauthorizedShared {
 /// place that is still occupied. At most one connection is ever on its way out, so a burst of
 /// refused arrivals clears no more room than a single one. The controller retries on its own.
 pub fn admit_unauthorized(id: i32, ip: IpAddr) -> Option<UnauthorizedID> {
+    admit(id, ip, false)
+}
+
+/// The same for a caller that takes turns (login_turns.rs). At the limit of
+/// these the oldest of them makes room, and no other connection.
+pub fn admit_in_turn(id: i32, ip: IpAddr) -> Option<UnauthorizedID> {
+    admit(id, ip, true)
+}
+
+fn admit(id: i32, ip: IpAddr, in_turn: bool) -> Option<UnauthorizedID> {
     let mut conns = UNAUTHORIZED_CONNS.lock().unwrap();
-    if conns.iter().filter(|(_, held, _)| *held == ip).count() >= MAX_UNAUTHORIZED_CONNS_PER_ADDR
+    let same_address = |held: &(i32, IpAddr, bool, _)| held.1 == ip && held.2 == in_turn;
+    if conns.iter().filter(|held| same_address(held)).count() >= MAX_UNAUTHORIZED_CONNS_PER_ADDR
     {
         return None;
     }
-    if conns.len() >= MAX_UNAUTHORIZED_CONNS {
-        if let Some((_, _, oldest)) = conns.first() {
+    let turns_full =
+        in_turn && conns.iter().filter(|held| held.2).count() >= MAX_UNAUTHORIZED_TURN_CONNS;
+    if turns_full || conns.len() >= MAX_UNAUTHORIZED_CONNS {
+        if let Some((_, _, _, oldest)) = conns.iter().find(|held| held.2 || !turns_full) {
             if !oldest.evicted.swap(true, Ordering::AcqRel) {
                 oldest.notify.notify_one();
             }
@@ -142,7 +158,7 @@ pub fn admit_unauthorized(id: i32, ip: IpAddr) -> Option<UnauthorizedID> {
         evicted: AtomicBool::new(false),
         notify: hbb_common::tokio::sync::Notify::new(),
     });
-    conns.push((id, ip, shared.clone()));
+    conns.push((id, ip, in_turn, shared.clone()));
     Some(UnauthorizedID { id, shared })
 }
 
@@ -166,7 +182,7 @@ impl Drop for UnauthorizedID {
         UNAUTHORIZED_CONNS
             .lock()
             .unwrap()
-            .retain(|(id, _, _)| *id != self.id);
+            .retain(|(id, ..)| *id != self.id);
     }
 }
 
@@ -223,7 +239,7 @@ async fn login_deadline(authorized: bool, started: Instant) {
 
 lazy_static::lazy_static! {
     // Connections between accept and authorization, oldest first; see admit_unauthorized.
-    static ref UNAUTHORIZED_CONNS: Mutex<Vec<(i32, IpAddr, Arc<UnauthorizedShared>)>> = Default::default();
+    static ref UNAUTHORIZED_CONNS: Mutex<Vec<(i32, IpAddr, bool, Arc<UnauthorizedShared>)>> = Default::default();
     // [0] password, [1] 2FA, [2] ID whitelist.
     // Bucket 2 is separate so its rejections do not touch the password / 2FA budgets. It is
     // decayed in `check_id_whitelist` and cleared on auth, never on a bare id match.
@@ -534,6 +550,8 @@ pub struct Connection {
     show_remote_cursor: bool,
     // by peer
     ip: String,
+    // Its login tries take turns (login_turns.rs)
+    nd_takes_turns: bool,
     // by peer
     disable_keyboard: bool,
     // by peer
@@ -785,6 +803,17 @@ fn ip_refusal(ip: std::net::IpAddr) -> Option<Refused> {
     ip_lists::refusal(ip, &Config::get_option(OPTION_IP_BLOCKLIST), &Config::get_option("whitelist"))
 }
 
+/// Whether this computer or its organization has rules about addresses.
+pub fn has_address_rules() -> bool {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if crate::onboard::org_policy_has_ip_rules() {
+        return true;
+    }
+    [OPTION_IP_BLOCKLIST, "whitelist"]
+        .iter()
+        .any(|option| Config::get_option(option).split(',').any(|entry| !entry.is_empty()))
+}
+
 /// Whether a caller at `ip` may connect now, as its login was checked.
 fn ip_allowed(ip: std::net::IpAddr) -> bool {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -860,6 +889,7 @@ impl Connection {
             is_kcp,
             nd_signed_id,
             nd_caller_handshake,
+            nd_takes_turns,
         } = meta;
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         let _ = relay_uuid;
@@ -944,6 +974,7 @@ impl Connection {
             follow_remote_window: false,
             multi_ui_session: false,
             ip: "".to_owned(),
+            nd_takes_turns,
             disable_audio: false,
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             enable_file_transfer: false,
@@ -2047,11 +2078,16 @@ impl Connection {
 
     // What `check_failure` consults: the source address, plus shared IPv6 prefixes.
     fn failure_keys(&self) -> Vec<String> {
-        let mut keys = vec![self.ip.clone()];
+        let mut keys = vec![self.failure_ip()];
         if let Some((p64, p56, p48)) = self.get_ipv6_prefixes() {
             keys.extend([p64, p56, p48]);
         }
         keys
+    }
+
+    // The source address among them.
+    fn failure_ip(&self) -> String {
+        super::login_turns::key(&self.ip, self.nd_takes_turns)
     }
 
     // Only this connection's own keys, so it stays O(1) instead of scanning the map.
@@ -6241,7 +6277,8 @@ impl Connection {
         let p56 = Ipv6Addr::from(mask_u128(as_u128, 56).to_be_bytes()).to_string() + "/56";
         let p48 = Ipv6Addr::from(mask_u128(as_u128, 48).to_be_bytes()).to_string() + "/48";
 
-        Some((p64, p56, p48))
+        let key = |prefix: String| super::login_turns::key(&prefix, self.nd_takes_turns);
+        Some((key(p64), key(p56), key(p48)))
     }
 
     fn bump_failure_entry(mut cur: (i32, i32, i32), time: i32) -> (i32, i32, i32) {
@@ -6275,6 +6312,10 @@ impl Connection {
             return;
         }
 
+        if self.nd_takes_turns {
+            super::login_turns::note(i, !remove);
+        }
+        let ip = self.failure_ip();
         let map_mutex = &LOGIN_FAILURES[i];
         if remove {
             if failure.0 != 0 {
@@ -6283,9 +6324,9 @@ impl Connection {
                     m.remove(&p64);
                     m.remove(&p56);
                     m.remove(&p48);
-                    m.remove(&self.ip);
+                    m.remove(&ip);
                 } else {
-                    map_mutex.lock().unwrap().remove(&self.ip);
+                    map_mutex.lock().unwrap().remove(&ip);
                 }
             }
             return;
@@ -6297,13 +6338,13 @@ impl Connection {
                 let cur = m.get(&key).copied().unwrap_or((0, 0, 0));
                 m.insert(key, Self::bump_failure_entry(cur, time));
             }
-            let current_ip = m.get(&self.ip).copied().unwrap_or((0, 0, 0));
-            m.insert(self.ip.clone(), Self::bump_failure_entry(current_ip, time));
+            let current_ip = m.get(&ip).copied().unwrap_or((0, 0, 0));
+            m.insert(ip, Self::bump_failure_entry(current_ip, time));
         } else {
             // Re-read the full IP bucket in case another failed attempt updated it.
             let mut m = map_mutex.lock().unwrap();
-            let current_ip = m.get(&self.ip).copied().unwrap_or((0, 0, 0));
-            m.insert(self.ip.clone(), Self::bump_failure_entry(current_ip, time));
+            let current_ip = m.get(&ip).copied().unwrap_or((0, 0, 0));
+            m.insert(ip, Self::bump_failure_entry(current_ip, time));
         }
     }
 
@@ -6404,7 +6445,7 @@ impl Connection {
         let failure = LOGIN_FAILURES[i]
             .lock()
             .unwrap()
-            .get(&self.ip)
+            .get(&self.failure_ip())
             .copied()
             .unwrap_or((0, 0, 0));
 
@@ -6429,6 +6470,9 @@ impl Connection {
                             "name": self.lr.my_name.clone(),
                 }),
             );
+            false
+        } else if self.nd_takes_turns && !super::login_turns::wait_for_turn(i).await {
+            self.send_login_error("Please try 1 minute later").await;
             false
         } else {
             true
@@ -10378,6 +10422,20 @@ mod test {
         assert!(held[0].is_evicted());
         assert!(held[1..].iter().all(|u| !u.is_evicted()));
         assert!(!newcomer.is_evicted());
+    }
+
+    #[test]
+    fn callers_that_take_turns_leave_room_for_the_others() {
+        let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let address = |i: i32| -> IpAddr { format!("203.0.113.{i}").parse().unwrap() };
+        let there = admit_unauthorized(4_000_000, address(1)).unwrap();
+        let in_turn: Vec<_> = (0..MAX_UNAUTHORIZED_TURN_CONNS as i32)
+            .map(|i| admit_in_turn(4_000_001 + i, address(i + 1)).unwrap())
+            .collect();
+        // One more, from yet another address: the oldest of them goes
+        assert!(admit_in_turn(4_000_100, address(200)).is_none());
+        assert!(in_turn[0].is_evicted() && !there.is_evicted());
+        assert!(admit_unauthorized(4_000_101, address(1)).is_some());
     }
 
     #[test]
