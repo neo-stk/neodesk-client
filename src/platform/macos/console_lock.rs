@@ -16,9 +16,14 @@ pub fn is_locked(ioreg: &str) -> bool {
     }
 }
 
+/// The user ID of the login window's entry while nobody is signed in: the
+/// window server's own account.
+pub const WINDOW_SERVER: u32 = 88;
+
 /// Whether an account besides the login window has a session. The login window
 /// has an entry too: nobody finished signing in there, and it names no account
-/// of a person.
+/// of a person. macOS 15 calls it "unknown", which a person's account could be
+/// called as well, so there the user ID decides.
 pub fn names_an_account(ioreg: &str) -> bool {
     let Some((_, users)) = ioreg.split_once("\"IOConsoleUsers\"") else { return false };
     let users = users.lines().next().unwrap_or(users);
@@ -29,7 +34,10 @@ pub fn names_an_account(ioreg: &str) -> bool {
         };
         let done = matches!(value("kCGSessionLoginDoneKey"), Some("Yes" | "true"));
         let name = value("kCGSSessionUserNameKey").unwrap_or("");
-        let of_the_system = name.is_empty() || name.starts_with('_') || matches!(name, "loginwindow" | "root");
+        let of_the_system = name.is_empty()
+            || name.starts_with('_')
+            || matches!(name, "loginwindow" | "root")
+            || value("kCGSSessionUserIDKey").and_then(|id| id.parse().ok()) == Some(WINDOW_SERVER);
         done || !of_the_system
     })
 }
@@ -99,6 +107,17 @@ mod tests {
         assert!(says_no_session(over_ssh, nobody));
         assert!(!says_no_session(over_ssh, ioreg) && !says_no_session(over_ssh, "+-o Root\n"));
         assert!(!says_no_session("", nobody) && !says_no_session("Operation not permitted", nobody));
+
+        // At the login window, with nobody signed in
+        let window = "      \"IOConsoleLocked\" = Yes\n      \"IOConsoleUsers\" = ({\"kCGSSessionOnConsoleKey\"=Yes,\"CGSSessionUniqueSessionUUID\"=\"152742F2-AF3D-4C38-8705-5A440542E444\",\"kSCSecuritySessionID\"=100080,\"kCGSessionLongUserNameKey\"=\"Unknown User\",\"kCGSSessionSecureInputPID\"=10018,\"kCGSessionLoginDoneKey\"=No,\"kCGSSessionUserIDKey\"=88,\"kCGSSessionAuditIDKey\"=100080,\"kCGSSessionIDKey\"=257,\"kCGSSessionGroupIDKey\"=88,\"kCGSSessionUserNameKey\"=\"unknown\"})\n";
+        assert!(!names_an_account(window) && says_no_session(over_ssh, window));
+        assert_eq!(audit_sessions(window), Some(vec![(100_080, 88)]));
+        // A person whose account has that name, and one who signs in just now
+        assert!(names_an_account(&window.replace("UserIDKey\"=88", "UserIDKey\"=501")));
+        assert!(names_an_account(&window.replace("LoginDoneKey\"=No", "LoginDoneKey\"=Yes")));
+        // Somebody in the background, behind the login window
+        let behind = "{\"kCGSSessionUserNameKey\"=\"ana\",\"kCGSSessionOnConsoleKey\"=No,\"kCGSessionLoginDoneKey\"=Yes,\"kCGSSessionUserIDKey\"=501}";
+        assert!(names_an_account(&window.replace("= ({", &format!("= ({behind},{{"))));
     }
 
     #[test]

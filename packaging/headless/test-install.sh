@@ -17,11 +17,13 @@ case "$FILE" in
   *.deb)
     prepare='export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq systemd >/dev/null'
     install="export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y --no-install-recommends /p/$FILE"
-    remove='apt-get remove -y neodesk-headless' ;;
+    remove='apt-get remove -y neodesk-headless'
+    kind=deb ;;
   *.rpm)
     prepare='dnf install -y -q systemd'
     install="dnf install -y /p/$FILE"
-    remove='dnf remove -y neodesk-headless' ;;
+    remove='dnf remove -y neodesk-headless'
+    kind=rpm ;;
   *) echo "not a deb or rpm: $FILE" >&2; exit 2 ;;
 esac
 cleanup() {
@@ -49,6 +51,9 @@ done
 echo "systemd in $IMAGE: $state"
 
 docker exec "$TAG" sh -c "$install" || fail "the package doesn't install"
+# Tells the updater that apt or dnf updates this install
+marker="$(docker exec "$TAG" sh -c 'cat /etc/neodesk/install-kind; stat -c "%U %a" /etc/neodesk/install-kind' | xargs || true)"
+[ "$marker" = "$kind root 644" ] || fail "/etc/neodesk/install-kind is '$marker', not '$kind root 644'"
 for _ in $(seq 30); do
   docker exec "$TAG" systemctl is-active --quiet neodesk && break
   sleep 1
