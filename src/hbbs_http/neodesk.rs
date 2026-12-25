@@ -1175,6 +1175,9 @@ pub async fn sync_device_policy() {
         if !companion {
             crate::onboard::companion::forget_full_client_policy();
         }
+        if crate::headless::ENABLED {
+            crate::headless::forget_policy();
+        }
         return;
     }
     let Some(token) = token else {

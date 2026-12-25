@@ -2063,7 +2063,7 @@ pub fn keep_service_options(
     incoming: &mut std::collections::HashMap<String, String>,
     current: &std::collections::HashMap<String, String>,
 ) {
-    for key in [OPTION_ORG_MANAGED, unattended_off::OPTION] {
+    for key in [OPTION_ORG_MANAGED, unattended_off::OPTION, crate::headless::OPTION_ORG_SHELL] {
         match current.get(key) {
             Some(value) => {
                 incoming.insert(key.to_owned(), value.clone());

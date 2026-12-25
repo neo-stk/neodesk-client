@@ -275,17 +275,63 @@ impl ShellPolicy {
     }
 }
 
+/// The policy in force; None before this process applied one, when the
+/// saved block counts ([`OPTION_ORG_SHELL`]).
 static POLICY: Mutex<Option<ShellPolicy>> = Mutex::new(None);
+
+/// The client option that keeps the shell block applied last, so a service
+/// that starts again goes by it before it has read the policy.
+pub const OPTION_ORG_SHELL: &str = "nd-org-shell";
 
 /// Keeps the shell block of a device policy answer.
 pub fn apply_policy(answer: &Value) {
     if ENABLED {
-        *POLICY.lock().unwrap() = Some(ShellPolicy::of(answer));
+        keep_policy(answer);
     }
 }
 
+fn keep_policy(answer: &Value) {
+    let block = answer.get("shell").filter(|block| block.is_object());
+    save_block(block.map(Value::to_string).unwrap_or_default());
+    *POLICY.lock().unwrap() = Some(ShellPolicy::of(answer));
+}
+
+fn save_block(block: String) {
+    if Config::get_option(OPTION_ORG_SHELL) != block {
+        Config::set_option(OPTION_ORG_SHELL.to_owned(), block);
+    }
+}
+
+/// No organization's policy applies any more.
+pub fn forget_policy() {
+    save_block(String::new());
+    *POLICY.lock().unwrap() = None;
+}
+
 pub fn policy() -> ShellPolicy {
-    POLICY.lock().unwrap().clone().unwrap_or_default()
+    let mut policy = POLICY.lock().unwrap();
+    policy.get_or_insert_with(|| saved_policy(&Config::get_option(OPTION_ORG_SHELL))).clone()
+}
+
+/// The policy of a saved shell block. One that can't be read opens no shell
+/// until the policy is read again.
+fn saved_policy(saved: &str) -> ShellPolicy {
+    if saved.is_empty() {
+        return ShellPolicy::default();
+    }
+    match serde_json::from_str::<Value>(saved) {
+        Ok(block) => ShellPolicy::of(&json!({ "shell": block })),
+        Err(err) => {
+            log::warn!("The saved shell policy can't be read: {err}");
+            ShellPolicy { allowed: false, ..Default::default() }
+        }
+    }
+}
+
+/// What a caller hears who opens a terminal while the organization's policy
+/// turns the shell off, whatever let them in; None while it is on.
+pub fn shell_off() -> Option<String> {
+    (!policy().allowed).then(|| refusal_words("shell_off", Kind::Terminal))
 }
 
 /// The account a terminal runs as: the vouch's `run_as`, else the
@@ -488,6 +534,25 @@ async fn ask_with(
 
 /// The decision for a passwordless relayed login of `kind`.
 pub async fn login(session: &str, secret: &str, kind: Kind) -> Decision {
+    under_policy(way_in(session, secret, kind).await, kind)
+}
+
+/// `decision` under the policy: no password opens a terminal while the shell
+/// is off. The server vouches for a terminal only while it is on, and its
+/// answer is newer than the policy read last.
+fn under_policy(decision: Decision, kind: Kind) -> Decision {
+    match decision {
+        Decision::Password if kind == Kind::Terminal => shell_off().map_or(Decision::Password, Decision::Refuse),
+        Decision::Allow { .. } if kind == Kind::Terminal => {
+            let on = ShellPolicy { allowed: true, ..policy() };
+            *POLICY.lock().unwrap() = Some(on);
+            decision
+        }
+        _ => decision,
+    }
+}
+
+async fn way_in(session: &str, secret: &str, kind: Kind) -> Decision {
     let policy = policy();
     if policy.login == "device_password" {
         return Decision::Password;
@@ -810,6 +875,42 @@ key=OLD
         let p = ShellPolicy::of(&json!({"shell": {"user": "deploy", "allowed": false, "login": "device_password", "files_allowed": false}}));
         assert_eq!(p, ShellPolicy { user: "deploy".into(), allowed: false, login: "device_password".into(), files_allowed: false });
         assert_eq!(ShellPolicy::of(&json!({"shell": {"user": "a b", "login": "other"}})), ShellPolicy::default());
+    }
+
+    /// While the organization turns the shell off, a password opens no
+    /// terminal, also after a restart and until the policy is read again.
+    /// Files stay with their own switch.
+    #[test]
+    fn no_password_opens_a_terminal_while_the_shell_is_off() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let off = Decision::Refuse(refusal_words("shell_off", Kind::Terminal));
+        let with_password = || under_policy(Decision::Password, Kind::Terminal);
+        forget_policy();
+        assert_eq!((shell_off(), with_password()), (None, Decision::Password));
+
+        keep_policy(&json!({"shell": {"user": "ops", "allowed": false, "login": "device_password"}}));
+        assert!(shell_off().is_some());
+        assert_eq!(with_password(), off);
+        assert_eq!(under_policy(Decision::Password, Kind::Files), Decision::Password);
+
+        // The service starts again
+        *POLICY.lock().unwrap() = None;
+        assert_eq!(with_password(), off);
+        assert_eq!((policy().user.as_str(), policy().login.as_str()), ("ops", "device_password"));
+        assert!(!saved_policy("{").allowed);
+
+        // Switched on: the server's newer word counts before the next read
+        let vouched = Decision::Allow { helper: "Ada".into(), run_as: "ops".into() };
+        assert_eq!(under_policy(vouched.clone(), Kind::Files), vouched);
+        assert!(shell_off().is_some());
+        assert_eq!(under_policy(vouched.clone(), Kind::Terminal), vouched);
+        assert_eq!(shell_off(), None);
+
+        keep_policy(&json!({"shell": {"allowed": false}}));
+        forget_policy();
+        assert_eq!(shell_off(), None);
+        assert_eq!(Config::get_option(OPTION_ORG_SHELL), "");
     }
 
     #[test]

@@ -110,6 +110,7 @@ NOT_TEXT = {
     "nd-update-notice-closed": "desktop_home_page.dart local option",
     "nd-org-managed": "onboard/mod.rs OPTION_ORG_MANAGED / scam_warning.dart",
     "nd-org-session-rules": "onboard/companion.rs SESSION_RULES_OPTION",
+    "nd-org-shell": "headless.rs OPTION_ORG_SHELL, the shell rules of the organization's policy",
     "nd-install-preset": "onboard/companion.rs PRESET_TAKEN",
     "nd-trusted-secret": "client.rs peer-config option, the caller's trusted-device secret for this device (#1298)",
     "nd-audit-file": "hbbs_http/sync.rs OPTION_AUDIT_FILE, the device audit file switch",
