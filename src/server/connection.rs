@@ -2396,6 +2396,7 @@ impl Connection {
         }
         let url = self.server_audit_conn.clone();
         let mut v = v;
+        super::audit_outbox::clip_texts(&mut v, super::audit_outbox::MAX_NAME);
         v["id"] = json!(Config::get_id());
         v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
         v["conn_id"] = json!(self.inner.id);
@@ -2448,10 +2449,15 @@ impl Connection {
         info["name"] = json!(self.lr.my_name.clone());
         info["num"] = json!(file_num);
         info["files"] = json!(files);
+        use super::audit_outbox::{clip_texts, MAX_NAME, MAX_PATH};
+        clip_texts(&mut info, MAX_NAME);
+        let mut peer_id = json!(self.lr.my_id);
+        clip_texts(&mut peer_id, MAX_NAME);
+        let path = hbb_common::audit::clip(path, MAX_PATH);
         let v = json!({
             "id":json!(Config::get_id()),
             "uuid":json!(crate::encode64(hbb_common::get_uuid())),
-            "peer_id":json!(self.lr.my_id),
+            "peer_id":peer_id,
             "conn_id":json!(self.inner.id()),
             "type": r#type as i8,
             "path":path,
@@ -2473,6 +2479,8 @@ impl Connection {
         if url.is_empty() {
             return;
         }
+        let mut info = info;
+        super::audit_outbox::clip_texts(&mut info, super::audit_outbox::MAX_NAME);
         let mut v = Value::default();
         v["id"] = json!(Config::get_id());
         v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
