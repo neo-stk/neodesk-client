@@ -66,7 +66,7 @@ class TicketsView extends StatefulWidget {
 
 class _TicketsViewState extends State<TicketsView> {
   bool _writing = false;
-  bool _justSent = false;
+  int? _sentId;
 
   NdTicketsModel get _m => widget.model;
 
@@ -94,9 +94,9 @@ class _TicketsViewState extends State<TicketsView> {
         key: ValueKey('rcv-ticket-${_m.openId}'),
         model: _m,
         actions: widget.actions,
-        justSent: _justSent,
+        justSent: _m.openId == _sentId,
         onBack: () {
-          _justSent = false;
+          _sentId = null;
           _m.closeTicket();
         },
       );
@@ -109,7 +109,7 @@ class _TicketsViewState extends State<TicketsView> {
         onSent: (id) {
           setState(() {
             _writing = false;
-            _justSent = true;
+            _sentId = id;
           });
           if (id != null) _m.openTicket(id);
         },
