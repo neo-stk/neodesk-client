@@ -8355,6 +8355,7 @@ pub enum AlarmAuditType {
     SessionScopeViolation = 9,
     IdWhitelist = 10,
     IpBlocked = 11,
+    // 12 says that an audit record is missing (audit_outbox.rs)
 }
 
 pub enum FileAuditType {

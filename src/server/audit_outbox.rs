@@ -9,6 +9,10 @@
 //! Then they go in that order, each with how long it waited. A server that has
 //! no key takes them as they are.
 //!
+//! One that is too large (HTTP 413), also with fewer files named, is lost. The
+//! server can't note that, because it refuses it before it knows whose it is.
+//! So the app sends a short record that says so in its place, once.
+//!
 //! Only the server's own word refuses a record for good, which is a sealed
 //! answer or one of a server without a key.
 //!
@@ -68,6 +72,11 @@ pub enum Attempt {
     TooLarge(String),
 }
 
+/// The type of the alarm that is none: it says that an audit record was too
+/// large and is missing (docs/hybrid-encryption.md in neodesk, Audit records).
+/// A server takes it sealed only, and one that doesn't know it refuses it.
+const RECORD_MISSING: i64 = 12;
+
 type Send = Box<dyn Fn(String, Value) -> BoxFuture<'static, Attempt> + std::marker::Send + Sync>;
 
 struct Record {
@@ -79,6 +88,8 @@ struct Record {
     happened: (Instant, SystemTime),
     tries: usize,
     disk: Disk,
+    /// How many bytes it had when the server first found it too large.
+    too_large: Option<usize>,
 }
 
 /// Whether a record is on the disk, too.
@@ -131,6 +142,33 @@ impl Record {
             _ => return false,
         }
         self.body["info"] = json!(info.to_string());
+        true
+    }
+
+    /// Makes a record that the server finds too large smaller, or in the end
+    /// the short one that says it is missing. It keeps the time and the place in
+    /// the order. False when it is that one already, or no audit record.
+    fn too_large(&mut self) -> bool {
+        let size = *self.too_large.get_or_insert(self.body.to_string().len());
+        if self.shorten() {
+            return true;
+        }
+        let Some((api, kind)) = self.url.rsplit_once("/audit/") else {
+            return false;
+        };
+        if self.body["typ"] == json!(RECORD_MISSING) {
+            return false;
+        }
+        log::error!("An audit record ({kind}, {size} bytes) is too large for the server and missing there");
+        self.body = json!({
+            "id": self.body["id"],
+            "uuid": self.body["uuid"],
+            "typ": RECORD_MISSING,
+            "info": json!({"kind": kind, "size": size}).to_string(),
+            "nonce": uuid::Uuid::new_v4().to_string(),
+        });
+        self.url = format!("{api}/audit/alarm");
+        self.tries = 0;
         true
     }
 }
@@ -306,6 +344,7 @@ impl Outbox {
                     body: record.body,
                     tries: 0,
                     disk: Disk::Kept,
+                    too_large: None,
                 },
             );
         }
@@ -340,6 +379,23 @@ impl Outbox {
         }
     }
 
+    /// [`Record::too_large`], also for the record's file: the short record takes
+    /// the place of the one it stands for.
+    fn smaller(&self, record: &mut Record) -> bool {
+        let before = record.kept();
+        if !record.too_large() {
+            return false;
+        }
+        if record.disk != Disk::No && record.kept().name() != before.name() {
+            record.disk = Disk::No;
+            self.keep(record);
+            if let Some(disk) = &*self.disk.lock().unwrap() {
+                disk.send(Job::Forget(before)).ok();
+            }
+        }
+        true
+    }
+
     async fn post(self: &Arc<Self>, url: String, body: Value) -> ResultType<()> {
         let (mut record, wait) = {
             let mut waiting = self.waiting.lock().unwrap();
@@ -350,6 +406,7 @@ impl Outbox {
                 happened: (Instant::now(), SystemTime::now()),
                 tries: 0,
                 disk: Disk::No,
+                too_large: None,
             };
             let wait = is_audit(&record.url) && !waiting.records.is_empty();
             (record, wait)
@@ -411,9 +468,13 @@ impl Outbox {
         loop {
             number += 1;
             let err = match (self.send)(record.url.clone(), record.body(false)).await {
-                Attempt::TooLarge(_) if record.shorten() => {
-                    number -= 1;
-                    continue;
+                Attempt::TooLarge(err) if is_audit(&record.url) => {
+                    if self.smaller(record) {
+                        number -= 1;
+                        continue;
+                    }
+                    log::error!("The server doesn't take the word of a missing audit record either: {err}");
+                    return Attempt::Refused(err);
                 }
                 Attempt::Failed(err) | Attempt::TooLarge(err) => err,
                 Attempt::Busy(err) | Attempt::Unreachable(err) if !is_audit(&record.url) => err,
@@ -522,16 +583,16 @@ impl Outbox {
                 Attempt::NotOpened(_) | Attempt::Busy(_) | Attempt::Unreachable(_) if !too_old => {
                     return
                 }
-                Attempt::TooLarge(_) if waiting.records[at].shorten() => continue,
+                Attempt::TooLarge(_) if self.smaller(&mut waiting.records[at]) => continue,
                 Attempt::NotOpened(err) | Attempt::Busy(err) | Attempt::Unreachable(err) => {
                     log::error!("An audit record was dropped, it waited {:?}: {err}", self.max_age);
                     waiting.dropped += 1;
                 }
-                Attempt::Refused(err) => {
+                Attempt::Refused(err) | Attempt::TooLarge(err) => {
                     log::error!("A waiting audit record was dropped: {err}");
                     waiting.dropped += 1;
                 }
-                Attempt::Failed(err) | Attempt::TooLarge(err) => {
+                Attempt::Failed(err) => {
                     waiting.records[at].tries += 1;
                     if waiting.records[at].tries < TRIES {
                         return;
@@ -851,6 +912,51 @@ mod tests {
         }
     }
 
+    /// A record that is too large with nothing left to leave out goes as a short
+    /// one that says it is missing, waiting or not. It goes once, also when the
+    /// server doesn't take that either.
+    #[tokio::test]
+    async fn a_record_that_stays_too_large_is_reported_missing_once() {
+        for takes_it in [true, false] {
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let seen = sent.clone();
+            let send = move |url: String, body: Value| -> BoxFuture<'static, Attempt> {
+                let mut seen = seen.lock().unwrap();
+                seen.push((url, body.clone()));
+                let answer = if seen.len() == 3 && takes_it {
+                    // The second record waits
+                    Attempt::NotOpened("refused".to_owned())
+                } else if body["typ"] == 12 && takes_it {
+                    Attempt::Stored
+                } else {
+                    Attempt::TooLarge("status 413".to_owned())
+                };
+                Box::pin(async move { answer })
+            };
+            let ms = Duration::from_millis;
+            let outbox = Arc::new(Outbox::new(Box::new(send), [ms(1), ms(1)], ms(20), 10, ms(5_000)));
+            let large = "x".repeat(20_000);
+            for n in 1..=2 {
+                let record = json!({"id": "123456789", "uuid": "dQ==", "nonce": n.to_string(), "ip": large});
+                assert_eq!(outbox.post(URL.to_owned(), record).await.is_ok(), takes_it);
+            }
+            until(|| outbox.waiting.lock().unwrap().records.is_empty()).await;
+            time::sleep(ms(100)).await;
+            let sent = sent.lock().unwrap();
+            let short: Vec<_> = sent.iter().filter(|(_, body)| body["typ"] == 12).collect();
+            assert_eq!(short.len(), 2, "{takes_it}");
+            for (url, body) in &short {
+                assert_eq!(url, "https://desk.example/api/audit/alarm");
+                assert_eq!((&body["id"], &body["uuid"]), (&json!("123456789"), &json!("dQ==")));
+                let info: Value = serde_json::from_str(body["info"].as_str().unwrap()).unwrap();
+                assert_eq!(info["kind"], "conn");
+                assert!((20_000..20_200).contains(&info["size"].as_u64().unwrap()), "{info}");
+                assert!(body.to_string().len() < 300);
+            }
+            assert_ne!(short[0].1["nonce"], short[1].1["nonce"]);
+        }
+    }
+
     /// With a key, or at a server without one, a failure ends as before: three
     /// attempts, and what is refused is not repeated.
     #[tokio::test]
@@ -950,6 +1056,35 @@ mod tests {
 
         fn record(n: u64) -> Value {
             json!({"n": n, "nonce": format!("id-{n}")})
+        }
+
+        /// The short record takes the place of the large one on the disk, too.
+        #[tokio::test]
+        async fn the_word_of_a_missing_record_outlives_the_process() {
+            let dir = Dir::new();
+            let (first, _) = outbox(10, |v| match v["typ"].as_u64() {
+                Some(12) => Attempt::Unreachable("no network".to_owned()),
+                _ => Attempt::TooLarge("status 413".to_owned()),
+            });
+            start(&first, dir.folder());
+            first.wait(Record {
+                number: 1,
+                url: URL.to_owned(),
+                body: record(1),
+                happened: (Instant::now(), SystemTime::now()),
+                tries: 0,
+                disk: Disk::No,
+                too_large: None,
+            });
+            until(|| first.waiting.lock().unwrap().records[0].body["typ"] == 12).await;
+            until(|| first.at_risk() == 0 && dir.files() == 1).await;
+            drop(first);
+
+            let (second, got) = outbox(10, |_| Attempt::Stored);
+            start(&second, dir.folder());
+            until(|| dir.files() == 0).await;
+            let got = got.lock().unwrap();
+            assert_eq!((got.len(), &got[0]["typ"]), (1, &json!(12)));
         }
 
         /// What waited goes on after a restart, in order, with its time and ID,
