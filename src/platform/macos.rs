@@ -13,6 +13,7 @@ mod run_copy;
 pub mod settings_import;
 pub mod as_account;
 mod session_mark;
+mod sign_in_allowed;
 pub mod service_copy;
 mod update_temp;
 mod verified_dmg;
