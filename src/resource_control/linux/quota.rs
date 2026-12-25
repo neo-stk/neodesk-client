@@ -250,7 +250,7 @@ pub fn apply(limit: Option<u64>) -> Outcome {
             }
         }
     }
-    let (steps, keep, too_full) = disk_quota::plan(&users, limit.map(stored), &saved, false);
+    let (steps, mut keep, too_full) = disk_quota::plan(&users, limit.map(stored), &saved, false);
     let mut failed = None;
     for step in &steps {
         let (id, hard, soft) = match step {
@@ -260,6 +260,11 @@ pub fn apply(limit: Option<u64>) -> Outcome {
         if let Some((special, uid)) = device_of.get(id) {
             if let Err(err) = set(special, *uid, hard, soft) {
                 failed = Some(err);
+                // Nothing changed for this user, so the record doesn't either
+                match saved.get(id) {
+                    Some(change) => keep.insert(id.clone(), change.clone()),
+                    None => keep.remove(id),
+                };
             }
         }
     }
