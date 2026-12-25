@@ -353,7 +353,8 @@ mod platform {
 
     fn firewall() -> Option<Check> {
         if has("ufw") {
-            let status = sh("ufw status 2>&1").unwrap_or_else(|err| err);
+            // Fails without root
+            let status = sh("LC_ALL=C ufw status").ok()?;
             let on = status.contains("Status: active");
             return Some(Check::new(
                 "firewall",
@@ -377,10 +378,13 @@ mod platform {
                 true,
             ));
         }
+        // Only root can read nftables' rules, and a person's PATH often
+        // misses ufw and nft
+        if !host::is_elevated() {
+            return None;
+        }
         if has("nft") {
-            let rules =
-                sh("nft list ruleset 2>/dev/null | grep -c 'hook input'").unwrap_or_default();
-            let on = rules.trim().parse::<u32>().unwrap_or(0) > 0;
+            let on = sh("nft list ruleset 2>/dev/null | grep -q 'hook input'").is_ok();
             return Some(Check::new(
                 "firewall",
                 on,
@@ -543,6 +547,16 @@ mod platform {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn without_root_only_firewalld_is_judged() {
+            if host::is_elevated() {
+                return;
+            }
+            if let Some(check) = firewall() {
+                assert!(check.detail.starts_with("firewalld"), "{check:?}");
+            }
+        }
 
         #[test]
         fn a_failed_update_check_is_not_no_updates() {
