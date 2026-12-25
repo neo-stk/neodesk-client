@@ -38,6 +38,15 @@ b. 3 seconds timeout => update ratio according to network delay
     one slow reply or one short stall does not, and one user's spike is never paired
     with another user's confirmation.
 c. confirmed congestion => decrease ratio at once, when the 3 seconds cooldown allows
+d. after a reduction the ratio rises every second to a bit below where the congestion
+    began, then in the usual steps, and fast again once it held more than that
+
+far behind (NeoDesk): a delay of a second or more that is no single short stall
+    The ratio goes down in one large step, and nothing more is sent until a delay is
+    short again (video_service.rs), as every new picture would wait behind the others.
+
+frame rate modes (NeoDesk): 30 and 60 hold their rate, only adaptive follows the line,
+    except when the encoder can't lower its bitrate any more.
 
 delay:
     TestDelay shares the video stream, so it measures the queue in front of it rather
@@ -58,12 +67,17 @@ const MIN_AUTO_FPS: u32 = 5;
 const BR_MAX: f32 = 40.0; // 2000 * 2 / 100
 const BR_MIN: f32 = 0.2;
 const BR_MIN_HIGH_RESOLUTION: f32 = 0.1; // For high resolution, BR_MIN is still too high, so we set a lower limit
+const BR_MIN_BALANCED: f32 = 0.2; // Any lower and the encoder leaves out pictures instead...
+const MIN_KBPS_BALANCED: f32 = 220.0; // ...but on a larger screen that is more than a slow line carries
 const MAX_BR_MULTIPLE: f32 = 1.0;
 
 const HISTORY_DELAY_LEN: usize = 2;
 const ADJUST_RATIO_INTERVAL: usize = 3; // Adjust quality ratio every 3 seconds
+const FAST_RAISE_INTERVAL: usize = 1; // Every second on the way back after a reduction
+const FAST_RAISE: f32 = 1.3;
 const DYNAMIC_SCREEN_THRESHOLD: usize = 2; // Allow increase quality ratio if encode more than 2 times in one second
 const DELAY_THRESHOLD_150MS: u32 = 150; // 150ms is the threshold for good network condition
+const LATE_MS: u32 = 1000; // the picture is far behind
 const RESTORE_GUARD_SAMPLES: u8 = 5; // A restored level that congests this soon is lowered
 
 #[derive(Default, Debug, Clone)]
@@ -82,6 +96,7 @@ struct UserDelay {
     samples_since_restore: Option<u8>,  // set by a restore, cleared once it proved stable
     stall_reference_fps: Option<u32>,   // fps when the outstanding probe passed two seconds
     startup_good_samples: u8,           // u8::MAX permanently ends startup acceleration
+    far_behind: bool, // the picture is a second late or more, and not for one short stall
 }
 
 impl UserDelay {
@@ -218,18 +233,37 @@ impl UserDelay {
     // outstanding at the second tick past two seconds.  One slow reply or one short
     // stall is jitter, and a static screen would never earn the cut back.
     fn needs_bitrate_reduction(&self) -> bool {
-        self.consecutive_bad_samples >= 2 || self.stall_ticks >= 2
+        self.consecutive_bad_samples + self.stall_ticks as usize >= 2
+    }
+
+    // To be called after every reply and every look at an outstanding probe. What
+    // confirms it once holds until a delay is short again: a late reply says how long
+    // the queue was, not that it is gone.
+    fn update_far_behind(&mut self) {
+        self.far_behind = self.late() && (self.far_behind || self.needs_bitrate_reduction());
+    }
+
+    // The last delay seen, a reply's or that of the outstanding probe, is a full second.
+    fn late(&self) -> bool {
+        let base = self.rtt_calculator.get_rtt().unwrap_or_default();
+        self.delay_history
+            .back()
+            .is_some_and(|delay| delay.saturating_sub(base) >= LATE_MS)
     }
 
     // The bitrate step this viewer's own evidence calls for, None when it calls for
     // none.  Severity and confirmation come from the same viewer; the controller
     // never pairs one viewer's spike with another viewer's confirmation.
     fn ratio_reduction(&self) -> Option<f32> {
-        if !self.needs_bitrate_reduction() {
+        if !self.needs_bitrate_reduction() && !self.far_behind {
             return None;
         }
         let excess = self.avg_delay();
         let confirmed = self.consecutive_bad_samples >= 3;
+        // So late already, small steps would each wait for an answer behind the queue.
+        if self.far_behind {
+            return Some(0.3);
+        }
         Some(if excess < 200 {
             0.95
         } else if excess < 300 {
@@ -286,6 +320,7 @@ impl UserData {
 struct DisplayData {
     send_counter: usize, // Number of times encode during period
     support_changing_quality: bool,
+    lowest_bitrate: bool, // its encoder went no lower when it was last told to
 }
 
 // Main QoS controller structure
@@ -296,6 +331,9 @@ pub struct VideoQoS {
     displays: HashMap<String, DisplayData>,
     bitrate_store: u32,
     adjust_ratio_instant: Instant,
+    congested_ratio: Option<f32>, // where the last congestion began, until that proved good again
+    line_got_better: bool,        // it did, so the way up goes on every second
+    reducing_ratio: bool,         // the last change was a reduction
     abr_config: bool,
     first_reply_adjusts_ratio: bool, // false on Linux, where it can create vaapi twice
     #[cfg(test)]
@@ -311,6 +349,9 @@ impl Default for VideoQoS {
             displays: Default::default(),
             bitrate_store: 0,
             adjust_ratio_instant: Instant::now(),
+            congested_ratio: None,
+            line_got_better: false,
+            reducing_ratio: false,
             abr_config: true,
             first_reply_adjusts_ratio: !cfg!(target_os = "linux"),
             #[cfg(test)]
@@ -382,7 +423,42 @@ impl VideoQoS {
     pub fn set_support_changing_quality(&mut self, video_service_name: &str, support: bool) {
         if let Some(display) = self.displays.get_mut(video_service_name) {
             display.support_changing_quality = support;
+            display.lowest_bitrate = false; // a new encoder
         }
+    }
+
+    /// To be called when the encoder of a display got a new ratio. `lowest`: the
+    /// ratio went down and the encoder's bitrate didn't.
+    pub fn set_lowest_bitrate(&mut self, video_service_name: &str, lowest: bool) {
+        if let Some(display) = self.displays.get_mut(video_service_name) {
+            display.lowest_bitrate = lowest;
+        }
+    }
+
+    /// Whether a viewer's picture is a second late or more. A new one would only wait
+    /// behind the others, and sending fewer doesn't help: the rarer, the larger.
+    pub fn far_behind(&self) -> bool {
+        self.users.values().any(|u| u.delay.far_behind)
+    }
+
+    /// Whether that goes for every viewer, so nobody misses a picture now.
+    pub fn all_far_behind(&self) -> bool {
+        self.users.values().all(|u| u.delay.far_behind) && !self.users.is_empty()
+    }
+
+    // Whether no encoder can go lower, so that only fewer frames save bytes:
+    // MediaCodec has a lowest bitrate of its own, VAAPI can't change it at all.
+    fn encoders_at_lowest(&self) -> bool {
+        !self.displays.is_empty()
+            && self
+                .displays
+                .values()
+                .all(|d| d.lowest_bitrate || !d.support_changing_quality)
+    }
+
+    // The frame rate modes 30 and 60 hold their rate as long as the bitrate can give way.
+    fn holds_fps(&self, user: &UserData) -> bool {
+        user.adaptive_fps == Some(false) && !self.encoders_at_lowest()
     }
 
     // Check if variable bitrate encoding is supported and enabled
@@ -453,6 +529,9 @@ impl VideoQoS {
             user.quality = quality;
             // update ratio directly
             self.ratio = self.latest_quality().ratio();
+            self.congested_ratio = None;
+            self.line_got_better = false;
+            self.reducing_ratio = false;
         }
     }
 
@@ -482,6 +561,7 @@ impl VideoQoS {
 
         let mut adjust_ratio = false;
         let mut reduce_bitrate = false;
+        let holds_fps = self.users.get(&id).is_some_and(|u| self.holds_fps(u));
         if let Some(user) = self.users.get_mut(&id) {
             let delay = delay.max(10);
             // The reply closes the outstanding probe, braked or not.
@@ -501,9 +581,8 @@ impl VideoQoS {
             let current_fps = user.delay.fps.unwrap_or(INIT_FPS.min(user_cap));
             let mut fps = current_fps;
 
-            if user.adaptive_fps == Some(false) {
-                fps = user.custom_fps.unwrap_or(FPS);
-                user.delay.fps = Some(fps);
+            if holds_fps {
+                fps = user_cap;
             } else if avg_delay < 50 {
                 // Adaptive FPS adjustment based on network delay:
                 user.delay.quick_increase_fps_count += 1;
@@ -565,6 +644,7 @@ impl VideoQoS {
             fps = user
                 .delay
                 .limit_fps_change(current_fps, fps, delay, bitrate_first, braked);
+            user.delay.update_far_behind();
             fps = user
                 .delay
                 .accelerate_startup(current_fps, fps, user_cap, delay, braked);
@@ -606,11 +686,27 @@ impl VideoQoS {
         let Some(user) = self.users.get_mut(&id) else {
             return;
         };
-        if elapsed <= 2000 {
+        // After a late reply the next probe needs less time to show that it goes on.
+        let after_late_reply = user.delay.stall_ticks == 0
+            && user.delay.consecutive_bad_samples > 0
+            && user.delay.late();
+        if elapsed <= 2000 && !(after_late_reply && elapsed >= 900) {
             return;
         }
-        user.delay.stall_ticks = user.delay.stall_ticks.saturating_add(1);
+        // One tick past two seconds, two past three and so on, whatever the timer's jitter
+        let ticks = ((elapsed + 100) / 1000).saturating_sub(1).clamp(1, 100) as u8;
+        user.delay.stall_ticks = user.delay.stall_ticks.saturating_add(1).max(ticks);
+        if elapsed <= 2000 {
+            // The queue is still about as long as that reply said.
+            let last = user.delay.delay_history.back().copied();
+            user.delay
+                .add_delay(last.unwrap_or_default().max(elapsed as u32));
+            user.delay.update_far_behind();
+            self.adjust_fps();
+            return;
+        }
         user.delay.add_delay(elapsed as u32);
+        user.delay.update_far_behind();
         // Halve for every second the probe stays out beyond the first: two seconds
         // halve, three quarter, and so on down to the floor.
         let reference = match user.delay.stall_reference_fps {
@@ -656,11 +752,21 @@ impl VideoQoS {
         self.adjust_fps();
         let abr_enabled = self.in_vbr_state();
         if abr_enabled {
-            if self.since(self.adjust_ratio_instant).as_secs() >= ADJUST_RATIO_INTERVAL as u64 {
+            let interval = if !self.reducing_ratio && self.far_behind() {
+                0
+            } else if self.raises_fast() || self.line_got_better {
+                FAST_RAISE_INTERVAL
+            } else {
+                ADJUST_RATIO_INTERVAL
+            };
+            let elapsed = self.since(self.adjust_ratio_instant).as_secs() as usize;
+            if elapsed >= interval {
+                // The window can be longer than a short interval
+                let window = elapsed.clamp(interval, ADJUST_RATIO_INTERVAL.max(interval));
                 let dynamic_screen = self
                     .displays
                     .iter()
-                    .any(|d| d.1.send_counter >= ADJUST_RATIO_INTERVAL * DYNAMIC_SCREEN_THRESHOLD);
+                    .any(|d| d.1.send_counter >= window * DYNAMIC_SCREEN_THRESHOLD);
                 self.adjust_ratio(dynamic_screen);
             }
         } else {
@@ -692,6 +798,9 @@ impl VideoQoS {
 
     // Lowest ratio the latest quality allows: keeps about 1Mbps at high resolutions.
     fn min_ratio(&self) -> f32 {
+        if self.encoders_at_lowest() {
+            return self.ratio;
+        }
         let current_bitrate = self.bitrate();
         let ratio_1mbps = if current_bitrate > 0 {
             Some((self.ratio * 1000.0 / current_bitrate as f32).max(BR_MIN_HIGH_RESOLUTION))
@@ -709,13 +818,12 @@ impl VideoQoS {
                 min.max(BR_MIN)
             }
             Quality::Balanced => {
-                let mut min = (BR_BALANCED / 2.0).min(0.4);
-                if let Some(ratio_1mbps) = ratio_1mbps {
-                    if min > ratio_1mbps {
-                        min = ratio_1mbps;
-                    }
-                }
-                min.max(BR_MIN_HIGH_RESOLUTION)
+                let min = if current_bitrate > 0 {
+                    self.ratio * MIN_KBPS_BALANCED / current_bitrate as f32
+                } else {
+                    BR_MIN_BALANCED
+                };
+                min.clamp(BR_MIN_HIGH_RESOLUTION, BR_MIN_BALANCED)
             }
             Quality::Low | Quality::Custom(_) => BR_MIN_HIGH_RESOLUTION,
         }
@@ -725,6 +833,17 @@ impl VideoQoS {
     // percent of the floor another step is not worth waiting a cooldown for.
     fn can_reduce_bitrate(&self) -> bool {
         self.in_vbr_state() && !self.displays.is_empty() && self.ratio > self.min_ratio() * 1.02
+    }
+
+    // After a reduction the ratio goes up fast to a bit below where it was too much,
+    // and from there in the usual steps.
+    fn raises_fast(&self) -> bool {
+        self.congested_ratio
+            .is_some_and(|congested| self.ratio * FAST_RAISE <= congested * 0.9)
+            && self
+                .users
+                .values()
+                .all(|u| u.delay.consecutive_bad_samples == 0 && u.delay.avg_delay() < 50)
     }
 
     // Every ratio adjustment starts a new window for the dynamic screen counters.
@@ -767,8 +886,8 @@ impl VideoQoS {
             None
         };
 
-        let min = self.min_ratio();
         let max = target_ratio * MAX_BR_MULTIPLE;
+        let min = self.min_ratio().min(max);
 
         let mut v = current_ratio;
 
@@ -777,9 +896,28 @@ impl VideoQoS {
         // comes down hard.  Increases need every viewer below the threshold.
         if let Some(factor) = reduction {
             v = current_ratio * factor;
+            self.line_got_better = false;
+            // Further steps only drain the queue, they say nothing about their level
+            if !self.reducing_ratio {
+                // Far behind, what the line carries may be well below
+                let far_behind = self.far_behind();
+                self.congested_ratio = Some(current_ratio * if far_behind { 0.75 } else { 1.0 });
+                self.reducing_ratio = true;
+            }
         } else if max_delay < 50 {
             if dynamic_screen {
-                v = current_ratio * 1.15;
+                v = current_ratio
+                    * if self.raises_fast() || self.line_got_better {
+                        FAST_RAISE
+                    } else {
+                        1.15
+                    };
+                // It held what was too much before
+                if self.congested_ratio.is_some_and(|c| current_ratio > c) {
+                    self.congested_ratio = None;
+                    self.line_got_better = true;
+                }
+                self.line_got_better &= v < max;
             }
         } else if max_delay < 100 {
             if dynamic_screen {
@@ -814,7 +952,9 @@ impl VideoQoS {
                 }
             }
         }
-        self.ratio = v.clamp(min, max);
+        let v = v.clamp(min, max);
+        self.reducing_ratio &= v <= current_ratio;
+        self.ratio = v;
         self.reset_send_counters();
         self.adjust_ratio_instant = self.now();
     }
@@ -827,8 +967,8 @@ impl VideoQoS {
             .users
             .iter()
             .map(|u| {
-                if u.1.adaptive_fps == Some(false) {
-                    u.1.custom_fps.unwrap_or(FPS)
+                if self.holds_fps(u.1) {
+                    u.1.fps_cap()
                 } else {
                     u.1.delay.fps.unwrap_or(INIT_FPS)
                 }
@@ -982,9 +1122,11 @@ mod tests {
 
     mod adaptation;
     mod baseline;
+    mod fps_modes;
     mod jitter;
     mod recovery;
     mod sim;
+    mod slow_line;
     mod smoke;
     mod startup;
 }

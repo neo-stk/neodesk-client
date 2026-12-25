@@ -926,6 +926,17 @@ impl Quality {
     }
 }
 
+/// The highest quantizer (softest picture) of VP8, VP9 and AV1 at a low `ratio`,
+/// given the usual one. Below half of the balanced quality an encoder that may not
+/// go softer can't keep to its bitrate and leaves out nearly every picture.
+pub fn softest_quantizer(usual: u32, ratio: f32) -> u32 {
+    const SOFTEST: u32 = 63;
+    const FROM: f32 = BR_BALANCED / 2.0;
+    const TO: f32 = 0.2;
+    let part = ((FROM - ratio) / (FROM - TO)).clamp(0.0, 1.0);
+    usual + (SOFTEST.saturating_sub(usual) as f32 * part).round() as u32
+}
+
 pub fn base_bitrate(width: u32, height: u32) -> u32 {
     const RESOLUTION_PRESETS: &[(u32, u32, u32)] = &[
         (640, 480, 400),     // VGA, 307k pixels

@@ -65,6 +65,9 @@ pub const OPTION_REFRESH: &'static str = "refresh";
 type FrameFetchedNotifierSender = UnboundedSender<(i32, Option<Instant>)>;
 type FrameFetchedNotifierReceiver = Arc<TokioMutex<UnboundedReceiver<(i32, Option<Instant>)>>>;
 
+/// While one viewer's picture is far behind, the others get one this often.
+const FAR_BEHIND_INTERVAL: Duration = Duration::from_secs(4);
+
 lazy_static::lazy_static! {
     static ref FRAME_FETCHED_NOTIFIERS: Mutex<HashMap<usize, (FrameFetchedNotifierSender, FrameFetchedNotifierReceiver)>> = Mutex::new(HashMap::default());
 
@@ -650,6 +653,7 @@ fn run(vs: VideoService) -> ResultType<()> {
     let capture_width = c.width;
     let capture_height = c.height;
     let (mut second_instant, mut send_counter) = (Instant::now(), 0);
+    let mut last_sent = None;
 
     while sp.ok() {
         #[cfg(windows)]
@@ -710,6 +714,17 @@ fn run(vs: VideoService) -> ResultType<()> {
             // This check may be redundant, but it is better to be safe.
             // The previous check in `sp.is_option_true(OPTION_REFRESH)` block may be enough.
             try_broadcast_display_changed(&sp, display_idx, &c, false)?;
+        }
+
+        if let Some(last_sent) = last_sent {
+            let qos = VIDEO_QOS.lock().unwrap();
+            let wait = qos.all_far_behind()
+                || qos.far_behind() && Instant::elapsed(&last_sent) < FAR_BEHIND_INTERVAL;
+            drop(qos);
+            if wait {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
         }
 
         frame_controller.reset();
@@ -881,6 +896,9 @@ fn run(vs: VideoService) -> ResultType<()> {
             }
         }
         DISPLAY_CONN_IDS.lock().unwrap().remove(&display_idx);
+        if !frame_controller.send_conn_ids.is_empty() {
+            last_sent = Some(Instant::now());
+        }
 
         let elapsed = now.elapsed();
         // may need to enable frame(timeout)
@@ -1328,9 +1346,12 @@ fn check_qos(
     let mut video_qos = VIDEO_QOS.lock().unwrap();
     *spf = video_qos.spf();
     if *ratio != video_qos.ratio() {
+        let reduced = video_qos.ratio() < *ratio;
         *ratio = video_qos.ratio();
         if encoder.support_changing_quality() {
+            let before = encoder.bitrate();
             allow_err!(encoder.set_quality(*ratio));
+            video_qos.set_lowest_bitrate(name, reduced && encoder.bitrate() >= before);
             video_qos.store_bitrate(encoder.bitrate());
         } else {
             // Now only vaapi doesn't support changing quality
