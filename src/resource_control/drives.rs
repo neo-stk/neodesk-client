@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{Outcome, Policy, COMPLIANT};
+use super::{Outcome, Policy, COMPLIANT, PARTIAL};
 
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -99,8 +99,13 @@ impl Logging {
                 // The server's rules log by default
                 .unwrap_or(rule(kind).is_some())
         };
-        let followed =
-            |kind: &str| outcomes.get(kind).map_or(false, |o| o.state == COMPLIANT);
+        // Followed in part: new drives are refused, one from before the rule
+        // is still in use (Windows, macOS)
+        let followed = |kind: &str| {
+            outcomes
+                .get(kind)
+                .map_or(false, |o| o.state == COMPLIANT || o.state == PARTIAL)
+        };
         let text = |kind: &str, field: &str| {
             rule(kind)
                 .and_then(|r| r.get(field))
@@ -561,6 +566,9 @@ mod tests {
         let blocked = policy(json!({"usb": {"storage_policy": "blocked"}}));
         let stick_b = stick("b", 0x0951, 0x1666);
         assert_eq!(Logging::of(&blocked, &followed(&["usb"])).result(&stick_b), "blocked");
+        // An older drive is still in use: new ones are refused all the same
+        let partly = BTreeMap::from([("usb".to_owned(), Outcome::new(PARTIAL, "in use"))]);
+        assert_eq!(Logging::of(&blocked, &partly).result(&stick_b), "blocked");
         // Refused (the system runs from a USB drive): not blocked
         assert_eq!(Logging::of(&blocked, &BTreeMap::new()).result(&stick_b), "allowed");
         // A rule without the switch logs (the server's default); no rule
