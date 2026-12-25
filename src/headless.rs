@@ -577,11 +577,12 @@ pub fn install_file_path() -> std::path::PathBuf {
     std::path::PathBuf::from(INSTALL_FILE)
 }
 
-/// The install-time file's text on Windows, where `write_install_file`
-/// gave it to Administrators and SYSTEM alone.
+/// The install-time file's text on Windows, when Administrators and SYSTEM
+/// alone can change it and its folder, as `write_install_file` leaves them;
+/// None otherwise, with the reason in the log.
 #[cfg(windows)]
 pub fn install_file_text() -> Option<String> {
-    std::fs::read_to_string(windows::install_file_path()).ok()
+    crate::platform::windows::admins_file_text(&windows::install_file_path())
 }
 
 /// Writes the install-time file on Windows (Administrators and SYSTEM only).
