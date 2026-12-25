@@ -108,7 +108,7 @@ pub mod install_progress;
 mod installer_shell;
 mod verified_update;
 mod msi_registry;
-pub(crate) use acl::{current_process_user_sid_string, token_user_sid_string};
+pub(crate) use acl::{current_process_user_sid_string, sid_string, token_user_sid_string};
 pub use acl::{grant_program_files, own_program_files};
 use installer_files::ProtectedInstallFile;
 use installer_handoff::{run_cmds, InstallCommands};

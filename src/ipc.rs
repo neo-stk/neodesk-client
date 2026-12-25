@@ -3,6 +3,9 @@ mod ipc_auth;
 #[cfg(windows)]
 #[path = "ipc/portable.rs"]
 pub(crate) mod portable;
+#[cfg(any(windows, test))]
+#[path = "ipc/cm_pipe.rs"]
+pub(crate) mod cm_pipe;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "ipc/fs.rs"]
 mod ipc_fs;
@@ -1065,6 +1068,14 @@ pub(crate) fn launcher_ipc_path(postfix: &str, quick_support: bool) -> String {
 }
 
 pub(crate) fn ipc_path(postfix: &str) -> String {
+    // The connection window can have a name of its own
+    #[cfg(windows)]
+    let cm_name = cm_pipe::name();
+    #[cfg(windows)]
+    let postfix = match postfix {
+        cm_pipe::COMMON_NAME => cm_name.as_str(),
+        _ => postfix,
+    };
     let path = own_ipc_names(Config::ipc_path(postfix));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if crate::onboard::is_quick_support() {
@@ -2189,6 +2200,10 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
         if refuses_main_ipc_server(postfix, Config::holds_secrets(), conn.server_is_local_system())
         {
             bail!("the main IPC server is not the service");
+        }
+        #[cfg(windows)]
+        if postfix == cm_pipe::COMMON_NAME {
+            cm_pipe::check(&conn)?;
         }
         Ok(conn)
     }
