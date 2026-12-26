@@ -2316,6 +2316,10 @@ impl support::SupportHost for AppHost {
             Config::set_option(key.to_owned(), value);
         }
         crate::hbbs_http::neodesk::take_branding_of_invite();
+        // Start this run's registration from scratch, so registered() can't
+        // read a confirmation left from an earlier server.
+        Config::set_key_confirmed(false);
+        Config::reset_online();
         crate::RendezvousMediator::restart();
     }
 
@@ -2325,6 +2329,14 @@ impl support::SupportHost for AppHost {
 
     fn password(&self) -> String {
         password_security::temporary_password()
+    }
+
+    fn registered(&self) -> bool {
+        // The server took the key (RegisterPkResponse OK) and the device is
+        // online. online alone is too early: a RegisterPeerResponse that
+        // carries request_pk already counts as online, before the server has
+        // the key.
+        Config::get_key_confirmed() && hbb_common::config::get_online_state() > 0
     }
 
     fn in_session(&self) -> bool {

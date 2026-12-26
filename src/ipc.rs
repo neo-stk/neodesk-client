@@ -2595,6 +2595,10 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
             if peer.is_service_peer() {
                 // The person's process never says whom an administrator allowed
                 crate::server_rights::keep(&mut config2.options, &Config::get_options());
+                // The session host is where the strategy runs (sync.rs
+                // store_strategy_options), so the notes of which options the
+                // server manages come FROM it here — they must not be dropped,
+                // or a later hand-back can't give the device its own value back.
                 // Nor where an isolated computer may still connect to
                 if crate::response::servers_locked() && stream.peer_uid() != Some(0) {
                     crate::settings_lock::keep_servers(&mut config2.options, &Config::get_options());
@@ -2618,6 +2622,9 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
                 // decisions, #1017) stays the service's
                 keep_service_owned(&mut config2.options, &Config::get_options());
                 keep_response_lock(&mut config2.options, &Config2::get().options, peer);
+                // The notes of which options the server manages are the
+                // service's; a config from any other process keeps them.
+                crate::hbbs_http::sync::keep_server_managed(&mut config2.options, &Config::get_options());
                 if !kept.is_empty() {
                     peer.refused(&format!("a change to {}", kept.join(", ")));
                 }
@@ -4487,6 +4494,103 @@ pub(crate) mod device_key_tests {
         assert!(
             present(1, "a"),
             "a trust given after a newer app's password change survives"
+        );
+    }
+
+    // (a) Another process on the service channel (not the session host) can't
+    // change the notes of which options the server manages, through the real
+    // handler. Fails without the keep on that branch.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_service_handler_keeps_the_managed_notes_from_another_process() {
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        // The service manages one option; the device had no own value.
+        let mut opts = Config::get_options();
+        opts.insert("nd-server-managed".to_owned(), "allow-auto-update".to_owned());
+        opts.insert(
+            "nd-server-managed-own".to_owned(),
+            r#"{"allow-auto-update":""}"#.to_owned(),
+        );
+        opts.insert("allow-auto-update".to_owned(), "N".to_owned());
+        Config::set_options(opts);
+
+        start_test_listener(ipc_lock::TEST_SERVICE_POSTFIX);
+        // A process that isn't the session host forges the notes, to hand a
+        // locked setting back later as the device's own value.
+        let mut config2 = Config2::get();
+        config2
+            .options
+            .insert("nd-server-managed".to_owned(), String::new());
+        config2.options.insert(
+            "nd-server-managed-own".to_owned(),
+            r#"{"allow-auto-update":"Y","allow-headless-auto-update":"Y"}"#.to_owned(),
+        );
+        ask(
+            ipc_lock::TEST_SERVICE_POSTFIX,
+            &[request(&Data::SyncConfig(Some(Box::new((Config::get(), config2)))))],
+        )
+        .expect("the test IPC server answers");
+
+        let after = Config::get_options();
+        assert_eq!(
+            after.get("nd-server-managed").map(String::as_str),
+            Some("allow-auto-update"),
+            "the service kept which options it manages"
+        );
+        assert_eq!(
+            after.get("nd-server-managed-own").map(String::as_str),
+            Some(r#"{"allow-auto-update":""}"#),
+            "the service kept the device's own values"
+        );
+    }
+
+    // (b) The session host runs the strategy (sync.rs store_strategy_options),
+    // so the notes come FROM it; the service must keep what it sends, or a
+    // later hand-back can't restore the device's own value (the hand-back
+    // itself is covered by sync.rs's tests). Fails if the session-host branch
+    // drops the notes.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_service_takes_the_managed_notes_from_its_session_host() {
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        // The service starts with no notes and the person's own value.
+        let mut opts = Config::get_options();
+        opts.remove("nd-server-managed");
+        opts.remove("nd-server-managed-own");
+        opts.insert("allow-auto-update".to_owned(), "Y".to_owned());
+        Config::set_options(opts);
+
+        start_test_listener(ipc_lock::TEST_SESSION_HOST_POSTFIX);
+        // The session host synced its config after a strategy began managing
+        // the option: the managed value and the notes it wrote, including the
+        // device's own value from before.
+        let mut config2 = Config2::get();
+        config2.options.insert("allow-auto-update".to_owned(), "N".to_owned());
+        config2
+            .options
+            .insert("nd-server-managed".to_owned(), "allow-auto-update".to_owned());
+        config2.options.insert(
+            "nd-server-managed-own".to_owned(),
+            r#"{"allow-auto-update":"Y"}"#.to_owned(),
+        );
+        ask(
+            ipc_lock::TEST_SESSION_HOST_POSTFIX,
+            &[request(&Data::SyncConfig(Some(Box::new((Config::get(), config2)))))],
+        )
+        .expect("the test IPC server answers");
+
+        let after = Config::get_options();
+        assert_eq!(
+            after.get("nd-server-managed").map(String::as_str),
+            Some("allow-auto-update"),
+            "the service kept which options the server manages"
+        );
+        assert_eq!(
+            after.get("nd-server-managed-own").map(String::as_str),
+            Some(r#"{"allow-auto-update":"Y"}"#),
+            "the service kept the device's own value, so a hand-back can restore it"
         );
     }
 
