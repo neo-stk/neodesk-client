@@ -102,8 +102,12 @@ require("res/neodesk.service", service, "ExecStart=/usr/bin/neodesk --service")
 # The service's processes in the person's session leave its control group
 # where sudo registers a session (Fedora), so the unit stops them by name
 require("res/neodesk.service", service, 'ExecStop=/usr/bin/pkill -f "^([^ ]*/)?neodesk --"')
-# A crashed service comes back, as the Windows service and the macOS daemon do
-require("res/neodesk.service", service, "Restart=on-failure")
+# A crashed service comes back, as the Windows service and the macOS daemon
+# do. "always" counts too: it also brings the service back after it ends
+# itself on a server change (root_channel.rs end_for_another_server exits 0),
+# which "on-failure" would not; a systemctl stop is a manual stop either way.
+if not re.search(r"(?m)^Restart=(always|on-failure)$", service):
+    failures.append("res/neodesk.service: missing 'Restart=always' (or 'Restart=on-failure')")
 
 postinst = read("res/DEBIAN/postinst")
 require("res/DEBIAN/postinst", postinst, "ln -f -s /usr/share/neodesk/neodesk /usr/bin/neodesk")
@@ -210,6 +214,26 @@ for relative in ("res/rpm-flutter.spec", "res/rpm-flutter-suse.spec"):
     require(relative, spec, "ln -sf /usr/share/neodesk/neodesk /usr/bin/neodesk")
     require(relative, spec, "/usr/lib/systemd/system/neodesk.service")
     require(relative, spec, "systemctl enable neodesk")
+
+# Desktop and Headless share /etc/neodesk/neodesk-install.txt and can follow
+# one another, so removing one package must delete that file only when it is
+# its own, by the product=desktop line, or it wipes the other product's server
+# (neodeskapp/neodesk-client#977). This guards the removal scripts of both:
+# whenever one deletes the file, it also reads that line to decide.
+for relative in (
+    "res/DEBIAN/postrm",
+    "res/rpm-flutter.spec",
+    "res/rpm-flutter-suse.spec",
+    "res/rpm.spec",
+    "res/rpm-suse.spec",
+    "packaging/headless/build-packages.sh",
+):
+    if exists(relative):
+        text = read(relative)
+        removes = re.search(r"rm\b[^\n]*neodesk-install\.txt", text)
+        guarded = re.search(r"grep[^\n]*product=desktop[^\n]*neodesk-install\.txt", text)
+        if removes and not guarded:
+            failures.append(f"{relative}: deletes neodesk-install.txt without a 'grep product=desktop' guard")
 
 # Every package puts the service's unit where packages keep theirs, and
 # tells systemd once it took the unit away again, so systemctl no longer
