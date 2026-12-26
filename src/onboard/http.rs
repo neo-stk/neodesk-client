@@ -47,6 +47,10 @@ pub enum OnboardError {
     /// The server this computer is on is allowed full rights, and the join
     /// brings another key or API address (server_rights.rs).
     Locked,
+    /// The service that keeps this computer's settings doesn't answer.
+    NoService,
+    /// The settings of the join were not saved, with the reason.
+    NotSaved(String),
     /// Any other answer.
     Server(u16),
 }
@@ -68,6 +72,8 @@ impl OnboardError {
             OnboardError::SessionEnded => "ended",
             OnboardError::NoDeviceId => "no_device_id",
             OnboardError::Locked => "locked",
+            OnboardError::NoService => "no_service",
+            OnboardError::NotSaved(_) => "not_saved",
             OnboardError::Server(_) => "server_error",
         }
     }
@@ -107,6 +113,8 @@ impl OnboardError {
             OnboardError::SessionEnded => words("nd-join-error-ended", &[]),
             OnboardError::NoDeviceId => words("nd-join-error-no-id", &[]),
             OnboardError::Locked => words("nd-set-locked", &[]),
+            OnboardError::NoService => words("nd-home-status-no-service", &[]),
+            OnboardError::NotSaved(reason) => reason.clone(),
             OnboardError::Server(status) => {
                 words("nd-join-error-server", &[server, status.to_string().as_str()])
             }

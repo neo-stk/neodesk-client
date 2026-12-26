@@ -495,17 +495,17 @@ class _SetupJoin extends StatelessWidget {
         break;
       case OnboardingPhase.joinFailed:
         final kind = state.errorKind ?? OnboardingError.other;
-        final sameInviteWorks = kind == OnboardingError.refused ||
-            kind == OnboardingError.unreachable;
-        final tryAgain = sameInviteWorks ? onTryAgain : null;
+        final tryAgain = kind.inviteStillWorks ? onTryAgain : null;
         children.addAll([
           Semantics(
             header: true,
             child: Text(tr('nd-join-failed-title'), style: title),
           ),
           const SizedBox(height: 12),
-          Text(_failedLead(kind), style: lead),
-          const SizedBox(height: 20),
+          if (!kind.onThisComputer) ...[
+            Text(_failedLead(kind), style: lead),
+            const SizedBox(height: 20),
+          ],
           NdNotice(tone: NdTone.danger, text: joinFailedNotice(state)),
           const SizedBox(height: 20),
           if (joinFailedNext(state) case final next?) ...[

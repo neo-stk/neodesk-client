@@ -104,16 +104,19 @@ pub(crate) async fn hand_over_async(change: &Change) -> ResultType<Taken> {
     Ok(Taken::File)
 }
 
-/// Waits for the server process of a running service. On Windows only it can
-/// say the service's ID and settings: a command that asks before it listens
-/// would take the administrator's own profile for them.
-#[cfg(windows)]
+/// Whether the server process answers. On Windows it waits for the one of a
+/// running service. There only it can say the service's ID and settings: a
+/// command that asks before it listens would take the administrator's own
+/// profile for them.
 #[tokio::main(flavor = "current_thread")]
-pub async fn wait_for_server() {
+pub async fn wait_for_server() -> bool {
     let until = Instant::now() + PATIENCE;
-    while service_runs() && Instant::now() < until {
+    loop {
         if connect(1000, "").await.is_ok() {
-            return;
+            return true;
+        }
+        if !cfg!(windows) || !service_runs() || Instant::now() >= until {
+            return false;
         }
         sleep(PAUSE).await;
     }

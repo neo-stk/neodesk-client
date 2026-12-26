@@ -1140,6 +1140,10 @@ fn join_with(console: Option<Console>, code: &str) -> Result<(Joined, Console), 
         s.server = Some(console.host.clone());
         s.clear_error();
     });
+    // Without the service nothing keeps the join, and its code would be used up
+    if !Config::holds_secrets() && !crate::ipc::command::wait_for_server() {
+        return Err(OnboardError::NoService);
+    }
     // The server process's ID, which it signs the join with (L483)
     let device_id = crate::ipc::get_id();
     let from_server_process = block_on(crate::ipc::pairing_proof(
@@ -1223,7 +1227,10 @@ fn apply_join(joined: &Joined, device_id: &str) -> Result<(), OnboardError> {
     if !joined.console.is_empty() {
         changes.push((OPTION_CONSOLE.to_owned(), joined.console.clone()));
     }
-    take_join_options(changes)?;
+    let saved = take_join_options(changes);
+    if saved == Err(OnboardError::Locked) {
+        return saved;
+    }
     let api = crate::get_api_server(
         joined.server.api_server.clone(),
         joined.server.id_server.clone(),
@@ -1241,9 +1248,15 @@ fn apply_join(joined: &Joined, device_id: &str) -> Result<(), OnboardError> {
             store_device_token(&payload);
         } else {
             log::warn!("The service did not take the device token of the join");
+            return saved.and(Err(not_saved_without_service()));
         }
     }
-    Ok(())
+    saved
+}
+
+/// The service was there before the code was used, and no longer answers.
+fn not_saved_without_service() -> OnboardError {
+    OnboardError::NotSaved(crate::lang::translate("nd-home-status-no-service".to_owned()))
 }
 
 /// Stores the server of a join. An administrator who joins allows the server
@@ -1254,6 +1267,7 @@ fn take_join_options(changes: Vec<(String, String)>) -> Result<(), OnboardError>
     if crate::core_main::by_administrator() {
         if let Err(err) = crate::ipc::command::hand_over(crate::ipc::command::Change::Options(changes)) {
             log::warn!("Join settings not saved: {err}");
+            return Err(OnboardError::NotSaved(err.to_string()));
         }
         return Ok(());
     }
@@ -1274,6 +1288,7 @@ fn take_join_options(changes: Vec<(String, String)>) -> Result<(), OnboardError>
     let replaces = !crate::server_rights::keeps_allowed(&options, &current);
     if let Err(err) = crate::ipc::set_options(options) {
         log::warn!("Join settings not saved: {err}");
+        return Err(not_saved_without_service());
     }
     // The service took it from an unlocked window alone
     if replaces && crate::server_rights::keeps_allowed(&crate::ipc::get_options(), &current) {

@@ -203,6 +203,10 @@ OnboardingError? errorKindOf(String? code) {
       return OnboardingError.tooManyTries;
     case 'refused':
       return OnboardingError.refused;
+    case 'no_service':
+      return OnboardingError.noService;
+    case 'not_saved':
+      return OnboardingError.notSaved;
     default:
       return OnboardingError.other;
   }

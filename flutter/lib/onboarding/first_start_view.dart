@@ -26,6 +26,9 @@ String onboardingErrorText(OnboardingError kind, String? server) {
       return tr('nd-invite-insecure', [server ?? '']);
     case OnboardingError.refused:
       return tr('nd-join-failed-lead-refused');
+    case OnboardingError.noService:
+      return tr('nd-home-status-no-service');
+    case OnboardingError.notSaved:
     case OnboardingError.other:
       return tr('nd-invite-error-other');
   }
