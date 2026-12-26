@@ -171,6 +171,10 @@ struct Host {
     firewall: bool,
     /// The message window can be shown (actions::can_message)
     message: bool,
+    /// The screen lock may be listed: the process can lock (actions::can_lock)
+    /// and the server is allowed to use these rights. A non-root Linux desktop
+    /// lists it for the person's own session; the elevated path sets it too.
+    can_lock: bool,
     /// The background service of a Mac ([`in_service`])
     service: bool,
 }
@@ -199,7 +203,13 @@ fn capabilities_of(h: Host) -> Vec<&'static str> {
     if owner {
         out.push(CAP_BLOCK_SESSIONS);
     }
-    if h.elevated && matches!(h.os, "windows" | "linux") {
+    // The device announces the lock only for a server that is allowed
+    // (h.can_lock folds in server_rights::granted). The device still runs a
+    // lock it is sent whatever the server's rights (lock is on the
+    // sign-in-screen list in telemetry.rs on purpose: no data, no rights, the
+    // person's own password unlocks), so this narrower list is only what the
+    // console offers, not a gap.
+    if h.can_lock {
         out.push(CAP_LOCK_SCREEN);
     }
     if h.message {
@@ -220,6 +230,7 @@ pub fn capabilities() -> Vec<&'static str> {
         takes_actions: takes_actions(),
         firewall: firewall::available(),
         message: actions::can_message(),
+        can_lock: actions::can_lock_listed() && crate::server_rights::granted(),
         service: in_service(),
     })
 }
@@ -924,6 +935,7 @@ mod tests {
             takes_actions: true,
             firewall: true,
             message: os == "windows" && elevated,
+            can_lock: elevated && matches!(os, "windows" | "linux"),
             service: false,
         };
         let all = vec![CAP_NUDGE, CAP_END_SESSIONS, CAP_BLOCK_SESSIONS, CAP_LOCK_SCREEN, CAP_MESSAGE, CAP_ISOLATE];
@@ -936,6 +948,14 @@ mod tests {
         );
         // Linux and macOS desktops: the person owns the state, no block
         assert_eq!(capabilities_of(host("linux", false, false)), vec![CAP_NUDGE, CAP_END_SESSIONS]);
+        // A Linux desktop as the person with their own graphical session
+        // lists the lock (#977); without one it doesn't, and a Mac's app never
+        // does (its service lists it instead).
+        let mut person = host("linux", false, false);
+        person.can_lock = true;
+        assert!(capabilities_of(person).contains(&CAP_LOCK_SCREEN));
+        assert!(!capabilities_of(host("linux", false, false)).contains(&CAP_LOCK_SCREEN));
+        assert!(!capabilities_of(host("macos", false, false)).contains(&CAP_LOCK_SCREEN));
         // A Linux desktop with zenity or kdialog shows the message
         // window (#977), whether its server process runs as the person or
         // as root
