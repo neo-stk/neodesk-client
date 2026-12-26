@@ -243,6 +243,9 @@ if ($failed) {{ $failed; exit 1 }}
 
 /// networksetup knows a service by its name only, and only those of the
 /// location in use. The preferences behind it have an id and every location.
+///
+/// The app's C header leaves its functions out, it doesn't know their types.
+/// cbindgen:ignore
 #[cfg(target_os = "macos")]
 mod mac_services {
     use super::*;
