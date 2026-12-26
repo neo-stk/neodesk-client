@@ -15,7 +15,7 @@ heartbeat and opens the sealed answer:
 |---|---|---|
 | Windows Desktop, the installed Companion, Windows Headless | the service's, as LocalSystem | all six |
 | Linux Headless | root | nudge, end sessions, block, lock, isolate (with working nftables) |
-| Linux Desktop | the signed-in person's (root at the sign-in screen) | nudge, end sessions; message with zenity or kdialog installed; lock while it runs as root |
+| Linux Desktop | the signed-in person's (root at the sign-in screen) | nudge, end sessions; message with zenity or kdialog installed; lock (the person's own session, or every session as root at the sign-in screen) |
 | macOS Desktop | the signed-in person's | nudge, end sessions, message |
 | the Companion on a Mac its server manages | the signed-in person's, and the background service as root | nudge, end sessions and message (the app); lock and isolate (the service) |
 | Linux Companion, and any other incoming-only app that isn't an installed Companion | the person's | nudge only |
@@ -67,11 +67,13 @@ hours, and a command sent again gets that result.
 - End sessions closes every incoming connection as the console's
   disconnect list does and waits up to 8 seconds for them to close. It
   reports the number and their kinds.
-- Lock screen: every signed-in session. Windows locks each session
-  someone is signed in to (`LockWorkStation` in its own session, the
-  system's `rundll32 user32.dll,LockWorkStation` started in the others)
-  and checks each is locked; Linux runs `loginctl lock-session` for each
-  graphical session and reads logind's `LockedHint` afterwards; on a Mac
+- Lock screen: the signed-in sessions this process may lock. Windows locks
+  each session someone is signed in to (`LockWorkStation` in its own session,
+  the system's `rundll32 user32.dll,LockWorkStation` started in the others)
+  and checks each is locked; Linux runs `loginctl lock-session` and reads
+  logind's `LockedHint` afterwards — the root service for every person's
+  graphical session, a non-root desktop process only for the person's own,
+  since it can lock no one else's; on a Mac
   the service starts its own program in the session at the screen, as the
   person, which calls macOS's `SACLockScreenImmediate`, and reads
   `CGSSessionScreenIsLocked` afterwards. The result
