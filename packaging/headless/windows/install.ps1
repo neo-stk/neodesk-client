@@ -118,6 +118,24 @@ function Remove-Updater {
     Write-Warning "What is left of the update in $updateDir could not be removed."
 }
 
+# Windows makes some administrators' own account the owner of what they create,
+# with every right to it, also once that person is no administrator any more.
+# The service runs this program as SYSTEM, so it belongs to the group, and
+# NeoDesk only updates itself in a folder nobody else can change
+function Protect-Program {
+    foreach ($path in $dir, $exe) {
+        $owner = (Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if ($owner -in 'S-1-5-18', 'S-1-5-32-544') { continue }
+        & icacls.exe $path /setowner '*S-1-5-32-544' /Q | Out-Null
+        $given = $LASTEXITCODE
+        # The rights of Program Files anew, now with the group as the owner
+        & icacls.exe $path /reset /Q | Out-Null
+        if ($given -ne 0 -or $LASTEXITCODE -ne 0) {
+            Write-Warning "$path still belongs to $owner, so NeoDesk won't update itself."
+        }
+    }
+}
+
 function Open-InstallRegistry {
     [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
 }
@@ -187,6 +205,7 @@ Stop-NeoDesk
 Remove-Updater
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 Copy-Item -Force $source $exe
+Protect-Program
 # Says who updates this install: NeoDesk itself when its setting is on. A
 # package that is updated in another way writes another word there. Before the
 # service starts, which reads it

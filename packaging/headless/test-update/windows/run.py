@@ -112,6 +112,11 @@ def sddl(path):
     return ps(f"(Get-Acl -LiteralPath '{path}').Sddl")
 
 
+def rights(path):
+    """Owner and access list, without the group, which says nothing here."""
+    return re.sub(r"G:.*?(?=D:)", "", sddl(path))
+
+
 def registry(name):
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\NeoDesk\{SERVICE}", 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
@@ -225,7 +230,7 @@ class Computer:
         self.id = self.neodesk("--get-id").splitlines()[-1]
         self.wait("the server has it", self.server_has_it, 90)
         self.wait("its version is in the registry", lambda: registry("Version") == world.old)
-        self.before = {"recovery": self.recovery(), "rights": sddl(BIN), "firewall": firewall(), "config": sc("qc", SERVICE)}
+        self.before = {"recovery": self.recovery(), "rights": rights(BIN), "firewall": firewall(), "config": sc("qc", SERVICE)}
         assert "RESTART" in self.before["recovery"] and self.before["firewall"].count(str(BIN)) == 2, self.before
 
     def say(self, text):
@@ -344,7 +349,7 @@ class Computer:
         told = self.state()
         assert told["state"] == state and reason in told.get("reason", ""), f"the console is told {told}\n{self.standing()}"
         self.wait(f"the registry says {version}", lambda: registry("Version") == version, 30)
-        after = {"recovery": self.recovery(), "rights": sddl(BIN), "firewall": firewall(), "config": sc("qc", SERVICE)}
+        after = {"recovery": self.recovery(), "rights": rights(BIN), "firewall": firewall(), "config": sc("qc", SERVICE)}
         for what, was in self.before.items():
             assert after[what] == was, f"{what} changed:\n{was}\n-->\n{after[what]}"
         assert registry("InstallKind") == "portable" and registry("FIREWALLRULES") == "1"
@@ -390,9 +395,10 @@ def good(c):
     assert service(WATCHER)["state"] == "RUNNING" and c.installed() == c.world.old
     assert c.world.hashes[sha(STAGE / "old/neodesk.exe")] == c.world.old == c.world.hashes[sha(STAGE / "restore")]
     for folder in (UPDATE, STAGE, STAGE / "old", STAGE / "new"):
-        rights = sddl(folder)
-        assert PRIVATE.fullmatch(rights), f"{folder}: {rights}"
-    c.say(f"the updater: automatic start, LocalSystem, {STAGE}\\old\\neodesk.exe; {rights}")
+        closed = sddl(folder)
+        assert PRIVATE.fullmatch(closed), f"{folder}: {closed}"
+    c.say(f"the updater: automatic start, LocalSystem, {STAGE}\\old\\neodesk.exe; {closed}")
+    c.say(f"the program: {rights(DIR)} {rights(BIN)}")
     c.settings()
     c.ends(c.world.new)
     assert not c.failed()
