@@ -3279,9 +3279,14 @@ pub fn load_custom_client() {
     if !crate::onboard::is_quick_support() {
         crate::onboard::companion::load_install_file();
     }
-    // NeoDesk Headless: the root-only file `neodesk --enroll` writes
+    // NeoDesk Headless: the root-only file `neodesk --enroll` writes; the
+    // installed Desktop: the root-only file a managed `sudo neodesk --join`
+    // wrote (root_channel.rs), so every process of it fixes that server and
+    // lists it as managed. A quick support process is not the Desktop.
     #[cfg(target_os = "linux")]
-    if crate::headless::ENABLED {
+    if crate::headless::ENABLED
+        || (!crate::onboard::is_quick_support() && crate::platform::is_installed())
+    {
         crate::onboard::companion::load_install_file();
     }
 }

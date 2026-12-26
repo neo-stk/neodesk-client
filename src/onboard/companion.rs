@@ -1002,6 +1002,36 @@ group=4
         assert!(hard.is_empty());
     }
 
+    /// The whole way for an installed Linux Desktop, as load_install_file runs
+    /// it: a file's text, through the Desktop's ownership gate, into the fixed
+    /// settings. A product=desktop file fixes the server; a Headless or legacy
+    /// file the Desktop finds is left alone. (load_custom_client now runs this
+    /// for the installed Desktop, common.rs; the real settings map is proven in
+    /// the lab.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_desktop_takes_only_its_own_files_server() {
+        use std::collections::HashMap;
+        let fixed_of = |text: &str| -> HashMap<String, String> {
+            let file = InstallFile::parse(text);
+            let (mut hard, mut fixed) = (HashMap::new(), HashMap::new());
+            // Desktop is headless=false and takes only a product=desktop file.
+            if !crate::headless::ENABLED && file.is_desktop() {
+                apply_to(&file, false, &mut hard, &mut fixed);
+            }
+            fixed
+        };
+        let desktop =
+            fixed_of("product=desktop\nserver=desk.example.com:21116\nkey=a2V5\napi=https://desk.example.com\n");
+        assert_eq!(
+            desktop.get(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER).map(String::as_str),
+            Some("desk.example.com:21116"),
+        );
+        assert_eq!(desktop.get(keys::OPTION_KEY).map(String::as_str), Some("a2V5"));
+        // A Headless or legacy file (no product marker) is not the Desktop's.
+        assert!(fixed_of("server=other.example.com\nkey=b3RoZXI=\ntoken=t\n").is_empty());
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_desktop_file_fixes_the_server_without_making_a_companion() {

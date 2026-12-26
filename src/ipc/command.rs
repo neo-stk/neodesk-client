@@ -109,6 +109,29 @@ pub(crate) async fn hand_over_async(change: &Change) -> ResultType<Taken> {
     Ok(Taken::File)
 }
 
+/// Asks the root service whether the server is still allowed, by its own
+/// `nd-allowed-server` note — not this process's, which `--leave-server`
+/// must not read (onboard/mod.rs). `None` when the service cannot be reached
+/// within [`PATIENCE`], so silence is never taken for "no longer allowed".
+/// The root service answers with nobody signed in too, unlike the person's
+/// server process.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::main(flavor = "current_thread")]
+pub async fn server_still_allowed() -> Option<bool> {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        if let Ok(mut conn) = connect_service(1000).await {
+            if let Ok(options) = ask_options(&mut conn).await {
+                return Some(crate::server_rights::allowed_by_options(&options));
+            }
+        }
+        if Instant::now() >= until {
+            return None;
+        }
+        sleep(PAUSE).await;
+    }
+}
+
 /// Whether the server process answers. On Windows it waits for the one of a
 /// running service. There only it can say the service's ID and settings: a
 /// command that asks before it listens would take the administrator's own

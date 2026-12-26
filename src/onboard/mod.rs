@@ -2711,11 +2711,14 @@ pub fn cli_leave_server() -> ! {
     // $HOME nor a running copy writing the old word back can leave the server
     // allowed. This command never writes the settings itself. If the service
     // does not answer, it is restarted and asked once more.
-    use crate::ipc::command::{hand_over, Change};
-    let mut withdrawn = hand_over(Change::WithdrawServer).is_ok();
+    use crate::ipc::command::{hand_over, Change, Taken};
+    // Only a change the running service took counts. Taken::File would be this
+    // command writing the settings file itself, and under a sudo -E that keeps
+    // the person's $HOME that is the person's file, not the service's.
+    let mut withdrawn = matches!(hand_over(Change::WithdrawServer), Ok(Taken::Running));
     if !withdrawn {
         crate::headless::restart_service();
-        withdrawn = hand_over(Change::WithdrawServer).is_ok();
+        withdrawn = matches!(hand_over(Change::WithdrawServer), Ok(Taken::Running));
     }
     if !withdrawn {
         say_to(
@@ -2744,25 +2747,29 @@ pub fn cli_leave_server() -> ! {
         std::process::exit(1);
     }
     // The service starts again without a file that names a server, so it drops
-    // the managed state. Then ask it: the server must no longer be allowed.
+    // the managed state. Then ask the service itself (not this process, whose
+    // fixed server came from the file just removed; and the root service
+    // answers with nobody signed in): the server must no longer be allowed,
+    // and silence is "couldn't check", not success.
     crate::headless::restart_service();
-    let still_allowed = block_on(async {
-        for _ in 0..30u32 {
-            if crate::ipc::connect(1000, "").await.is_ok() {
-                return crate::server_rights::granted_in(&crate::ipc::get_options_async().await);
-            }
-            hbb_common::tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    match crate::ipc::command::server_still_allowed() {
+        Some(false) => {}
+        Some(true) => {
+            say_to(
+                "The server is still allowed on this computer, so the change did not hold. \
+                 Check the NeoDesk service (systemctl status neodesk) and run it again.",
+                true,
+            );
+            std::process::exit(1);
         }
-        false
-    })
-    .unwrap_or(false);
-    if still_allowed {
-        say_to(
-            "The server is still allowed on this computer, so the change did not hold. \
-             Check the NeoDesk service and run it again.",
-            true,
-        );
-        std::process::exit(1);
+        None => {
+            say_to(
+                "NeoDesk couldn't confirm with its service that the server's rights are gone. \
+                 Check the service (systemctl status neodesk) and run it again.",
+                true,
+            );
+            std::process::exit(1);
+        }
     }
     say(&format!(
         "This computer is still with its server but no longer managed by it: the service takes no more work, \

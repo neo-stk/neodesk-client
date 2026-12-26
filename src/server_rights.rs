@@ -75,6 +75,18 @@ fn granted_by(option: impl Fn(&str) -> String) -> bool {
     fixed_by_install() || noted_by(option)
 }
 
+/// Whether `options` (the root service's own, read over its channel) allow the
+/// server by the administrator's note alone. It does not read this process's
+/// own fixed server, which `--leave-server` must not consult: that process
+/// loaded the install-time file it has just removed, so its
+/// [`fixed_by_install`] would still say yes (onboard/mod.rs). The service's
+/// own answer, after it has started again without a file, is the true one.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+pub fn allowed_by_options(options: &HashMap<String, String>) -> bool {
+    let get = |name: &str| options.get(name).map(String::as_str).unwrap_or("");
+    is_granted(get(OPTION), get(OPTION_KEY))
+}
+
 /// Whether the note of an administrator's word allows the server: only where
 /// a service keeps it.
 fn noted_by(option: impl Fn(&str) -> String) -> bool {
