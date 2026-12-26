@@ -285,22 +285,42 @@ fn is_account_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || "_.@$\\-".contains(c))
 }
 
+/// What an install of this program finds for its install-time file.
+#[derive(Default)]
+pub struct Sources {
+    /// The server compiled into an embedded build of the console.
+    pub built_in: Option<InstallFile>,
+    /// The server of a setup file's join invite.
+    pub invite: Option<InstallFile>,
+    /// The app is installed here already, with this file or none.
+    pub installed: Option<Option<InstallFile>>,
+    /// The server in the settings of the account that installs.
+    pub own: Option<InstallFile>,
+    /// Nothing opens the installed app with the invite, which a Companion
+    /// takes its server from.
+    pub silent: bool,
+}
+
 /// The install-time file an install of this program writes. A Companion
 /// build (the generic one or an embedded build of the console) writes its
-/// own server and key with companion=Y (`own`, what Install in its window
-/// writes), so any install of it, `--silent-install` from an embedded
-/// build's zip too, is the managed Companion the Companion MSI with SERVER=
-/// makes (neodeskapp/neodesk#805). Otherwise, and for a Companion build
-/// without a server and key, the server of a setup file's join invite
-/// (`invite`), as before.
-pub fn for_install(
-    companion_build: bool,
-    own: Option<InstallFile>,
-    invite: Option<InstallFile>,
-) -> Option<InstallFile> {
-    match own {
-        Some(own) if companion_build => Some(own),
-        _ => invite,
+/// server and key with companion=Y, so any install of it, `--silent-install`
+/// from an embedded build's zip too, is the managed Companion the Companion
+/// MSI with SERVER= makes (neodeskapp/neodesk#805). A Companion that is
+/// installed already keeps its file, and one without a file the server in its
+/// service's settings: only a server that comes with the setup file takes
+/// their place, never one of the account that installs, and an invite only
+/// where the app opens with it (neodeskapp/neodesk-client#519). Otherwise,
+/// and for a Companion build without a server and key, the server of the
+/// invite.
+pub fn for_install(companion_build: bool, sources: Sources) -> Option<InstallFile> {
+    let Sources { built_in, invite, installed, own, silent } = sources;
+    if !companion_build {
+        return invite;
+    }
+    match installed {
+        _ if built_in.is_some() => built_in,
+        Some(file) => invite.filter(|_| !silent).or(file),
+        None => own.or(invite),
     }
 }
 
@@ -733,20 +753,51 @@ server=desk.example.com").is_none());
     /// no file, so the install never had companion=Y.
     #[test]
     fn an_install_of_a_companion_build_writes_its_own_server_as_the_companion() {
-        let file = for_install(true, Some(own()), None).unwrap();
+        let of = |own, invite| for_install(true, Sources { own, invite, ..Default::default() });
+        let file = of(Some(own()), None).unwrap();
         assert!(file.companion);
         assert_eq!(file.server, "support.example.com");
         // What it writes passes the installed Companion's own check
         assert_eq!(offer_request(&file.render()), Some(own()));
-        assert_eq!(for_install(true, Some(own()), Some(invite())), Some(own()));
+        assert_eq!(of(Some(own()), Some(invite())), Some(own()));
+        assert_eq!(of(None, Some(invite())), Some(invite()));
+        assert_eq!(of(None, None), None);
+        let desktop = |invite| for_install(false, Sources { own: Some(own()), invite, ..Default::default() });
+        assert_eq!(desktop(Some(invite())), Some(invite()));
+        assert_eq!(desktop(None), None);
     }
 
     #[test]
-    fn other_installs_write_what_they_did() {
-        assert_eq!(for_install(false, Some(own()), Some(invite())), Some(invite()));
-        assert_eq!(for_install(false, Some(own()), None), None);
-        assert_eq!(for_install(true, None, Some(invite())), Some(invite()));
-        assert_eq!(for_install(true, None, None), None);
+    fn an_install_over_the_companion_keeps_its_server() {
+        let installed = InstallFile {
+            server: "desk.example.net".into(),
+            token: "once".into(),
+            group: "12".into(),
+            ..own()
+        };
+        let over = |file: Option<&InstallFile>, own, invite, built_in| {
+            for_install(true, Sources { installed: Some(file.cloned()), own, invite, built_in, silent: false })
+        };
+        for profile in [None, Some(own())] {
+            assert_eq!(over(Some(&installed), profile.clone(), None, None), Some(installed.clone()));
+            // Its server is in the service's settings alone, and stays there
+            assert_eq!(over(None, profile, None, None), None);
+        }
+        assert_eq!(InstallFile::parse(&installed.render()), installed);
+        // The setup file names another one, whatever the profile has
+        for profile in [None, Some(own())] {
+            assert_eq!(over(Some(&installed), profile.clone(), Some(invite()), None), Some(invite()));
+            assert_eq!(over(None, profile, Some(invite()), None), Some(invite()));
+        }
+        assert_eq!(over(Some(&installed), None, None, Some(own())), Some(own()));
+        // A silent install opens nothing, so the invite would leave it without one
+        let silent = |file: Option<&InstallFile>, built_in| {
+            let (invite, own) = (Some(invite()), Some(own()));
+            for_install(true, Sources { installed: Some(file.cloned()), own, invite, built_in, silent: true })
+        };
+        assert_eq!(silent(Some(&installed), None), Some(installed.clone()));
+        assert_eq!(silent(None, None), None);
+        assert_eq!(silent(Some(&installed), Some(own())), Some(own()));
     }
 
     #[test]

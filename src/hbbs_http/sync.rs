@@ -428,6 +428,11 @@ async fn start_hbbs_sync_async() {
                 // update (updater/companion.rs)
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 crate::updater::companion::add_heartbeat_fields(&mut v);
+                // How the update of NeoDesk Headless stands
+                #[cfg(target_os = "linux")]
+                if crate::headless::ENABLED {
+                    v["headless_update"] = crate::updater::headless::report();
+                }
                 // What this device did with the password the console set;
                 // the server counts it only inside the sealed envelope
                 if let Some(report) = crate::nd_device_password::report() {
@@ -1018,13 +1023,15 @@ pub const OPTION_AUDIT_FILE: &str = "nd-audit-file";
 pub const OPTION_AUDIT_FILE_NAMES: &str = "nd-audit-file-names";
 
 /// Settings a NeoDesk server may set on a managed computer through its
-/// strategy options (A267): Install updates automatically, the update
-/// channel and the two switches of the device audit file. While the last
+/// strategy options (A267): Install updates automatically, the same for
+/// NeoDesk Headless, the update channel and the two switches of the device
+/// audit file. While the last
 /// strategy sets one, its value is the server's, the window shows it as
 /// managed by the administrator, and neither the window nor another
 /// process changes it through the service.
-pub const SERVER_MANAGED_OPTIONS: [&str; 4] = [
+pub const SERVER_MANAGED_OPTIONS: [&str; 5] = [
     keys::OPTION_ALLOW_AUTO_UPDATE,
+    keys::OPTION_ALLOW_HEADLESS_AUTO_UPDATE,
     OPTION_UPDATE_CHANNEL,
     OPTION_AUDIT_FILE,
     OPTION_AUDIT_FILE_NAMES,
@@ -1044,9 +1051,10 @@ pub const OPTION_SERVER_MANAGED_OWN: &str = "nd-server-managed-own";
 /// Install updates automatically, stable or beta for the channel.
 fn managed_value_valid(key: &str, value: &str) -> bool {
     match key {
-        keys::OPTION_ALLOW_AUTO_UPDATE | OPTION_AUDIT_FILE | OPTION_AUDIT_FILE_NAMES => {
-            matches!(value, "Y" | "N")
-        }
+        keys::OPTION_ALLOW_AUTO_UPDATE
+        | keys::OPTION_ALLOW_HEADLESS_AUTO_UPDATE
+        | OPTION_AUDIT_FILE
+        | OPTION_AUDIT_FILE_NAMES => matches!(value, "Y" | "N"),
         OPTION_UPDATE_CHANNEL => matches!(value, "stable" | "beta"),
         _ => false,
     }
@@ -1413,6 +1421,21 @@ mod tests {
         apply_strategy_options(&mut options, &strategy, &HashMap::new(), |_| false);
         assert!(!options.contains_key("update-channel"));
         assert!(!is_server_managed(&options, "update-channel"));
+    }
+
+    #[test]
+    fn a_server_locks_the_updates_of_headless_and_hands_them_back() {
+        let key = "allow-headless-auto-update";
+        let mut options = map(&[(key, "N")]);
+        apply_strategy_options(&mut options, &map(&[(key, "on")]), &HashMap::new(), |_| false);
+        assert_eq!(options[key], "N");
+        assert!(!is_server_managed(&options, key));
+        apply_strategy_options(&mut options, &map(&[(key, "Y")]), &HashMap::new(), |_| false);
+        assert_eq!(options[key], "Y");
+        assert!(is_server_managed(&options, key));
+        apply_strategy_options(&mut options, &map(&[]), &HashMap::new(), |_| false);
+        assert_eq!(options[key], "N");
+        assert!(!is_server_managed(&options, key));
     }
 
     #[test]
@@ -1964,6 +1987,11 @@ mod nudge_tests {
                 assert!(strategy_option_locked(key), "{key}");
             }
             assert!(!strategy_option_locked("enable-check-update"));
+            // Nor does it switch the updates of NeoDesk Headless on
+            let mut options = HashMap::new();
+            let strategy = HashMap::from([(keys::OPTION_ALLOW_HEADLESS_AUTO_UPDATE.to_owned(), "Y".to_owned())]);
+            apply_strategy_options(&mut options, &strategy, &HashMap::new(), strategy_option_locked);
+            assert!(options.is_empty(), "{options:?}");
         }
         let _allowed = crate::server_rights::test_granted(true);
         assert!(!strategy_option_locked("approve-mode"));

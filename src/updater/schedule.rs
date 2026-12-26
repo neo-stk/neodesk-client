@@ -120,6 +120,51 @@ impl Schedule {
     }
 }
 
+/// The schedule of NeoDesk Headless, whose computer may run for months with
+/// nobody signing in: at even times, each with a random part, so computers
+/// that start together don't ask together.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct Every {
+    every: Duration,
+    next: Instant,
+    failures: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl Every {
+    /// The first try within `first` of `now`.
+    pub fn new(now: Instant, first: Duration, every: Duration) -> Self {
+        Every {
+            every,
+            next: now + part_of(first),
+            failures: 0,
+        }
+    }
+
+    pub fn due(&self, now: Instant) -> bool {
+        now >= self.next
+    }
+
+    /// The next try after the one at `now`: up to a sixth later than
+    /// `every`. After a failed check sooner, twice as long each time.
+    pub fn tried(&mut self, now: Instant, ok: bool) {
+        self.failures = if ok { 0 } else { self.failures + 1 };
+        let spread = part_of(self.every / 6);
+        self.next = now
+            + match self.failures {
+                0 => self.every + spread,
+                n => (RETRY_DELAY * 2u32.pow(n.min(16) - 1)).min(self.every) + spread / 6,
+            };
+    }
+}
+
+/// A random part of `span`.
+#[cfg(target_os = "linux")]
+fn part_of(span: Duration) -> Duration {
+    span.mul_f64(hbb_common::rand::random::<f64>())
+}
+
 /// The user name as the schedule counts it: empty at the login screen, where
 /// macOS reports root (or loginwindow) as the console's owner.
 fn signed_in_user(user: &str) -> &str {
@@ -135,6 +180,29 @@ mod tests {
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn headless_tries_every_six_hours_with_a_spread_and_sooner_after_a_failure() {
+        let hour = secs(3600);
+        for _ in 0..200 {
+            let t0 = Instant::now();
+            let mut s = Every::new(t0, hour, 6 * hour);
+            assert!(s.next >= t0 && s.due(t0 + hour));
+            s.tried(t0, true);
+            assert!(!s.due(t0 + 6 * hour - secs(1)) && s.due(t0 + 7 * hour));
+            let mut waits = vec![];
+            for _ in 0..40 {
+                s.tried(t0, false);
+                waits.push(s.next - t0);
+            }
+            assert!(waits[0] >= secs(60) && waits[0] <= secs(60 + 600));
+            assert!(waits[1] >= secs(120));
+            assert!(waits[39] >= 6 * hour && waits[39] <= 6 * hour + secs(600));
+            s.tried(t0, true);
+            assert!(!s.due(t0 + 6 * hour - secs(1)));
+        }
     }
 
     #[test]

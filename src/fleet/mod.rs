@@ -134,6 +134,38 @@ fn entry(id: i64, status: &str, result: Value) -> Value {
     json!({"id": id, "status": status, "result": result})
 }
 
+/// Whether no task runs and no result waits to be sent: both end with the
+/// process, so an update of NeoDesk Headless waits for them.
+#[cfg(target_os = "linux")]
+pub(crate) fn idle() -> bool {
+    let state = state();
+    state.jobs.is_empty() && state.queue.is_empty()
+}
+
+/// Whether an update has the service, so no task may start. Asked with the
+/// state locked: the update takes its hold first and looks for tasks then
+/// ([`idle`]), so it sees every task that came before.
+fn update_holds(_state: &State) -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::updater::headless::sessions_held();
+    #[cfg(not(target_os = "linux"))]
+    return false;
+}
+
+/// The answer to a task that comes while NeoDesk is being updated. Nothing
+/// is noted: sent again later, it runs.
+fn being_updated(id: i64, run_id: Value) -> Value {
+    #[cfg(target_os = "linux")]
+    let output = crate::updater::headless::UPDATING_TEXT;
+    #[cfg(not(target_os = "linux"))]
+    let output = "";
+    entry(
+        id,
+        "error",
+        json!({"run_id": run_id, "exit_code": null, "code": "client_updating", "output": output}),
+    )
+}
+
 /// Takes fleet command `id` of `server`, which the dedupe set of the telemetry
 /// commands has not seen yet. Returns the result to send at once, if any:
 /// a refusal, an argument error, "running" for a fleet.run that started,
@@ -183,13 +215,11 @@ pub fn accept(
         RUN => accept_run(server, id, args),
         RESOURCES => {
             let args = args.clone();
-            start(server, Job::Command(id), id, move || resources::apply(&args));
-            None
+            start(server, id, move || resources::apply(&args))
         }
         _ => {
             let remediate = compliance::remediate_requested(args);
-            start(server, Job::Command(id), id, move || compliance::collect(remediate));
-            None
+            start(server, id, move || compliance::collect(remediate))
         }
     }
 }
@@ -224,6 +254,9 @@ fn accept_run(server: &Server, id: i64, args: &Value) -> Option<Value> {
             ledger_put(server, id, "running");
             return Some(running);
         }
+        if update_holds(&state) {
+            return Some(being_updated(id, json!(task.run_id)));
+        }
         state.jobs.insert(job.clone(), vec![id]);
     }
     // Without the note it would run again after a restart
@@ -245,16 +278,22 @@ fn accept_run(server: &Server, id: i64, args: &Value) -> Option<Value> {
     Some(running)
 }
 
-/// Registers `id` as the one waiting for `job` and starts it
+/// Starts command `id`, which gets the result itself. Returns a refusal.
 fn start(
     server: &Server,
-    job: Job,
     id: i64,
     work: impl FnOnce() -> (String, Value) + Send + 'static,
-) {
-    let job = (server.clone(), job);
-    state().jobs.insert(job.clone(), vec![id]);
+) -> Option<Value> {
+    let job = (server.clone(), Job::Command(id));
+    {
+        let mut state = state();
+        if update_holds(&state) {
+            return Some(being_updated(id, Value::Null));
+        }
+        state.jobs.insert(job.clone(), vec![id]);
+    }
     spawn(job, work);
+    None
 }
 
 fn spawn(job: (Server, Job), work: impl FnOnce() -> (String, Value) + Send + 'static) {

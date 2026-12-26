@@ -2238,8 +2238,8 @@ pub fn install_me(
     // A Companion build installs as the Companion with its own server, as
     // Install in its window does (neodeskapp/neodesk#805); a setup file with
     // a join invite hands on the invite's server as the MSI's SERVER= does
-    // (neodeskapp/neodesk#437)
-    let files: Vec<(&str, String)> = crate::onboard::install_time_file()
+    // (neodeskapp/neodesk#437). An installed Companion keeps the file it has
+    let files: Vec<(&str, String)> = crate::onboard::install_time_file(installed_companion_file()?, silent)
         .map(|file| (crate::onboard::install_file::FILE_NAME, file.render()))
         .into_iter()
         .collect();
@@ -2571,6 +2571,40 @@ fn remove_renamed_install_commands(path: &str) -> String {
             &kill_filter(&[path, old_path.as_str()], false),
         ),
     }
+}
+
+/// The folder of the app that is installed, under its name or the one it had
+/// before the rename.
+fn installed_folder() -> Option<String> {
+    let (_, path, _, exe) = get_install_info();
+    if Path::new(&exe).exists() {
+        return Some(path);
+    }
+    renamed_install().map(|(_, path, _)| path)
+}
+
+/// The install-time file of the Companion that is installed, Some(None)
+/// without one, and None when no Companion is installed. The install removes
+/// the folder, so a file that is there and can't be read stops it.
+fn installed_companion_file() -> ResultType<Option<Option<crate::onboard::install_file::InstallFile>>> {
+    use crate::onboard::install_file;
+    if !crate::onboard::is_companion_package() {
+        return Ok(None);
+    }
+    let Some(folder) = installed_folder() else {
+        return Ok(None);
+    };
+    let path = Path::new(&folder).join(install_file::FILE_NAME);
+    if let Err(err) = fs::read(&path) {
+        if err.kind() == io::ErrorKind::NotFound {
+            return Ok(Some(None));
+        }
+        log::error!("Can't read {}: {err}", path.display());
+        bail!(crate::lang::translate("nd-install-error-server-file".to_owned())
+            .replace("{}", &path.to_string_lossy()));
+    }
+    let text = install_file_text_in(Path::new(&folder));
+    Ok(Some(text.map(|text| install_file::InstallFile::parse(&text))))
 }
 
 /// The install options of the install under the app's old name: its
@@ -3442,24 +3476,14 @@ pub fn get_user_token(session_id: u32, as_user: bool) -> HANDLE {
     }
 }
 
-pub fn run_background(exe: &str, arg: &str) -> ResultType<bool> {
-    let wexe = wide_string(exe);
-    let warg;
+/// Waits until `process` ends and answers its exit status.
+pub fn wait_for_exit(process: &std::os::windows::io::OwnedHandle) -> Option<u32> {
+    use std::os::windows::io::AsRawHandle;
+    let handle = process.as_raw_handle() as HANDLE;
+    let mut status = 0;
     unsafe {
-        let ret = ShellExecuteW(
-            NULL as _,
-            NULL as _,
-            wexe.as_ptr() as _,
-            if arg.is_empty() {
-                NULL as _
-            } else {
-                warg = wide_string(arg);
-                warg.as_ptr() as _
-            },
-            NULL as _,
-            SW_HIDE,
-        );
-        return Ok(ret as i32 > 32);
+        let ended = winapi::um::synchapi::WaitForSingleObject(handle, INFINITE) == WAIT_OBJECT_0;
+        (ended && GetExitCodeProcess(handle, &mut status) == TRUE).then_some(status)
     }
 }
 
@@ -3586,6 +3610,9 @@ pub fn elevate_or_run_as_system(is_setup: bool, is_elevate: bool, is_run_as_syst
                 io::Error::last_os_error()
             ),
         }
+        // Who started this process reads from its status that the rights
+        // didn't come (portable_service.rs follow_start)
+        std::process::exit(1);
     }
 }
 
@@ -5465,6 +5492,8 @@ fn run_after_run_cmds(silent: bool) {
         }
         allow_err!(std::process::Command::new("cmd")
             .args(&args)
+            // The setup file's name is not the installed client's
+            .env_remove(PORTABLE_APPNAME_RUNTIME_ENV_KEY)
             .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
             .spawn());
     }
@@ -6356,10 +6385,16 @@ pub fn update_installed_from_this_exe() -> ResultType<()> {
     Ok(())
 }
 
-/// Starts the installed client's window, for an exe of the same version.
+/// Starts the installed client's window, for an exe of the same version, and
+/// hands it the invite of a setup file. The name of this process's own file
+/// stays here: with a setup file's name the installed client would open the
+/// install page.
 pub fn open_installed() {
     let (_, _, _, exe) = get_install_info();
     allow_err!(std::process::Command::new(&exe)
+        .args(crate::onboard::pending_join_deep_link())
+        .env_remove(PORTABLE_APPNAME_RUNTIME_ENV_KEY)
+        .env_remove(crate::onboard::QUICK_SUPPORT_ENV)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn());
 }
@@ -6583,15 +6618,18 @@ pub fn install_companion_from(request: &str) -> ResultType<()> {
     )
 }
 
-/// The Companion's install-time file in this app's folder
-/// (onboard/install_file.rs), when the app may take it: the folder is
-/// below Program Files, neither the folder nor the file is a link, and
-/// only the system, administrators and TrustedInstaller can change either.
+/// The Companion's install-time file in this app's folder.
 pub fn companion_install_file_text() -> Option<String> {
+    install_file_text_in(std::env::current_exe().ok()?.parent()?)
+}
+
+/// The install-time file in the app's folder `dir` (onboard/install_file.rs),
+/// when the app may take it: the folder is below Program Files, neither the
+/// folder nor the file is a link, and only the system, administrators and
+/// TrustedInstaller can change either.
+fn install_file_text_in(dir: &Path) -> Option<String> {
     use crate::onboard::install_file;
     use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86};
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?.to_path_buf();
     let path = dir.join(install_file::FILE_NAME);
     fs::symlink_metadata(&path).ok()?;
     let roots: Vec<String> = [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86]

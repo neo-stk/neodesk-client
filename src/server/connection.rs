@@ -1414,6 +1414,11 @@ impl Connection {
                         ipc::Data::DataPortableService(ipc::DataPortableService::RequestStart) => {
                             if let Err(e) = portable_client::start_portable_service(portable_client::StartPara::Direct) {
                                 log::error!("Failed to start portable service from cm: {:?}", e);
+                                if !portable_client::is_starting() {
+                                    conn.send_to_cm(ipc::Data::DataPortableService(
+                                        ipc::DataPortableService::CmElevationFailed,
+                                    ));
+                                }
                             }
                         }
                         #[cfg(feature = "flutter")]
@@ -4447,6 +4452,12 @@ impl Connection {
                 self.send_login_error(crate::response::BLOCKED_TEXT).await;
                 return false;
             }
+            #[cfg(target_os = "linux")]
+            if crate::updater::headless::sessions_held() {
+                log::info!("#{} Refused: NeoDesk is being updated", self.inner.id);
+                self.send_login_error(crate::updater::headless::UPDATING_TEXT).await;
+                return false;
+            }
             self.awaiting_2fa = false;
             self.handle_login_request_without_validation(&lr).await;
             if self.authorized {
@@ -6602,6 +6613,8 @@ impl Connection {
                 result: crate::device_audit::elevation_of(&err),
             });
         }
+        self.portable.asked_by_peer = err.is_empty();
+        self.portable.failure_to_tell = None;
         let mut misc = Misc::new();
         misc.set_elevation_response(err);
         let mut msg = Message::new();
@@ -7743,7 +7756,22 @@ impl Connection {
         if self.portable.is_installed || !self.is_remote() || !self.keyboard {
             return;
         }
+        let failed_starts = portable_client::failed_starts();
+        if self.portable.failed_starts != failed_starts {
+            self.portable.failed_starts = failed_starts;
+            self.send_to_cm(ipc::Data::DataPortableService(
+                ipc::DataPortableService::CmElevationFailed,
+            ));
+            // The caller who asked waits for it
+            if std::mem::take(&mut self.portable.asked_by_peer) {
+                self.portable.failure_to_tell = Some(Instant::now());
+            }
+        }
         let running = portable_client::running();
+        self.portable.asked_by_peer &= !running;
+        if running {
+            self.portable.failure_to_tell = None;
+        }
         let show_elevation = !running;
         self.send_to_cm(ipc::Data::DataPortableService(
             ipc::DataPortableService::CmShowElevation(show_elevation),
@@ -7782,6 +7810,19 @@ impl Connection {
                     msg.set_misc(misc);
                     self.inner.send(msg.into());
                 }
+            }
+            // The caller's app closes the failure when it hears that Windows'
+            // prompt or the elevated window is gone, so that goes out first
+            let prompt_there = uac || foreground_window_elevated;
+            if p.failure_to_tell
+                .map_or(false, |since| !prompt_there || since.elapsed() > PROMPT_CLOSES_WITHIN)
+            {
+                p.failure_to_tell = None;
+                let mut misc = Misc::new();
+                misc.set_elevation_response(ELEVATION_FAILED.to_owned());
+                let mut msg = Message::new();
+                msg.set_misc(misc);
+                self.inner.send(msg.into());
             }
         }
     }
@@ -8981,7 +9022,24 @@ pub struct PortableState {
     pub last_foreground_window_elevated: bool,
     pub last_running: Option<bool>,
     pub is_installed: bool,
+    /// The failed starts this connection has told about.
+    pub failed_starts: u64,
+    /// The caller asked for administrator rights and waits for them.
+    pub asked_by_peer: bool,
+    /// The rights the caller asked for didn't come, and since when it hasn't
+    /// been told.
+    pub failure_to_tell: Option<Instant>,
 }
+
+/// How long the caller's answer waits for Windows' prompt to be gone, which is
+/// looked at once a second.
+#[cfg(windows)]
+const PROMPT_CLOSES_WITHIN: Duration = Duration::from_secs(3);
+
+/// What a caller who asked for administrator rights reads when they didn't
+/// come.
+#[cfg(windows)]
+const ELEVATION_FAILED: &str = "The other computer didn't get administrator rights. Someone there has to choose Yes when Windows asks.";
 
 #[cfg(windows)]
 impl Default for PortableState {
@@ -8991,6 +9049,9 @@ impl Default for PortableState {
             last_uac: Default::default(),
             last_foreground_window_elevated: Default::default(),
             last_running: Default::default(),
+            failed_starts: portable_client::failed_starts(),
+            asked_by_peer: false,
+            failure_to_tell: None,
         }
     }
 }
@@ -9908,6 +9969,10 @@ fn refusal_at_authorization() -> Option<&'static str> {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     if crate::response::sessions_blocked() {
         return Some(crate::response::BLOCKED_TEXT);
+    }
+    #[cfg(target_os = "linux")]
+    if crate::updater::headless::sessions_held() {
+        return Some(crate::updater::headless::UPDATING_TEXT);
     }
     None
 }
