@@ -1295,6 +1295,7 @@ fn is_service_settings_command(args: &[String]) -> bool {
             | Some("--deploy")
             | Some("--clear-unattended-access")
             | Some("--allow-server")
+            | Some("--leave-server")
     )
 }
 
@@ -1534,6 +1535,8 @@ mod tests {
             "--option",
             "--assign",
             "--deploy",
+            "--allow-server",
+            "--leave-server",
         ] {
             assert!(is_service_settings_command(&args(&[command])));
         }
