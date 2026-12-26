@@ -2650,6 +2650,13 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
     match join_now(invite.console, &invite.code) {
         Ok((joined, answered)) => {
             say(&joined_line(&answered, &joined.device_name, &Config::get_id()));
+            // A root --join on a Linux desktop made this a managed computer,
+            // not just a join: say so, so nobody learns it from a task that
+            // runs as root later.
+            #[cfg(target_os = "linux")]
+            if !crate::headless::ENABLED && crate::core_main::is_root() {
+                say(&managed_notice(&answered, &joined.server.id_server));
+            }
             None
         }
         // Its service has a socket that only root reaches
@@ -2660,6 +2667,52 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
         }
         Err(err) => exit_with(&err, &server),
     }
+}
+
+/// What a Desktop `--join` as root prints beyond the join line: this computer
+/// is managed now, and the service's key waits for approval.
+#[cfg(target_os = "linux")]
+fn managed_notice(answered: &Console, id_server: &str) -> String {
+    let server = if id_server.is_empty() { answered.host_port() } else { id_server.to_owned() };
+    format!(
+        "This computer is now managed by {server} with full rights, also while nobody is signed in. \
+         Its service key waits for approval in the console at {}; until an administrator approves it there, \
+         the server takes no work over the service. To end this: sudo {} --leave-server.",
+        answered.host_port(),
+        crate::get_app_name().to_lowercase(),
+    )
+}
+
+/// `--leave-server` as root ends a managed Desktop on Linux: the install-time
+/// file and the service's key go, the service starts again and finds no
+/// server, so the person may set one of their own. The reverse of a root
+/// `--join`. It touches only a file that is this Desktop's own.
+#[cfg(target_os = "linux")]
+pub fn cli_leave_server() -> ! {
+    if crate::headless::ENABLED {
+        say_to("NeoDesk Headless leaves its server with --enroll.", true);
+        std::process::exit(1);
+    }
+    if !crate::core_main::is_root() {
+        say_to("Run it with sudo: the file that names the managing server belongs to root.", true);
+        std::process::exit(1);
+    }
+    let path = crate::headless::install_file_path();
+    let is_ours = std::fs::read_to_string(&path)
+        .ok()
+        .map_or(false, |text| install_file::InstallFile::parse(&text).is_desktop());
+    if !is_ours {
+        say("This computer has no managing server of its own, so there is nothing to leave.");
+        std::process::exit(0);
+    }
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file("/etc/neodesk/service-key");
+    crate::headless::restart_service();
+    say(&format!(
+        "This computer no longer has a managing server. Set one in the app, or join another with sudo {} --join.",
+        crate::get_app_name().to_lowercase(),
+    ));
+    std::process::exit(0);
 }
 
 /// A support link: runs this process as the quick support app, with the

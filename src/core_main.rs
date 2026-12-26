@@ -511,6 +511,13 @@ pub fn core_main() -> Option<CoreMainAction> {
                 // were before the server's rules (resource_control)
                 crate::resource_control::lift_command(&args[1..]);
                 return None;
+            } else if args[0] == "--leave-server" {
+                // Root's way back from a managed Desktop: the file and key go
+                // and the service starts without a server (onboard/mod.rs).
+                #[cfg(target_os = "linux")]
+                crate::onboard::cli_leave_server();
+                #[cfg(not(target_os = "linux"))]
+                return None;
             } else if args[0] == "--settle-links" {
                 // The MSI's install: neodesk:// and the marker font next to
                 // the other NeoDesk app (neodesk#812)

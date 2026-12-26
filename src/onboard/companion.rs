@@ -163,9 +163,9 @@ fn fixed_text(key: &str, now: &str, headless: bool) -> String {
         format!("{key} was set when this computer joined its server and stays \"{now}\". To change it, join again: --enroll with the new values.")
     } else {
         // A managed Linux Desktop joined its server too, with sudo neodesk
-        // --join, not an installer run.
+        // --join, not an installer run; sudo neodesk --leave-server ends it.
         #[cfg(target_os = "linux")]
-        return format!("{key} was set when this computer joined its server and stays \"{now}\". To change it, join again: sudo neodesk --join with the new values.");
+        return format!("{key} was set when this computer joined its server and stays \"{now}\". To change it, join again with sudo neodesk --join; to leave the server, sudo neodesk --leave-server.");
         #[cfg(not(target_os = "linux"))]
         format!("{key} was set when NeoDesk Companion was installed and stays \"{now}\". To change it, run the installer again with the new values.")
     }
