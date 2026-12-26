@@ -135,6 +135,8 @@ class World:
         self.new = next(v for v in versions if "-rc." not in v)
         for version in versions:
             shutil.unpack_archive(work / "packages" / f"neodesk-headless-{version}-windows-x86_64.zip", work / "unpacked")
+            # The one of this checkout, also with packages from an earlier run
+            shutil.copy(HERE.parents[1] / "windows/install.ps1", self.package(version))
         self.hashes = {sha(self.package(self.old) / "neodesk.exe"): self.old, sha(self.package(self.new) / "neodesk.exe"): self.new,
                        sha(work / "broken.exe"): "broken", sha(work / "mute.exe"): "mute"}
         self.password = "Test-" + secrets.token_urlsafe(18) + "!7"
@@ -162,12 +164,12 @@ class World:
     def start_server(self):
         folder = self.work / "server"
         folder.mkdir(exist_ok=True)
-        env = {**os.environ, "API_HOST": "0.0.0.0", "INIT_ADMIN_USER": "admin", "INIT_ADMIN_PASS": self.password,
+        env = {**os.environ, "DATA_DIR": str(folder / "data"), "API_HOST": "0.0.0.0", "INIT_ADMIN_USER": "admin", "INIT_ADMIN_PASS": self.password,
                "DEFAULT_ADMIN_PASSWORD": self.password, "NEODESK_COMPANION_AUTO_IMPORT": "off", "AGENT_BUILD_WORKER": "off",
                "LOGIN_RATE_LIMIT_MAX": "100000", "RATE_LIMIT_MAX": "1000000", "PANEL_READ_RATE_LIMIT_MAX": "1000000",
                "SIGNAL_RATE_LIMIT_PER_IP": "2000", "RELAY_SERVERS": ID_NAME, "ALWAYS_USE_RELAY": "Y"}
         log = open(folder / "server.log", "ab")
-        self.process = subprocess.Popen([str(self.binary), "-api-port", "21121", "-db", "db.sqlite3", "-key-file", "id_ed25519"],
+        self.process = subprocess.Popen([str(self.binary), "-db", "db.sqlite3", "-key-file", "id_ed25519"],
                                         cwd=folder, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
         end = time.monotonic() + 90
         while True:

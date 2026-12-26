@@ -192,8 +192,8 @@ Copy-Item -Force $source $exe
 # service starts, which reads it
 $hklm = Open-InstallRegistry
 try {
-    $key = $hklm.CreateSubKey($installKey)
-    try { $key.SetValue('InstallKind', 'portable') } finally { $key.Dispose() }
+    $kindKey = $hklm.CreateSubKey($installKey)
+    try { $kindKey.SetValue('InstallKind', 'portable') } finally { $kindKey.Dispose() }
 } finally { $hklm.Dispose() }
 
 # Windows PowerShell passes quotes inside an argument to sc.exe unescaped,
