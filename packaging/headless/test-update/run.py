@@ -33,7 +33,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NET, SERVER, FRONT = "hsu-net", "hsu-srv", "hsu-front"
-SERVER_IMAGE = os.environ.get("ND_SERVER_IMAGE", "ghcr.io/neo-stk/neodesk:4.3.2")
+SERVER_IMAGE = os.environ.get("ND_SERVER_IMAGE", "ghcr.io/neo-stk/neodesk:4.3.3")
 OPTION = "allow-headless-auto-update"
 FAST = {"first": 1, "every": 6, "settle": 4, "down": 15, "unregistered": 12, "probe": 25, "total": 30}
 STAGE, DATA = "/usr/bin/.neodesk-update", "/var/lib/neodesk-update"
@@ -314,6 +314,8 @@ def seconds(text):
 
 
 CASES = {}
+# Needs a server that sends the option, which the published ones don't yet
+NOT_ALLOWED = "server-not-allowed"
 
 
 def case(name, release="good", api="https://desk.test"):
@@ -542,6 +544,45 @@ def released(c):
     c.say(f"the published {package.name} joined with the same ID and settings")
 
 
+@case(NOT_ALLOWED)
+def not_allowed(c):
+    """The server switches the updates on, first without an administrator's
+    word on this computer (server_rights.rs), then with it."""
+    c("systemctl stop neodesk")
+    # --enroll as root is an administrator's word: it wrote the file that fixes
+    # the server. Here the server is only in the settings, and nobody allowed it
+    server = {"custom-rendezvous-server": f"{SERVER}:21116", "key": c.world.key, "api-server": "https://desk.test", "nd-allowed-server": "none"}
+    c(f"""rm /etc/neodesk/neodesk-install.txt; python3 - <<'E'
+import glob
+path, = glob.glob('/root/.config/*/*2.toml')
+server = {server!r}
+lines = [line for line in open(path).read().splitlines() if line.split(' = ')[0] not in server]
+at = lines.index('[options]') + 1
+lines[at:at] = [f"{{key}} = '{{value}}'" for key, value in server.items()]
+open(path, 'w').write('\\n'.join(lines) + '\\n')
+E""")
+    c("systemctl start neodesk")
+    c.wait("the server hears from it", c.server_took_it)
+    api, word = c.world.console, secrets.token_hex(3)
+    org = api("POST", "/api/panel/org", {"name": f"Update test {word}", "slug": f"update-test-{word}"})
+    org = org.get("data", org)
+    org = org.get("org", org)["id"]
+    api("POST", f"/api/panel/org/{org}/devices", {"device_id": c.id})
+    api("PUT", f"/api/panel/policies/{org}/update", {"auto_update": True})
+    stamp = time.time()
+    # The answer with the policy came: Desktop's setting, which needs no word, is in it
+    c.wait("the policy arrives", lambda: c("neodesk --option allow-auto-update | tail -1") == "Y", 90)
+    time.sleep(14)
+    assert c(f"neodesk --option {OPTION} | tail -1") != "Y", "the server switched it on"
+    assert not c.looked_for_releases(stamp) and c.running() == c.world.old
+    assert c("neodesk --option nd-allowed-server | tail -1") == "none"
+    c.say(f"not allowed: the policy came, {OPTION} is not set, two looks due, no release asked for")
+    c.say("neodesk --allow-server: " + c("neodesk --allow-server").splitlines()[-1])
+    c.ends(c.world.new, within=150)
+    assert OPTION in c("neodesk --option nd-server-managed | tail -1")
+    c.say("allowed: the same policy switched it on, and it updated")
+
+
 @case("fleet-task")
 def fleet(c):
     c.settings(first=12)
@@ -622,7 +663,7 @@ def main():
     world = World(args.work.resolve(), args.image)
     world.playwright = args.playwright
     world.up()
-    wanted = args.cases or list(CASES)
+    wanted = args.cases or [name for name in CASES if name != NOT_ALLOWED or "ND_SERVER_IMAGE" in os.environ]
 
     def one(name):
         release, api, run = CASES[name]
