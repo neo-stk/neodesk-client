@@ -40,6 +40,11 @@ const MAX_COMMAND_OUTPUT: usize = 16_000;
 /// the server's limits (1 MB is 1,000,000 bytes).
 const MAX_FILE_READ: usize = 1_000_000;
 const DEFAULT_FILE_READ: usize = 64_000;
+/// How long a restart waits for a service to stop
+#[cfg(windows)]
+const SERVICE_STOP_WAIT: Duration = Duration::from_secs(30);
+const MAX_EVENTS: usize = 100;
+const MAX_EVENT_CHARS: usize = 1_000;
 const HARDWARE_COLLECTION_INTERVAL: Duration = Duration::from_secs(3600);
 const TELEMETRY_SEQUENCE: &str = "neodesk-telemetry-sequence";
 const TELEMETRY_RESPONSE_SEQUENCE: &str = "neodesk-telemetry-response-sequence";
@@ -990,6 +995,12 @@ fn collect_processes() -> Value {
 }
 
 fn command_output(program: &str, args: &[&str]) -> Result<String, &'static str> {
+    full_output(program, args).map(trim_output)
+}
+
+/// All a program printed, for a list that is read from it: a cut text
+/// would miss its end.
+fn full_output(program: &str, args: &[&str]) -> Result<String, &'static str> {
     let output = Command::new(program)
         .args(args)
         .output()
@@ -997,16 +1008,15 @@ fn command_output(program: &str, args: &[&str]) -> Result<String, &'static str> 
     if !output.status.success() {
         return Err("permission_denied");
     }
-    Ok(trim_output(
-        String::from_utf8_lossy(&output.stdout).to_string(),
-    ))
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 fn collect_services() -> Value {
     #[cfg(windows)]
-    let result = command_output("sc.exe", &["query", "state=", "all"]);
+    let result =
+        full_output("sc.exe", &["query", "state=", "all"]).map(|raw| windows_services(&raw));
     #[cfg(target_os = "linux")]
-    let result = command_output(
+    let result = full_output(
         "systemctl",
         &[
             "list-units",
@@ -1014,20 +1024,23 @@ fn collect_services() -> Value {
             "--all",
             "--no-legend",
             "--no-pager",
+            // Else a sign stands before the name of a failed unit
+            "--plain",
         ],
-    );
+    )
+    .map(|raw| parse_service_rows(&raw));
     #[cfg(target_os = "macos")]
-    let result = command_output("launchctl", &["list"]);
+    let result = full_output("launchctl", &["list"]).map(|raw| parse_service_rows(&raw));
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    let result: Result<String, &'static str> = Err("unsupported");
+    let result: Result<Vec<Value>, &'static str> = Err("unsupported");
 
     match result {
-        Ok(raw) => json!({
+        Ok(services) => json!({
             "kind": "services",
             "sample_id": uuid::Uuid::new_v4().to_string(),
             "status": "ok",
             "collected_at": now_rfc3339(),
-            "data": {"services": parse_service_rows(&raw)},
+            "data": {"services": services},
         }),
         Err(status) => json!({
             "kind": "services",
@@ -1039,50 +1052,74 @@ fn collect_services() -> Value {
     }
 }
 
+/// The services `sc query` printed. Windows translates the labels, so only the
+/// layout counts: a service starts with a line that isn't indented, its name,
+/// and its state is the first indented value from 1 to 7 (the type before it
+/// is 10 or more).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_services(raw: &str) -> Vec<Value> {
+    let mut services = Vec::new();
+    let mut name = "";
+    for line in raw.lines() {
+        let Some((_, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.is_empty() {
+            if !line.starts_with(char::is_whitespace) {
+                name = value.trim();
+            }
+            continue;
+        }
+        if !line.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let state = match value.split_whitespace().next() {
+            Some("1") => "STOPPED",
+            Some("2") => "START_PENDING",
+            Some("3") => "STOP_PENDING",
+            Some("4") => "RUNNING",
+            Some("5") => "CONTINUE_PENDING",
+            Some("6") => "PAUSE_PENDING",
+            Some("7") => "PAUSED",
+            _ => continue,
+        };
+        services.push(json!({
+            "name": name,
+            "display_name": name,
+            "status": state,
+            "start_type": "unknown",
+        }));
+        if services.len() >= MAX_PROCESS_ROWS {
+            break;
+        }
+        name = "";
+    }
+    services
+}
+
+#[cfg(not(windows))]
 fn parse_service_rows(raw: &str) -> Vec<Value> {
     let mut services = Vec::new();
-    let mut current_name = String::new();
     for line in raw.lines() {
-        let trimmed = line.trim();
-        #[cfg(windows)]
-        if let Some(name) = trimmed.strip_prefix("SERVICE_NAME:") {
-            current_name = name.trim().to_owned();
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        // One that another unit names and that isn't installed
+        if fields.get(1) == Some(&"not-found") {
             continue;
         }
-        #[cfg(windows)]
-        if trimmed.starts_with("STATE") && !current_name.is_empty() {
-            let state = trimmed
-                .split_whitespace()
-                .last()
-                .unwrap_or("UNKNOWN")
-                .to_owned();
+        if fields.len() >= 3 && fields[0].ends_with(".service") {
             services.push(json!({
-                "name": current_name,
-                "display_name": current_name,
-                "status": state,
+                "name": fields[0],
+                "display_name": fields[0],
+                "status": fields[2],
                 "start_type": "unknown",
             }));
-            current_name.clear();
-            continue;
-        }
-        #[cfg(not(windows))]
-        {
-            let fields = trimmed.split_whitespace().collect::<Vec<_>>();
-            if fields.len() >= 3 && fields[0].ends_with(".service") {
-                services.push(json!({
-                    "name": fields[0],
-                    "display_name": fields[0],
-                    "status": fields[2],
-                    "start_type": "unknown",
-                }));
-            } else if fields.len() >= 3 && fields[2].contains('.') {
-                services.push(json!({
-                    "name": fields[2],
-                    "display_name": fields[2],
-                    "status": fields[1],
-                    "start_type": "unknown",
-                }));
-            }
+        } else if fields.len() >= 3 && fields[2].contains('.') {
+            services.push(json!({
+                "name": fields[2],
+                "display_name": fields[2],
+                "status": fields[1],
+                "start_type": "unknown",
+            }));
         }
         if services.len() >= MAX_PROCESS_ROWS {
             break;
@@ -1091,29 +1128,70 @@ fn parse_service_rows(raw: &str) -> Vec<Value> {
     services
 }
 
+/// The newest events of a log that ends with them, a line each
+#[cfg_attr(windows, allow(dead_code))]
+fn last_lines(raw: &str) -> Vec<String> {
+    let lines: Vec<&str> = raw.lines().collect();
+    lines[lines.len().saturating_sub(MAX_EVENTS)..]
+        .iter()
+        .map(|line| line.to_string())
+        .collect()
+}
+
+/// The events `wevtutil /rd:true /f:text` printed, each in one line and the
+/// newest last, as the other systems list them. An event has several lines
+/// there, after one that numbers it ("Event[0]").
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_events(raw: &str) -> Vec<String> {
+    let mut events: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let text = line.trim();
+        if line.starts_with("Event[") {
+            events.push(String::new());
+        } else if let Some(event) = events.last_mut() {
+            // Every event has the same log name
+            if text.is_empty() || text.starts_with("Log Name:") {
+                continue;
+            }
+            if !event.is_empty() {
+                event.push(' ');
+            }
+            event.push_str(text);
+        }
+    }
+    events.reverse();
+    events
+}
+
 fn collect_events() -> Value {
     #[cfg(windows)]
-    let result = command_output("wevtutil.exe", &["qe", "System", "/c:100", "/f:text"]);
+    let result = full_output(
+        "wevtutil.exe",
+        &["qe", "System", "/c:100", "/rd:true", "/f:text"],
+    )
+    .map(|raw| windows_events(&raw));
     #[cfg(target_os = "linux")]
-    let result = command_output(
+    let result = full_output(
         "journalctl",
         &["-n", "100", "--no-pager", "-o", "short-iso"],
-    );
+    )
+    .map(|raw| last_lines(&raw));
     #[cfg(target_os = "macos")]
-    let result = command_output("log", &["show", "--last", "1h", "--style", "compact"]);
+    let result = full_output("log", &["show", "--last", "1h", "--style", "compact"])
+        .map(|raw| last_lines(&raw));
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    let result: Result<String, &'static str> = Err("unsupported");
+    let result: Result<Vec<String>, &'static str> = Err("unsupported");
 
     match result {
-        Ok(raw) => json!({
+        Ok(events) => json!({
             "kind": "events",
             "sample_id": uuid::Uuid::new_v4().to_string(),
             "status": "ok",
             "collected_at": now_rfc3339(),
-            "data": {"events": raw.lines().take(100).map(|line| json!({
+            "data": {"events": events.iter().map(|event| json!({
                 "level": "info",
                 "source": "",
-                "message": line,
+                "message": event.chars().take(MAX_EVENT_CHARS).collect::<String>(),
             })).collect::<Vec<_>>()},
         }),
         Err(status) => json!({
@@ -1321,6 +1399,12 @@ fn read_file(args: &Value) -> Value {
     })
 }
 
+#[cfg(windows)]
+fn service_stopped(name: &str) -> bool {
+    command_output("sc.exe", &["query", name])
+        .map_or(false, |raw| windows_services(&raw).iter().any(|row| row["status"] == "STOPPED"))
+}
+
 fn service_control(args: &Value) -> Value {
     let name = match args.get("name").and_then(Value::as_str) {
         Some(name) if !name.is_empty() && name.len() <= 128 => name,
@@ -1338,7 +1422,17 @@ fn service_control(args: &Value) -> Value {
         "start" => command_output("sc.exe", &["start", name]),
         "stop" => command_output("sc.exe", &["stop", name]),
         "restart" => {
-            let _ = command_output("sc.exe", &["stop", name]);
+            // sc returns while the service still stops, and one that has not
+            // stopped can't be started
+            if command_output("sc.exe", &["stop", name]).is_ok() {
+                let asked = Instant::now();
+                while !service_stopped(name) {
+                    if asked.elapsed() >= SERVICE_STOP_WAIT {
+                        return json!({"status": "timeout", "data": {}});
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
             command_output("sc.exe", &["start", name])
         }
         "startup" => {
@@ -1622,6 +1716,29 @@ pub fn process_commands_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_services_are_read_in_any_language() {
+        let raw = "\r\nNOMBRE_SERVICIO: Spooler\r\nNOMBRE_MOSTRAR: Cola: 1\r\n        TIPO               : 110  WIN32_OWN_PROCESS  (interactive)\r\n        ESTADO             : 4  RUNNING \r\n                                (STOPPABLE, NOT_PAUSABLE)\r\n        CÓD_SALIDA_WIN32   : 0  (0x0)\r\n        PUNTO_COMPROB.     : 0x0\r\n\r\nSERVICE_NAME: W32Time\r\n        TYPE               : 20  WIN32_SHARE_PROCESS  \r\n        STATE              : 1  STOPPED \r\n        WIN32_EXIT_CODE    : 1077  (0x435)\r\n        CHECKPOINT         : 0x0\r\n";
+        let rows: Vec<String> = windows_services(raw)
+            .iter()
+            .map(|row| format!("{} {}", row["name"], row["status"]))
+            .collect();
+        assert_eq!(rows, ["\"Spooler\" \"RUNNING\"", "\"W32Time\" \"STOPPED\""]);
+    }
+
+    #[test]
+    fn the_newest_events_are_kept() {
+        let log: String = (0..300).map(|n| format!("{n} {}\n", "x".repeat(200))).collect();
+        let lines = last_lines(&log);
+        assert_eq!(lines.len(), MAX_EVENTS);
+        assert!(lines[0].starts_with("200 ") && lines[99].starts_with("299 "));
+        let windows = "Event[0]:\r\n  Log Name: System\r\n  Source: B\r\n  Description: \r\nnew\r\n\r\nEvent[1]:\r\n  Log Name: System\r\n  Source: A\r\n  Description: \r\nold\r\n";
+        assert_eq!(
+            windows_events(windows),
+            ["Source: A Description: old", "Source: B Description: new"]
+        );
+    }
 
     /// The tests that read the shared CPU and network sampler take turns:
     /// a reading another test takes between a test's two would leave it
