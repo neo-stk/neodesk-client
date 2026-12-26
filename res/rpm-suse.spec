@@ -128,10 +128,15 @@ case "$1" in
     # for uninstall
     rm /usr/share/applications/neodesk.desktop || true
     rm /usr/share/applications/neodesk-link.desktop || true
-    # A managed join (sudo neodesk --join) leaves the server that manages this
-    # computer and the root service's own key; not the folder (install-kind
-    # and a Headless file may be there). An upgrade (case 1) keeps them.
-    rm -f /etc/neodesk/neodesk-install.txt /etc/neodesk/service-key || true
+    # A managed join (sudo neodesk --join) leaves two files in /etc/neodesk.
+    # Delete the install file only when it is this Desktop's own
+    # (product=desktop), never a Headless file; the service key is Desktop's
+    # alone. Not the folder (install-kind and a Headless file may be there).
+    # An upgrade (case 1) keeps them.
+    if grep -qi '^product=desktop$' /etc/neodesk/neodesk-install.txt 2>/dev/null; then
+      rm -f /etc/neodesk/neodesk-install.txt || true
+    fi
+    rm -f /etc/neodesk/service-key || true
     rmdir /etc/neodesk 2>/dev/null || true
     update-desktop-database >/dev/null 2>&1 || :
     fc-cache >/dev/null 2>&1 || :

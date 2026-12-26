@@ -158,7 +158,16 @@ cat > "$DEB/DEBIAN/postrm" <<'EOF'
 #!/bin/sh
 set -e
 if [ -d /run/systemd/system ]; then systemctl daemon-reload >/dev/null 2>&1 || :; fi
-if [ "$1" = purge ]; then rm -f /etc/neodesk/neodesk-install.txt /etc/neodesk/install-kind; fi
+if [ "$1" = purge ]; then
+  # Delete the install file only when it is Headless's own (no product=desktop
+  # line); a Desktop file this computer carried before or after is left alone
+  # (the packages conflict but can follow each other). install-kind is
+  # Headless's self-update marker and always goes.
+  if ! grep -qi '^product=desktop$' /etc/neodesk/neodesk-install.txt 2>/dev/null; then
+    rm -f /etc/neodesk/neodesk-install.txt
+  fi
+  rm -f /etc/neodesk/install-kind
+fi
 EOF
 chmod 0755 "$DEB/DEBIAN/postinst" "$DEB/DEBIAN/prerm" "$DEB/DEBIAN/postrm"
 dpkg-deb --root-owner-group --build "$DEB" "$OUT/neodesk-headless_${VERSION}_${DEB_ARCH}.deb"

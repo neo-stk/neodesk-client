@@ -7,10 +7,16 @@ case $1 in
 		# The service's settings, under the app's name and the names it had
 		# before the rename (NeoDesk Client, NeoDesk Support Agent).
 		rm -rf /root/.config/neodeskdesktop /root/.config/neodeskcompanion /root/.config/neodeskclient /root/.config/neodesksupportagent || true
-		# A managed join (sudo neodesk --join) leaves these two in /etc/neodesk:
-		# the server that manages this computer and the root service's own key.
-		# Not the folder itself: install-kind and a Headless file may live there.
-		rm -f /etc/neodesk/neodesk-install.txt /etc/neodesk/service-key || true
+		# A managed join (sudo neodesk --join) leaves two files in /etc/neodesk.
+		# Delete the install file only when it is this Desktop's own
+		# (product=desktop), never a Headless file this computer may have had
+		# before or after (the packages conflict but can follow each other).
+		# The service key is Desktop's alone. Never the folder: install-kind
+		# and a Headless file may live there.
+		if grep -qi '^product=desktop$' /etc/neodesk/neodesk-install.txt 2>/dev/null; then
+			rm -f /etc/neodesk/neodesk-install.txt || true
+		fi
+		rm -f /etc/neodesk/service-key || true
 		rmdir --ignore-fail-on-non-empty /etc/neodesk 2>/dev/null || true
         ;;
 esac
