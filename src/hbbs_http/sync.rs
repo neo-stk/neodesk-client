@@ -1987,6 +1987,11 @@ mod nudge_tests {
                 assert!(strategy_option_locked(key), "{key}");
             }
             assert!(!strategy_option_locked("enable-check-update"));
+            // Nor does it switch the updates of NeoDesk Headless on
+            let mut options = HashMap::new();
+            let strategy = HashMap::from([(keys::OPTION_ALLOW_HEADLESS_AUTO_UPDATE.to_owned(), "Y".to_owned())]);
+            apply_strategy_options(&mut options, &strategy, &HashMap::new(), strategy_option_locked);
+            assert!(options.is_empty(), "{options:?}");
         }
         let _allowed = crate::server_rights::test_granted(true);
         assert!(!strategy_option_locked("approve-mode"));

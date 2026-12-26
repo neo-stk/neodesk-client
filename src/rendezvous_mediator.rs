@@ -755,17 +755,13 @@ impl RendezvousMediator {
                     // the device is approved: answer at once
                     register_now();
                     self.register_pk(sink).await?;
-                } else {
-                    // Only after the server took the key in this process
-                    #[cfg(target_os = "linux")]
-                    if Config::get_key_confirmed() {
-                        crate::updater::headless::note_accepted();
-                    }
                 }
             }
             Some(rendezvous_message::Union::RegisterPkResponse(rpr)) => {
                 update_latency();
                 crate::hbbs_http::neodesk::note_register_pk_answer(rpr.result.enum_value().ok());
+                #[cfg(target_os = "linux")]
+                let asked = self.nd_last_key != LastKey::Answered;
                 let turned_down = self.nd_last_key.answer(rpr.result.enum_value().ok());
                 match rpr.result.enum_value() {
                     Ok(register_pk_response::Result::OK) => {
@@ -774,8 +770,6 @@ impl RendezvousMediator {
                         *SOLVING_PK_MISMATCH.lock().await = "".to_owned();
                         NEEDS_DEPLOY.store(false, Ordering::SeqCst);
                         *NOT_DEPLOYED_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                        #[cfg(target_os = "linux")]
-                        crate::updater::headless::note_accepted();
                         #[cfg(target_os = "android")]
                         reset_needs_deploy_notification();
                     }
@@ -812,8 +806,6 @@ impl RendezvousMediator {
                         notify_android_needs_deploy();
                     }
                     Ok(register_pk_response::Result::NOT_SUPPORT) => {
-                        #[cfg(target_os = "linux")]
-                        crate::updater::headless::note_rejected();
                         self.handle_key_refused();
                     }
                     _ => {
@@ -826,6 +818,10 @@ impl RendezvousMediator {
                         );
                     }
                 }
+                // Only here: over UDP the answer is the ID server's (Replies),
+                // and it is one to a RegisterPk this process sent
+                #[cfg(target_os = "linux")]
+                crate::updater::headless::note_answer(asked, rpr.result.enum_value().ok());
                 if rpr.keep_alive > 0 {
                     self.keep_alive = rpr.keep_alive * 1000;
                     log::info!("keep_alive: {}ms", self.keep_alive);

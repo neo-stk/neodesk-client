@@ -2,8 +2,10 @@
 //!
 //! It runs in the service's `--server`, as root, which has the settings, the
 //! sessions and the registration at hand. Only a portable install does
-//! this, and only while the setting is on ([`allowed`]); apt and dnf update
-//! the packages.
+//! this, and only while the setting is on ([`may`]); apt and dnf update the
+//! packages. What the server says about it, the setting as well as "Update
+//! now", counts only while an administrator allows it to manage this computer
+//! (server_rights.rs), as for everything else it does with root's rights.
 //!
 //! A release comes from GitHub, else from the server the computer is joined
 //! to, and either way through `release::verified_package`: only the release
@@ -32,9 +34,12 @@ use hbb_common::{
     anyhow::Context,
     bail,
     config::{keys, Config},
-    log, ResultType,
+    log,
+    rendezvous_proto::register_pk_response,
+    ResultType,
 };
 use std::{
+    collections::HashMap,
     fs,
     os::unix::fs::MetadataExt,
     path::Path,
@@ -129,9 +134,12 @@ fn kind_in(marker: &Path) -> Option<String> {
     Some(fs::read_to_string(marker).ok()?.trim().to_owned())
 }
 
-/// Off unless the setting says Y, by itself or from the server.
-fn switched_on(value: &str) -> bool {
-    value == "Y"
+/// Off unless the setting says Y: an administrator's own one, or the server's
+/// while it is `granted`.
+fn switched_on(options: &HashMap<String, String>, granted: bool) -> bool {
+    let key = keys::OPTION_ALLOW_HEADLESS_AUTO_UPDATE;
+    options.get(key).map_or(false, |value| value == "Y")
+        && (granted || !crate::hbbs_http::sync::is_server_managed(options, key))
 }
 
 fn can_update(place: &Place) -> bool {
@@ -141,9 +149,12 @@ fn can_update(place: &Place) -> bool {
         && systemd::runs_bin(place, std::process::id())
 }
 
-fn allowed(place: &Place) -> bool {
-    can_update(place)
-        && switched_on(&Config::get_option(keys::OPTION_ALLOW_HEADLESS_AUTO_UPDATE))
+/// Whether an update may go on now. Asked again until the swap: the setting
+/// and the server's permission can go meanwhile. `asked`: the server asked
+/// for it ([`update_now`]).
+fn may(place: &Place, asked: bool) -> bool {
+    let granted = crate::server_rights::granted();
+    can_update(place) && (asked && granted || switched_on(&Config::get_options(), granted))
 }
 
 /// The version to install: the newest, unless it failed here before. A
@@ -153,11 +164,16 @@ fn wanted<'a>(newest: &'a str, failed: Option<&str>, asked: bool) -> Option<&'a 
 }
 
 /// "Update now": looks at once, whatever the setting says and also at a
-/// version that failed. Still waits for the sessions.
+/// version that failed. Still waits for the sessions. Err is what the server
+/// hears when no administrator allowed it to manage this computer.
 // The console's button arrives with the server's part (#1340)
 #[allow(dead_code)]
-pub(crate) fn update_now() {
+pub(crate) fn update_now() -> Result<(), &'static str> {
+    if crate::server_rights::withheld() {
+        return Err(crate::server_rights::why_withheld());
+    }
     ASKED.store(true, Ordering::SeqCst);
+    Ok(())
 }
 
 /// Whether the joined server answers that it is well, at the address and in
@@ -213,23 +229,35 @@ fn tell_watcher(trial: &Trial, answer: Answer) -> bool {
     }
 }
 
-/// The ID server took this device's key. In a trial that is what the watcher
-/// waits for.
-pub(crate) fn note_accepted() {
-    let mut on_trial = unpoisoned(&ON_TRIAL);
-    if on_trial.as_ref().map_or(false, |trial| tell_watcher(trial, Answer::Accepted)) {
-        *on_trial = None;
+/// What an answer to RegisterPk says to the watcher. `asked`: this process
+/// has one out that isn't answered yet, so a repeated or stray answer says
+/// nothing.
+fn answer_of(asked: bool, result: Option<register_pk_response::Result>) -> Option<Answer> {
+    match result {
+        Some(register_pk_response::Result::OK) if asked => Some(Answer::Accepted),
+        // Refused in so many words, which is more than no answer
+        Some(register_pk_response::Result::NOT_SUPPORT) if asked => Some(Answer::Rejected),
+        _ => None,
     }
 }
 
-/// The ID server refused this device's key in so many words, which is more
-/// than no answer. The first time says it.
-pub(crate) fn note_rejected() {
-    static SAID: AtomicBool = AtomicBool::new(false);
-    let on_trial = unpoisoned(&ON_TRIAL);
-    if let Some(trial) = on_trial.as_ref() {
-        if !SAID.load(Ordering::SeqCst) && tell_watcher(trial, Answer::Rejected) {
-            SAID.store(true, Ordering::SeqCst);
+/// The ID server answered this device's RegisterPk. In a trial that is what
+/// the watcher waits for.
+pub(crate) fn note_answer(asked: bool, result: Option<register_pk_response::Result>) {
+    let mut on_trial = unpoisoned(&ON_TRIAL);
+    let (Some(trial), Some(answer)) = (on_trial.as_ref(), answer_of(asked, result)) else {
+        return;
+    };
+    match answer {
+        Answer::Accepted if tell_watcher(trial, answer) => *on_trial = None,
+        // The device registers again, and the next answer is written down
+        Answer::Accepted => Config::set_key_confirmed(false),
+        // The first time says it
+        Answer::Rejected => {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.load(Ordering::SeqCst) && tell_watcher(trial, answer) {
+                SAID.store(true, Ordering::SeqCst);
+            }
         }
     }
 }
@@ -289,7 +317,7 @@ fn run(place: &Place) {
             }
         }
         let asked = ASKED.swap(false, Ordering::SeqCst);
-        if !asked && !allowed(place) {
+        if !may(place, asked) {
             leave(place, &["waiting", "updating", "cannot_update"]);
             continue;
         }
@@ -484,7 +512,7 @@ fn unpack(place: &Place, package: &Path, release: &VerifiedRelease) -> ResultTyp
 fn wait_and_swap(place: &Place, version: &str, asked: bool) -> ResultType<()> {
     let since = Instant::now();
     loop {
-        if !can_update(place) || !(asked || allowed(place)) {
+        if !may(place, asked) {
             log::info!("The update to {version} is off");
             leave(place, &["waiting", "updating"]);
             return Ok(());
@@ -578,11 +606,53 @@ use test_build::{limits, pace, test_step};
 mod tests {
     use super::*;
 
+    const KEY: &str = keys::OPTION_ALLOW_HEADLESS_AUTO_UPDATE;
+
+    fn options(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
     #[test]
     fn only_y_switches_it_on() {
-        assert!(switched_on("Y"));
+        assert!(switched_on(&options(&[(KEY, "Y")]), true));
+        assert!(!switched_on(&options(&[]), true));
         for off in ["", "N", "y", "true"] {
-            assert!(!switched_on(off), "{off:?}");
+            assert!(!switched_on(&options(&[(KEY, off)]), true), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn the_servers_setting_counts_only_while_the_server_is_allowed() {
+        let managed = options(&[(KEY, "Y"), (crate::hbbs_http::sync::OPTION_SERVER_MANAGED, KEY)]);
+        assert!(switched_on(&managed, true));
+        assert!(!switched_on(&managed, false));
+        // What an administrator set on the computer doesn't need the server
+        assert!(switched_on(&options(&[(KEY, "Y")]), false));
+    }
+
+    #[test]
+    fn a_server_that_is_not_allowed_cant_ask_for_an_update() {
+        {
+            let _open = crate::server_rights::test_granted(false);
+            assert!(update_now().is_err());
+            assert!(!ASKED.load(Ordering::SeqCst));
+        }
+        let _allowed = crate::server_rights::test_granted(true);
+        assert!(update_now().is_ok());
+        assert!(ASKED.swap(false, Ordering::SeqCst));
+    }
+
+    #[test]
+    fn only_an_answer_to_this_process_reaches_the_watcher() {
+        use register_pk_response::Result as Said;
+        assert_eq!(answer_of(true, Some(Said::OK)), Some(Answer::Accepted));
+        assert_eq!(answer_of(true, Some(Said::NOT_SUPPORT)), Some(Answer::Rejected));
+        for other in [Said::UUID_MISMATCH, Said::NOT_DEPLOYED, Said::TOO_FREQUENT, Said::SERVER_ERROR] {
+            assert_eq!(answer_of(true, Some(other)), None, "{other:?}");
+        }
+        assert_eq!(answer_of(true, None), None);
+        for said in [Said::OK, Said::NOT_SUPPORT] {
+            assert_eq!(answer_of(false, Some(said)), None, "{said:?}");
         }
     }
 
