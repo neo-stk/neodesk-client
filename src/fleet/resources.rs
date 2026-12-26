@@ -624,7 +624,7 @@ mod windows_backend {
     /// Removes the printer of exactly this name (-Name takes a pattern)
     fn remove_printer(name: &str) -> String {
         format!(
-            "Get-Printer -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -eq {name} }} | Remove-Printer -ErrorAction SilentlyContinue",
+            "Get-Printer -ErrorAction Stop | Where-Object {{ $_.Name -eq {name} }} | Remove-Printer -ErrorAction Stop",
             name = q(name)
         )
     }
@@ -779,11 +779,19 @@ Get-ChildItem Registry::HKEY_USERS | Where-Object {{ $_.PSChildName -match '^S-1
                         let Some(path) = unc_path(path) else {
                             return Ok(());
                         };
+                        // rundll32 passes no failure of printui on, so the
+                        // connection in the registry says whether it is gone
                         win::ps(&format!(
-                            "$r = Start-Process -FilePath rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry /gd /q /n\"' + {p} + '\"') -Wait -PassThru",
+                            r#"Start-Process -FilePath rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry /gd /q /n"' + {p} + '"') -Wait -ErrorAction Stop
+$key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Connections\' + {p}.Replace('\', ',')
+if (Test-Path -LiteralPath $key) {{ throw 'Windows did not remove the printer connection.' }}"#,
                             p = q(&path)
                         ))?;
-                        let _ = win::ps_as_user(&remove_printer(&path));
+                        if let Err(message) = win::ps_as_user(&remove_printer(&path)) {
+                            hbb_common::log::info!(
+                                "printer removal for the signed-in user: {message}"
+                            );
+                        }
                         Ok(())
                     } else {
                         let name = applied.handle.strip_prefix("tcp:").unwrap_or(&applied.name);
