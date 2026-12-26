@@ -11,8 +11,15 @@ use hbb_common::log;
 use serde_derive::Deserialize;
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
 const FILE: &str = "/etc/neodesk/update-test.json";
-/// build-packages.sh looks for it, so no package of a test build gets out.
+#[cfg(target_os = "linux")]
+const STEP: &str = "/run/neodesk-update-test-step";
+#[cfg(windows)]
+const FILE: &str = r"C:\ProgramData\neodesk-update-test.json";
+#[cfg(windows)]
+const STEP: &str = r"C:\ProgramData\neodesk-update-test-step";
+/// build-packages.sh and neodesk-headless.yml look for it, so no package of a test build gets out.
 #[used]
 static MARK: [u8; 30] = *b"NEODESK-UPDATE-TEST-ONLY-BUILD";
 
@@ -69,7 +76,7 @@ pub(super) fn test_step(name: &str) {
     let named = || settings().stop_at == name;
     if named() {
         log::info!("update-test: stopped at {name}");
-        let _ = std::fs::write("/run/neodesk-update-test-step", name);
+        let _ = std::fs::write(STEP, name);
         while named() {
             std::thread::sleep(Duration::from_millis(200));
         }

@@ -1,7 +1,8 @@
 //! `neodesk --update-verify`: the version before an update watches the new
 //! one and decides whether it stays.
 //!
-//! It runs as a unit of its own (systemd.rs), from the backup, so neither a
+//! It runs as a unit of its own (systemd.rs), on Windows as a service of its
+//! own (scm.rs), from the backup, so neither a
 //! new version that is broken nor a restart of the computer takes the judge
 //! away. It never registers with the server, whose device and sequence
 //! numbers belong to the running service. It reads what that service wrote
@@ -12,21 +13,24 @@
 //! version then comes back first, and what the server answers it decides about
 //! the new one ([`ask_old`]).
 //!
-//! Every step can be repeated: after a power loss systemd starts it again,
+//! On Windows it also puts the new version in place, once the service hands
+//! over ([`hand_over`]): nobody can replace a program that runs.
+//!
+//! Every step can be repeated: after a power loss the system starts it again,
 //! and it goes on from what the disk says. What it only writes down for that
 //! or for the console may fail, as on a full /var: a broken version goes back
 //! all the same.
 
 use super::{
+    disk,
     judge::{Judge, Limits, Look, Probe, Service, Verdict},
     server_answers,
-    systemd::{self, SERVICE},
+    service::{self, SERVICE},
     trial::{self, Answer, Back, Live, Place, State, Trial},
 };
 use hbb_common::{log, ResultType};
 use std::{
     fs,
-    os::unix::fs::MetadataExt,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -49,7 +53,61 @@ pub(super) fn is_ready(place: &Place, trial: &Trial) -> bool {
 }
 
 pub(super) fn forget(place: &Place) -> ResultType<()> {
-    trial::remove(&ready_file(place))
+    #[cfg(windows)]
+    disk::remove(&hand_over_file(place))?;
+    disk::remove(&ready_file(place))
+}
+
+#[cfg(windows)]
+fn hand_over_file(place: &Place) -> PathBuf {
+    place.data.join("handed-over.json")
+}
+
+/// The service's word that the swap may begin: it takes no session any more
+/// and just looked whether the update is still allowed. It holds only while
+/// that process runs, and not for long.
+#[cfg(windows)]
+pub(super) fn hand_over(place: &Place, trial: &Trial) -> ResultType<()> {
+    let word = trial::Answered {
+        trial: trial.number.clone(),
+        version: trial.from.clone(),
+        pid: std::process::id(),
+        at: hbb_common::get_time() / 1000,
+    };
+    disk::write_durable(&hand_over_file(place), &serde_json::to_vec(&word)?, 0o600)
+}
+
+/// The word for this trial, whether it still holds or not.
+#[cfg(windows)]
+fn handed_over(place: &Place, trial: &Trial) -> Option<trial::Answered> {
+    let word: trial::Answered = serde_json::from_slice(&disk::read(&hand_over_file(place)).ok()?).ok()?;
+    (word.trial == trial.number).then_some(word)
+}
+
+/// Whether the word `at` still holds at `now` for a process that began at
+/// `started`: one that has its number after a restart of the computer began
+/// later.
+#[cfg(windows)]
+fn holds(at: i64, now: i64, started: Option<i64>) -> bool {
+    /// The watcher waits for the word, so it takes it at once
+    const HOLDS: i64 = 60;
+    (0..HOLDS).contains(&(now - at)) && started.map_or(false, |started| started <= at)
+}
+
+/// Puts the new version in place when the service handed over. An error leaves
+/// the old one there.
+#[cfg(windows)]
+fn swap(place: &Place, trial: &Trial, word: &trial::Answered) -> ResultType<bool> {
+    let now = hbb_common::get_time() / 1000;
+    if !service::runs_bin(place, word.pid) || !holds(word.at, now, service::started_at(word.pid)) {
+        return Ok(false);
+    }
+    if trial::sha256_of(&place.new_bin())? != trial.to_sha256 {
+        hbb_common::bail!("the new program is damaged");
+    }
+    log::info!("Putting {} in place", trial.to);
+    trial::commit(place, trial)?;
+    Ok(true)
 }
 
 /// What the watcher can do without.
@@ -79,17 +137,18 @@ pub fn run() -> ResultType<()> {
         return clean_up(&place);
     };
     if !is_ready(&place, &trial) {
-        let said = trial::write_durable(&ready_file(&place), trial.number.as_bytes(), 0o600);
+        let said = disk::write_durable(&ready_file(&place), trial.number.as_bytes(), 0o600);
         may_fail("The updater doesn't hear of the watcher", said);
     }
     // The updater has the lock until its swap is done, or until it is gone
     let _lock = loop {
-        match trial::lock(&place)? {
+        match disk::lock(&place)? {
             Some(lock) => break lock,
             None => std::thread::sleep(Duration::from_millis(200)),
         }
     };
-    let live = trial::live(&place, &trial)?;
+    #[cfg_attr(target_os = "linux", allow(unused_mut))]
+    let mut live = trial::live(&place, &trial)?;
     // First of all, also on the way back: a program that apt or a person
     // installed meanwhile is never replaced by the backup
     if live == Live::Other || !super::is_portable() {
@@ -98,22 +157,53 @@ pub fn run() -> ResultType<()> {
     if let Some(back) = trial.back {
         return go_back(&place, trial, back, limits);
     }
+    #[cfg(windows)]
+    if let Some(word) = handed_over(&place, &trial).filter(|_| live == Live::Old) {
+        // Whoever stops the watcher waits until the service runs again
+        let _busy = service::busy();
+        let swapped = swap(&place, &trial, &word);
+        if let Err(err) = &swapped {
+            log::error!("{} can't be put in place: {err:#}", trial.to);
+        }
+        // Also after a watcher that was ended between the stop and the swap
+        if seen(&place).0 != Service::Up {
+            may_fail("The service doesn't start", service::restart());
+        }
+        live = trial::live(&place, &trial)?;
+        if live == Live::Old {
+            match swapped {
+                Err(err) => super::cant_install(&place, &trial.to, &err),
+                Ok(_) => trial::write_state(&place, &State::new("idle", "", "")),
+            }
+            return finish(&place);
+        }
+        super::test_step("committed");
+    }
     match live {
         Live::Old => {
             log::info!("{} is installed, there is nothing to undo", trial.from);
             // Put back by a watcher that could not write that down
-            if systemd::service(&place).map_or(false, |(_, _, outdated)| outdated) {
-                systemd::systemctl(&["restart", SERVICE])?;
+            if service::service(&place).map_or(false, |(_, _, outdated)| outdated) {
+                service::restart()?;
             }
             trial::write_state(&place, &State::new("idle", "", ""));
             return finish(&place);
+        }
+        #[cfg(windows)]
+        Live::Gone => {
+            let back = Back::Failed;
+            let mut trial = trial;
+            (trial.back, trial.reason) = (Some(back), super::judge::NOT_RUNNING.to_owned());
+            log::error!("There is no program any more, {} goes back to {}", trial.to, trial.from);
+            may_fail("The way back isn't noted", trial::write_trial(&place, &trial));
+            return go_back(&place, trial, back, limits);
         }
         Live::New | Live::Other => {}
     }
     // What the updater didn't get to
     may_fail("The new units", trial::commit_units(&place, &trial));
-    trial::restore_labels(&place, &trial);
-    may_fail("The new units", systemd::reload());
+    disk::settle_rights(&place, &trial);
+    may_fail("The new units", service::reload());
     match watch(&place, &trial, limits) {
         Some(Verdict::Healthy) => {
             log::info!("{} runs and the server took it", trial.to);
@@ -134,22 +224,25 @@ pub fn run() -> ResultType<()> {
     }
 }
 
-/// Which file is at `BIN`: every install puts another one there.
-fn installed(place: &Place) -> Option<(u64, u64)> {
-    fs::metadata(&place.bin).map(|found| (found.dev(), found.ino())).ok()
+/// Whether the program is another file than `before`: every install puts
+/// another one there. On Windows a scanner may also take it away, which is no
+/// install: the service is down then, and the old version comes back.
+fn replaced(place: &Place, before: Option<disk::Id>) -> bool {
+    let now = disk::id(&place.bin);
+    now != before && !(cfg!(windows) && now.is_none())
 }
 
 /// Looks until there is a verdict. None when another program was installed
 /// meanwhile, by a person or by a package.
 fn watch(place: &Place, trial: &Trial, limits: Limits) -> Option<Verdict> {
-    let judged = installed(place);
+    let judged = disk::id(&place.bin);
     let mut judge = Judge::new(limits);
     let mut last = Instant::now();
     let mut asked: Option<(Instant, bool)> = None;
     let mut told: Option<Instant> = None;
     let mut restarts_before: Option<u32> = None;
     loop {
-        if installed(place) != judged || !super::is_portable() {
+        if replaced(place, judged) || !super::is_portable() {
             return None;
         }
         let (mut service, mut restarts, outdated) = seen(place);
@@ -161,8 +254,13 @@ fn watch(place: &Place, trial: &Trial, limits: Limits) -> Option<Verdict> {
         if tell {
             told = Some(Instant::now());
             log::info!("Restarting {SERVICE} for {}", trial.to);
-            if let Err(err) = systemd::systemctl(&["restart", SERVICE]) {
-                log::warn!("{err}");
+            if let Err(err) = service::restart() {
+                log::warn!("{err:#}");
+                if cfg!(windows) {
+                    // A scanner that holds the program lets it go in a moment,
+                    // and Windows doesn't try again a start that failed
+                    told = None;
+                }
             }
             restarts_before = None;
             (service, restarts, _) = seen(place);
@@ -202,9 +300,9 @@ fn watch(place: &Place, trial: &Trial, limits: Limits) -> Option<Verdict> {
 }
 
 /// The service, its restarts and whether it runs another program than `BIN`.
-/// When systemd doesn't say, that is no word against the version.
+/// When the system doesn't say, that is no word against the version.
 fn seen(place: &Place) -> (Service, Option<u32>, bool) {
-    match systemd::service(place) {
+    match service::service(place) {
         Ok((service, restarts, outdated)) => (service, Some(restarts), outdated),
         Err(err) => {
             log::warn!("{err:#}");
@@ -216,18 +314,18 @@ fn seen(place: &Place) -> (Service, Option<u32>, bool) {
 /// Whether the service that runs now, of `version`, wrote this answer.
 fn says(place: &Place, trial: &Trial, version: &str, answer: Answer) -> bool {
     trial::read_answer(place, trial, version, answer)
-        .map_or(false, |word| systemd::runs_bin(place, word.pid))
+        .map_or(false, |word| service::runs_bin(place, word.pid))
 }
 
 /// The old version runs again and registers on its own. None when another
 /// program was installed meanwhile.
 fn ask_old(place: &Place, trial: &Trial, limits: Limits) -> Option<(Back, &'static str)> {
-    let old = installed(place);
+    let old = disk::id(&place.bin);
     let mut probe = Probe::new(limits, &trial.reason);
     let mut last = Instant::now();
     loop {
         std::thread::sleep(TICK);
-        if installed(place) != old || !super::is_portable() {
+        if replaced(place, old) || !super::is_portable() {
             return None;
         }
         let said = |answer| says(place, trial, &trial.from, answer);
@@ -243,24 +341,28 @@ fn ask_old(place: &Place, trial: &Trial, limits: Limits) -> Option<(Back, &'stat
 /// Also after an interruption: what is done already isn't done again, and an
 /// old version that runs again keeps its sessions.
 fn go_back(place: &Place, mut trial: Trial, mut back: Back, limits: Limits) -> ResultType<()> {
+    #[cfg(windows)]
+    let busy = service::busy();
     if trial::live(place, &trial)? != Live::Old {
         trial::restore_bin(place, &trial)?;
     }
     let units = trial::restore_units(place, &trial);
-    trial::restore_labels(place, &trial);
-    may_fail("The old units", systemd::reload());
+    disk::settle_rights(place, &trial);
+    may_fail("The old units", service::reload());
     // Before the old version starts: it tells the console
     if back != Back::AskOld {
         settle(place, &trial, back);
     }
     super::test_step("restored");
     if seen(place).0 != Service::Up {
-        systemd::systemctl(&["restart", SERVICE])?;
+        service::restart()?;
     }
+    #[cfg(windows)]
+    drop(busy);
     log::info!("{} is back", trial.from);
     if units.is_err() {
         // The program that ended gave its space back
-        may_fail("The old units", trial::restore_units(place, &trial).and_then(|_| systemd::reload()));
+        may_fail("The old units", trial::restore_units(place, &trial).and_then(|_| service::reload()));
     }
     if back == Back::AskOld {
         let Some((answer, reason)) = ask_old(place, &trial, limits) else {
@@ -275,7 +377,7 @@ fn go_back(place: &Place, mut trial: Trial, mut back: Back, limits: Limits) -> R
     forget(place)?;
     // Once more: on a full disk only the files that just went made room
     settle(place, &trial, back);
-    systemd::remove_watcher(place)
+    service::remove_watcher(place)
 }
 
 /// Keeps how it ended, for the next look and for the console.
@@ -304,5 +406,19 @@ fn finish(place: &Place) -> ResultType<()> {
 
 fn clean_up(place: &Place) -> ResultType<()> {
     forget(place)?;
-    systemd::remove_watcher(place)
+    service::remove_watcher(place)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_word_to_swap_ends_with_the_process_that_gave_it() {
+        assert!(holds(1000, 1000, Some(900)) && holds(1000, 1059, Some(1000)));
+        assert!(!holds(1000, 1060, Some(900)), "too long ago: sessions may be back");
+        assert!(!holds(1000, 999, Some(900)), "the clock was set back");
+        assert!(!holds(1000, 1001, None), "the process is gone");
+        assert!(!holds(1000, 1030, Some(1020)), "another process with its number");
+    }
 }

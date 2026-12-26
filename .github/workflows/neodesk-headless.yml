@@ -389,6 +389,10 @@ jobs:
         shell: pwsh
         run: |
           $name = 'neodesk-headless-${{ steps.version.outputs.version }}-windows-x86_64'
+          # A build for the updater's tests takes its releases from an address in
+          # a file (Cargo.toml, update-test)
+          $program = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$PWD\target\release\rustdesk.exe"))
+          if ($program.Contains('NEODESK-UPDATE-TEST-ONLY-BUILD')) { throw 'built with --features update-test' }
           New-Item -ItemType Directory -Force "dist\$name" | Out-Null
           Copy-Item target\release\rustdesk.exe "dist\$name\neodesk.exe"
           Copy-Item packaging\headless\windows\install.ps1 "dist\$name\"
@@ -490,6 +494,8 @@ jobs:
           $again = Get-Id
           if ($again -ne $id) { throw "the reinstall after -KeepData has the ID $again, not $id" }
           if ((Get-InstalledVersion) -ne $version) { throw 'the reinstall did not write its version' }
+          $kind = (Get-ItemProperty 'HKLM:\SOFTWARE\NeoDesk\NeoDesk Headless').InstallKind
+          if ($kind -ne 'portable') { throw "install.ps1 wrote the install kind '$kind'" }
           # A plain -Uninstall removes the program and the data with the ID;
           # from a 32-bit PowerShell it still removes the 64-bit version value
           Invoke-Script @('-Uninstall') (Join-Path $env:WINDIR 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe')

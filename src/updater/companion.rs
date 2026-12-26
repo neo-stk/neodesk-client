@@ -756,9 +756,10 @@ fn find_program(root: &std::path::Path) -> Option<std::path::PathBuf> {
 }
 
 /// The API address a root service loads updates from, the Companion's on
-/// macOS and NeoDesk Headless's on Linux: the one of its settings, as the
+/// macOS and NeoDesk Headless's: the one of its settings, as the
 /// heartbeat has it. Empty without a server or for the public one.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg_attr(all(windows, not(feature = "headless")), allow(dead_code))]
 pub(crate) fn joined_api() -> String {
     use hbb_common::config::Config;
     let api = crate::common::get_api_server(

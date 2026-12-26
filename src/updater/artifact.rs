@@ -3,7 +3,7 @@ use super::release::{
     releases_page_url, verified_package, version_of_tag, NewRelease, UpdateChannel,
     RELEASE_PUBLIC_KEY, RELEASE_REPO, SUMS_FILE, SUMS_SIGNATURE_FILE,
 };
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use super::{
     download::ensure_verified_update_artifact,
     release::{package_file_name, RELEASE_LIST_FILE},
@@ -161,7 +161,7 @@ pub(super) fn fetch_newest_release(channel: UpdateChannel) -> ResultType<Option<
 
 /// Where NeoDesk Headless gets a release from. Both are only the transport:
 /// what comes from either is checked with the release key.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(super) enum HeadlessSource {
     GitHub,
     /// The API address of the server the computer is joined to
@@ -169,17 +169,17 @@ pub(super) enum HeadlessSource {
 }
 
 /// A package that was downloaded and checked.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(super) struct VerifiedRelease {
     pub version: String,
 }
 
 /// Where the joined server keeps the files of a release, by tag, and of the
 /// newest one under "latest", with the names they have on GitHub.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const HEADLESS_SERVER_PATH: &str = "/api/headless-update";
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl std::fmt::Display for HeadlessSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -189,7 +189,7 @@ impl std::fmt::Display for HeadlessSource {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl HeadlessSource {
     pub fn github() -> Self {
         HeadlessSource::GitHub
@@ -254,8 +254,9 @@ impl HeadlessSource {
         let query = UpdateArtifactQuery {
             product: UpdateProduct::Headless,
             platform: current_update_platform(),
-            arch: current_update_arch(),
-            format: "tar.gz",
+            // Not Desktop's word for it, which is x86 without Flutter
+            arch: std::env::consts::ARCH,
+            format: if cfg!(windows) { "zip" } else { "tar.gz" },
         };
         let file = |name: &str| {
             fetch_update_sidecar_bytes(self.transport(), &self.file_url(tag, name)?)
@@ -284,7 +285,7 @@ impl HeadlessSource {
 }
 
 /// A test build never asks GitHub, also when nobody told it where else.
-#[cfg(all(target_os = "linux", feature = "update-test"))]
+#[cfg(all(any(target_os = "linux", windows), feature = "update-test"))]
 fn test_releases() -> ResultType<String> {
     let base = super::headless::releases_base();
     if base.is_empty() || base.contains("github.com") {

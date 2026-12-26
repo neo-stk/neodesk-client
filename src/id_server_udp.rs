@@ -162,7 +162,7 @@ impl LastKey {
     }
 
     /// Whether an answer that comes now is one to it.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     pub(crate) fn waits(&self) -> bool {
         *self != Self::Answered
     }

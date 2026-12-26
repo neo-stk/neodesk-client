@@ -492,12 +492,11 @@ impl RendezvousMediator {
         crate::hbbs_http::sync::start();
         // Before the first registration: a new version on trial notes when
         // the server took it
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if crate::is_server() {
             crate::updater::headless::start();
         }
-        // NeoDesk Headless for Windows doesn't update itself: Desktop's update
-        // list leaves it out, and install.ps1 of a newer release updates it
+        // Desktop's updater leaves NeoDesk Headless out, which has its own
         #[cfg(target_os = "windows")]
         if !crate::headless::ENABLED && crate::platform::is_installed() && crate::is_server() {
             crate::updater::start_auto_update();
@@ -782,7 +781,7 @@ impl RendezvousMediator {
             Some(rendezvous_message::Union::RegisterPkResponse(rpr)) => {
                 update_latency();
                 crate::hbbs_http::neodesk::note_register_pk_answer(rpr.result.enum_value().ok());
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 let asked = self.nd_last_key.waits();
                 let turned_down = self.nd_last_key.answer(rpr.result.enum_value().ok());
                 match rpr.result.enum_value() {
@@ -844,7 +843,7 @@ impl RendezvousMediator {
                 // and it is one to a RegisterPk this loop sent. A restart of the
                 // loop waits for nothing until it sends its own, and the move of
                 // a Companion's device asks on a connection of its own
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 crate::updater::headless::note_answer(asked, rpr.result.enum_value().ok());
                 if rpr.keep_alive > 0 {
                     self.keep_alive = rpr.keep_alive * 1000;

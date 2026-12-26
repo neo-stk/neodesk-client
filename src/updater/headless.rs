@@ -1,26 +1,36 @@
-//! NeoDesk Headless updates itself: the portable install on Linux.
+//! NeoDesk Headless updates itself: the portable install on Linux and the one
+//! of install.ps1 on Windows.
 //!
-//! It runs in the service's `--server`, as root, which has the settings, the
-//! sessions and the registration at hand. Only a portable install does
-//! this, and only while the setting is on ([`may`]); apt and dnf update the
-//! packages. What the server says about it, the setting as well as "Update
+//! It runs in the service's `--server`, as root or SYSTEM, which has the
+//! settings, the sessions and the registration at hand. Only a portable
+//! install does this, and only while the setting is on ([`may`]); apt and dnf
+//! update the packages. What the server says about it, the setting as well as "Update
 //! now", counts only while an administrator allows it to manage this computer
 //! (server_rights.rs), as for everything else it does with root's rights.
 //!
 //! A release comes from GitHub, else from the server the computer is joined
 //! to, and either way through `release::verified_package`: only the release
 //! key decides what is installed. The program is then swapped (trial.rs)
-//! and the version before watches the new one (watcher.rs, judge.rs). The
-//! part that depends on Linux is trial.rs and systemd.rs.
+//! and the version before watches the new one (watcher.rs, judge.rs). What
+//! depends on the system is in `disk` and `service`: disk_linux.rs and
+//! systemd.rs, disk_windows.rs and scm.rs.
 
+#[cfg_attr(target_os = "linux", path = "headless/disk_linux.rs")]
+#[cfg_attr(windows, path = "headless/disk_windows.rs")]
+mod disk;
 mod judge;
-mod systemd;
+#[cfg_attr(target_os = "linux", path = "headless/systemd.rs")]
+#[cfg_attr(windows, path = "headless/scm.rs")]
+mod service;
 #[cfg(feature = "update-test")]
 mod test_build;
 mod trial;
 mod watcher;
 
-pub(crate) use systemd::WATCH_ARG;
+#[cfg(windows)]
+pub(crate) use service::watch;
+pub(crate) use service::WATCH_ARG;
+#[cfg(target_os = "linux")]
 pub(crate) use watcher::run as watch;
 
 use super::{
@@ -38,12 +48,15 @@ use hbb_common::{
     rendezvous_proto::register_pk_response,
     ResultType,
 };
+#[cfg(target_os = "linux")]
+use std::{
+    os::unix::fs::MetadataExt,
+    process::{Command, Stdio},
+};
 use std::{
     collections::HashMap,
     fs,
-    os::unix::fs::MetadataExt,
     path::Path,
-    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
@@ -55,7 +68,11 @@ use trial::{Answer, Answered, Back, Live, NotInstalled, Place, State, Trial};
 /// What a caller hears while an update has the service.
 pub(crate) const UPDATING_TEXT: &str =
     "NeoDesk is being updated on this computer. Try again in a few minutes.";
+#[cfg(windows)]
+use service::is_portable;
+
 /// Says how this install came here (packaging/headless/build-packages.sh).
+#[cfg(target_os = "linux")]
 const INSTALL_KIND: &str = "/etc/neodesk/install-kind";
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// How often a waiting update looks at the sessions.
@@ -136,12 +153,14 @@ fn idle() -> bool {
         && crate::server::audit_outbox::at_risk() == 0
 }
 
+#[cfg(target_os = "linux")]
 fn is_portable() -> bool {
     kind_in(Path::new(INSTALL_KIND)).as_deref() == Some("portable")
 }
 
 /// What the installer wrote. Nothing when somebody else than root could
 /// have: an install without the word doesn't update itself.
+#[cfg(target_os = "linux")]
 fn kind_in(marker: &Path) -> Option<String> {
     let found = fs::symlink_metadata(marker).ok()?;
     let me = unsafe { hbb_common::libc::geteuid() };
@@ -162,8 +181,8 @@ fn switched_on(options: &HashMap<String, String>, granted: bool) -> bool {
 fn can_update(place: &Place) -> bool {
     crate::headless::ENABLED
         && is_portable()
-        && Path::new("/run/systemd/system").is_dir()
-        && systemd::runs_bin(place, std::process::id())
+        && (cfg!(windows) || Path::new("/run/systemd/system").is_dir())
+        && service::runs_bin(place, std::process::id())
 }
 
 /// Whether an update may go on now. Asked again until the swap: the setting
@@ -375,8 +394,15 @@ fn leave(place: &Place, states: &[&str]) {
     }
 }
 
+/// Windows has no such system.
+#[cfg(windows)]
+fn read_only(_place: &Place) -> Option<&'static str> {
+    None
+}
+
 /// The first folder of the install that nobody can write to, as on a system
 /// whose /usr is an image.
+#[cfg(target_os = "linux")]
 fn read_only(place: &Place) -> Option<&'static str> {
     let of = |dir: &Path| {
         let Ok(dir) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else {
@@ -399,9 +425,9 @@ fn read_only(place: &Place) -> Option<&'static str> {
 fn settle(place: &Place) -> ResultType<bool> {
     let trial = trial::read_trial(place);
     if matches!(trial, Ok(None)) {
-        if systemd::has_leftovers(place) {
+        if service::has_leftovers(place) {
             // Not while a watcher that is done cleans up itself
-            let Some(_lock) = trial::lock(place)? else {
+            let Some(_lock) = disk::lock(place)? else {
                 return Ok(false);
             };
             abandon(place)?;
@@ -409,11 +435,11 @@ fn settle(place: &Place) -> ResultType<bool> {
         }
         return Ok(true);
     }
-    if systemd::watcher_installed(place) {
-        systemd::start_watcher()?;
+    if service::watcher_installed(place) {
+        service::start_watcher()?;
         return Ok(false);
     }
-    let Some(_lock) = trial::lock(place)? else {
+    let Some(_lock) = disk::lock(place)? else {
         return Ok(false);
     };
     let trial = match trial {
@@ -426,7 +452,7 @@ fn settle(place: &Place) -> ResultType<bool> {
     };
     if trial::live(place, &trial)? == Live::New && place.old_bin().is_file() {
         log::warn!("The update to {} has no watcher, it gets one", trial.to);
-        systemd::install_watcher(place)?;
+        service::install_watcher(place)?;
         return Ok(false);
     }
     log::info!("The update to {} stopped before the swap, nothing to undo", trial.to);
@@ -438,13 +464,13 @@ fn settle(place: &Place) -> ResultType<bool> {
 fn abandon(place: &Place) -> ResultType<()> {
     trial::end_trial(place)?;
     watcher::forget(place)?;
-    systemd::remove_watcher(place)
+    service::remove_watcher(place)
 }
 
 /// Looks for a newer release and installs it. Ok when there is nothing to
 /// do, and when the watcher has it.
 fn update(place: &Place, asked: bool) -> ResultType<()> {
-    let Some(_lock) = trial::lock(place)? else {
+    let Some(_lock) = disk::lock(place)? else {
         bail!("another update is running");
     };
     // The trial can only end well when the server is there and has the device
@@ -481,7 +507,7 @@ fn update(place: &Place, asked: bool) -> ResultType<()> {
     let result = fetch(place, &sources, &newest)
         .and_then(|version| wait_and_swap(place, &version, asked));
     if trial::read_trial(place)?.is_none() {
-        if let Err(err) = trial::remove(&place.stage()) {
+        if let Err(err) = disk::remove(&place.stage()) {
             log::warn!("{err}");
         }
     }
@@ -513,23 +539,20 @@ fn cant_install(place: &Place, version: &str, err: &hbb_common::anyhow::Error) {
 }
 
 fn out_of_space(err: &hbb_common::anyhow::Error) -> bool {
-    err.chain().any(|cause| {
-        let code = cause.downcast_ref::<std::io::Error>().and_then(|err| err.raw_os_error());
-        matches!(code, Some(hbb_common::libc::ENOSPC | hbb_common::libc::EDQUOT))
-    })
+    err.chain().any(|cause| cause.downcast_ref::<std::io::Error>().map_or(false, disk::is_full))
 }
 
 /// Downloads and unpacks the package of `newest` into the stage.
 fn fetch(place: &Place, sources: &[HeadlessSource], newest: &NewRelease) -> ResultType<String> {
     let tag = &newest.tag;
-    let package = place.stage().join("package.tar.gz");
+    let package = place.stage().join("package");
     let mut last = None;
     for source in sources {
         match source.package(tag, &package) {
             Ok(release) => {
                 unpack(place, &package, &release)
                     .inspect_err(|err| cant_install(place, &release.version, err))?;
-                trial::remove(&package)?;
+                disk::remove(&package)?;
                 return Ok(release.version);
             }
             Err(err) if out_of_space(&err) => {
@@ -545,8 +568,31 @@ fn fetch(place: &Place, sources: &[HeadlessSource], newest: &NewRelease) -> Resu
     Err(last.context("no source")?)
 }
 
+/// Takes the program out of the checked package, by its name and as bytes: no
+/// other path in it counts.
+#[cfg(windows)]
+fn unpack(place: &Place, package: &Path, release: &VerifiedRelease) -> ResultType<()> {
+    use std::io::Read;
+    let wanted = format!("neodesk-headless-{}/{}", release.version, disk::PROGRAM);
+    let mut zip = zip::ZipArchive::new(fs::File::open(package)?)?;
+    // Windows' own PowerShell writes paths with a backslash
+    let name = zip
+        .file_names()
+        .find(|name| name.replace('\\', "/") == wanted)
+        .map(str::to_owned)
+        .with_context(|| format!("the package has no {wanted}"))?;
+    let mut file = fs::File::create(place.new_bin())?;
+    let size = std::io::copy(&mut zip.by_name(&name)?.take(UNPACKED_AT_MOST + 1), &mut file)?;
+    if size == 0 || size > UNPACKED_AT_MOST {
+        bail!("the package has no usable {wanted}");
+    }
+    file.sync_all()?;
+    disk::sync_dir(&place.stage().join("new"))
+}
+
 /// Takes the program and the units out of the checked package, each by its
 /// name and as bytes: no path, link or mode in it counts.
+#[cfg(target_os = "linux")]
 fn unpack(place: &Place, package: &Path, release: &VerifiedRelease) -> ResultType<()> {
     let folder = format!("neodesk-headless-{}", release.version);
     let names = std::iter::once("neodesk").chain(trial::UNITS.iter().map(|(name, _)| *name));
@@ -572,7 +618,7 @@ fn unpack(place: &Place, package: &Path, release: &VerifiedRelease) -> ResultTyp
         file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode))?;
         file.sync_all()?;
     }
-    trial::sync_dir(&place.stage().join("new"))
+    disk::sync_dir(&place.stage().join("new"))
 }
 
 /// Swaps once nobody has a session. Ends without that when the setting went
@@ -587,8 +633,9 @@ fn wait_and_swap(place: &Place, version: &str, asked: bool) -> ResultType<()> {
         }
         if let Some(hold) = Hold::take() {
             trial::write_state(place, &State::new("updating", version, ""));
-            swap(place, version).inspect_err(|err| cant_install(place, version, err))?;
-            hold.keep();
+            if swap(place, version, asked).inspect_err(|err| cant_install(place, version, err))? {
+                hold.keep();
+            }
             return Ok(());
         }
         trial::write_state(place, &State::new("waiting", version, "a session or a task is open"));
@@ -599,7 +646,8 @@ fn wait_and_swap(place: &Place, version: &str, asked: bool) -> ResultType<()> {
     }
 }
 
-fn swap(place: &Place, version: &str) -> ResultType<()> {
+/// True when the watcher has the update now, false when it was called off.
+fn swap(place: &Place, version: &str, asked: bool) -> ResultType<bool> {
     let trial = Trial {
         number: uuid::Uuid::new_v4().to_string(),
         from: crate::VERSION.to_owned(),
@@ -612,33 +660,62 @@ fn swap(place: &Place, version: &str) -> ResultType<()> {
         reason: String::new(),
     };
     log::info!("Updating {} to {version}, update {}", trial.from, trial.number);
-    trial::keep_label(place, &place.new_bin());
+    disk::keep_rights(place, &place.new_bin())?;
     test_step("staged");
     if let Err(err) = prepare(place, &trial) {
         // BIN is the old one. The watcher must not see a half-removed trial
-        let _ = systemd::systemctl(&["stop", systemd::WATCHER]);
+        service::stop_watcher();
         abandon(place)?;
         return Err(err);
     }
-    let committed = trial::commit(place, &trial);
-    if let Err(err) = &committed {
-        if trial::live(place, &trial)? != Live::New {
-            let _ = systemd::systemctl(&["stop", systemd::WATCHER]);
+    take_place(place, &trial, asked)
+}
+
+/// Nobody can replace a program that runs, so the watcher does it: it stops
+/// the service, this process too. Whether the update is still allowed is
+/// looked at right before that; the sessions are held since before the backup.
+#[cfg(windows)]
+fn take_place(place: &Place, trial: &Trial, asked: bool) -> ResultType<bool> {
+    let ready = service::check_watcher(place);
+    let allowed = may(place, asked);
+    if ready.is_ok() && allowed {
+        if let Err(err) = watcher::hand_over(place, trial) {
+            service::stop_watcher();
             abandon(place)?;
-            return committed;
+            return Err(err);
+        }
+        // The watcher gets the lock now
+        return Ok(true);
+    }
+    service::stop_watcher();
+    abandon(place)?;
+    ready?;
+    log::info!("The update to {} is off", trial.to);
+    leave(place, &["waiting", "updating"]);
+    Ok(false)
+}
+
+#[cfg(target_os = "linux")]
+fn take_place(place: &Place, trial: &Trial, _asked: bool) -> ResultType<bool> {
+    let committed = trial::commit(place, trial);
+    if let Err(err) = committed {
+        if trial::live(place, trial)? != Live::New {
+            service::stop_watcher();
+            abandon(place)?;
+            return Err(err);
         }
         log::warn!("The watcher brings the units along: {err:#}");
     }
     test_step("committed");
     // The watcher gets the lock now and restarts the service, this process too
-    Ok(())
+    Ok(true)
 }
 
 /// Everything before the swap. Afterwards the judge is there and says so.
 fn prepare(place: &Place, trial: &Trial) -> ResultType<()> {
     trial::back_up(place, trial)?;
     test_step("backed_up");
-    systemd::install_watcher(place)?;
+    service::install_watcher(place)?;
     let since = Instant::now();
     while !watcher::is_ready(place, trial) {
         if since.elapsed() > Duration::from_secs(30) {
@@ -780,7 +857,7 @@ mod tests {
     fn a_record_that_doesnt_read_keeps_the_backup() {
         let root = std::env::temp_dir().join(format!("nd-damaged-{}", uuid::Uuid::new_v4()));
         let place = Place {
-            bin: root.join("bin/neodesk"),
+            bin: root.join("bin").join(disk::PROGRAM),
             units: root.join("units"),
             data: root.join("data"),
         };
@@ -796,7 +873,7 @@ mod tests {
             assert_eq!(fs::read_to_string(place.old_bin()).unwrap(), "old");
             let told = trial::read_state(&place);
             assert_eq!(told.state, "failed");
-            assert!(told.reason.contains(".neodesk-update/old"), "{told:?}");
+            assert!(told.reason.contains(&place.stage().join("old").display().to_string()), "{told:?}");
         }
         fs::remove_dir_all(&root).unwrap();
     }
@@ -818,6 +895,39 @@ mod tests {
         assert_eq!(of(false), ["GitHub"]);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn the_program_comes_out_of_the_package_whichever_slash_it_has() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("nd-unpack-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let place = Place { bin: root.join(disk::PROGRAM), units: Default::default(), data: root.join("update") };
+        fs::write(&place.bin, "old").unwrap();
+        trial::fresh_stage(&place).unwrap();
+        let release = VerifiedRelease { version: "1.7.2".to_owned() };
+        let package = root.join("package");
+        let pack = |names: &[(&str, &str)]| {
+            let mut zip = zip::ZipWriter::new(fs::File::create(&package).unwrap());
+            for (name, content) in names {
+                zip.start_file(*name, zip::write::FileOptions::default()).unwrap();
+                zip.write_all(content.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        };
+        for slash in ["/", "\\"] {
+            let name = |file: &str| format!("neodesk-headless-1.7.2{slash}{file}");
+            pack(&[(&name("install.ps1"), "script"), (&name("neodesk.exe"), "new")]);
+            unpack(&place, &package, &release).unwrap();
+            assert_eq!(fs::read_to_string(place.new_bin()).unwrap(), "new");
+        }
+        for wrong in [("neodesk-headless-1.7.1/neodesk.exe", "new"), ("neodesk-headless-1.7.2/neodesk.exe", "")] {
+            pack(&[wrong]);
+            assert!(unpack(&place, &package, &release).is_err(), "{wrong:?}");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_install_kind_counts_only_from_a_file_nobody_else_can_write() {
         use std::os::unix::fs::PermissionsExt;

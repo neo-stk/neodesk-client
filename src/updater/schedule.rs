@@ -123,7 +123,7 @@ impl Schedule {
 /// The schedule of NeoDesk Headless, whose computer may run for months with
 /// nobody signing in: at even times, each with a random part, so computers
 /// that start together don't ask together.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[derive(Debug)]
 pub struct Every {
     every: Duration,
@@ -131,7 +131,7 @@ pub struct Every {
     failures: u32,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl Every {
     /// The first try within `first` of `now`.
     pub fn new(now: Instant, first: Duration, every: Duration) -> Self {
@@ -160,7 +160,7 @@ impl Every {
 }
 
 /// A random part of `span`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn part_of(span: Duration) -> Duration {
     span.mul_f64(hbb_common::rand::random::<f64>())
 }
@@ -182,7 +182,7 @@ mod tests {
         Duration::from_secs(n)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn headless_tries_every_six_hours_with_a_spread_and_sooner_after_a_failure() {
         let hour = secs(3600);

@@ -2,11 +2,16 @@
 //! and the state of the service it watches.
 
 use super::{
+    disk::{self, remove, sync_dir, write_durable},
     judge::Service,
-    trial::{remove, sync_dir, write_durable, Place},
+    trial::Place,
 };
 use hbb_common::{anyhow::Context, bail, log, ResultType};
-use std::{fs, os::unix::fs::MetadataExt, path::PathBuf, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub(crate) const SERVICE: &str = "neodesk.service";
 pub(crate) const WATCHER: &str = "neodesk-update-verify.service";
@@ -63,6 +68,20 @@ pub(crate) fn systemctl(args: &[&str]) -> ResultType<String> {
 
 pub(crate) fn reload() -> ResultType<()> {
     systemctl(&["daemon-reload"]).map(|_| ())
+}
+
+/// Gives `file` the name of the program. The service goes on with the old one
+/// until it is restarted.
+pub(crate) fn put_in_place(place: &Place, file: &Path) -> ResultType<()> {
+    disk::rename_durable(file, &place.bin)
+}
+
+pub(crate) fn restart() -> ResultType<()> {
+    systemctl(&["restart", SERVICE]).map(|_| ())
+}
+
+pub(crate) fn stop_watcher() {
+    let _ = systemctl(&["stop", WATCHER]);
 }
 
 /// Installs, enables and starts the watcher, all of it on the disk before
@@ -145,9 +164,8 @@ fn parse(shown: &str) -> Seen {
 /// Whether process `pid` runs the file that is at `BIN` now. A program that
 /// was replaced goes on under its old file.
 pub(crate) fn runs_bin(place: &Place, pid: u32) -> bool {
-    let id = |path: PathBuf| fs::metadata(path).map(|found| (found.dev(), found.ino())).ok();
-    let live = id(place.bin.clone());
-    pid > 0 && live.is_some() && live == id(format!("/proc/{pid}/exe").into())
+    let live = disk::id(&place.bin);
+    pid > 0 && live.is_some() && live == disk::id(Path::new(&format!("/proc/{pid}/exe")))
 }
 
 /// The service, how often systemd restarted it, and whether it still runs

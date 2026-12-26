@@ -4452,7 +4452,7 @@ impl Connection {
                 self.send_login_error(crate::response::BLOCKED_TEXT).await;
                 return false;
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             if crate::updater::headless::sessions_held() {
                 log::info!("#{} Refused: NeoDesk is being updated", self.inner.id);
                 self.send_login_error(crate::updater::headless::UPDATING_TEXT).await;
@@ -9970,7 +9970,7 @@ fn refusal_at_authorization() -> Option<&'static str> {
     if crate::response::sessions_blocked() {
         return Some(crate::response::BLOCKED_TEXT);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if crate::updater::headless::sessions_held() {
         return Some(crate::updater::headless::UPDATING_TEXT);
     }
