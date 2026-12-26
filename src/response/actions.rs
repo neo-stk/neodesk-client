@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+#[cfg(target_os = "linux")]
+use super::desktop_message::{self as dm, Session};
 use super::wire::{code, MessageArgs, Outcome};
 
 /// How long the device waits for the sessions it ended to close.
@@ -209,15 +211,21 @@ fn lock_platform() -> Outcome {
     }
 }
 
-/// The graphical sessions logind knows, as `loginctl list-sessions` and
-/// `show-session` name them: their ids.
+/// The ids of the graphical sessions someone is signed in to: no login
+/// screen, also not one logind classes like a person's
+/// (platform/linux/account.rs), and none that is closing. systemd gives
+/// root's session the class `user-early`.
 #[cfg(target_os = "linux")]
-pub fn graphical_sessions(list: &str, kind_of: impl Fn(&str) -> String) -> Vec<String> {
-    list.lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .filter(|id| id.bytes().all(|b| b.is_ascii_alphanumeric()))
-        .filter(|id| matches!(kind_of(id).trim(), "x11" | "wayland" | "mir"))
-        .map(str::to_owned)
+fn graphical_sessions(sessions: Vec<Session>, is_login_screen: impl Fn(u32) -> bool) -> Vec<String> {
+    sessions
+        .into_iter()
+        .filter(|s| {
+            matches!(s.kind.as_str(), "x11" | "wayland" | "mir")
+                && matches!(s.class.as_str(), "user" | "user-early")
+                && s.state != "closing"
+                && !is_login_screen(s.uid)
+        })
+        .map(|s| s.id)
         .collect()
 }
 
@@ -230,8 +238,12 @@ fn lock_platform() -> Outcome {
     let Some(list) = loginctl(&["list-sessions", "--no-legend"]) else {
         return Outcome::failed(code::FAILED, "loginctl is not available.");
     };
-    let sessions = graphical_sessions(&list, |id| {
-        loginctl(&["show-session", id, "-p", "Type", "--value"]).unwrap_or_default()
+    let described = dm::session_ids(&list)
+        .iter()
+        .filter_map(|id| Some(dm::parse_session(id, &loginctl(&["show-session", id])?)))
+        .collect();
+    let sessions = graphical_sessions(described, |uid| {
+        crate::platform::linux::is_login_screen_account(&uid.to_string())
     });
     if sessions.is_empty() {
         return lock_result(0, 0);
@@ -540,13 +552,19 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn only_graphical_sessions_are_locked() {
-        let list = "  2 1000 alice seat0 tty2\n  5 1001 bob - pts/0\nc1 0 root - -\n";
-        let kinds = |id: &str| match id {
-            "2" => "wayland\n".to_owned(),
-            "5" => "tty".to_owned(),
-            _ => "unspecified".to_owned(),
+    fn only_a_persons_graphical_sessions_are_locked() {
+        let session = |id: &str, uid: u32, kind: &str, class: &str, state: &str| {
+            dm::parse_session(id, &format!("User={uid}\nType={kind}\nClass={class}\nState={state}\n"))
         };
-        assert_eq!(graphical_sessions(list, kinds), vec!["2".to_owned()]);
+        let sessions = vec![
+            session("2", 1000, "wayland", "user", "online"),
+            session("3", 0, "x11", "user-early", "active"),
+            session("5", 1001, "tty", "user", "active"),
+            session("6", 1001, "x11", "user", "closing"),
+            session("c1", 120, "wayland", "greeter", "active"),
+            // The login screen of a display manager that sets no class
+            session("c2", 985, "x11", "user", "active"),
+        ];
+        assert_eq!(graphical_sessions(sessions, |uid| uid == 985), vec!["2", "3"]);
     }
 }

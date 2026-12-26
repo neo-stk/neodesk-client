@@ -169,7 +169,13 @@ pub fn proxy_endpoint(address: &str) -> Result<(String, u16), String> {
         let (host, after) = inner
             .split_once(']')
             .ok_or_else(|| format!("\"{address}\" is no proxy address."))?;
-        (host.to_owned(), after.strip_prefix(':').unwrap_or(""))
+        let port = match after {
+            "" => "",
+            _ => after
+                .strip_prefix(':')
+                .ok_or_else(|| format!("\"{address}\" is no proxy address."))?,
+        };
+        (host.to_owned(), port)
     } else {
         match rest.rsplit_once(':') {
             Some((host, port)) if !host.contains(':') => (host.to_owned(), port),
@@ -618,8 +624,26 @@ mod windows_backend {
     /// Removes the printer of exactly this name (-Name takes a pattern)
     fn remove_printer(name: &str) -> String {
         format!(
-            "Get-Printer -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -eq {name} }} | Remove-Printer -ErrorAction SilentlyContinue",
+            "Get-Printer -ErrorAction Stop | Where-Object {{ $_.Name -eq {name} }} | Remove-Printer -ErrorAction Stop",
             name = q(name)
+        )
+    }
+
+    /// Connects the printer for every user (`/ga`) or takes that back (`/gd`),
+    /// each effective at their next sign-in. rundll32 passes no failure of
+    /// printui on, so the script looks at the connections in the registry.
+    fn printer_for_everyone(option: &str, path: &str) -> String {
+        let (wrong, message) = if option == "/ga" {
+            ("-not $found", "Windows did not add the printer connection.")
+        } else {
+            ("$found", "Windows did not remove the printer connection.")
+        };
+        format!(
+            r#"$path = {path}
+Start-Process -FilePath rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry {option} /q /n"' + $path + '"') -Wait -ErrorAction Stop
+$found = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Connections' -ErrorAction SilentlyContinue | Where-Object {{ $_.GetValue('Printer') -eq $path }}
+if ({wrong}) {{ throw '{message}' }}"#,
+            path = q(path)
         )
     }
 
@@ -635,11 +659,7 @@ mod windows_backend {
                     if let Some(path) = unc_path(&resource.address) {
                         // For every user at logon, and right away for the
                         // one signed in
-                        win::ps(&format!(
-                            "$r = Start-Process -FilePath rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry /ga /q /n\"' + {p} + '\"') -Wait -PassThru\nif ($r.ExitCode -ne 0) {{ throw ('printui failed: ' + $r.ExitCode) }}",
-                            p = q(&path)
-                        ))
-                        .map_err(failed)?;
+                        win::ps(&printer_for_everyone("/ga", &path)).map_err(failed)?;
                         let now = win::ps_as_user(&format!(
                             "Add-Printer -ConnectionName {p} -ErrorAction Stop",
                             p = q(&path)
@@ -773,11 +793,12 @@ Get-ChildItem Registry::HKEY_USERS | Where-Object {{ $_.PSChildName -match '^S-1
                         let Some(path) = unc_path(path) else {
                             return Ok(());
                         };
-                        win::ps(&format!(
-                            "$r = Start-Process -FilePath rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry /gd /q /n\"' + {p} + '\"') -Wait -PassThru",
-                            p = q(&path)
-                        ))?;
-                        let _ = win::ps_as_user(&remove_printer(&path));
+                        win::ps(&printer_for_everyone("/gd", &path))?;
+                        if let Err(message) = win::ps_as_user(&remove_printer(&path)) {
+                            hbb_common::log::info!(
+                                "printer removal for the signed-in user: {message}"
+                            );
+                        }
                         Ok(())
                     } else {
                         let name = applied.handle.strip_prefix("tcp:").unwrap_or(&applied.name);
@@ -1571,6 +1592,8 @@ mod tests {
             proxy_endpoint("[fd00::1]:3128").unwrap(),
             ("fd00::1".into(), 3128)
         );
+        assert_eq!(proxy_endpoint("[fd00::1]").unwrap(), ("fd00::1".into(), 8080));
+        assert!(proxy_endpoint("[fd00::1]3128").is_err());
         assert!(proxy_endpoint("fd00::1").is_err());
         assert!(proxy_endpoint("proxy:0").is_err());
         assert!(proxy_endpoint("evil';calc;'").is_err());
