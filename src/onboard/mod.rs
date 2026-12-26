@@ -2652,10 +2652,13 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
             say(&joined_line(&answered, &joined.device_name, &Config::get_id()));
             // A root --join on a Linux desktop made this a managed computer,
             // not just a join: say so, so nobody learns it from a task that
-            // runs as root later.
+            // runs as root later, and restart the service so it and the
+            // person's --server reload the file they started before it was
+            // there and show the server fixed at once (not only next time).
             #[cfg(target_os = "linux")]
             if !crate::headless::ENABLED && crate::core_main::is_root() {
                 say(&managed_notice(&answered, &joined.server.id_server));
+                restart_service_detached();
             }
             None
         }
@@ -2683,6 +2686,32 @@ fn managed_notice(answered: &Console, id_server: &str) -> String {
     )
 }
 
+/// Restarts the Desktop service so it and the person's --server reload their
+/// settings, without killing this command. The Desktop unit stops its session
+/// processes by name (`pkill -f "neodesk --"`, res/neodesk.service), which
+/// would also end this `neodesk --join` / `neodesk --leave-server`. So the
+/// restart runs detached in its own session, and this command returns before
+/// the stop's pkill fires; systemctl itself is no "neodesk --" and survives.
+#[cfg(target_os = "linux")]
+fn restart_service_detached() {
+    use std::os::unix::process::CommandExt;
+    let mut command = std::process::Command::new("systemctl");
+    command
+        .args(["restart", "neodesk"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // Its own session, so the pkill of the old service's processes and this
+    // command's exit don't take it down.
+    unsafe {
+        command.pre_exec(|| {
+            let _ = hbb_common::libc::setsid();
+            Ok(())
+        });
+    }
+    let _ = command.spawn();
+}
+
 /// `--leave-server` as root ends a managed Desktop on Linux: the install-time
 /// file and the service's key go, the service starts again and finds no
 /// server, so the person may set one of their own. The reverse of a root
@@ -2697,11 +2726,16 @@ pub fn cli_leave_server() -> ! {
         say_to("Run it with sudo: the file that names the managing server belongs to root.", true);
         std::process::exit(1);
     }
+    use crate::ipc::command::{hand_over, server_still_allowed, Change, Taken};
     let path = crate::headless::install_file_path();
-    let is_ours = std::fs::read_to_string(&path)
+    let has_file = std::fs::read_to_string(&path)
         .ok()
         .map_or(false, |text| install_file::InstallFile::parse(&text).is_desktop());
-    if !is_ours {
+    // There is something to leave while a file names this Desktop's server or
+    // the service still allows it by an administrator's note. The second is
+    // why the file alone doesn't decide: a first run may have removed the file
+    // and then failed its check, and this run must still finish the job.
+    if !has_file && !matches!(server_still_allowed(), Some(true)) {
         say("This computer has no managing server of its own, so there is nothing to leave.");
         std::process::exit(0);
     }
@@ -2709,18 +2743,11 @@ pub fn cli_leave_server() -> ! {
     // itself, over its channel (server_rights.rs, ipc/command.rs): it writes
     // its own root settings, so neither a sudo -E that keeps the person's
     // $HOME nor a running copy writing the old word back can leave the server
-    // allowed. This command never writes the settings itself. If the service
-    // does not answer, it is restarted and asked once more.
-    use crate::ipc::command::{hand_over, Change, Taken};
-    // Only a change the running service took counts. Taken::File would be this
-    // command writing the settings file itself, and under a sudo -E that keeps
-    // the person's $HOME that is the person's file, not the service's.
-    let mut withdrawn = matches!(hand_over(Change::WithdrawServer), Ok(Taken::Running));
-    if !withdrawn {
-        crate::headless::restart_service();
-        withdrawn = matches!(hand_over(Change::WithdrawServer), Ok(Taken::Running));
-    }
-    if !withdrawn {
+    // allowed. Only a change the running service took counts (Taken::File
+    // would be this command writing the file, the person's under sudo -E). The
+    // command can't restart the service and live (the unit's pkill ends it by
+    // name), so a service that doesn't answer ends here to be run again.
+    if !matches!(hand_over(Change::WithdrawServer), Ok(Taken::Running)) {
         say_to(
             "The NeoDesk service did not take the server's rights back, so this computer may still be managed. \
              Start the service (systemctl start neodesk) and run it again.",
@@ -2746,13 +2773,11 @@ pub fn cli_leave_server() -> ! {
         say_to(&why, true);
         std::process::exit(1);
     }
-    // The service starts again without a file that names a server, so it drops
-    // the managed state. Then ask the service itself (not this process, whose
-    // fixed server came from the file just removed; and the root service
-    // answers with nobody signed in): the server must no longer be allowed,
-    // and silence is "couldn't check", not success.
-    crate::headless::restart_service();
-    match crate::ipc::command::server_still_allowed() {
+    // Confirm with the service itself (its own note, not this process's fixed
+    // server from the file just removed; the root service answers with nobody
+    // signed in). Silence is "couldn't check", not success. The service holds
+    // the withdrawn word already, so this needs no restart.
+    match server_still_allowed() {
         Some(false) => {}
         Some(true) => {
             say_to(
@@ -2776,6 +2801,11 @@ pub fn cli_leave_server() -> ! {
          and the server has full rights again only after sudo {} --allow-server.",
         crate::get_app_name().to_lowercase(),
     ));
+    // Last, so the pkill of the old service's processes doesn't end this
+    // command first: the service and the person's --server start again without
+    // a file, dropping the fixed server they loaded, so a task sent next is
+    // refused.
+    restart_service_detached();
     std::process::exit(0);
 }
 
