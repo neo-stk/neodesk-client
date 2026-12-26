@@ -88,6 +88,8 @@ pub const LOCKED_OPTIONS: &[&str] = &[
     "preset-note",
     "preset-user-name",
     "preset-strategy-name",
+    // NeoDesk Headless installs updates by itself (updater/headless.rs)
+    "allow-headless-auto-update",
     // The device audit file (device_audit.rs): a person can't switch it off
     "nd-audit-file",
     "nd-audit-file-names",
