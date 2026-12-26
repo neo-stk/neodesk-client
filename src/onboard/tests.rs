@@ -3076,3 +3076,32 @@ fn the_clear_of_the_servers_decision_is_in_the_device_audit_file() {
     assert!(crate::device_audit::take_test_emitted().is_empty(), "a clear of nothing writes nothing");
     Config::set_option(OPTION.to_owned(), before);
 }
+
+/// A Desktop --join run as root marks its install-time file product=desktop
+/// and keeps no token in it, so Headless leaves it alone and every app
+/// process may read the fixed server (root_channel.rs).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_desktop_join_as_root_marks_the_managed_file_its_own() {
+    let joined = super::join::Joined {
+        server: super::join::ServerSettings {
+            id_server: "desk.example.com:21116".to_owned(),
+            relay_server: String::new(),
+            api_server: "https://desk.example.com".to_owned(),
+            key: "a2V5".to_owned(),
+        },
+        device_token: "tok-secret".to_owned(),
+        device_name: String::new(),
+        folder_id: None,
+        console: "https://console.example.com".to_owned(),
+    };
+    let file = super::desktop_managed_file(&joined);
+    assert!(file.is_desktop(), "its own marker");
+    assert!(!file.is_headless(), "Headless must leave a Desktop file alone");
+    assert!(!file.companion, "a managed desktop is no Companion");
+    assert!(!file.has_secrets(), "no token in a world-readable file");
+    let text = file.render();
+    assert!(text.contains("product=desktop\n"), "{text}");
+    assert!(text.contains("server=desk.example.com:21116\n"), "{text}");
+    assert!(!text.contains("tok-secret"), "{text}");
+}

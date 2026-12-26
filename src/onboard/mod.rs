@@ -826,6 +826,59 @@ pub fn mac_managed_file(as_root: bool) -> Option<install_file::InstallFile> {
     .and_then(|file| mac_managed_plain(file).ok())
 }
 
+/// The service's install-time file for a Linux Desktop that joined as root,
+/// marked `product=desktop` so NeoDesk Headless never takes it. It carries
+/// the server, its key and address, never a token: it is world-readable
+/// (every app process reads the fixed server) and the token goes to the
+/// service another way.
+#[cfg(target_os = "linux")]
+fn desktop_managed_file(joined: &join::Joined) -> install_file::InstallFile {
+    let api = crate::get_api_server(
+        joined.server.api_server.clone(),
+        joined.server.id_server.clone(),
+    );
+    install_file::InstallFile {
+        product: install_file::PRODUCT_DESKTOP.to_owned(),
+        server: joined.server.id_server.clone(),
+        key: joined.server.key.clone(),
+        api: crate::root_channel::plain_api(&api).unwrap_or(api),
+        console: joined.console.clone(),
+        ..Default::default()
+    }
+}
+
+/// A Desktop `--join` run as root on Linux writes that file to
+/// /etc/neodesk/neodesk-install.txt, so the root service manages this
+/// computer from then on, also after a restart with nobody signed in
+/// (root_channel.rs). It replaces whatever was there, a Headless file too.
+/// A `--join` that is not root changes nothing here: the person just joins.
+#[cfg(target_os = "linux")]
+fn write_desktop_managed_file(joined: &join::Joined) -> Result<(), OnboardError> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if crate::headless::ENABLED || !crate::core_main::is_root() {
+        return Ok(());
+    }
+    let path = crate::headless::install_file_path();
+    let dir = path.parent().unwrap_or(std::path::Path::new("/etc/neodesk")).to_owned();
+    let text = desktop_managed_file(joined).render();
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))?;
+        let tmp = dir.join(".neodesk-install.txt.new");
+        let mut file =
+            std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o644).open(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        // The umask can't narrow or widen it; every app process reads it
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))?;
+        std::fs::rename(&tmp, &path)
+    };
+    write().map_err(|err| OnboardError::NotSaved(format!("could not write {}: {err}", path.display())))?;
+    log::info!("this desktop is now managed by its server; the root service takes its work");
+    Ok(())
+}
+
 /// `file` with its API address as the requests use it, which is what an
 /// administrator reads in the prompt ([`mac_managed_hosts`]). Err for an
 /// address that reads as another one.
@@ -1262,6 +1315,10 @@ fn join_with(console: Option<Console>, code: &str, accept: &Accept) -> Result<(J
     if crate::headless::ENABLED {
         crate::headless::after_join_settings();
     }
+    // A Desktop --join as root makes this a managed computer: the file names
+    // the server for the root service and over a restart (root_channel.rs).
+    #[cfg(target_os = "linux")]
+    write_desktop_managed_file(&joined)?;
     STATE.update(|s| {
         s.join_step = 2;
         s.device_id = Some(device.device_id.clone());
