@@ -1227,10 +1227,7 @@ fn apply_join(joined: &Joined, device_id: &str) -> Result<(), OnboardError> {
     if !joined.console.is_empty() {
         changes.push((OPTION_CONSOLE.to_owned(), joined.console.clone()));
     }
-    let saved = take_join_options(changes);
-    if saved == Err(OnboardError::Locked) {
-        return saved;
-    }
+    take_join_options(changes)?;
     let api = crate::get_api_server(
         joined.server.api_server.clone(),
         joined.server.id_server.clone(),
@@ -1248,10 +1245,10 @@ fn apply_join(joined: &Joined, device_id: &str) -> Result<(), OnboardError> {
             store_device_token(&payload);
         } else {
             log::warn!("The service did not take the device token of the join");
-            return saved.and(Err(not_saved_without_service()));
+            return Err(not_saved_without_service());
         }
     }
-    saved
+    Ok(())
 }
 
 /// The service was there before the code was used, and no longer answers.
@@ -1265,7 +1262,7 @@ fn not_saved_without_service() -> OnboardError {
 /// a server that is allowed.
 fn take_join_options(changes: Vec<(String, String)>) -> Result<(), OnboardError> {
     if crate::core_main::by_administrator() {
-        if let Err(err) = crate::ipc::command::hand_over(crate::ipc::command::Change::Options(changes)) {
+        if let Err(err) = crate::ipc::command::hand_over(crate::ipc::command::Change::Join(changes)) {
             log::warn!("Join settings not saved: {err}");
             return Err(OnboardError::NotSaved(err.to_string()));
         }
@@ -1278,7 +1275,7 @@ fn take_join_options(changes: Vec<(String, String)>) -> Result<(), OnboardError>
     }
     let current = crate::ipc::get_options();
     let mut options = current.clone();
-    for (key, value) in changes {
+    for (key, value) in changes.clone() {
         if value.is_empty() {
             options.remove(&key);
         } else {
@@ -1291,8 +1288,15 @@ fn take_join_options(changes: Vec<(String, String)>) -> Result<(), OnboardError>
         return Err(not_saved_without_service());
     }
     // The service took it from an unlocked window alone
-    if replaces && crate::server_rights::keeps_allowed(&crate::ipc::get_options(), &current) {
+    let now = crate::ipc::get_options();
+    if replaces && crate::server_rights::keeps_allowed(&now, &current) {
         return Err(OnboardError::Locked);
+    }
+    // The service keeps a server that is fixed or locked without a word
+    if let Err(err) = crate::ipc::command::has_server(&now, &changes) {
+        log::warn!("Join settings not saved: {err}");
+        return Err(companion::fixed_by_joining(config::keys::OPTION_CUSTOM_RENDEZVOUS_SERVER)
+            .map_or(OnboardError::Locked, OnboardError::NotSaved));
     }
     Ok(())
 }
