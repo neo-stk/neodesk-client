@@ -969,7 +969,12 @@ class _CmCardState extends State<_CmCard> with AutomaticKeepAliveClientMixin {
             child: CmTabBody(
               tab: hasTabs ? tab : CmTab.access,
               access: permissions,
-              chat: (_) => ChatPage(type: ChatPageType.desktopCM),
+              // Build the chat's text field only while the card is on screen,
+              // so an off-screen card behind the bar doesn't hold the focus
+              // node the bar's chat shares with it (#517).
+              chat: (ctx) => CmCardOnScreen.of(ctx)
+                  ? ChatPage(type: ChatPageType.desktopCM)
+                  : const SizedBox.shrink(),
               files: (_) => _FileTransferLogPage(),
             ),
           ),
