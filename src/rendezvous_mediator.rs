@@ -549,10 +549,11 @@ impl RendezvousMediator {
                     continue;
                 }
                 says_no_server(&mut said_no_server, false);
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                move_companion_device(&servers).await;
+                // Before the move, which can wait: a restart meanwhile counts
                 SHOULD_EXIT.store(false, Ordering::SeqCst);
                 MANUAL_RESTARTED.store(false, Ordering::SeqCst);
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                move_companion_device(&servers).await;
                 for host in servers.clone() {
                     let server = server.clone();
                     let timeout = timeout.clone();
