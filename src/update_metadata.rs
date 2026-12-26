@@ -79,8 +79,8 @@ struct TrustedUpdateKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateProduct {
     Desktop,
-    /// No updater asks for it yet, only the tests do.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The Linux service's updater asks for it (updater/headless.rs)
+    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
     Headless,
 }
 

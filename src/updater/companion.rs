@@ -755,11 +755,11 @@ fn find_program(root: &std::path::Path) -> Option<std::path::PathBuf> {
     None
 }
 
-/// The API address the root service loads updates from: the one of its
-/// settings, as the heartbeat has it. Empty without a server or for the
-/// public one.
-#[cfg(target_os = "macos")]
-fn root_api() -> String {
+/// The API address a root service loads updates from, the Companion's on
+/// macOS and NeoDesk Headless's on Linux: the one of its settings, as the
+/// heartbeat has it. Empty without a server or for the public one.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn joined_api() -> String {
     use hbb_common::config::Config;
     let api = crate::common::get_api_server(
         Config::get_option("api-server"),
@@ -778,7 +778,7 @@ fn root_api() -> String {
 pub(crate) async fn answer_root_update_check(response_key: &str) -> ResultType<String> {
     use hbb_common::{config::Config, sodiumoxide::crypto::box_};
     let response_key = box_::PublicKey(decode_key(response_key)?);
-    let api = root_api();
+    let api = joined_api();
     if api.is_empty() || companion_update_kind().is_none() {
         bail!("there is no paired installed Companion");
     }
@@ -901,7 +901,7 @@ pub(crate) fn report_rolled_back_update() -> bool {
 #[cfg(target_os = "macos")]
 pub(crate) fn check_and_install_as_root(kind: Kind, dir: &std::path::Path) -> ResultType<bool> {
     use hbb_common::log;
-    let api = root_api();
+    let api = joined_api();
     if api.is_empty() {
         log::info!("[root-update] The Companion has no server to update from.");
         return Ok(false);

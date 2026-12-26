@@ -14,9 +14,10 @@ pub(super) enum Source {
     /// NeoDesk Desktop's releases on GitHub: only over HTTPS, from a server
     /// whose certificate the computer trusts.
     GitHub,
-    /// An installed Companion's own server, reached the way the app reaches
-    /// it otherwise (it may run on plain HTTP or a certificate of its own).
-    /// Its files are signed with the Companion key.
+    /// The server of an installed Companion or of NeoDesk Headless, reached
+    /// the way the app reaches it otherwise (it may run on plain HTTP or a
+    /// certificate of its own). The files are signed, with the Companion key
+    /// or the release key.
     Server,
 }
 

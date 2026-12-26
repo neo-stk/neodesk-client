@@ -48,6 +48,10 @@ screencapturekit = ["cpal/screencapturekit"]
 # NeoDesk Headless: the service-only build for servers without a desktop,
 # without the Flutter window (src/headless.rs)
 headless = []
+# Only for tests of NeoDesk Headless's updater: takes the address of the
+# releases and the waits from a file (src/updater/headless/test_build.rs).
+# No release has it.
+update-test = ["headless"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

@@ -287,6 +287,12 @@ pub fn core_main() -> Option<CoreMainAction> {
     {
         return None;
     }
+    // The version before an update watches the new one. First of all: it
+    // must do nothing the running service does
+    #[cfg(target_os = "linux")]
+    if crate::headless::ENABLED && args.first().map(String::as_str) == Some(crate::updater::headless::WATCH_ARG) {
+        return crate::updater::headless::watch().err().map(CoreMainAction::ExitFailure);
+    }
     if let Some(action) = crate::onboard::core_main_hook(&args) {
         return action;
     }
