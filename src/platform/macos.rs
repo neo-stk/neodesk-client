@@ -11,7 +11,6 @@ mod managed_file;
 pub mod peer_code;
 mod renamed_bundle;
 mod run_copy;
-pub mod settings_import;
 pub mod as_account;
 mod session_mark;
 mod sign_in_allowed;

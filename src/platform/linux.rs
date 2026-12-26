@@ -3744,17 +3744,16 @@ fn switch_service(stop: bool) -> String {
         .unwrap_or_default();
     Config::set_option("stop-service".into(), if stop { "Y" } else { "" }.into());
     if !stop && !home.is_empty() && home != "/root" {
-        let app_name_lower = crate::get_app_name().to_lowercase();
-        let app_name0 = crate::get_app_name();
-        let config_subdir = format!(".config/{}", app_name_lower);
-
-        // SECURITY: Quote all paths to prevent shell injection from paths containing
-        // spaces, semicolons, or other special characters.
-        let src1 = shell_quote(&format!("{}/{}/{}.toml", home, config_subdir, app_name0));
-        let src2 = shell_quote(&format!("{}/{}/{}2.toml", home, config_subdir, app_name0));
-        let dst = shell_quote(&format!("/root/{}/", config_subdir));
-
-        format!("umask 077; mkdir -p {dst}; cp -n {src1} {dst}; cp -n {src2} {dst};")
+        // Root takes the profile over itself (settings_import.rs).
+        // SECURITY: the path is quoted, as it may contain spaces, semicolons, or
+        // other special characters.
+        let folder = super::settings_import::folder_in(Path::new(&home));
+        let folder = shell_quote(&folder.to_string_lossy());
+        format!(
+            "/usr/bin/{} {} {folder} || echo 'The settings of this account were not taken over' >&2;",
+            crate::get_exe_name(),
+            super::settings_import::TAKE_ARG
+        )
     } else {
         "".to_owned()
     }

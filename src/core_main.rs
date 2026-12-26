@@ -55,6 +55,10 @@ pub fn core_main() -> Option<CoreMainAction> {
     #[cfg(all(target_os = "linux", feature = "drm"))]
     crate::platform::linux::dispatch_wayland_display_probe();
     crate::common::init_crypto();
+    #[cfg(target_os = "linux")]
+    if let Some(taken) = crate::platform::settings_import::command() {
+        return taken.err().map(CoreMainAction::ExitFailure);
+    }
     #[cfg(all(target_os = "linux", feature = "drm"))]
     crate::load_custom_client();
     // NeoDesk Headless for Windows is an app of its own name, set before

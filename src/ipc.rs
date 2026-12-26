@@ -2670,7 +2670,8 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
                 return;
             };
             if left {
-                // Without a key the session host knows that some were left
+                // Without a key the session host knows that some were left. It
+                // removes the profile's copies either way, and tells the person
                 public_key.clear();
             }
             Data::HandOverSecrets(HandOver::Held(public_key))
@@ -4716,8 +4717,9 @@ pub(crate) mod device_key_tests {
 
     /// What an older profile holds is no administrator's word: the service
     /// that holds the lock takes the password, the 2FA secret and the PIN of
-    /// one only from a process with the rights of Unlock, and the copies stay
-    /// until then. The root service asks the same once it has a key.
+    /// one only from a process with the rights of Unlock. The copies stay in
+    /// the window's profile on Windows until then; the session host on Linux
+    /// and a Mac removes them. The root service asks the same once it has a key.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_profile_sets_no_locked_secret_without_the_rights_of_unlock() {
@@ -5545,6 +5547,37 @@ pub(crate) mod device_key_tests {
             assert_eq!(!Config::get_option(keys::OPTION_2FA).is_empty(), administrator, "{postfix}: the 2FA secret");
             assert_eq!(!Config::get_unlock_pin().is_empty(), administrator, "{postfix}: the unlock PIN");
             Config::set_unlock_pin("");
+        }
+    }
+
+    /// The settings a person's profile brings don't say whom an administrator
+    /// allowed: a new service writes its own note before it takes any.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_settings_of_a_first_install_allow_no_server() {
+        use crate::server_rights;
+        const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        let _installed = server_rights::test_installed(true);
+        own_key_pair();
+        Config2::set(Config2::default());
+        write_key_pair_to_file(&(Vec::new(), Vec::new()));
+        Config::set_holds_secrets(true);
+        assert!(Config::get_existing_key_pair().is_none(), "the test's service has a key");
+        server_rights::settle_before_ipc(crate::POSTFIX_SERVICE);
+
+        for postfix in [ipc_lock::TEST_SESSION_HOST_POSTFIX, ipc_lock::TEST_ADMIN_SESSION_HOST_POSTFIX] {
+            start_test_listener(postfix);
+            let mut config2 = Config2::default();
+            for name in [keys::OPTION_KEY, server_rights::OPTION] {
+                config2.options.insert(name.to_owned(), KEY.to_owned());
+            }
+            let settings = HandOver::Settings(Box::new((Config::default(), config2)));
+            ask(postfix, &[request(&Data::HandOverSecrets(settings))]).expect("the test IPC server answers");
+            assert_eq!(Config::get_option(keys::OPTION_KEY), KEY, "{postfix}: the settings came");
+            assert_eq!(Config::get_option(server_rights::OPTION), server_rights::OPEN, "{postfix}");
+            assert!(!server_rights::granted(), "{postfix}");
         }
     }
 

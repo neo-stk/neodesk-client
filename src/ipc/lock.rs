@@ -176,7 +176,7 @@ impl Peer {
         #[cfg(target_os = "linux")]
         let check = move || crate::platform::linux::is_administrator(uid);
         #[cfg(target_os = "macos")]
-        let check = move || crate::platform::macos::settings_import::is_administrator(uid);
+        let check = move || crate::platform::settings_import::is_administrator(uid);
         tokio::task::spawn_blocking(check).await.unwrap_or(false)
     }
 

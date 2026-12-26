@@ -7,16 +7,19 @@ on run {place_copy, cleanup, prefs_dir}
   set root_prefs to "/var/root/Library/Preferences/" & (do shell script "basename " & quoted form of prefs_dir) & "/"
   set root_prefs_dir to quoted form of root_prefs
 
-  set sh3 to "umask 077; mkdir -p " & root_prefs_dir & " && cp -n " & prefs_toml & " " & root_prefs_dir & ";"
+  set sh3 to "umask 077; mkdir -p " & root_prefs_dir & ";"
 
-  -- The copy keeps its owner. The service that place_copy puts there takes the
-  -- settings over (settings_import.rs): whom an administrator allowed to manage
-  -- this Mac isn't the person's to say.
+  -- The copies keep their owner. The service that place_copy puts there takes
+  -- them over (settings_import.rs): the key and the settings from everybody,
+  -- the password, the unlock PIN and the 2FA secret from an administrator.
+  -- Whom an administrator allowed to manage this Mac isn't the person's to say.
   -- The app's name has a space, so the whole paths are quoted.
-  set root_toml to quoted form of (root_prefs & "RustDesk2.toml")
-  set root_import to quoted form of (root_prefs & "RustDesk2.import")
-  set sh4 to "/bin/rm -f " & root_import & "; if [ ! -e " & root_toml & " ] && [ -e " & prefs2_toml & " ]; then cp -p " & prefs2_toml & " " & root_import & "; fi;"
-  set take_settings to quoted form of "/Library/Application Support/RustDesk/Applications/RustDesk.app/Contents/MacOS/service" & " --take-settings " & root_toml & " || echo 'The settings of this account were not taken over' >&2; "
+  set root_toml to quoted form of (root_prefs & "RustDesk.toml")
+  set root_import to quoted form of (root_prefs & "RustDesk.import")
+  set root2_toml to quoted form of (root_prefs & "RustDesk2.toml")
+  set root2_import to quoted form of (root_prefs & "RustDesk2.import")
+  set sh4 to "/bin/rm -f " & root_import & " " & root2_import & "; if [ ! -e " & root_toml & " ] && [ -e " & prefs_toml & " ]; then cp -p " & prefs_toml & " " & root_import & "; fi; if [ ! -e " & root2_toml & " ] && [ -e " & prefs2_toml & " ]; then cp -p " & prefs2_toml & " " & root2_import & "; fi;"
+  set take_settings to quoted form of "/Library/Application Support/RustDesk/Applications/RustDesk.app/Contents/MacOS/service" & " --take-settings " & root_toml & " " & root2_toml & " || echo 'The settings of this account were not taken over' >&2; "
 
   -- launchd removes the old service in its own time: starting the new one
   -- before it is gone fails without a word (neodesk#1222). Fails when no
