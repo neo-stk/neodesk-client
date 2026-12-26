@@ -1093,6 +1093,14 @@ pub fn keep_server_managed(
     }
 }
 
+/// Options a server without permission may not set, though the person may.
+/// Unlike [`crate::settings_lock::LOCKED_OPTIONS`], which also holds the
+/// person to administrator rights, these stay the person's to change: the
+/// update channel is a plain check box on the settings page, so only an
+/// unallowed server is held back from steering it.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const SERVER_ONLY_LOCKED_OPTIONS: &[&str] = &[OPTION_UPDATE_CHANNEL];
+
 fn strategy_option_locked(key: &str) -> bool {
     // The managed list is the client's own record of the strategy
     if key == OPTION_SERVER_MANAGED || key == OPTION_SERVER_MANAGED_OWN {
@@ -1121,7 +1129,10 @@ fn strategy_option_locked(key: &str) -> bool {
         return true;
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if crate::settings_lock::LOCKED_OPTIONS.contains(&key) && crate::server_rights::leaves_locked_settings() {
+    if (crate::settings_lock::LOCKED_OPTIONS.contains(&key)
+        || SERVER_ONLY_LOCKED_OPTIONS.contains(&key))
+        && crate::server_rights::leaves_locked_settings()
+    {
         return true;
     }
     // Who joined NeoDesk Headless said whether its shell runs as root
@@ -1402,6 +1413,43 @@ mod tests {
         apply_strategy_options(&mut options, &strategy, &HashMap::new(), |_| false);
         assert!(!options.contains_key(OPTION_SERVER_MANAGED));
         assert!(!is_server_managed(&options, "update-channel"));
+    }
+
+    /// The update channel is a locked setting too: a server without permission
+    /// sets neither stable nor beta, and a channel it set stops counting when
+    /// it loses the permission. The desktop, the Companion and Headless share
+    /// the one option, so this covers them all.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_server_without_permission_cannot_set_the_update_channel() {
+        use super::strategy_option_locked;
+        // A server that isn't allowed can't set either channel; the device's
+        // own choice stands.
+        {
+            let _open = crate::server_rights::test_granted(false);
+            for channel in ["stable", "beta"] {
+                let mut options = map(&[("update-channel", "beta")]);
+                let strategy = map(&[("update-channel", channel)]);
+                apply_strategy_options(&mut options, &strategy, &HashMap::new(), strategy_option_locked);
+                assert_eq!(options["update-channel"], "beta", "an unallowed server set {channel}");
+                assert!(!is_server_managed(&options, "update-channel"));
+            }
+        }
+        // An allowed server manages it; then it loses permission and the
+        // device's own channel comes back.
+        let mut options = map(&[("update-channel", "stable")]);
+        {
+            let _allowed = crate::server_rights::test_granted(true);
+            apply_strategy_options(&mut options, &map(&[("update-channel", "beta")]), &HashMap::new(), strategy_option_locked);
+            assert_eq!(options["update-channel"], "beta");
+            assert!(is_server_managed(&options, "update-channel"));
+        }
+        {
+            let _open = crate::server_rights::test_granted(false);
+            apply_strategy_options(&mut options, &map(&[("update-channel", "beta")]), &HashMap::new(), strategy_option_locked);
+            assert_eq!(options["update-channel"], "stable", "the device's own channel is back");
+            assert!(!is_server_managed(&options, "update-channel"));
+        }
     }
 
     #[test]

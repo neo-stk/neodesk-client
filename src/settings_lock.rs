@@ -309,6 +309,18 @@ mod tests {
         assert_eq!(kept.len(), 2, "{kept:?}");
     }
 
+    /// The update channel is a plain setting, not under Unlock: a person
+    /// without administrator rights steers it, so keep_locked_options leaves
+    /// it as sent. (An unallowed server is held back in sync.rs instead.)
+    #[test]
+    fn a_person_can_change_the_update_channel() {
+        let current = options(&[("update-channel", "stable")]);
+        let mut sent = options(&[("update-channel", "beta")]);
+        let kept = keep_locked_options(&mut sent, &current);
+        assert_eq!(sent.get("update-channel").map(String::as_str), Some("beta"));
+        assert!(kept.is_empty(), "{kept:?}");
+    }
+
     #[test]
     fn a_locked_option_keeps_the_services_value() {
         let current = options(&[
