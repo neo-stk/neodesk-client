@@ -94,12 +94,21 @@ fn nftables_works() -> bool {
     works
 }
 
-/// Isolation on a Linux desktop ships off until the isolation pull request
+/// Isolation on a Linux DESKTOP ships off until the isolation pull request
 /// turns it on: the root channel and the lock land first (a), the firewall
 /// rules, the package scripts that lift them and the restart behaviour come
-/// with (b). Until then an approved desktop neither lists nor takes isolation.
+/// with (b). NeoDesk Headless, which has isolated as root since 1.6, is not
+/// touched. Until then an approved desktop neither lists nor takes isolation.
 #[cfg(target_os = "linux")]
 pub(crate) const LINUX_ISOLATION: bool = false;
+
+/// Whether Linux isolation is allowed for a process: Headless keeps it, a
+/// Desktop waits for [`LINUX_ISOLATION`]. Takes `headless` so a test covers
+/// both sides in one build.
+#[cfg(target_os = "linux")]
+pub(crate) fn isolation_allowed_for(headless: bool) -> bool {
+    headless || LINUX_ISOLATION
+}
 
 /// Whether this platform and these rights can isolate: the Windows
 /// service, and root on Linux with working nftables. iptables isn't used:
@@ -109,11 +118,11 @@ pub fn available() -> bool {
 }
 
 /// This platform's isolation tool is present and allowed, without the rights
-/// check, so a test can read it as any user. On Linux it waits for
-/// [`LINUX_ISOLATION`].
+/// check, so a test can read it as any user. On Linux a Desktop waits for
+/// [`LINUX_ISOLATION`]; Headless is unchanged.
 pub(crate) fn can_isolate_here() -> bool {
     #[cfg(target_os = "linux")]
-    let tool = LINUX_ISOLATION && nftables_works();
+    let tool = isolation_allowed_for(crate::headless::ENABLED) && nftables_works();
     #[cfg(windows)]
     let tool = true;
     // Only the background service of a Mac isolates; it owns the state
@@ -932,18 +941,16 @@ mod tests {
         assert_eq!(find(&own_entries_with(&allow, &[]), "192.0.2.31"), None);
     }
 
-    /// Isolation on a Linux desktop stays behind its switch until the
-    /// isolation pull request, so an approved desktop on the channel-and-lock
-    /// part alone neither offers nor takes it. This test flips to the other
-    /// value when (b) turns LINUX_ISOLATION on.
+    /// A Linux Desktop's isolation stays behind its switch until the isolation
+    /// pull request, while NeoDesk Headless, which has isolated since 1.6, is
+    /// not touched. The Desktop line flips when (b) turns LINUX_ISOLATION on.
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_isolation_waits_for_its_own_switch() {
-        assert!(!LINUX_ISOLATION, "isolation ships off on Linux until the isolation PR");
-        // No isolation tool is offered, so available() is false and the
-        // isolate request is refused (whoever asks), without running nft.
-        assert!(!can_isolate_here());
-        assert!(!available());
+    fn only_a_desktops_isolation_waits_for_its_switch() {
+        assert!(!LINUX_ISOLATION, "a Desktop's isolation ships off until the isolation PR");
+        // Headless keeps isolation; a Desktop does not, until (b).
+        assert!(isolation_allowed_for(true), "Headless isolation must not change");
+        assert!(!isolation_allowed_for(false), "a Desktop takes no isolation in part (a)");
     }
 
     #[cfg(unix)]
