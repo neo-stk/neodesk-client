@@ -124,7 +124,10 @@ function Remove-Updater {
 # NeoDesk only updates itself in a folder nobody else can change
 function Protect-Program {
     foreach ($path in $dir, $exe) {
-        $owner = (Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        # Get-Acl doesn't load in a Windows PowerShell that PowerShell 7 started
+        $kind = if ($path -eq $dir) { 'DirectorySecurity' } else { 'FileSecurity' }
+        $rights = New-Object "Security.AccessControl.$kind" $path, 'Owner'
+        $owner = $rights.GetOwner([Security.Principal.SecurityIdentifier]).Value
         if ($owner -in 'S-1-5-18', 'S-1-5-32-544') { continue }
         & icacls.exe $path /setowner '*S-1-5-32-544' /Q | Out-Null
         $given = $LASTEXITCODE

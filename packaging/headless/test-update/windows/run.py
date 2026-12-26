@@ -593,6 +593,9 @@ def by_hand(step, *args, name):
             c.say("nothing of NeoDesk is left: no service, folder, process, registry key or firewall rule")
             return
         time.sleep(8)
+        looks = [line for file in sorted((DATA / "log/server").glob("*.log"), key=lambda p: p.stat().st_mtime)
+                 for line in file.read_text(errors="replace").splitlines() if "first look for a new version" in line]
+        c.say("the reinstalled version: " + looks[-1][:200])
         assert c.installed() == c.world.old and c.nothing_left(), c.standing()
         c.ends(c.world.old)
         assert not UPDATE.exists() or [p.name for p in UPDATE.iterdir()] in ([], ["lock"], ["state.json"], ["lock", "state.json"]), c.standing()
