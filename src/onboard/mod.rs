@@ -2680,9 +2680,8 @@ fn managed_notice(answered: &Console, id_server: &str) -> String {
     format!(
         "This computer is now managed by {server} with full rights, also while nobody is signed in. \
          Its service key waits for approval in the console at {}; until an administrator approves it there, \
-         the server takes no work over the service. To end this: sudo {} --leave-server.",
+         the server takes no work over the service. To end this: sudo neodesk --leave-server.",
         answered.host_port(),
-        crate::get_app_name().to_lowercase(),
     )
 }
 
@@ -2796,11 +2795,10 @@ pub fn cli_leave_server() -> ! {
             std::process::exit(1);
         }
     }
-    say(&format!(
+    say(
         "This computer is still with its server but no longer managed by it: the service takes no more work, \
-         and the server has full rights again only after sudo {} --allow-server.",
-        crate::get_app_name().to_lowercase(),
-    ));
+         and the server has full rights again only after sudo neodesk --allow-server.",
+    );
     // Last, so the pkill of the old service's processes doesn't end this
     // command first: the service and the person's --server start again without
     // a file, dropping the fixed server they loaded, so a task sent next is
