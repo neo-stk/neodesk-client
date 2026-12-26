@@ -1093,6 +1093,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-cm-perm-block", "Blocar el meu ratolí i teclat"),
         ("nd-cm-perm-privacy", "Posar la meva pantalla en negre"),
         ("nd-cm-allow-elevated", "Permet amb drets d'administrador"),
+        ("nd-cm-elevate-failed", "No s'han obtingut els drets d'administrador. Torneu-ho a provar i trieu Sí quan Windows ho demani."),
         ("nd-cm-connected-for", "Connectat des de fa {}"),
         ("nd-cm-tab-access", "Accés"),
         ("nd-cm-tab-files", "Fitxers"),

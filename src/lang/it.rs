@@ -1029,6 +1029,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-cm-perm-block", "Bloccare il mio mouse e la mia tastiera"),
         ("nd-cm-perm-privacy", "Oscurare il mio schermo"),
         ("nd-cm-allow-elevated", "Consenti con diritti di amministratore"),
+        ("nd-cm-elevate-failed", "Non sono stati ottenuti i diritti di amministratore. Riprova e scegli Sì quando Windows lo chiede."),
         ("nd-cm-connected-for", "Connessione attiva da {}"),
         ("nd-cm-tab-access", "Permessi"),
         ("nd-cm-tab-files", "File"),

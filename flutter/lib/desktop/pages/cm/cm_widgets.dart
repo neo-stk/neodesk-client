@@ -697,8 +697,9 @@ bool cmBarWide(CmBrand brand, {bool recorded = false}) =>
 /// The connection window during a session: the [bar] while [barAllowed]
 /// (someone was let in and nobody waits for Allow), the [card] once the
 /// person expands the bar, and the bar again when they collapse the card.
-/// A session that is let in starts as the bar. The card stays built while
-/// the bar shows, so its timers and state carry on, but it takes no focus.
+/// A session that is let in starts as the bar. When [news] rises, the card
+/// opens to say it. The card stays built while the bar shows, so its timers
+/// and state carry on, but it takes no focus.
 class CmBarOrCard extends StatefulWidget {
   const CmBarOrCard({
     super.key,
@@ -706,10 +707,14 @@ class CmBarOrCard extends StatefulWidget {
     required this.bar,
     required this.card,
     this.panelOpen = false,
+    this.news = 0,
     this.onShape,
   });
 
   final bool barAllowed;
+
+  /// How many things the card has to say that the bar can't.
+  final int news;
 
   /// The bar; Expand calls the callback.
   final Widget Function(VoidCallback expand) bar;
@@ -735,6 +740,7 @@ class _CmBarOrCardState extends State<CmBarOrCard> {
   void didUpdateWidget(covariant CmBarOrCard old) {
     super.didUpdateWidget(old);
     if (!old.barAllowed && widget.barAllowed) _expanded = false;
+    if (widget.news > old.news) _expanded = true;
   }
 
   CmShape get _shape => !widget.barAllowed || _expanded
@@ -765,6 +771,22 @@ class _CmBarOrCardState extends State<CmBarOrCard> {
             child: widget.bar(() => setState(() => _expanded = true))),
     ]);
   }
+}
+
+/// Says above Elevate that it ended without administrator rights.
+class CmElevationFailed extends StatelessWidget {
+  const CmElevationFailed({super.key});
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        container: true,
+        liveRegion: true,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(tr('nd-cm-elevate-failed'),
+              style: context.ndText.small.copyWith(color: context.nd.danger)),
+        ),
+      );
 }
 
 /// The bar's sentence, with the part to set in bold.

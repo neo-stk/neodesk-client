@@ -731,11 +731,18 @@ pub mod client {
     use crate::display_service;
     use hbb_common::{anyhow::Context, message_proto::PointerDeviceEvent};
     use scrap::PixelBuffer;
+    use std::{
+        os::windows::{io::OwnedHandle, process::CommandExt},
+        process::Stdio,
+        time::Instant,
+    };
+    use winapi::um::winbase::CREATE_NO_WINDOW;
 
     lazy_static::lazy_static! {
         static ref RUNNING: Arc<Mutex<bool>> = Default::default();
         static ref STARTING: Arc<Mutex<bool>> = Default::default();
         static ref STARTING_TOKEN: AtomicU64 = AtomicU64::new(0);
+        static ref FAILED_STARTS: AtomicU64 = AtomicU64::new(0);
         static ref SHMEM: Arc<Mutex<Option<SharedMemory>>> = Default::default();
         static ref SHMEM_RUNTIME_NAME: Arc<Mutex<Option<String>>> = Default::default();
         static ref IPC_RUNTIME_TOKEN: Arc<Mutex<Option<String>>> = Default::default();
@@ -834,33 +841,51 @@ pub mod client {
         *runtime_token = Some(token.to_owned());
     }
 
-    #[inline]
-    fn schedule_starting_timeout_reset(launch_token: u64) {
+    /// Follows a start. `first` is the process that asks Windows for the
+    /// rights: it ends once the person answered, with status 0 when it got
+    /// them. From then on the helper has [`PORTABLE_SERVICE_STARTUP_TIMEOUT`]
+    /// to report on the pipe.
+    fn follow_start(launch_token: u64, first: OwnedHandle) {
         std::thread::spawn(move || {
-            std::thread::sleep(PORTABLE_SERVICE_STARTUP_TIMEOUT);
-            let should_reset = {
-                // Guard against stale watchdogs from previous launches:
-                // only the watchdog that matches the latest STARTING_TOKEN may reset STARTING.
-                let current_token = STARTING_TOKEN.load(Ordering::SeqCst);
-                // Keep lock guards in explicit short scopes to make it obvious
-                // there is no nested lock ordering (and to avoid Copilot false positives).
-                let starting = { *STARTING.lock().unwrap() };
-                let running = { *RUNNING.lock().unwrap() };
-                current_token == launch_token && starting && !running
-            };
-            if should_reset {
-                log::warn!(
-                    "Portable service startup timeout before IPC ready, reset STARTING state"
-                );
-                *STARTING.lock().unwrap() = false;
+            let this_start = || STARTING_TOKEN.load(Ordering::SeqCst) == launch_token;
+            let got_rights = platform::windows::wait_for_exit(&first) == Some(0);
+            let until = Instant::now() + PORTABLE_SERVICE_STARTUP_TIMEOUT;
+            while got_rights && this_start() && !running() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            if this_start() && !running() {
+                start_failed(if got_rights {
+                    "it didn't report in time"
+                } else {
+                    "Windows gave no administrator rights"
+                });
             }
         });
+    }
+
+    /// Ends a start that is still under way as a failed one.
+    fn start_failed(why: &str) {
+        if std::mem::take(&mut *STARTING.lock().unwrap()) {
+            log::error!("The portable service didn't start: {why}");
+            FAILED_STARTS.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether a start is under way, as while Windows asks the person.
+    pub fn is_starting() -> bool {
+        *STARTING.lock().unwrap()
+    }
+
+    /// How many starts failed after Windows was asked, for those who tell
+    /// the people at both computers.
+    pub fn failed_starts() -> u64 {
+        FAILED_STARTS.load(Ordering::SeqCst)
     }
 
     // Launch flow summary:
     // 1) Prepare/reset runtime shared memory + IPC token.
     // 2) Start helper process (direct or logon) with shmem argument.
-    // 3) Keep STARTING=true until IPC ping/pong marks RUNNING, or timeout watchdog resets it.
+    // 3) Keep STARTING=true until IPC ping/pong marks RUNNING, or the start failed (follow_start).
     pub(crate) fn start_portable_service(para: StartPara) -> ResultType<()> {
         log::info!("start portable service");
         let launch_token = {
@@ -946,17 +971,17 @@ pub mod client {
                     crate::onboard::is_quick_support()
                 )
             );
-            match para {
+            let first = match para {
                 StartPara::Direct => {
-                    match crate::platform::run_background(
-                        &std::env::current_exe()?.to_string_lossy().to_string(),
-                        &portable_service_arg,
-                    ) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            clear_runtime_shmem_state();
-                            bail!("Failed to run portable service process");
-                        }
+                    match std::process::Command::new(std::env::current_exe()?)
+                        .args(portable_service_arg.split(' '))
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    {
+                        Ok(first) => OwnedHandle::from(first),
                         Err(e) => {
                             clear_runtime_shmem_state();
                             bail!("Failed to run portable service process: {}", e);
@@ -973,18 +998,21 @@ pub mod client {
                         clear_runtime_shmem_state();
                         bail!("Failed to let {username} read the program: {err}");
                     }
-                    if let Err(e) = crate::platform::windows::create_process_with_logon(
+                    match crate::platform::windows::create_process_with_logon(
                         username.as_str(),
                         password.as_str(),
                         &exe,
                         &portable_service_arg,
                     ) {
-                        clear_runtime_shmem_state();
-                        bail!("Failed to run portable service process: {}", e);
+                        Ok(first) => first,
+                        Err(e) => {
+                            clear_runtime_shmem_state();
+                            bail!("Failed to run portable service process: {}", e);
+                        }
                     }
                 }
-            }
-            schedule_starting_timeout_reset(launch_token);
+            };
+            follow_start(launch_token, first);
             Ok(())
         })();
         if start_result.is_err() {
@@ -1210,7 +1238,7 @@ pub mod client {
                                                 token,
                                                 consumed_token_shmem_name.as_deref(),
                                             );
-                                            *STARTING.lock().unwrap() = false;
+                                            start_failed("the helper didn't prove itself");
                                         }
                                         log::warn!(
                                             "Rejected portable service ipc connection due to token handshake failure: postfix={}, err={}",

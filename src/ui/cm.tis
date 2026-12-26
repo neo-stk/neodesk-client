@@ -477,6 +477,10 @@ handler.showElevation = function(show) {
     }
 }
 
+handler.elevationFailed = function() {
+    msgbox("custom-error", "Elevation Error", translate("nd-cm-elevate-failed"));
+}
+
 view << event statechange {
     adjustBorder();
 }

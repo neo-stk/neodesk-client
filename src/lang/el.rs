@@ -1029,6 +1029,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-cm-perm-block", "Αποκλεισμός του ποντικιού και του πληκτρολογίου μου"),
         ("nd-cm-perm-privacy", "Μαύρισμα της οθόνης μου"),
         ("nd-cm-allow-elevated", "Αποδοχή με δικαιώματα διαχειριστή"),
+        ("nd-cm-elevate-failed", "Δεν δόθηκαν δικαιώματα διαχειριστή. Δοκιμάστε ξανά και επιλέξτε «Ναι» όταν ρωτήσουν τα Windows."),
         ("nd-cm-connected-for", "Σε σύνδεση: {}"),
         ("nd-cm-tab-access", "Πρόσβαση"),
         ("nd-cm-tab-files", "Αρχεία"),

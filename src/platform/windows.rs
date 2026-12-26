@@ -3442,24 +3442,14 @@ pub fn get_user_token(session_id: u32, as_user: bool) -> HANDLE {
     }
 }
 
-pub fn run_background(exe: &str, arg: &str) -> ResultType<bool> {
-    let wexe = wide_string(exe);
-    let warg;
+/// Waits until `process` ends and answers its exit status.
+pub fn wait_for_exit(process: &std::os::windows::io::OwnedHandle) -> Option<u32> {
+    use std::os::windows::io::AsRawHandle;
+    let handle = process.as_raw_handle() as HANDLE;
+    let mut status = 0;
     unsafe {
-        let ret = ShellExecuteW(
-            NULL as _,
-            NULL as _,
-            wexe.as_ptr() as _,
-            if arg.is_empty() {
-                NULL as _
-            } else {
-                warg = wide_string(arg);
-                warg.as_ptr() as _
-            },
-            NULL as _,
-            SW_HIDE,
-        );
-        return Ok(ret as i32 > 32);
+        let ended = winapi::um::synchapi::WaitForSingleObject(handle, INFINITE) == WAIT_OBJECT_0;
+        (ended && GetExitCodeProcess(handle, &mut status) == TRUE).then_some(status)
     }
 }
 
@@ -3586,6 +3576,9 @@ pub fn elevate_or_run_as_system(is_setup: bool, is_elevate: bool, is_run_as_syst
                 io::Error::last_os_error()
             ),
         }
+        // Who started this process reads from its status that the rights
+        // didn't come (portable_service.rs follow_start)
+        std::process::exit(1);
     }
 }
 

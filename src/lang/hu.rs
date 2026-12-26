@@ -1029,6 +1029,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-cm-perm-block", "Az egerem és billentyűzetem letiltása"),
         ("nd-cm-perm-privacy", "A képernyőm elsötétítése"),
         ("nd-cm-allow-elevated", "Engedélyezés rendszergazdai jogokkal"),
+        ("nd-cm-elevate-failed", "Nem sikerült rendszergazdai jogokat szerezni. Próbálja újra, és válassza az Igen lehetőséget, amikor a Windows kérdezi."),
         ("nd-cm-connected-for", "Kapcsolat ideje: {}"),
         ("nd-cm-tab-access", "Hozzáférés"),
         ("nd-cm-tab-files", "Fájlok"),

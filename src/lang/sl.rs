@@ -1029,6 +1029,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-cm-perm-block", "Blokirati mojo miško in tipkovnico"),
         ("nd-cm-perm-privacy", "Zatemniti moj zaslon"),
         ("nd-cm-allow-elevated", "Dovoli s skrbniškimi pravicami"),
+        ("nd-cm-elevate-failed", "Skrbniških pravic ni bilo mogoče pridobiti. Poskusite znova in izberite Da, ko Windows vpraša."),
         ("nd-cm-connected-for", "Povezano {}"),
         ("nd-cm-tab-access", "Dostop"),
         ("nd-cm-tab-files", "Datoteke"),
