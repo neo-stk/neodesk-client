@@ -1592,11 +1592,19 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
             Some(value) if crate::onboard::companion_move::is_ipc(&name) => {
                 crate::onboard::companion_move::take(&name, value, peer.may_override_response());
             }
-            // The server an administrator was shown and allowed
+            // The server an administrator was shown and allowed, or the OPEN
+            // value to take that word back (--leave-server). Only an
+            // administrator (may_override_response) may do either.
             Some(shown) if name == crate::server_rights::OPTION => {
-                let taken = peer.may_override_response() && crate::server_rights::allow(&shown);
+                let taken = peer.may_override_response()
+                    && if shown == crate::server_rights::OPEN {
+                        crate::server_rights::withdraw();
+                        true
+                    } else {
+                        crate::server_rights::allow(&shown)
+                    };
                 if !taken {
-                    peer.refused("to allow the server to use full rights");
+                    peer.refused("to change the server's rights");
                 }
                 allow_err!(stream.send(&Data::Config((name, Some(bool_to_yn(taken))))).await);
             }

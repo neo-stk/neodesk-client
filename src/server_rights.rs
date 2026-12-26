@@ -381,8 +381,11 @@ pub fn allow_installed(key: &str) {
 /// settings, but may no longer use the service's full rights, as before an
 /// administrator allowed it. A root `--join` on a Linux desktop allows the
 /// server; `--leave-server` withdraws it again (onboard/mod.rs), so the person
-/// is the authority until an administrator runs `--allow-server`.
-#[cfg(target_os = "linux")]
+/// is the authority until an administrator runs `--allow-server`. It runs
+/// where the settings are kept (the root service over its channel, or the
+/// file when nothing runs), never in the command's own process, so it writes
+/// the service's settings and no running copy writes the old word back over it
+/// (ipc/command.rs).
 pub fn withdraw() {
     Config::set_option(OPTION.to_owned(), OPEN.to_owned());
 }

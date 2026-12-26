@@ -2705,7 +2705,27 @@ pub fn cli_leave_server() -> ! {
         say("This computer has no managing server of its own, so there is nothing to leave.");
         std::process::exit(0);
     }
-    // Only "not found" means the file is already gone; any other error is told
+    // The running service takes the administrator's word for the server back
+    // itself, over its channel (server_rights.rs, ipc/command.rs): it writes
+    // its own root settings, so neither a sudo -E that keeps the person's
+    // $HOME nor a running copy writing the old word back can leave the server
+    // allowed. This command never writes the settings itself. If the service
+    // does not answer, it is restarted and asked once more.
+    use crate::ipc::command::{hand_over, Change};
+    let mut withdrawn = hand_over(Change::WithdrawServer).is_ok();
+    if !withdrawn {
+        crate::headless::restart_service();
+        withdrawn = hand_over(Change::WithdrawServer).is_ok();
+    }
+    if !withdrawn {
+        say_to(
+            "The NeoDesk service did not take the server's rights back, so this computer may still be managed. \
+             Start the service (systemctl start neodesk) and run it again.",
+            true,
+        );
+        std::process::exit(1);
+    }
+    // Only "not found" means a file is already gone; any other error is told
     // and ends here, because the server would still name or manage the
     // computer. Remove the key first and the file (the "this is ours" marker)
     // last, so a failure leaves something to run against again.
@@ -2723,11 +2743,27 @@ pub fn cli_leave_server() -> ! {
         say_to(&why, true);
         std::process::exit(1);
     }
-    // Take the administrator's word back too, else the server would keep full
-    // rights as the person though the computer is no longer managed
-    // (server_rights.rs). The server itself stays set.
-    crate::server_rights::withdraw();
+    // The service starts again without a file that names a server, so it drops
+    // the managed state. Then ask it: the server must no longer be allowed.
     crate::headless::restart_service();
+    let still_allowed = block_on(async {
+        for _ in 0..30u32 {
+            if crate::ipc::connect(1000, "").await.is_ok() {
+                return crate::server_rights::granted_in(&crate::ipc::get_options_async().await);
+            }
+            hbb_common::tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        false
+    })
+    .unwrap_or(false);
+    if still_allowed {
+        say_to(
+            "The server is still allowed on this computer, so the change did not hold. \
+             Check the NeoDesk service and run it again.",
+            true,
+        );
+        std::process::exit(1);
+    }
     say(&format!(
         "This computer is still with its server but no longer managed by it: the service takes no more work, \
          and the server has full rights again only after sudo {} --allow-server.",

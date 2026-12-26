@@ -36,6 +36,9 @@ pub enum Change {
     /// The server an administrator was shown may use full rights
     /// (server_rights::Shown).
     AllowServer(String),
+    /// Take an administrator's word for the server back, so it no longer uses
+    /// the service's full rights (server_rights::withdraw, --leave-server).
+    WithdrawServer,
 }
 
 /// Who has the change now.
@@ -227,6 +230,16 @@ where
                 _ => bail!("no answer to the allowed server"),
             }
         }
+        Change::WithdrawServer => {
+            // The OPEN value tells the service to withdraw the word, not allow
+            // a server (ipc.rs handler); no real server's key is "none".
+            conn.send_config(crate::server_rights::OPTION, crate::server_rights::OPEN.to_owned()).await?;
+            match conn.next_timeout(3000).await? {
+                Some(Data::Config((_, Some(taken)))) if taken == "Y" => Ok(()),
+                Some(Data::Config(_)) => Err(Kept("The service did not take the server's rights back.".to_owned()).into()),
+                _ => bail!("no answer to the withdrawn server"),
+            }
+        }
         Change::ClearUnattended => {
             conn.send(&Data::NdUnattendedClear(None)).await?;
             match conn.next_timeout(15_000).await? {
@@ -346,6 +359,10 @@ fn write(change: &Change) -> ResultType<()> {
             true
         }
         Change::AllowServer(shown) => crate::server_rights::allow(shown),
+        Change::WithdrawServer => {
+            crate::server_rights::withdraw();
+            true
+        }
     };
     if !taken {
         bail!("The settings file didn't take the change.");
