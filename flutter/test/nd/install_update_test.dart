@@ -93,6 +93,20 @@ void main() {
     expect(opened, 1);
   });
 
+  testWidgets('an install of the same version is opened', (tester) async {
+    var opened = 0;
+    await _pump(
+        tester,
+        const InstalledStanding(
+            standing: 'same', installed: '1.5.0', version: '1.5.0'),
+        onOpen: () => opened++);
+    expect(find.text('NeoDesk is installed'), findsOneWidget);
+    expect(find.textContaining("can't be read"), findsNothing);
+    expect(find.textContaining('Update NeoDesk to'), findsNothing);
+    await tester.tap(find.text('Open NeoDesk'));
+    expect(opened, 1);
+  });
+
   testWidgets('an MSI install is pointed to the MSI', (tester) async {
     await _pump(
         tester,

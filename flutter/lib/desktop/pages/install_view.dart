@@ -17,7 +17,7 @@ class InstalledStanding {
       required this.version,
       this.msi = false});
 
-  /// 'older', 'newer' or 'unknown' (the same version opens the installed one).
+  /// 'older', 'same', 'newer' or 'unknown'.
   final String standing;
 
   /// The installed version, '' when it can't be read.
@@ -252,15 +252,15 @@ class InstallView extends StatelessWidget {
   }
 
   /// A NeoDesk installed from another file: an older exe install is
-  /// offered the update; a newer one, an MSI install and one whose version
-  /// can't be read are left alone and can be opened.
+  /// offered the update; one of the same version, a newer one, an MSI install
+  /// and one whose version can't be read are left alone and can be opened.
   Widget _installedPage(
       BuildContext context, InstalledStanding s, TextStyle lead1) {
     final t = context.ndText;
     final c = context.nd;
     final update = s.offersUpdate;
     final String title;
-    final String text;
+    final String? text;
     if (update) {
       title = tr('nd-update-title');
       text = tr('nd-update-lead', [s.installed, s.version]);
@@ -270,6 +270,9 @@ class InstallView extends StatelessWidget {
     } else if (s.standing == 'newer') {
       title = tr('nd-installed-title');
       text = tr('nd-installed-newer', [s.installed, s.version]);
+    } else if (s.standing == 'same') {
+      title = tr('nd-installed-title');
+      text = null;
     } else {
       title = tr('nd-installed-title');
       text = tr('nd-installed-unknown');
@@ -284,8 +287,10 @@ class InstallView extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(title, style: t.title),
-                const SizedBox(height: 16),
-                Text(text, style: lead1),
+                if (text != null) ...[
+                  const SizedBox(height: 16),
+                  Text(text, style: lead1),
+                ],
                 if (error != null && update) ...[
                   const SizedBox(height: 16),
                   NdNotice(
