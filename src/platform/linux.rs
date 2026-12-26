@@ -443,7 +443,7 @@ fn is_greeter_session(sid: &str) -> bool {
 /// for a display manager whose session logind classes like a person's
 /// (platform/linux/account.rs). False when the account can't be looked up.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-fn is_login_screen_account(uid: &str) -> bool {
+pub(crate) fn is_login_screen_account(uid: &str) -> bool {
     let Some(uid) = uid.parse().ok().filter(|uid| *uid != 0) else {
         return false;
     };
@@ -452,7 +452,7 @@ fn is_login_screen_account(uid: &str) -> bool {
 }
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-fn is_login_screen_account(_uid: &str) -> bool {
+pub(crate) fn is_login_screen_account(_uid: &str) -> bool {
     false
 }
 
