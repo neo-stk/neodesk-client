@@ -1866,6 +1866,7 @@ fn audit_write_job(tx: &UnboundedSender<Data>, job: &fs::TransferJob, result: u8
     }));
 }
 
+#[cfg(not(any(target_os = "ios")))]
 fn send_raw(msg: Message, tx: &UnboundedSender<Data>) {
     match msg.write_to_bytes() {
         Ok(bytes) => {

@@ -28,6 +28,7 @@ on:
       - "src/ipc/portable.rs"
       - "src/ipc/auth.rs"
       - "src/ipc.rs"
+      - "src/server/clipboard_service.rs"
       - "src/server/connection.rs"
       - "src/server/display_service.rs"
       - "libs/scrap/src/dxgi/**"
