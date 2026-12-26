@@ -105,17 +105,16 @@ impl Linux {
         };
         let mut out = Vec::new();
         for entry in entries.flatten() {
-            let read = |name: &str| -> Option<u64> {
-                std::fs::read_to_string(entry.path().join(name))
-                    .ok()?
-                    .trim()
-                    .parse()
-                    .ok()
+            let read = |name: &str| -> Result<u64, String> {
+                let path = entry.path().join(name);
+                std::fs::read_to_string(&path)
+                    .map_err(|err| err.to_string())
+                    .and_then(|text| text.trim().parse().map_err(|_| "no number".to_owned()))
+                    .map_err(|err| format!("{}: {err}", path.display()))
             };
-            if let (Some(now), Some(max)) = (read("brightness"), read("max_brightness")) {
-                if max > 0 {
-                    out.push((entry.file_name().to_string_lossy().into_owned(), now, max));
-                }
+            let (now, max) = (read("brightness")?, read("max_brightness")?);
+            if max > 0 {
+                out.push((entry.file_name().to_string_lossy().into_owned(), now, max));
             }
         }
         out.sort();
@@ -129,8 +128,11 @@ pub fn percent_of(now: u64, max: u64) -> u8 {
 }
 
 pub fn value_of(percent: u8, max: u64) -> u64 {
+    // The nearest step, or the one below when that is more than asked for
+    let nearest = (u64::from(percent) * max + 50) / 100;
+    let above = percent_of(nearest, max) > percent;
     // Never 0: some panels go dark at 0
-    ((u64::from(percent) * max + 50) / 100).max(1)
+    nearest.saturating_sub(above.into()).max(1)
 }
 
 impl Screens for Linux {
@@ -315,6 +317,11 @@ mod tests {
         assert_eq!(value_of(0, 937), 1, "never dark");
         for percent in [1u8, 25, 50, 70, 99] {
             assert_eq!(percent_of(value_of(percent, 937), 937), percent);
+        }
+        // Few steps: never more than asked for, and each step comes back
+        assert_eq!(value_of(50, 7), 3);
+        for step in 1..=7 {
+            assert_eq!(value_of(percent_of(step, 7), 7), step);
         }
     }
 

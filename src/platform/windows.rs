@@ -108,7 +108,7 @@ pub mod install_progress;
 mod installer_shell;
 mod verified_update;
 mod msi_registry;
-pub(crate) use acl::{current_process_user_sid_string, token_user_sid_string};
+pub(crate) use acl::{current_process_user_sid_string, sid_string, token_user_sid_string};
 pub use acl::{grant_program_files, own_program_files};
 use installer_files::ProtectedInstallFile;
 use installer_handoff::{run_cmds, InstallCommands};
@@ -2867,8 +2867,13 @@ fn get_uninstall(kill_self: bool, for_reinstall: bool) -> ResultType<String> {
     let mut uninstall_printer_cmd = "".to_string();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_path) = exe.to_str() {
+            let keep = if for_reinstall {
+                format!(" {}", crate::resource_control::KEEP_DRIVE_LOG)
+            } else {
+                String::new()
+            };
             uninstall_cert_cmd = format!(
-                "\"{exe_path}\" --lift-resource-rules\n    \"{exe_path}\" --uninstall-cert"
+                "\"{exe_path}\" --lift-resource-rules{keep}\n    \"{exe_path}\" --uninstall-cert"
             );
             if !for_reinstall {
                 uninstall_printer_cmd = format!("\"{}\" --uninstall-remote-printer", &exe_path);
@@ -4771,7 +4776,6 @@ pub fn update_me(debug: bool) -> ResultType<()> {
         .map(|pid| get_session_id_of_process(pid.as_u32()))
         .flatten()
         .collect::<Vec<_>>();
-    kill_process_by_pids(&app_exe_name, main_window_pids)?;
     let tray_pids = crate::platform::get_pids_of_process_with_args(&app_exe_name, &["--tray"])
         .into_iter()
         .filter(|pid| !other_apps.contains(&pid.as_u32()))
@@ -4781,7 +4785,6 @@ pub fn update_me(debug: bool) -> ResultType<()> {
         .map(|pid| get_session_id_of_process(pid.as_u32()))
         .flatten()
         .collect::<Vec<_>>();
-    kill_process_by_pids(&app_exe_name, tray_pids)?;
     let is_service_running = is_self_service_running();
 
     let mut version_major = "0";
@@ -5040,6 +5043,11 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
         }),
     };
 
+    // Only now, with the guard that starts them again: a step that fails
+    // before leaves the windows and the tray open
+    kill_process_by_pids(&app_exe_name, main_window_pids)?;
+    kill_process_by_pids(&app_exe_name, tray_pids)?;
+
     let updated = installer_handoff::run_cmds_within(
         InstallCommands { script: cmds, files },
         debug,
@@ -5222,7 +5230,7 @@ fn kill_process_by_pids(name: &str, pids: Vec<Pid>) -> ResultType<()> {
                 bail!("Failed to kill the process");
             }
         } else {
-            bail!("Failed to kill the process, the pid is not found");
+            log::info!("Process {pid} has ended already");
         }
     }
     Ok(())
@@ -6585,7 +6593,7 @@ pub fn companion_install_file_text() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?.to_path_buf();
     let path = dir.join(install_file::FILE_NAME);
-    let meta = fs::symlink_metadata(&path).ok()?;
+    fs::symlink_metadata(&path).ok()?;
     let roots: Vec<String> = [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86]
         .iter()
         .filter_map(|id| installer_shell::get_known_folder(id).ok())
@@ -6598,34 +6606,42 @@ pub fn companion_install_file_text() -> Option<String> {
         );
         return None;
     }
-    const REPARSE_POINT: u32 = 0x400;
-    use std::os::windows::fs::MetadataExt;
-    let dir_meta = fs::symlink_metadata(&dir).ok()?;
-    if !meta.file_type().is_file()
-        || meta.file_attributes() & REPARSE_POINT != 0
-        || dir_meta.file_attributes() & REPARSE_POINT != 0
-    {
-        log::warn!("Ignored {}: not a plain file", path.display());
+    admins_file_text(&path)
+}
+
+/// The text of the file at `path` when it is a plain file and only the
+/// system, administrators and TrustedInstaller can change it and its folder.
+pub(crate) fn admins_file_text(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    let checked = if meta.file_type().is_file() {
+        admins_alone(path.parent()?).and_then(|()| admins_alone(path))
+    } else {
+        Err(anyhow!("not a plain file"))
+    };
+    if let Err(err) = checked {
+        log::warn!("Ignored {}: {err}", path.display());
         return None;
     }
-    for object in [&dir, &path] {
-        match acl::owner_and_dacl(object) {
-            Ok((owner, dacl)) if install_file::only_admins_can_write(owner.as_deref(), dacl.as_deref()) => {}
-            Ok(_) => {
-                log::warn!(
-                    "Ignored {}: someone other than the system and administrators can change {}",
-                    path.display(),
-                    object.display()
-                );
-                return None;
-            }
-            Err(err) => {
-                log::warn!("Ignored {}: {err}", path.display());
-                return None;
-            }
-        }
+    fs::read_to_string(path).ok()
+}
+
+/// Whether `object` is no link and only the system, administrators and
+/// TrustedInstaller can change it; the error says why not.
+pub(crate) fn admins_alone(object: &Path) -> ResultType<()> {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    if fs::symlink_metadata(object)?.file_attributes() & REPARSE_POINT != 0 {
+        bail!("{} is a link", object.display());
     }
-    fs::read_to_string(&path).ok()
+    let (owner, dacl) = acl::owner_and_dacl(object)?;
+    if !crate::onboard::install_file::only_admins_can_write(owner.as_deref(), dacl.as_deref()) {
+        bail!(
+            "someone other than the system and administrators can change {}, its owner is {}",
+            object.display(),
+            owner.as_deref().unwrap_or("unknown")
+        );
+    }
+    Ok(())
 }
 
 /// Writes the install-time file anew (the service, without the token once

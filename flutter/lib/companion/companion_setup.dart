@@ -13,7 +13,12 @@ import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/models/branding_model.dart';
 import 'package:flutter_hbb/onboarding/docs_server.dart';
 import 'package:flutter_hbb/onboarding/first_start_view.dart'
-    show JoinGuard, joinLinkFor, onboardingErrorText, retryFieldsFor;
+    show
+        JoinGuard,
+        joinLinkFor,
+        notAServerKey,
+        onboardingErrorText,
+        retryFieldsFor;
 import 'package:flutter_hbb/onboarding/joining_view.dart'
     show joinFailedNext, joinFailedNotice;
 import 'package:flutter_hbb/onboarding/onboarding_flow.dart'
@@ -185,10 +190,15 @@ class _SetupFormState extends State<_SetupForm> {
   OnboardingError? _error;
   String? _errorServer;
 
-  /// The invite or the server field names the docs' example server.
+  /// The invite names the docs' example server.
   bool _docsInvite = false;
-  bool _docsServer = false;
-  bool _confirmInsecure = false;
+
+  /// The translation key of what is wrong with the server field.
+  String? _serverError;
+
+  /// The console on plain HTTP the warning names, null while none shows.
+  /// Continue anyway joins this one only.
+  String? _insecureHost;
   bool _busy = false;
 
   InviteInput get _parsed => InviteInput.parse(_input.text);
@@ -243,10 +253,12 @@ class _SetupFormState extends State<_SetupForm> {
     setState(() {
       _error = null;
       _docsInvite = false;
+      _insecureHost = null;
     });
   }
 
-  Future<void> _submit({bool insecureOk = false}) async {
+  /// [insecureOk] is the console on plain HTTP the person agreed to.
+  Future<void> _submit({String? insecureOk}) async {
     if (!_canContinue) return;
     final p = _parsed;
     if (p.kind == InviteKind.invalid) {
@@ -258,14 +270,22 @@ class _SetupFormState extends State<_SetupForm> {
       return;
     }
     if (p.needsServer && isDocsExampleServer(_server.text)) {
-      setState(() => _docsServer = true);
+      setState(() => _serverError = docsExampleServerKey);
       return;
     }
-    if (p.isPlainHttp && !insecureOk) {
-      setState(() {
-        _confirmInsecure = true;
-        _errorServer = p.host;
-      });
+    // A bare code goes to the server typed next to it: that address says
+    // whether the join is plain HTTP.
+    final link = p.needsServer
+        ? joinLinkFor(_server.text, p.displayCode ?? '')
+        : _input.text.trim();
+    final target = InviteInput.parse(link);
+    // An address only the client core could read would be joined unchecked
+    if (p.needsServer && target.kind != InviteKind.joinLink) {
+      setState(() => _serverError = notAServerKey);
+      return;
+    }
+    if (target.isPlainHttp && insecureOk != target.host) {
+      setState(() => _insecureHost = target.host);
       return;
     }
     Future<void> go() async {
@@ -273,26 +293,19 @@ class _SetupFormState extends State<_SetupForm> {
       setState(() {
         _busy = true;
         _error = null;
-        _confirmInsecure = false;
+        _insecureHost = null;
       });
       if (p.kind == InviteKind.supportLink) {
-        await widget.service.redeemSupport(_input.text.trim());
-      } else if (p.needsServer) {
-        await widget.service
-            .redeemJoin(joinLinkFor(_server.text, p.displayCode ?? ''));
+        await widget.service.redeemSupport(link);
       } else {
-        await widget.service.redeemJoin(_input.text.trim());
+        await widget.service.redeemJoin(link);
       }
       if (mounted) setState(() => _busy = false);
     }
 
     final guard = widget.guardJoin;
     if (guard != null && p.kind != InviteKind.supportLink) {
-      final host = p.needsServer
-          ? InviteInput.parse(joinLinkFor(_server.text, p.displayCode ?? ''))
-              .host
-          : p.host;
-      await guard(host ?? '', go);
+      await guard(target.host ?? '', go);
     } else {
       await go();
     }
@@ -327,7 +340,7 @@ class _SetupFormState extends State<_SetupForm> {
           onChanged: (_) => setState(() {
             _error = null;
             _docsInvite = false;
-            _confirmInsecure = false;
+            _insecureHost = null;
           }),
           onSubmitted: (_) {
             if (p.needsServer && _server.text.trim().isEmpty) {
@@ -350,16 +363,19 @@ class _SetupFormState extends State<_SetupForm> {
             focusNode: _serverFocus,
             large: true,
             hint: tr('nd-invite-server-hint'),
-            error: _docsServer ? tr(docsExampleServerKey) : null,
-            onChanged: (_) => setState(() => _docsServer = false),
+            error: _serverError == null ? null : tr(_serverError!),
+            onChanged: (_) => setState(() {
+              _serverError = null;
+              _insecureHost = null;
+            }),
             onSubmitted: (_) => _submit(),
           ),
         ],
         const SizedBox(height: 20),
-        if (_confirmInsecure) ...[
+        if (_insecureHost != null) ...[
           NdNotice(
             tone: NdTone.warning,
-            text: tr('nd-invite-insecure', [_errorServer ?? p.host ?? '']),
+            text: tr('nd-invite-insecure', [_insecureHost]),
           ),
           const SizedBox(height: 16),
           NdButton(
@@ -367,14 +383,14 @@ class _SetupFormState extends State<_SetupForm> {
               label: tr('nd-continue-anyway'),
               size: NdButtonSize.lg,
               block: true,
-              onPressed: () => _submit(insecureOk: true)),
+              onPressed: () => _submit(insecureOk: _insecureHost)),
           const SizedBox(height: 8),
           NdButton(
               label: translate('Cancel'),
               size: NdButtonSize.lg,
               block: true,
               kind: NdButtonKind.ghost,
-              onPressed: () => setState(() => _confirmInsecure = false)),
+              onPressed: () => setState(() => _insecureHost = null)),
         ] else
           NdButton.primary(
             key: const ValueKey('rcv-setup-continue'),
@@ -403,7 +419,8 @@ class _SetupJoin extends StatelessWidget {
   final VoidCallback onDone;
   final VoidCallback onTryAnother;
 
-  /// Redeems the same invite again (a refusal leaves it unused).
+  /// Redeems the same invite again (a refusal or a server that didn't
+  /// answer leaves it unused).
   final VoidCallback? onTryAgain;
   final Widget? logo;
 
@@ -478,7 +495,9 @@ class _SetupJoin extends StatelessWidget {
         break;
       case OnboardingPhase.joinFailed:
         final kind = state.errorKind ?? OnboardingError.other;
-        final tryAgain = kind == OnboardingError.refused ? onTryAgain : null;
+        final sameInviteWorks = kind == OnboardingError.refused ||
+            kind == OnboardingError.unreachable;
+        final tryAgain = sameInviteWorks ? onTryAgain : null;
         children.addAll([
           Semantics(
             header: true,

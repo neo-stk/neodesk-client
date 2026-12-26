@@ -381,6 +381,8 @@ class BrandingModel {
         path.join(dir.path, '${kBrandingLogoFileName}_$stamp$ext');
     await src.copy(dest);
 
+    // The path is new with every logo, so the other windows see the change
+    await bind.mainSetLocalOption(key: kOptionBrandingLogoPath, value: dest);
     await bind.mainSetLocalOption(key: kOptionBrandingLogo, value: 'Y');
     logoSet.value = true;
     logoPath.value = dest;
@@ -404,6 +406,7 @@ class BrandingModel {
     }
     await _deleteLogoFiles();
     await bind.mainSetLocalOption(key: kOptionBrandingLogo, value: '');
+    await bind.mainSetLocalOption(key: kOptionBrandingLogoPath, value: '');
     logoSet.value = false;
   }
 

@@ -981,7 +981,9 @@ abstract class BasePeerCard extends StatelessWidget {
         } else {
           if (tab.index == PeerTabIndex.ab.index) {
             BotToast.showText(
-                contentColor: ndColors.danger, text: translate("Failed"));
+                contentColor: ndColors.danger,
+                textStyle: toastTextStyle(ndColors.onDanger),
+                text: translate("Failed"));
           }
         }
       },

@@ -24,7 +24,8 @@ pub const HANDOVER_MAX: usize = 2048;
 /// (connections, settings, chat) and anything else are not.
 pub fn companion_link(link: &str) -> bool {
     const SCHEME: &str = "neodesk://";
-    if link.len() <= SCHEME.len() || !link[..SCHEME.len()].eq_ignore_ascii_case(SCHEME) {
+    // A cut inside a character is None, not a panic
+    if !link.get(..SCHEME.len()).map_or(false, |start| start.eq_ignore_ascii_case(SCHEME)) {
         return false;
     }
     let rest = &link[SCHEME.len()..];
@@ -69,7 +70,7 @@ pub fn hands_to_companion(link: &str, handed: bool, own: Option<&str>, companion
 pub fn may_hand_to_desktop(link: &str) -> bool {
     const SCHEME: &str = "neodesk://";
     link.len() > SCHEME.len()
-        && link[..SCHEME.len()].eq_ignore_ascii_case(SCHEME)
+        && link.get(..SCHEME.len()).map_or(false, |start| start.eq_ignore_ascii_case(SCHEME))
         && !companion_link(link)
         && link.len() <= HANDOVER_MAX
         && !link
@@ -158,6 +159,7 @@ mod tests {
             "rustdesk://support/desk.example.com/ABCDEF23",
             "https://desk.example.com/s/ABCDEF23",
             "neodesk://supporter/x",
+            "123456789é",
             "",
         ] {
             assert!(!companion_link(link), "{link}");

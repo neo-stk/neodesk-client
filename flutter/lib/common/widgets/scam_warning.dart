@@ -18,17 +18,12 @@ import 'package:flutter_hbb/models/server_model.dart' show ClientType;
 const kScamSeenSession = 'nd-scam-warning-session';
 const kScamSeenPassword = 'nd-scam-warning-password';
 
-/// The service's option while the computer follows its organization's
-/// device policy (onboard/mod.rs OPTION_ORG_MANAGED).
-const kOptionOrgManaged = 'nd-org-managed';
-
-/// Whether an organization's server manages this computer
-/// (onboard/mod.rs device_managed): the installed Companion, or a full
-/// client that follows its server's device policy. The Companion's window
-/// of an app that isn't installed is not a managed computer.
+/// Whether an organization's server manages this computer and an
+/// administrator allowed it (onboard/mod.rs server_stands_for_callers_in):
+/// the installed Companion, or a full client that follows its server's device
+/// policy. An app that isn't installed is not a managed computer.
 bool ndDeviceManaged() =>
-    bind.mainGetCommonSync(key: 'nd-device-managed') == 'true' ||
-    bind.mainGetOptionSync(key: kOptionOrgManaged) == 'Y';
+    bind.mainGetCommonSync(key: 'nd-device-managed') == 'true';
 
 /// What Settings shows for "Enable privacy mode" and "Enable blocking user
 /// input" with the option's [value] (scam_guard.rs hiding_allowed): what

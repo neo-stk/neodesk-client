@@ -506,7 +506,8 @@ pub fn servers_of(conf: &str) -> Vec<Server> {
 }
 
 fn first_server(scope: &str) -> Option<String> {
-    let mut rest = scope;
+    let text = without_comments(scope);
+    let mut rest = text.as_str();
     while let Some(at) = rest.find("<server>") {
         let after = &rest[at + "<server>".len()..];
         let server = &after[..after.find("</server>").unwrap_or(after.len())];
@@ -953,6 +954,12 @@ mod tests {
         v6.port = 1515;
         let out = wb(STOCK_LINUX, &v6).unwrap().unwrap();
         assert_eq!(manager_of(&out).as_deref(), Some("[fd00::5]:1515"));
+        // A server in a comment is none
+        let old = "<!-- <server><address>10.0.0.9</address></server> -->\n";
+        assert_eq!(
+            manager_of(&format!("{old}{STOCK_LINUX}")).as_deref(),
+            Some("10.219.0.10:1514")
+        );
         // The installer's placeholder is no address
         assert_eq!(
             manager_of(

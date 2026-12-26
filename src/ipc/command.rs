@@ -291,6 +291,7 @@ fn has(options: &HashMap<String, String>, changes: &[(String, String)]) -> Resul
 /// Writes `change` to the settings file the service reads at its start. Only
 /// root and LocalSystem have that one as their own.
 fn write(change: &Change) -> ResultType<()> {
+    super::note_held_secrets();
     let taken = match change {
         Change::Options(changes) => {
             let mut options = Config::get_options();

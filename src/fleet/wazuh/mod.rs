@@ -991,7 +991,7 @@ fn connect(
             "error",
             "not_connected",
             format!(
-                "The agent did not connect to {manager} within {} seconds. The earlier configuration was put back.",
+                "The agent did not connect to {manager} within {} seconds.",
                 wait.as_secs()
             ),
         ));
@@ -1678,10 +1678,14 @@ fn upgrade_at(
     if let Err(outcome) = rights_right(&agent, &staging, true, changes) {
         return outcome;
     }
-    if let Err(outcome) =
+    if let Err((status, code, why)) =
         (system.connect)(&agent, paths, "its manager", job_started, changes, deadline)
     {
-        return outcome;
+        return (
+            status,
+            code,
+            format!("The Wazuh agent was upgraded to {}. {why}", package.version),
+        );
     }
     let now = agent.version().map(|v| v.to_string()).unwrap_or_default();
     (
@@ -1795,6 +1799,11 @@ impl Drop for Undo {
 /// is an outcome of its own, `rollback_failed`.
 fn undone(undo: Undo, agent: &Agent, staging: &agent::Staging, outcome: Outcome) -> Outcome {
     match undo.restore(agent, staging) {
+        Ok(()) if outcome.1 == "not_connected" => (
+            outcome.0,
+            outcome.1,
+            format!("{} The earlier configuration was put back.", outcome.2),
+        ),
         Ok(()) => outcome,
         Err(what) => (
             "error",
@@ -2444,6 +2453,7 @@ mod tests {
             ("error", "not_connected", "x".to_owned()),
         );
         assert_eq!(outcome.1, "not_connected");
+        assert!(outcome.2.ends_with("put back."), "{}", outcome.2);
         assert_eq!(read(&paths, "ossec.conf"), conf_before);
         assert_eq!(read(&paths, "client.keys"), keys_before);
         // Written again; a second run with the block's digest writes nothing

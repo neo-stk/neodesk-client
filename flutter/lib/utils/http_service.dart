@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:http/http.dart' as http;
+import '../models/account_server.dart';
 import '../models/platform_model.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd_window.dart' show tr;
@@ -30,6 +32,19 @@ bool isApiCallTo(Uri url, String apiServer) {
       url.path.substring(prefix.length).contains('/api/');
 }
 
+/// Whether a request to [url] with [headers] may go out while the account
+/// belongs to the API server [accountServer] (empty: none is remembered):
+/// its token goes to that server only.
+bool accountTokenMayGoTo(
+    Uri url, Map<String, String> headers, String accountServer) {
+  final carriesToken = headers.entries.any((h) =>
+      h.key.toLowerCase() == 'authorization' &&
+      h.value.replaceFirst('Bearer', '').trim().isNotEmpty);
+  return !carriesToken ||
+      accountServer.trim().isEmpty ||
+      isApiCallTo(url, accountServer);
+}
+
 class HttpService {
   Future<http.Response> sendRequest(
     Uri url,
@@ -38,6 +53,14 @@ class HttpService {
     dynamic body,
   }) async {
     headers ??= {'Content-Type': 'application/json'};
+
+    // Before anything is awaited: the caller just read the token. The
+    // computer moved to another server, so the check signs out at the old one.
+    if (!accountTokenMayGoTo(
+        url, headers, bind.mainGetLocalOption(key: kAccountApiServerOption))) {
+      unawaited(gFFI.userModel.accountServer.check());
+      throw tr('nd-set-row-not-signed-in');
+    }
 
     // Use Rust HTTP implementation for non-web platforms for consistency.
     var useFlutterHttp = (isWeb || kIsWeb);

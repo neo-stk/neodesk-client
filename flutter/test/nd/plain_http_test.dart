@@ -73,6 +73,20 @@ void main() {
     await _finishJoin(tester);
   });
 
+  testWidgets('a server address that makes no invite is not joined',
+      (tester) async {
+    final svc = await _openJoin(tester);
+    await tester.enterText(_fields().first, 'K7Q4-M2XD');
+    await tester.pump();
+    await tester.enterText(_fields().at(1), 'http:///10.10.10.74:5000');
+    await tester.pump();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(svc.calls, isEmpty);
+    expect(find.text(tr('nd-home-support-setup-error-address')),
+        findsOneWidget);
+  });
+
   testWidgets('a code with a typed http:// server address warns too',
       (tester) async {
     final svc = await _openJoin(tester);

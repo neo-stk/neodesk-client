@@ -527,6 +527,18 @@ class InviteInput {
 
   static final _code = RegExp(r'^[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}$');
 
+  /// Whether [link] carries the ?http=1 the console adds when it is served
+  /// over plain HTTP, read as the client core reads it (src/onboard/link.rs):
+  /// in any case, and one is enough.
+  static bool _httpMark(String link) {
+    final query = link.indexOf('?');
+    return query >= 0 &&
+        link
+            .substring(query + 1)
+            .split('&')
+            .any((part) => part.toLowerCase() == 'http=1');
+  }
+
   /// Accepts https://<host>/join/<code>, http://..., neodesk://join/<host>/<code>,
   /// the same for support (/s/<code>, neodesk://support/...), and a bare
   /// code with or without the dash.
@@ -539,8 +551,7 @@ class InviteInput {
     }
     final uri = Uri.tryParse(s);
     if (uri != null && uri.scheme.isNotEmpty) {
-      // The console adds ?http=1 when it is served over plain HTTP.
-      final httpFlag = uri.queryParameters['http'] == '1';
+      final httpFlag = _httpMark(s);
       final segs = uri.pathSegments.where((p) => p.isNotEmpty).toList();
       if (uri.scheme == 'neodesk') {
         // neodesk://join/<host>/<code>: the host part is "join".
@@ -554,7 +565,9 @@ class InviteInput {
       } else if ((uri.scheme == 'https' || uri.scheme == 'http') &&
           uri.host.isNotEmpty &&
           segs.length >= 2) {
-        final host = uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+        // Uri.host names an IPv6 address without its brackets
+        final name = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+        final host = uri.hasPort ? '$name:${uri.port}' : name;
         final kind = segs[segs.length - 2] == 'join'
             ? InviteKind.joinLink
             : (segs[segs.length - 2] == 's' ? InviteKind.supportLink : null);

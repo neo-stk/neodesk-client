@@ -226,7 +226,8 @@ async fn start_hbbs_sync_async() {
                 let id = Config::get_id();
                 if url.is_empty() {
                     *PRO.lock().unwrap() = false;
-                    crate::hbbs_http::neodesk::sync_client_branding().await;
+                    // Beside the heartbeats: a slow host of the logo holds none up
+                    tokio::spawn(crate::hbbs_http::neodesk::sync_client_branding());
                     crate::hbbs_http::neodesk::sync_device_enrollment().await;
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     crate::hbbs_http::neodesk::sync_device_policy().await;
@@ -706,7 +707,8 @@ async fn start_hbbs_sync_async() {
                         }
                     }
                 }
-                crate::hbbs_http::neodesk::sync_client_branding().await;
+                // Beside the heartbeats: a slow host of the logo holds none up
+                tokio::spawn(crate::hbbs_http::neodesk::sync_client_branding());
                 crate::hbbs_http::neodesk::sync_device_enrollment().await;
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 crate::hbbs_http::neodesk::sync_device_policy().await;
@@ -1125,6 +1127,11 @@ fn strategy_option_locked(key: &str) -> bool {
     // Who joined NeoDesk Headless said whether its shell runs as root
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if key == crate::headless::OPTION_SHELL_ROOT {
+        return true;
+    }
+    // The shell rules come with the device policy alone
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if key == crate::headless::OPTION_ORG_SHELL {
         return true;
     }
     // What only the service writes for itself: the record of the display
@@ -1818,6 +1825,7 @@ mod host_option_tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_strategy_keeps_a_record_written_while_it_is_applied() {
+        let _allowed = crate::server_rights::test_granted(true);
         use crate::ipc::device_key_tests::{ConfigFilesGuard, DEVICE_KEY_TEST_LOCK};
         let _lock = DEVICE_KEY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _files = ConfigFilesGuard::new();

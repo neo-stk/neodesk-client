@@ -19,6 +19,7 @@ mod host;
 mod identity;
 pub(crate) mod place;
 pub(crate) mod process;
+pub(crate) mod quote;
 mod resources;
 mod run;
 pub mod wazuh;
@@ -183,9 +184,9 @@ pub fn accept(
         }
         return Some(entry(id, "permission_denied", result));
     }
-    // A script and a scan too have the service's rights where it runs them
+    // Scripts and scans wait for it as well, whoever they run as
     if crate::server_rights::withheld() {
-        let refusal = run::admin_required();
+        let refusal = run::not_allowed(crate::server_rights::why_withheld());
         return Some(entry(id, refusal.status, run::refusal_result(run::run_id_of(args), &refusal)));
     }
     if !is_fleet_command(command) {
@@ -548,6 +549,7 @@ mod tests {
 
     #[test]
     fn a_command_runs_once_however_often_it_comes() {
+        let _allowed = crate::server_rights::test_granted(true);
         let file = scratch_file("once");
         let args = script_args(42, &counting_script(&file));
         let first = accept(&server(), 700_010, RUN, &args, false).expect("running");
@@ -574,6 +576,7 @@ mod tests {
 
     #[test]
     fn a_run_the_ledger_knows_does_not_run_again() {
+        let _allowed = crate::server_rights::test_granted(true);
         let file = scratch_file("ledger");
         let args = script_args(43, &counting_script(&file));
         // As after a restart of the client in the middle of the task
@@ -594,6 +597,7 @@ mod tests {
 
     #[test]
     fn a_new_servers_task_runs_under_an_id_the_former_server_used() {
+        let _allowed = crate::server_rights::test_granted(true);
         let file = scratch_file("moved");
         let args = script_args(45, &counting_script(&file));
         let (a, b) = (Server::of("key of a"), Server::of("key of b"));
@@ -626,6 +630,7 @@ mod tests {
 
     #[test]
     fn a_task_the_disk_can_not_note_does_not_start() {
+        let _allowed = crate::server_rights::test_granted(true);
         let file = scratch_file("full");
         let args = script_args(46, &counting_script(&file));
         host::FULL.with(|full| full.set(true));
@@ -672,6 +677,7 @@ mod tests {
 
     #[test]
     fn invalid_run_arguments_are_answered_at_once() {
+        let _allowed = crate::server_rights::test_granted(true);
         let answer = accept(
             &server(), 700_030,
             RUN,

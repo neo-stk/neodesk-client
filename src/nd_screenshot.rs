@@ -2,7 +2,8 @@
 //! message or a ticket ("Add a picture of my screen"). The window hides
 //! itself before it asks (flutter/lib/companion/companion_screenshot.dart),
 //! so the picture shows what the person sees behind it. The main screen
-//! only, as a PNG file in the temporary folder.
+//! only, as a PNG file in a folder of its own in the temporary folder, which
+//! only this account can open.
 
 use hbb_common::{bail, log, ResultType};
 use scrap::{Capturer, Display, Frame, TraitCapturer, TraitPixelBuffer};
@@ -121,8 +122,12 @@ fn png(width: usize, height: usize, rgba: &[u8]) -> ResultType<Vec<u8>> {
 
 /// Saves the PNG as screen-<time>.png in the temporary folder.
 fn save(png: &[u8]) -> ResultType<(String, u64)> {
-    let dir = std::env::temp_dir().join("neodesk-screen");
-    std::fs::create_dir_all(&dir)?;
+    let dir = std::env::temp_dir().join(format!("neodesk-screen-{}", uuid::Uuid::new_v4().simple()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    // Fails when the folder is there already, as somebody else's
+    builder.create(&dir)?;
     let name = chrono::Local::now().format("screen-%Y-%m-%d-%H%M%S.png").to_string();
     let path = dir.join(name);
     std::fs::write(&path, png)?;
@@ -132,6 +137,17 @@ fn save(png: &[u8]) -> ResultType<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::rgba_rows;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_this_account_reads_the_picture() {
+        use std::os::unix::fs::PermissionsExt;
+        let (path, size) = super::save(b"png").unwrap();
+        let dir = std::path::Path::new(&path).parent().unwrap();
+        let mode = std::fs::metadata(dir).unwrap().permissions().mode();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!((mode & 0o777, size), (0o700, 3));
+    }
 
     #[test]
     fn rows_lose_their_padding_and_bgra_turns_into_rgba() {

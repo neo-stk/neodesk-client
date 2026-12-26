@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Check the notarisation of macos_codesign.sh against a stand-in rcodesign:
-an upload to Apple's storage that fails is sent again as a new submission."""
+"""Check macos_codesign.sh against stand-ins for Apple's tools: an upload to
+Apple's storage that fails is sent again as a new submission, and NeoDesk's
+own builds take the certificate of NeoDesk's team only."""
 
 from __future__ import annotations
 
@@ -41,6 +42,36 @@ esac
 XCRUN = """#!/bin/sh
 echo "xcrun $*" >> "$FAKE_DIR/xcrun"
 """
+
+SECURITY = """#!/bin/sh
+case "$1" in
+  find-identity) echo "  1) 0123456789ABCDEF \\"Developer ID Application: Somebody ($FAKE_TEAM)\\"" ;;
+esac
+"""
+
+
+class Keychain(unittest.TestCase):
+    def run_keychain(self, team: str, repository_id: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in (("security", SECURITY), ("uuidgen", "#!/bin/sh\necho 1\n")):
+                (Path(tmp) / name).write_text(text)
+                (Path(tmp) / name).chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}", RUNNER_TEMP=tmp,
+                       FAKE_TEAM=team, GITHUB_REPOSITORY="somebody/neodesk-client",
+                       GITHUB_REPOSITORY_ID=repository_id, MACOS_P12_BASE64="eA==", MACOS_P12_PASSWORD="x",
+                       MACOS_CODESIGN_IDENTITY="Developer ID Application")
+            for name in ("GITHUB_ENV", "EXPECTED_TEAM_ID"):
+                env.pop(name, None)
+            return subprocess.run(["bash", str(SCRIPT), "keychain"], env=env,
+                                  capture_output=True, text=True, timeout=60)
+
+    def test_the_team_of_the_certificate(self) -> None:
+        for team, repository_id, signs in (("8ZANF9LQ39", "1468068851", True),
+                                           ("AAAAAAAAAA", "1468068851", False),
+                                           ("AAAAAAAAAA", "1", True)):
+            with self.subTest(team=team, repository_id=repository_id):
+                out = self.run_keychain(team, repository_id)
+                self.assertEqual(out.returncode == 0, signs, out.stdout + out.stderr)
 
 
 class Notarize(unittest.TestCase):

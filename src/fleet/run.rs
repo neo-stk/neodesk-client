@@ -58,12 +58,17 @@ impl Task {
     }
 }
 
-pub(super) fn admin_required() -> Refusal {
+fn admin_required() -> Refusal {
     refuse(
         "permission_denied",
         "not_elevated",
         "This device can't run tasks that need administrator rights.",
     )
+}
+
+/// No administrator allowed the server (server_rights::withheld).
+pub(super) fn not_allowed(why: &str) -> Refusal {
+    refuse("permission_denied", "not_elevated", why)
 }
 
 /// Why a task does not start
@@ -434,16 +439,23 @@ thread_local! {
     static CREATED: std::cell::RefCell<Vec<PathBuf>> = Default::default();
 }
 
+/// Makes the file at `path`, which only this account may read: the temp
+/// folder is shared, and a script may hold a password.
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
 impl TempFile {
     pub fn create(extension: &str, contents: &[u8]) -> std::io::Result<Self> {
         let path = std::env::temp_dir().join(format!(
             "neodesk-fleet-{}.{extension}",
             uuid::Uuid::new_v4().simple()
         ));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
+        let mut file = create_private(&path)?;
         #[cfg(test)]
         CREATED.with(|created| created.borrow_mut().push(path.clone()));
         let file_guard = Self(path);
@@ -845,7 +857,7 @@ fn install(task: &Task) -> Result<Done, Refusal> {
             let started = std::time::Instant::now();
             let (size, hash) = download(
                 &url,
-                || std::fs::OpenOptions::new().write(true).create_new(true).open(&file.0),
+                || create_private(&file.0),
                 &file.0,
                 task.timeout,
             )?;
@@ -1263,6 +1275,15 @@ mod tests {
         assert_eq!(created.len(), 1, "{created:?}");
         let left: Vec<_> = created.iter().filter(|path| path.exists()).collect();
         assert!(left.is_empty(), "left behind: {left:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_this_account_reads_a_script_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let file = TempFile::create("sh", b"echo hi").unwrap();
+        let mode = std::fs::metadata(&file.0).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

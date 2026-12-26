@@ -23,6 +23,7 @@ Output in --out:
   rpm/    dnf (Fedora, RHEL and alikes): {stable,testing}/ and neodesk.repo
   suse/   zypper (openSUSE, SLES): {stable,testing}/ and neodesk.repo
   README.txt, MANIFEST.sha256 (sha256sum of every other file)
+  a signature <name>.asc beside README.txt and each neodesk.repo
 and --work/upload.tar with MANIFEST.sha256 and the files that the live
 repository (--live-url) doesn't have yet, for neodesk-pkg-receive.
 
@@ -501,6 +502,10 @@ def main():
     fpr = re.search(r"^fpr:+([0-9A-F]{40}):", fpr, re.M).group(1)
     with open(os.path.join(args.out, "README.txt"), "w", encoding="utf-8") as f:
         f.write(README.format(fpr=fpr, keep=args.keep))
+    # No signed index lists these, and neodesk-pkg-receive takes signed files only
+    for name in ("README.txt", "rpm/neodesk.repo", "suse/neodesk.repo"):
+        path = os.path.join(args.out, name)
+        gpg(args, "--armor", "--detach-sign", "-o", path + ".asc", path)
     manifest = write_manifest(args.out)
     send = upload_tar(args.out, manifest, live, os.path.join(args.work, "upload.tar"))
     size = sum(os.path.getsize(os.path.join(args.out, n)) for n in send)

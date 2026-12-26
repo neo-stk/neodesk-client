@@ -22,7 +22,8 @@ pub const STATE_FILE: &str = "/run/neodesk-readonly-disks";
 pub const MARK: &str = "NEODESK_READONLY";
 
 /// The udev rule that sets removable and external disks read-only as they
-/// appear, with `blockdev` at the path this system has it.
+/// appear, with `blockdev` at the path this system has it. One that is
+/// read-only already gets no mark, so it stays that way without the rule.
 pub fn udev_rule(blockdev: &str) -> String {
     format!(
         "# NeoDesk resource control: removable and external disks read-only, written\n\
@@ -37,6 +38,8 @@ SUBSYSTEMS==\"usb\", GOTO=\"neodesk_ro_set\"\n\
 SUBSYSTEMS==\"mmc\", ATTRS{{type}}==\"SD\", GOTO=\"neodesk_ro_set\"\n\
 GOTO=\"neodesk_ro_end\"\n\
 LABEL=\"neodesk_ro_set\"\n\
+IMPORT{{db}}=\"{MARK}\"\n\
+ENV{{{MARK}}}!=\"1\", ATTR{{ro}}==\"1\", GOTO=\"neodesk_ro_end\"\n\
 ENV{{{MARK}}}=\"1\", RUN+=\"{blockdev} --setro $devnode\"\n\
 LABEL=\"neodesk_ro_end\"\n"
     )
@@ -49,12 +52,13 @@ pub fn external(removable: bool, on_usb: bool, sd_card: bool) -> bool {
     removable || on_usb || sd_card
 }
 
-/// A mount of /proc/self/mountinfo: its point, major:minor, and whether
-/// it is mounted read-write.
+/// A mount of /proc/self/mountinfo: its point, major:minor, file system
+/// type, and whether it is mounted read-write.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mount {
     pub point: String,
     pub dev: String,
+    pub fs_type: String,
     pub rw: bool,
 }
 
@@ -62,13 +66,14 @@ pub fn mounts(mountinfo: &str) -> Vec<Mount> {
     mountinfo
         .lines()
         .filter_map(|line| {
-            let (mount, _) = line.split_once(" - ")?;
+            let (mount, source) = line.split_once(" - ")?;
             let fields: Vec<_> = mount.split(' ').collect();
             let point = fields.get(4)?.replace("\\040", " ");
             let options = fields.get(5)?;
             Some(Mount {
                 point,
                 dev: fields.get(2)?.to_string(),
+                fs_type: source.split(' ').next()?.to_owned(),
                 rw: options.split(',').any(|option| option == "rw"),
             })
         })
@@ -167,16 +172,19 @@ mod tests {
                 Mount {
                     point: "/".into(),
                     dev: "259:2".into(),
+                    fs_type: "ext4".into(),
                     rw: true
                 },
                 Mount {
                     point: "/media/user/MY STICK".into(),
                     dev: "8:17".into(),
+                    fs_type: "vfat".into(),
                     rw: true
                 },
                 Mount {
                     point: "/mnt/ro".into(),
                     dev: "8:18".into(),
+                    fs_type: "ext4".into(),
                     rw: false
                 },
             ]

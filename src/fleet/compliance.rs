@@ -353,7 +353,8 @@ mod platform {
 
     fn firewall() -> Option<Check> {
         if has("ufw") {
-            let status = sh("ufw status 2>&1").unwrap_or_else(|err| err);
+            // Fails without root
+            let status = sh("LC_ALL=C ufw status").ok()?;
             let on = status.contains("Status: active");
             return Some(Check::new(
                 "firewall",
@@ -377,10 +378,13 @@ mod platform {
                 true,
             ));
         }
+        // Only root can read nftables' rules, and a person's PATH often
+        // misses ufw and nft
+        if !host::is_elevated() {
+            return None;
+        }
         if has("nft") {
-            let rules =
-                sh("nft list ruleset 2>/dev/null | grep -c 'hook input'").unwrap_or_default();
-            let on = rules.trim().parse::<u32>().unwrap_or(0) > 0;
+            let on = sh("nft list ruleset 2>/dev/null | grep -q 'hook input'").is_ok();
             return Some(Check::new(
                 "firewall",
                 on,
@@ -424,26 +428,29 @@ mod platform {
         ))
     }
 
+    /// How many lines of `list` name an update. None when it failed without
+    /// naming one: whether updates wait is not known then. (dnf ends with 100
+    /// when there are some.)
+    fn waiting(list: &str, update: &str) -> Option<u32> {
+        sh(&format!(
+            "out=$({list} 2>/dev/null); code=$?; n=$(printf '%s\\n' \"$out\" | grep -c '{update}'); echo \"$n\"; [ \"$n\" -gt 0 ] || [ $code = 0 ]"
+        ))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+    }
+
     fn os_updates() -> Option<Check> {
         let count = if has("apt-get") {
-            sh("apt-get -s -o Debug::NoLocking=true upgrade 2>/dev/null | grep -c '^Inst '")
-                .ok()
-                .or(Some("0".to_owned()))
+            waiting("apt-get -s -o Debug::NoLocking=true upgrade", "^Inst ")
         } else if has("dnf") {
-            sh("dnf -q check-update 2>/dev/null | grep -c '^[[:alnum:]]'; true").ok()
+            waiting("dnf -q check-update", "^[[:alnum:]]")
         } else if has("zypper") {
-            sh("zypper -q --non-interactive list-updates 2>/dev/null | grep -c '^v '; true").ok()
+            waiting("zypper -q --non-interactive list-updates", "^v ")
         } else {
             None
         }?;
-        let count = count
-            .trim()
-            .lines()
-            .next()
-            .unwrap_or("0")
-            .trim()
-            .parse::<u32>()
-            .unwrap_or(0);
         Some(Check::new(
             "os_updates",
             count == 0,
@@ -494,13 +501,61 @@ mod platform {
             .collect()
     }
 
+    /// The ports a firewall has to leave open so that SSH stays reachable;
+    /// none when no SSH server runs. systemd listens for one that starts
+    /// through a socket, on ports the socket names.
+    fn ssh_ports() -> Vec<u16> {
+        let active = |unit: &str| sh(&format!("systemctl is-active --quiet {unit}")).is_ok();
+        let sockets: Vec<&str> = ["ssh.socket", "sshd.socket"]
+            .into_iter()
+            .filter(|unit| active(unit))
+            .collect();
+        if sockets.is_empty() && !active("ssh") && !active("sshd") {
+            return Vec::new();
+        }
+        let mut text = sh("$(command -v sshd) -T 2>/dev/null").unwrap_or_default();
+        for unit in sockets {
+            text += &sh(&format!("systemctl show -p Listen {unit}")).unwrap_or_default();
+        }
+        let ports = listen_ports(&text);
+        if ports.is_empty() {
+            vec![22]
+        } else {
+            ports
+        }
+    }
+
+    /// The ports in "listenaddress [::]:22" lines of sshd -T and
+    /// "Listen=[::]:22 (Stream)" lines of systemctl show
+    fn listen_ports(text: &str) -> Vec<u16> {
+        let mut ports: Vec<u16> = text
+            .lines()
+            .filter_map(|line| {
+                let address = line
+                    .strip_prefix("listenaddress ")
+                    .or_else(|| line.strip_prefix("Listen=")?.strip_suffix(" (Stream)"))?;
+                address.rsplit_once(':')?.1.trim().parse().ok()
+            })
+            .collect();
+        ports.sort_unstable();
+        ports.dedup();
+        ports
+    }
+
     pub fn fix(key: &str) -> Result<(), String> {
         match key {
             "firewall" if has("ufw") => {
-                // Keep SSH reachable when the computer runs it
-                sh("if systemctl is-active --quiet ssh || systemctl is-active --quiet sshd; then ufw allow 22/tcp; fi; ufw --force enable").map(|_| ())
+                for port in ssh_ports() {
+                    sh(&format!("ufw allow {port}/tcp"))?;
+                }
+                sh("ufw --force enable").map(|_| ())
             }
-            "firewall" if has("firewall-cmd") => sh("systemctl enable --now firewalld").map(|_| ()),
+            "firewall" if has("firewall-cmd") => {
+                for port in ssh_ports() {
+                    sh(&format!("firewall-offline-cmd --add-port={port}/tcp"))?;
+                }
+                sh("systemctl enable --now firewalld").map(|_| ())
+            }
             "os_updates" => sh(
                 "export DEBIAN_FRONTEND=noninteractive; if command -v apt-get >/dev/null; then apt-get update && apt-get -y -d dist-upgrade; elif command -v dnf >/dev/null; then dnf -y upgrade --downloadonly; elif command -v zypper >/dev/null; then zypper --non-interactive update --download-only; fi",
             )
@@ -535,6 +590,36 @@ mod platform {
             return parse_package_lines(&text);
         }
         Vec::new()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn without_root_only_firewalld_is_judged() {
+            if host::is_elevated() {
+                return;
+            }
+            if let Some(check) = firewall() {
+                assert!(check.detail.starts_with("firewalld"), "{check:?}");
+            }
+        }
+
+        #[test]
+        fn the_ports_of_the_ssh_server_are_found() {
+            let sshd = "port 22\nlistenaddress [::]:2222\nlistenaddress 0.0.0.0:2222\nxauthlocation /usr/bin/xauth\n";
+            let socket = "Listen=/run/ssh.sock (Stream)\nListen=0.0.0.0:2022 (Stream)\nListen=[::]:2022 (Stream)\n";
+            assert_eq!(listen_ports(&format!("{sshd}{socket}")), vec![2022, 2222]);
+            assert!(listen_ports("").is_empty());
+        }
+
+        #[test]
+        fn a_failed_update_check_is_not_no_updates() {
+            assert_eq!(waiting("true", "^v "), Some(0));
+            assert_eq!(waiting("exit 106;", "^v "), None);
+            assert_eq!(waiting("echo 'v a'; echo 'v b'; exit 100;", "^v "), Some(2));
+        }
     }
 }
 

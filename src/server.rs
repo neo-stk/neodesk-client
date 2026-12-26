@@ -83,6 +83,10 @@ pub(crate) mod ip_lists;
 mod login_failure_check;
 mod close_wait;
 mod permission_switch;
+mod login_turns;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+pub(crate) mod switch_sides;
 #[cfg(target_os = "linux")]
 pub(crate) mod terminal_desktop;
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
@@ -124,6 +128,9 @@ pub struct ConnectionMeta {
     /// signed too, so the caller's part of the handshake is bound. Empty for
     /// an unencrypted connection.
     pub nd_caller_handshake: Vec<u8>,
+    /// The caller's login tries take turns with those of others
+    /// (server/login_turns.rs)
+    pub nd_takes_turns: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -253,7 +260,12 @@ pub async fn create_tcp_connection(
     let id = server.write().unwrap().get_new_id();
     // Admitted before the identity handshake, so a peer that stalls in it, or after it without
     // logging in, holds its place the whole time; an address over its share is turned away.
-    let Some(unauthorized) = admit_unauthorized(id, addr.ip()) else {
+    let admitted = if meta.nd_takes_turns {
+        admit_in_turn(id, addr.ip())
+    } else {
+        admit_unauthorized(id, addr.ip())
+    };
+    let Some(unauthorized) = admitted else {
         bail!("too many unauthenticated connections from {}", addr.ip());
     };
     // Before the handshake, so its read is bounded too; lifted again at authorization.

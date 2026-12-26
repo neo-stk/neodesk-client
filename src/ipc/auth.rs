@@ -1265,11 +1265,26 @@ impl ConnectionTmpl<parity_tokio_ipc::ConnectionClient> {
 /// or Administrators, read through that handle.
 #[cfg(windows)]
 fn pipe_owner_is_system_or_admins(pipe: HANDLE) -> bool {
+    use windows::Win32::Security::{
+        IsWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    };
+    with_pipe_owner(pipe, |owner| unsafe {
+        IsWellKnownSid(owner, WinLocalSystemSid).as_bool()
+            || IsWellKnownSid(owner, WinBuiltinAdministratorsSid).as_bool()
+    })
+    .unwrap_or(false)
+}
+
+/// Hands the owner of the pipe of the client handle `pipe` to `read`.
+#[cfg(windows)]
+pub(super) fn with_pipe_owner<T>(
+    pipe: HANDLE,
+    read: impl FnOnce(windows::Win32::Security::PSID) -> T,
+) -> ResultType<T> {
     use windows::Win32::{
         Foundation::{LocalFree, HLOCAL},
         Security::{
             Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
-            IsWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid,
             OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
         },
     };
@@ -1287,18 +1302,13 @@ fn pipe_owner_is_system_or_admins(pipe: HANDLE) -> bool {
             Some(&mut descriptor),
         )
     };
-    let trusted = result.0 == 0
-        && !owner.0.is_null()
-        && unsafe {
-            IsWellKnownSid(owner, WinLocalSystemSid).as_bool()
-                || IsWellKnownSid(owner, WinBuiltinAdministratorsSid).as_bool()
-        };
+    let owner = (result.0 == 0 && !owner.0.is_null()).then(|| read(owner));
     if !descriptor.0.is_null() {
         unsafe {
             let _ = LocalFree(Some(HLOCAL(descriptor.0)));
         }
     }
-    trusted
+    owner.ok_or_else(|| anyhow::anyhow!("Failed to read a pipe's owner: error {}", result.0))
 }
 
 #[cfg(test)]

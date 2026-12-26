@@ -3,7 +3,8 @@
 //! next to the place it belongs, with its owner, into root's own folder. This
 //! puts it there, without the word that an administrator allowed the server:
 //! that is the service's own note (server_rights.rs). The server of a person who
-//! is no administrator isn't allowed by the install.
+//! is no administrator isn't allowed by the install, nor is one an
+//! administrator only joined by an invite.
 
 use hbb_common::{toml, ResultType};
 use std::{
@@ -47,8 +48,10 @@ fn settled(text: &str, by_administrator: bool) -> ResultType<String> {
         *options = toml::Table::new().into();
     }
     if let Some(options) = options.as_table_mut() {
-        options.remove(crate::server_rights::OPTION);
-        if !by_administrator {
+        let text = |value: Option<&toml::Value>| value.and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+        let noted = text(options.remove(crate::server_rights::OPTION).as_ref());
+        let key = text(options.get(hbb_common::config::keys::OPTION_KEY));
+        if !crate::server_rights::import_allows(by_administrator, &noted, &key) {
             // An administrator's server counts from the first start on
             options.insert(crate::server_rights::OPTION.to_owned(), crate::server_rights::OPEN.into());
         }
@@ -96,6 +99,8 @@ mod tests {
             // The service looks at an administrator's server itself
             assert_eq!(allowed(&settled(text, true).unwrap()), None, "{text}");
         }
+        let joined = "[options]\nkey = \"abc\"\nnd-allowed-server = \"none\"\n";
+        assert_eq!(allowed(&settled(joined, true).unwrap()).as_deref(), Some("none"));
         for text in ["", "options = 5\n"] {
             assert_eq!(allowed(&settled(text, false).unwrap()).as_deref(), Some("none"), "{text}");
         }

@@ -223,7 +223,8 @@ fn parse_web_link(text: &str) -> Option<Invite> {
 /// any other text.
 fn parse_deep_link(text: &str) -> Option<Result<Invite, LinkError>> {
     let prefix = format!("{}://", config::URI_SCHEME);
-    if text.len() < prefix.len() || !text[..prefix.len()].eq_ignore_ascii_case(&prefix) {
+    // A cut inside a character is None, not a panic
+    if !text.get(..prefix.len())?.eq_ignore_ascii_case(&prefix) {
         return None;
     }
     Some(parse_deep_link_rest(&text[prefix.len()..]).ok_or(LinkError::NotALink))
@@ -459,6 +460,8 @@ mod tests {
             "neodesk://join/desk_example.com/ABCDEF23",
             "neodesk://join/[nothost]/ABCDEF23",
             "neodesk://join/desk.example.com/ABCDEF2",
+            // The scheme's length ends inside the last letter
+            "123456789é",
         ] {
             assert_eq!(parse(text), Err(LinkError::NotALink), "{text}");
         }

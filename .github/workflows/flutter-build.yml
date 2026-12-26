@@ -89,7 +89,7 @@ env:
   # The Rust caches are saved by runs of the default branch only. Runs of
   # other branches and of tags read them and save none of their own.
   SAVE_BUILD_CACHES: ${{ !inputs.release-build && github.ref_name == github.event.repository.default_branch }}
-  VERSION: "1.7.1"
+  VERSION: "1.7.2"
   UPLOAD_ARTIFACT: "${{ inputs.upload-artifact }}"
   NEODESK_SUPPORT_CONFIG_B64: "${{ inputs.support-config-b64 }}"
   NEODESK_GENERIC_SUPPORT: "${{ inputs.generic-support && '1' || '' }}"
@@ -1293,9 +1293,12 @@ jobs:
       # Removing the folders takes two to three minutes, so it runs beside
       # the next steps; the build needs the space only later.
       - name: Maximize build space
+        timeout-minutes: 12
         run: |
           nohup sudo rm -rf /opt/ghc /usr/local/lib/android /usr/share/dotnet >/dev/null 2>&1 &
-          sudo apt-get -o Acquire::Retries=3 update -y
+          # The package server can stop answering in the middle of an answer
+          update() { sudo timeout 120 apt-get -o Acquire::Retries=3 update -y; }
+          update || update
           sudo apt-get -o Acquire::Retries=3 install -y nasm
           if [[ "${{ matrix.job.arch }}" == "x86_64" ]]; then
             sudo apt-get -o Acquire::Retries=3 install -y qemu-user-static

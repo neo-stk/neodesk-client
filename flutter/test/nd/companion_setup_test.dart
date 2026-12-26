@@ -22,6 +22,7 @@ const _home = ValueKey('rcv-home');
 const _invite = ValueKey('rcv-setup-invite');
 const _server = ValueKey('rcv-setup-server');
 const _continue = ValueKey('rcv-setup-continue');
+const _anyway = ValueKey('rcv-setup-anyway');
 const _link = 'https://help.fernhill.example/join/7KQ4M2XD';
 
 const _joined = OnboardingState(
@@ -184,6 +185,22 @@ void main() {
     expect(find.text(tr('nd-join-done-title', [fernServer])), findsOneWidget);
   });
 
+  testWidgets('an unreachable server can be tried again with the same invite',
+      (tester) async {
+    final service = FakeOnboardingService()
+      ..nextJoinError = OnboardingError.unreachable;
+    await pumpScreen(tester, companionSetupScreen(service),
+        size: companionSetupSize);
+    await tester.pump();
+    await _type(tester, _invite, _link);
+    await tester.tap(find.byKey(_continue));
+    await _join(tester);
+    service.nextJoinError = null;
+    await tester.tap(find.byKey(const ValueKey('rcv-setup-try-again')));
+    await _join(tester);
+    expect(service.current.phase, OnboardingPhase.joined);
+  });
+
   testWidgets('the end of the setup shows no ID', (tester) async {
     await pumpScreen(tester, companionSetupDoneScreen(),
         size: companionSetupSize);
@@ -211,6 +228,69 @@ void main() {
     await tester.pump();
     expect(service.calls, ['redeemJoin:http://10.0.0.5:3375/join/7KQ4M2XD']);
     await _join(tester);
+  });
+
+  testWidgets(
+      'a code for a server on plain HTTP is joined only after Continue anyway',
+      (tester) async {
+    final service = FakeOnboardingService();
+    await pumpScreen(tester, companionSetupScreen(service),
+        size: companionSetupSize);
+    await tester.pump();
+    await _type(tester, _invite, '7KQ4-M2XD');
+    await _type(tester, _server, 'http://10.0.0.5:3375');
+    await tester.tap(find.byKey(_continue));
+    await tester.pump();
+    expect(service.calls, isEmpty);
+    expect(find.text(tr('nd-invite-insecure', ['10.0.0.5:3375'])),
+        findsOneWidget);
+    await tester.tap(find.byKey(_anyway));
+    await tester.pump();
+    expect(service.calls, ['redeemJoin:http://10.0.0.5:3375/join/7KQ4-M2XD']);
+    await _join(tester);
+  });
+
+  testWidgets('another server takes the plain HTTP warning away',
+      (tester) async {
+    final service = FakeOnboardingService();
+    await pumpScreen(tester, companionSetupScreen(service),
+        size: companionSetupSize);
+    await tester.pump();
+    await _type(tester, _invite, '7KQ4-M2XD');
+    await _type(tester, _server, 'http://10.0.0.5:3375');
+    await tester.tap(find.byKey(_continue));
+    await tester.pump();
+    expect(find.byKey(_anyway), findsOneWidget);
+    await _type(tester, _server, 'http://10.0.0.6:3375');
+    expect(find.byKey(_anyway), findsNothing);
+
+    await tester.tap(find.byKey(_continue));
+    await tester.pump();
+    expect(find.byKey(_anyway), findsOneWidget);
+    mockClipboard(tester, 'http://10.0.0.7:3375/join/7KQ4M2XD');
+    await tester.tap(find.text(translate('Paste')));
+    await tester.pump();
+    expect(find.byKey(_anyway), findsNothing);
+    await tester.tap(find.byKey(_continue));
+    await tester.pump();
+    expect(find.text(tr('nd-invite-insecure', ['10.0.0.7:3375'])),
+        findsOneWidget);
+    expect(service.calls, isEmpty);
+  });
+
+  testWidgets('a server address that makes no invite is not joined',
+      (tester) async {
+    final service = FakeOnboardingService();
+    await pumpScreen(tester, companionSetupScreen(service),
+        size: companionSetupSize);
+    await tester.pump();
+    await _type(tester, _invite, '7KQ4-M2XD');
+    await _type(tester, _server, 'http:///10.0.0.5:3375');
+    await tester.tap(find.byKey(_continue));
+    await tester.pump();
+    expect(service.calls, isEmpty);
+    expect(find.text(tr('nd-home-support-setup-error-address')),
+        findsOneWidget);
   });
 
   group('screenshots', () {

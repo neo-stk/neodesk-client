@@ -121,10 +121,14 @@ class FakeFiles implements NdChatFiles {
   final uploaded = <String>[];
   int? failWith;
 
+  /// Holds the uploads until it is completed.
+  Completer<void>? hold;
+
   @override
   Future<NdChatUpload> upload(String path) async {
     if (failWith != null) return NdChatUpload(failWith!, null);
     uploaded.add(path);
+    await hold?.future;
     return NdChatUpload(200, 'id-$path');
   }
 

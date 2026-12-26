@@ -23,7 +23,14 @@
 //!   joined to take root. Never root by default: without an account the
 //!   shell stays closed ([`resolve_run_as`]).
 
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+    time::Duration,
+};
 
 use hbb_common::{config::Config, log, tokio};
 use serde_json::{json, Value};
@@ -275,17 +282,85 @@ impl ShellPolicy {
     }
 }
 
+/// The policy in force; None before this process applied one, when the
+/// saved block counts ([`OPTION_ORG_SHELL`]).
 static POLICY: Mutex<Option<ShellPolicy>> = Mutex::new(None);
 
-/// Keeps the shell block of a device policy answer.
-pub fn apply_policy(answer: &Value) {
+/// How many policies this process applied, counted while it holds
+/// [`POLICY`].
+static POLICIES_APPLIED: AtomicU64 = AtomicU64::new(0);
+
+/// The client option that keeps the shell block applied last and the server
+/// it came from, so a service that starts again, or waits for a new device
+/// token, goes by it before it has read the policy.
+pub const OPTION_ORG_SHELL: &str = "nd-org-shell";
+
+/// Keeps the shell block of a device policy answer of `server`.
+pub fn apply_policy(answer: &Value, server: &str) {
     if ENABLED {
-        *POLICY.lock().unwrap() = Some(ShellPolicy::of(answer));
+        keep_policy(answer, server);
     }
 }
 
+fn keep_policy(answer: &Value, server: &str) {
+    let block = answer.get("shell").filter(|block| block.is_object());
+    save_block(block.map(|block| json!({ "server": server, "shell": block }).to_string()).unwrap_or_default());
+    let mut policy = POLICY.lock().unwrap();
+    *policy = Some(ShellPolicy::of(answer));
+    POLICIES_APPLIED.fetch_add(1, Ordering::SeqCst);
+}
+
+fn save_block(block: String) {
+    if Config::get_option(OPTION_ORG_SHELL) != block {
+        Config::set_option(OPTION_ORG_SHELL.to_owned(), block);
+    }
+}
+
+/// Forgets the shell rules once the device doesn't belong to the server they
+/// came from: that one `rejected` it, or `server` is another one. A device
+/// that only waits for a new token keeps them. Whether it forgot any.
+pub fn forget_former_policy(server: &str, rejected: bool) -> bool {
+    let saved = Config::get_option(OPTION_ORG_SHELL);
+    let from_here = || {
+        serde_json::from_str::<Value>(&saved)
+            .map_or(true, |saved| saved.get("server").and_then(Value::as_str) == Some(server))
+    };
+    if saved.is_empty() || (!rejected && from_here()) {
+        return false;
+    }
+    forget_policy();
+    true
+}
+
+fn forget_policy() {
+    save_block(String::new());
+    *POLICY.lock().unwrap() = None;
+}
+
 pub fn policy() -> ShellPolicy {
-    POLICY.lock().unwrap().clone().unwrap_or_default()
+    let mut policy = POLICY.lock().unwrap();
+    policy.get_or_insert_with(|| saved_policy(&Config::get_option(OPTION_ORG_SHELL))).clone()
+}
+
+/// The policy that was saved. One that can't be read opens no shell until the
+/// policy is read again.
+fn saved_policy(saved: &str) -> ShellPolicy {
+    if saved.is_empty() {
+        return ShellPolicy::default();
+    }
+    match serde_json::from_str::<Value>(saved) {
+        Ok(saved) => ShellPolicy::of(&saved),
+        Err(err) => {
+            log::warn!("The saved shell policy can't be read: {err}");
+            ShellPolicy { allowed: false, ..Default::default() }
+        }
+    }
+}
+
+/// What a caller hears who opens a terminal while the organization's policy
+/// turns the shell off, whatever let them in; None while it is on.
+pub fn shell_off() -> Option<String> {
+    (!policy().allowed).then(|| refusal_words("shell_off", Kind::Terminal))
 }
 
 /// The account a terminal runs as: the vouch's `run_as`, else the
@@ -488,6 +563,30 @@ async fn ask_with(
 
 /// The decision for a passwordless relayed login of `kind`.
 pub async fn login(session: &str, secret: &str, kind: Kind) -> Decision {
+    let applied = POLICIES_APPLIED.load(Ordering::SeqCst);
+    under_policy(way_in(session, secret, kind).await, kind, applied)
+}
+
+/// `decision` under the policy: no password opens a terminal while the shell
+/// is off. The server vouches for a terminal only while it is on, and its
+/// answer is newer than the policy read last, unless another one than the
+/// `applied` before the question came in meanwhile.
+fn under_policy(decision: Decision, kind: Kind, applied: u64) -> Decision {
+    match decision {
+        Decision::Password if kind == Kind::Terminal => shell_off().map_or(Decision::Password, Decision::Refuse),
+        Decision::Allow { .. } if kind == Kind::Terminal => {
+            let on = ShellPolicy { allowed: true, ..policy() };
+            let mut policy = POLICY.lock().unwrap();
+            if POLICIES_APPLIED.load(Ordering::SeqCst) == applied {
+                *policy = Some(on);
+            }
+            decision
+        }
+        _ => decision,
+    }
+}
+
+async fn way_in(session: &str, secret: &str, kind: Kind) -> Decision {
     let policy = policy();
     if policy.login == "device_password" {
         return Decision::Password;
@@ -512,11 +611,12 @@ pub fn install_file_path() -> std::path::PathBuf {
     std::path::PathBuf::from(INSTALL_FILE)
 }
 
-/// The install-time file's text on Windows, where `write_install_file`
-/// gave it to Administrators and SYSTEM alone.
+/// The install-time file's text on Windows, when Administrators and SYSTEM
+/// alone can change it and its folder, as `write_install_file` leaves them;
+/// None otherwise, with the reason in the log.
 #[cfg(windows)]
 pub fn install_file_text() -> Option<String> {
-    std::fs::read_to_string(windows::install_file_path()).ok()
+    crate::platform::windows::admins_file_text(&windows::install_file_path())
 }
 
 /// Writes the install-time file on Windows (Administrators and SYSTEM only).
@@ -648,7 +748,11 @@ key={key}
     }
     out.push_str(&format!("token={token}
 "));
-    if let Some(group) = value("--group").filter(|g| ok(g)) {
+    // A folder's name may have spaces
+    if let Some(group) = value("--group").filter(|g| !g.is_empty()) {
+        if group.chars().any(char::is_control) {
+            return Err("--group needs a folder's ID or name on one line".to_owned());
+        }
         out.push_str(&format!("group={group}
 "));
     }
@@ -812,6 +916,64 @@ key=OLD
         assert_eq!(ShellPolicy::of(&json!({"shell": {"user": "a b", "login": "other"}})), ShellPolicy::default());
     }
 
+    /// While the organization turns the shell off, a password opens no
+    /// terminal, also after a restart and until the policy is read again.
+    /// Files stay with their own switch.
+    #[test]
+    fn no_password_opens_a_terminal_while_the_shell_is_off() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let off = Decision::Refuse(refusal_words("shell_off", Kind::Terminal));
+        let applied = || POLICIES_APPLIED.load(Ordering::SeqCst);
+        let with_password = || under_policy(Decision::Password, Kind::Terminal, applied());
+        forget_policy();
+        assert_eq!((shell_off(), with_password()), (None, Decision::Password));
+
+        let asked = applied();
+        keep_policy(&json!({"shell": {"user": "ops", "allowed": false, "login": "device_password"}}), "KEY");
+        assert!(shell_off().is_some());
+        assert_eq!(with_password(), off);
+        assert_eq!(under_policy(Decision::Password, Kind::Files, applied()), Decision::Password);
+
+        // The service starts again
+        *POLICY.lock().unwrap() = None;
+        assert_eq!(with_password(), off);
+        assert_eq!((policy().user.as_str(), policy().login.as_str()), ("ops", "device_password"));
+        assert!(!saved_policy("{").allowed);
+
+        // Switched on: the server's newer word counts before the next read
+        let vouched = Decision::Allow { helper: "Ada".into(), run_as: "ops".into() };
+        assert_eq!(under_policy(vouched.clone(), Kind::Files, applied()), vouched);
+        assert!(shell_off().is_some());
+        // but not one from before the policy that turned it off
+        assert_eq!(under_policy(vouched.clone(), Kind::Terminal, asked), vouched);
+        assert!(shell_off().is_some());
+        assert_eq!(under_policy(vouched.clone(), Kind::Terminal, applied()), vouched);
+        assert_eq!(shell_off(), None);
+        forget_policy();
+    }
+
+    /// The shell rules stay while the device belongs to the server they came
+    /// from, also while it has no token there.
+    #[test]
+    fn the_shell_rules_end_with_the_server_they_came_from() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let off = json!({"shell": {"user": "ops", "allowed": false}});
+        for (server, rejected, ends) in [("KEY", false, false), ("OTHER", false, true), ("KEY", true, true)] {
+            keep_policy(&off, "KEY");
+            assert_eq!(forget_former_policy(server, rejected), ends, "{server} {rejected}");
+            assert_eq!(shell_off().is_none(), ends, "{server} {rejected}");
+            assert_eq!(policy().user, if ends { "" } else { "ops" });
+        }
+        // Rules that can't be read say nothing of another server
+        Config::set_option(OPTION_ORG_SHELL.to_owned(), "{".to_owned());
+        *POLICY.lock().unwrap() = None;
+        assert!(!forget_former_policy("KEY", false));
+        assert!(shell_off().is_some());
+        forget_policy();
+    }
+
     #[test]
     fn the_decision_follows_the_servers_answer() {
         let vouched = json!({"success": true, "vouched": true, "device_id": "123", "session": "s1",
@@ -877,6 +1039,10 @@ group=12
         let file = crate::onboard::install_file::InstallFile::parse(&text);
         assert!(!file.companion);
         assert_eq!((file.server.as_str(), file.token.as_str(), file.group.as_str()), ("sup.example.com:21116", "tok-123", "12"));
+        let named = |group| enroll_file(&args(&["--server", "x", "--key", "k", "--token", "t", "--group", group]));
+        let file = crate::onboard::install_file::InstallFile::parse(&named("Front Office").unwrap());
+        assert_eq!(file.group, "Front Office");
+        assert!(named("Front\nadmission=1").is_err());
         assert!(enroll_file(&args(&["--server", "x", "--key", "k"])).is_err(), "no token");
         assert!(enroll_file(&args(&["--server", "x y", "--key", "k", "--token", "t"])).is_err());
         assert!(enroll_file(&args(&["--server", "x", "--key", "k", "--token", "t", "--api", "ftp://x"])).is_err());

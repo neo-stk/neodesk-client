@@ -12,8 +12,9 @@ desktop-v* release and sends the result to the web server, where
   (1.5.0-rc.4 is 1.5.0~rc.4 in the deb and the rpm).
 - `server/neodesk-pkg-receive` is the forced command of the user
   neodesk-pkg on the web server. It accepts plain files only, checks every
-  signature and hash against the repository key in /etc/neodesk-pkg, and
-  swaps the new tree in with one rename.
+  signature and hash against the repository key in /etc/neodesk-pkg, refuses
+  a file no signature covers, and swaps the new tree in with one rename. A
+  change of it has to be installed on the web server by hand.
 - `test/e2e.sh` builds from dummy releases with throwaway keys and installs,
   upgrades and tampers on Ubuntu, Debian, Fedora, Rocky Linux and openSUSE
   in containers. Run it as root on a throwaway Ubuntu 24.04 computer with

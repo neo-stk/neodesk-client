@@ -665,6 +665,25 @@ void main() {
     await takeDown(tester);
   });
 
+  testWidgets('only the ticket just sent says it arrived', (tester) async {
+    final home = await pumpHome(tester,
+        area: CompanionArea.tickets, tickets: [ticket(23, 'New mouse')]);
+    await tester.tap(find.byKey(const ValueKey('rcv-ticket-new')));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'No sound');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('rcv-form-send')));
+    await settle(tester);
+    final arrived =
+        find.text('Sent. We answer here, and you get a notification.');
+    expect(arrived, findsOneWidget);
+    expect(home.router.open('tickets/23'), isTrue);
+    await settle(tester);
+    expect(find.byKey(const ValueKey('rcv-ticket-23')), findsOneWidget);
+    expect(arrived, findsNothing);
+    await takeDown(tester);
+  });
+
   testWidgets(
       'news about a ticket notifies, counts on My tickets, and its link opens that ticket and marks it read',
       (tester) async {

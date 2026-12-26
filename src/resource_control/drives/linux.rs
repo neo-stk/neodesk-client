@@ -40,6 +40,8 @@ pub fn scan(root: &Path) -> Result<Vec<Drive>, String> {
                 }
                 seen.push(device.to_owned());
                 let dir = usb.join(device);
+                let (vendor_id, product_id) =
+                    (hex(&dir.join("idVendor")), hex(&dir.join("idProduct")));
                 let label = [read(&dir.join("manufacturer")), read(&dir.join("product"))]
                     .into_iter()
                     .flatten()
@@ -47,12 +49,15 @@ pub fn scan(root: &Path) -> Result<Vec<Drive>, String> {
                     .join(" ");
                 out.push(Drive {
                     kind: Kind::Usb,
+                    // Many drives have no serial number, or one they share
                     key: format!(
-                        "{device}:{}",
+                        "{device}:{:04x}:{:04x}:{}",
+                        vendor_id.unwrap_or_default(),
+                        product_id.unwrap_or_default(),
                         read(&dir.join("serial")).unwrap_or_default()
                     ),
-                    vendor_id: hex(&dir.join("idVendor")),
-                    product_id: hex(&dir.join("idProduct")),
+                    vendor_id,
+                    product_id,
                     label,
                 });
             }
@@ -140,7 +145,7 @@ mod tests {
             vec![
                 Drive {
                     kind: Kind::Usb,
-                    key: "1-1:4C530001".into(),
+                    key: "1-1:0781:5583:4C530001".into(),
                     vendor_id: Some(0x0781),
                     product_id: Some(0x5583),
                     label: "SanDisk Ultra Fit".into(),
@@ -154,6 +159,11 @@ mod tests {
                 },
             ]
         );
+        // Another drive in the same port, both without a serial number
+        std::fs::remove_file(root.join("sys/bus/usb/devices/1-1/serial")).unwrap();
+        let one = scan(&root).unwrap()[0].key.clone();
+        write(&root, "sys/bus/usb/devices/1-1/idProduct", "5567\n");
+        assert_ne!(scan(&root).unwrap()[0].key, one);
         assert_eq!(scan(&root.join("nothing")).unwrap(), vec![]);
         std::fs::remove_dir_all(root).ok();
     }

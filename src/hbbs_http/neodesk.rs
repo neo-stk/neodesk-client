@@ -62,6 +62,11 @@ const OPTION_BRANDING_POWERED_BY: &str = "branding-powered-by";
 const BRANDING_SOURCE_SERVER: &str = "server";
 /// The server's limit for the logo, 512 kB (512,000 bytes).
 const BRANDING_LOGO_MAX_BYTES: usize = 512_000;
+/// The largest branding answer: the logo and the icon in it, as base64, and
+/// the texts.
+const BRANDING_ANSWER_MAX_BYTES: usize = 4_000_000;
+const BRANDING_TIMEOUT: Duration = Duration::from_secs(120);
+const BRANDING_LOGO_TIMEOUT: Duration = Duration::from_secs(30);
 const BRANDING_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const TELEMETRY_KEY_POLL_INTERVAL: Duration = Duration::from_secs(3600);
 const OPTION_ENROLLMENT_STATUS: &str = "neodesk-enrollment-status";
@@ -234,6 +239,8 @@ pub fn merge_device_identity(target: &mut Value) {
 lazy_static::lazy_static! {
     static ref BRANDING_POLLS: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
     static ref BRANDING_FROM: Mutex<BrandingFrom> = Mutex::new(BrandingFrom::Any);
+    /// The logo address that gave no answer the last time, to log it once.
+    static ref BRANDING_LOGO_MISSED: Mutex<String> = Mutex::new(String::new());
     static ref TELEMETRY_SERVER_KEY: Mutex<Option<TelemetryServerKey>> = Mutex::new(None);
     /// When the server last said that the key is gone and it was fetched
     /// again ([`refetch_telemetry_key_if_gone`]).
@@ -313,7 +320,7 @@ async fn fetch_branding(base: &str, conditional: bool) -> ResultType<Value> {
     let url = format!("{base}/api/branding");
     let client = create_http_client_async_with_url(&url).await;
     let revision = LocalConfig::get_option(OPTION_BRANDING_REVISION);
-    let mut request = client.get(&url);
+    let mut request = client.get(&url).timeout(BRANDING_TIMEOUT);
     if conditional && !revision.is_empty() && revision != "0" {
         request = request.header(reqwest::header::IF_NONE_MATCH, format!("\"{revision}\""));
     }
@@ -322,11 +329,13 @@ async fn fetch_branding(base: &str, conditional: bool) -> ResultType<Value> {
     if status == reqwest::StatusCode::NOT_MODIFIED {
         return Ok(serde_json::json!({ "revision": revision }));
     }
-    let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         bail!("branding fetch failed: HTTP {status}");
     }
-    Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
+    let Some(body) = super::body_up_to(resp, BRANDING_ANSWER_MAX_BYTES).await? else {
+        bail!("branding fetch failed: the answer is too large");
+    };
+    Ok(serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
 /// GET `{api}/api/server-key` — public key helpers for Network auto-fill UX.
@@ -795,6 +804,8 @@ pub(crate) fn record_enrollment_answer(
         enrollment::TokenChange::Replace(token) => {
             enrollment::store_token(&token, device_id, api);
             forget_telemetry_server_key();
+            // Its policy is read at once
+            *LAST_POLICY_POLL.lock().unwrap() = None;
             log::info!("NeoDesk device token stored");
         }
         enrollment::TokenChange::Clear => enrollment::clear_token(),
@@ -1171,6 +1182,17 @@ pub async fn sync_device_policy() {
     let token = (!base.is_empty() && !device_id.is_empty())
         .then(|| stored.usable_for(&device_id, &base))
         .flatten();
+    // Whose policy it is: the server's key, or its address without one
+    let server = match Config::get_option(keys::OPTION_KEY).trim() {
+        "" => base.clone(),
+        key => key.to_owned(),
+    };
+    if crate::headless::ENABLED {
+        let rejected = token.is_none() && LocalConfig::get_option(OPTION_ENROLLMENT_STATUS) == "rejected";
+        if crate::headless::forget_former_policy(&server, rejected) {
+            *LAST_POLICY_POLL.lock().unwrap() = None;
+        }
+    }
     if !policy_reader(companion || crate::headless::ENABLED, &base, token.is_some()) {
         if !companion {
             crate::onboard::companion::forget_full_client_policy();
@@ -1239,7 +1261,7 @@ pub async fn sync_device_policy() {
     };
     match serde_json::from_str::<Value>(&text) {
         Ok(answer) if crate::headless::ENABLED => {
-            crate::headless::apply_policy(&answer);
+            crate::headless::apply_policy(&answer, &server);
             crate::onboard::companion::apply_full_client_policy(&answer);
         }
         Ok(answer) if companion => crate::onboard::companion::apply_policy(&answer),
@@ -1484,13 +1506,13 @@ fn write_logo_payload(logo: &BrandingLogoPayload) -> ResultType<PathBuf> {
     Ok(path)
 }
 
-async fn download_logo_url(url: &str) -> ResultType<PathBuf> {
+async fn download_logo_url(url: &str) -> ResultType<BrandingLogoPayload> {
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("https://") || lower.starts_with("http://")) {
         bail!("logo url must be http(s)");
     }
     let client = create_http_client_async_with_url(url).await;
-    let resp = client.get(url).send().await?;
+    let resp = client.get(url).timeout(BRANDING_LOGO_TIMEOUT).send().await?.error_for_status()?;
     if !resp.status().is_success() {
         bail!("logo download failed: HTTP {}", resp.status());
     }
@@ -1504,16 +1526,66 @@ async fn download_logo_url(url: &str) -> ResultType<PathBuf> {
         .unwrap_or("image/png")
         .trim()
         .to_owned();
-    let bytes = resp.bytes().await?;
-    if bytes.is_empty() || bytes.len() > BRANDING_LOGO_MAX_BYTES {
+    let bytes = super::body_up_to(resp, BRANDING_LOGO_MAX_BYTES).await?.unwrap_or_default();
+    if bytes.is_empty() {
         bail!("logo size out of range");
     }
-    let payload = BrandingLogoPayload {
+    Ok(BrandingLogoPayload {
         mime,
         data_base64: crate::encode64(&bytes),
         url: String::new(),
+    })
+}
+
+/// Whether a later try of the download may go well: no connection, too slow,
+/// or an error of the host.
+fn logo_may_come_later(err: &hbb_common::anyhow::Error) -> bool {
+    let Some(err) = err.downcast_ref::<reqwest::Error>() else {
+        return false;
     };
-    write_logo_payload(&payload)
+    match err.status() {
+        Some(status) => {
+            status.is_server_error()
+                || status == reqwest::StatusCode::REQUEST_TIMEOUT
+                || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        }
+        None => !err.is_builder() && !err.is_redirect(),
+    }
+}
+
+/// Puts the logo behind an address into the answer. False when it can't be
+/// had now but maybe later.
+async fn fetch_logo(payload: &mut BrandingPayload) -> bool {
+    if payload.step() == BrandingStep::Clear {
+        return true;
+    }
+    let Some(logo) = payload.logo.as_mut() else {
+        return true;
+    };
+    if !logo.data_base64.is_empty() || logo.url.is_empty() {
+        return true;
+    }
+    let url = logo.url.clone();
+    let result = download_logo_url(&url).await;
+    let mut missed = BRANDING_LOGO_MISSED.lock().unwrap();
+    match result {
+        Ok(downloaded) => {
+            missed.clear();
+            *logo = downloaded;
+            true
+        }
+        Err(err) if logo_may_come_later(&err) => {
+            if *missed != url {
+                log::warn!("branding logo download failed, trying again: {err}");
+                *missed = url;
+            }
+            false
+        }
+        Err(err) => {
+            log::warn!("branding logo download failed: {err}");
+            true
+        }
+    }
 }
 
 fn apply_text_fields(payload: &BrandingPayload) {
@@ -1555,7 +1627,10 @@ fn apply_text_fields(payload: &BrandingPayload) {
     );
 }
 
-async fn apply_branding_payload(base: &str, payload: BrandingPayload) -> ResultType<()> {
+/// `logo_known`: whether the answer's logo is the one to show ([`fetch_logo`]).
+/// Otherwise the one that is there stays, and the revision isn't kept, so the
+/// next request gets the whole answer and tries again.
+fn apply_branding_payload(base: &str, payload: BrandingPayload, logo_known: bool) {
     // NeoDesk mode, or (from a server without modes) Client Branding never
     // saved or saved empty: plain NeoDesk branding, the UI stays unlocked.
     if payload.step() == BrandingStep::Clear {
@@ -1567,12 +1642,12 @@ async fn apply_branding_payload(base: &str, payload: BrandingPayload) -> ResultT
         LocalConfig::set_option(OPTION_BRANDING_SYNCED_API.to_owned(), base.to_owned());
         LocalConfig::set_option(OPTION_BRANDING_REVISION.to_owned(), payload.stored_revision());
         clear_badge_fields();
-        return Ok(());
+        return;
     }
 
     apply_text_fields(&payload);
 
-    let mut has_logo = false;
+    let mut has_logo = !logo_known && is_server_managed();
     if let Some(logo) = payload.logo.as_ref() {
         if !logo.data_base64.is_empty() {
             match write_logo_payload(logo) {
@@ -1585,18 +1660,6 @@ async fn apply_branding_payload(base: &str, payload: BrandingPayload) -> ResultT
                     has_logo = true;
                 }
                 Err(err) => log::warn!("branding logo write failed: {err}"),
-            }
-        } else if !logo.url.is_empty() {
-            match download_logo_url(&logo.url).await {
-                Ok(path) => {
-                    LocalConfig::set_option(
-                        OPTION_BRANDING_LOGO_PATH.to_owned(),
-                        path.to_string_lossy().to_string(),
-                    );
-                    LocalConfig::set_option(keys::OPTION_BRANDING_LOGO.to_owned(), "Y".to_owned());
-                    has_logo = true;
-                }
-                Err(err) => log::warn!("branding logo download failed: {err}"),
             }
         }
     }
@@ -1613,7 +1676,7 @@ async fn apply_branding_payload(base: &str, payload: BrandingPayload) -> ResultT
     );
     LocalConfig::set_option(
         OPTION_BRANDING_REVISION.to_owned(),
-        payload.revision.clone(),
+        if logo_known { payload.revision.clone() } else { String::new() },
     );
     LocalConfig::set_option(OPTION_BRANDING_MODE.to_owned(), payload.mode().to_owned());
     LocalConfig::set_option(
@@ -1626,7 +1689,6 @@ async fn apply_branding_payload(base: &str, payload: BrandingPayload) -> ResultT
         "applied NeoDesk server branding revision={}",
         payload.revision
     );
-    Ok(())
 }
 
 /// Called from the hbbs sync loop: fetch and apply Client Branding when API is configured.
@@ -1722,17 +1784,13 @@ pub async fn sync_client_branding_from(base: &str) {
             return;
         }
     };
-    let payload: BrandingPayload = match serde_json::from_value(value) {
+    let mut payload: BrandingPayload = match serde_json::from_value(value) {
         Ok(p) => p,
         Err(err) => {
             log::warn!("branding payload parse failed: {err}");
             return;
         }
     };
-    // An invite may have come in while the answer was on its way
-    if !BRANDING_FROM.lock().unwrap().takes(&base) {
-        return;
-    }
     let local_rev = LocalConfig::get_option(OPTION_BRANDING_REVISION);
     if !full
         && !payload.revision.is_empty()
@@ -1742,9 +1800,16 @@ pub async fn sync_client_branding_from(base: &str) {
     {
         return;
     }
-    if let Err(err) = apply_branding_payload(&base, payload).await {
-        log::warn!("branding apply failed: {err}");
+    let synced = LocalConfig::get_option(OPTION_BRANDING_SYNCED_API);
+    let logo_known = fetch_logo(&mut payload).await;
+    // An invite may have come in while the answer was on its way, or the app
+    // moved to another server
+    if !BRANDING_FROM.lock().unwrap().takes(&base)
+        || LocalConfig::get_option(OPTION_BRANDING_SYNCED_API) != synced
+    {
+        return;
     }
+    apply_branding_payload(&base, payload, logo_known);
 }
 
 /// Whether Settings → Branding should be read-only (managed by server).
@@ -1877,6 +1942,93 @@ mod tests {
     #[test]
     fn the_logo_limit_is_the_servers() {
         assert_eq!(BRANDING_LOGO_MAX_BYTES, 512_000);
+    }
+
+    /// Answers one request with `size` bytes, without saying how many come:
+    /// its address, and how many the other side took.
+    #[cfg(not(target_os = "ios"))]
+    fn sends(size: usize) -> (String, std::thread::JoinHandle<usize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let sent = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\n");
+            let part = [b'x'; 64_000];
+            let mut sent = 0;
+            while sent < size {
+                match stream.write(&part[..part.len().min(size - sent)]) {
+                    Ok(n) if n > 0 => sent += n,
+                    _ => break,
+                }
+            }
+            sent
+        });
+        (url, sent)
+    }
+
+    // The connection closes on another thread than the one that waits for it
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_download_stops_at_its_limit() {
+        // More than the connection's buffers hold
+        let endless = 100_000_000;
+        let (url, sent) = sends(endless);
+        assert!(download_logo_url(&url).await.is_err());
+        assert!(sent.join().unwrap() < endless, "the logo was read to its end");
+        let (url, sent) = sends(endless);
+        assert!(fetch_branding(&url, false).await.is_err());
+        assert!(sent.join().unwrap() < endless, "the branding was read to its end");
+
+        for (max, whole) in [(200_000, true), (199_999, false)] {
+            let (url, _) = sends(200_000);
+            let client = create_http_client_async_with_url(&url).await;
+            let answer = client.get(&url).send().await.unwrap();
+            let body = crate::hbbs_http::body_up_to(answer, max).await.unwrap();
+            assert_eq!(body.map(|b| b.len()), whole.then_some(200_000));
+        }
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_logo_missed_once_stays_and_is_tried_again() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let answer = serde_json::json!({
+            "revision": "2", "mode": "custom", "powered_by": false,
+            "company_name": "Fernhill IT", "logo": {"url": format!("{base}/logo.png")},
+        })
+        .to_string();
+        std::thread::spawn(move || {
+            for (status, body) in [(200, answer.as_str()), (503, ""), (200, &answer), (200, "png")] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0u8; 4096]);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} Any\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let set = |key: &str, value: &str| LocalConfig::set_option(key.to_owned(), value.to_owned());
+        set(OPTION_BRANDING_SOURCE, BRANDING_SOURCE_SERVER);
+        set(OPTION_BRANDING_SYNCED_API, &base);
+        set(OPTION_BRANDING_REVISION, "1");
+        set(OPTION_BRANDING_LOGO_PATH, "/the/logo/before.png");
+
+        sync_client_branding_from(&base).await;
+        assert_eq!(LocalConfig::get_option(keys::OPTION_BRANDING_COMPANY_NAME), "Fernhill IT");
+        assert_eq!(LocalConfig::get_option(OPTION_BRANDING_LOGO_PATH), "/the/logo/before.png");
+        assert_eq!(LocalConfig::get_option(OPTION_BRANDING_REVISION), "");
+
+        BRANDING_POLLS.lock().unwrap().clear();
+        sync_client_branding_from(&base).await;
+        let logo = LocalConfig::get_option(OPTION_BRANDING_LOGO_PATH);
+        assert_eq!(fs::read(logo).unwrap(), b"png");
+        assert_eq!(LocalConfig::get_option(OPTION_BRANDING_REVISION), "2");
+        clear_server_branding();
     }
 
     /// Requests to a server without a key go unsealed. At minimum 2 the server

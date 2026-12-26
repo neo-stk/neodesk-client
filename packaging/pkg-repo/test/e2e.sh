@@ -173,6 +173,16 @@ tarof "${W}/evil/t" "${W}/evil/5.tar"; expect_fail "InRelease signed by another 
 # 6. a manifest that names a file neither uploaded nor live
 printf '%064d  deb/missing\n' 0 >> "${W}/evil/t/MANIFEST.sha256"
 tar -C "${W}/evil/t" -cf "${W}/evil/6.tar" MANIFEST.sha256; expect_fail "missing file refused" receive check "${W}/evil/6.tar"
+# 7. every index as signed, and one file that isn't the signed one
+changed() { # what file
+  rm -rf "${W}/evil/t" && cp -a "${W}/tree" "${W}/evil/t"
+  echo "# changed" >> "${W}/evil/t/$2"
+  (cd "${W}/evil/t" && find . -type f ! -name MANIFEST.sha256 -printf '%P\n' | sort | xargs sha256sum > MANIFEST.sha256)
+  tarof "${W}/evil/t" "${W}/evil/7.tar"; expect_fail "$1" receive check "${W}/evil/7.tar"
+}
+changed "changed neodesk.repo refused" rpm/neodesk.repo
+changed "changed README.txt refused" README.txt
+changed "file no signature covers refused" deb/extra.txt
 
 echo "== clients, step 1"
 SOURCES="deb [signed-by=/etc/apt/keyrings/neodesk.gpg] ${URL}/deb"

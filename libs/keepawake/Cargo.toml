@@ -22,6 +22,7 @@ features = [
 ]
 
 [target.'cfg(target_os = "linux")'.dependencies]
+log = "0.4"
 zbus = "3.12"
 
 [target.'cfg(target_os = "macos")'.dependencies]

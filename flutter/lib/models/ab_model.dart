@@ -124,9 +124,10 @@ class AbModel {
     if (bind.isDisableAb()) return;
     if (!gFFI.userModel.isLogin) return;
     if (gFFI.userModel.networkError.isNotEmpty) return;
-    if (_pulling) return;
     // The account's token goes to its own server only (account_server.dart).
     if (await gFFI.userModel.accountServer.check()) return;
+    // Asked after the wait: another pull may have started meanwhile
+    if (_pulling) return;
     if (force == null && _pulledOnce) {
       return;
     }

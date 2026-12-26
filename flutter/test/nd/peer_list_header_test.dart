@@ -183,6 +183,34 @@ void main() {
     expect(iconOf(tags).color, c.textMuted);
   });
 
+  testWidgets('the buttons have a name and show the keyboard focus',
+      (tester) async {
+    final semantics = tester.ensureSemantics();
+    await pumpScreen(tester, _home(), size: mainSize);
+    FocusManager.instance.highlightStrategy =
+        FocusHighlightStrategy.alwaysTraditional;
+    addTearDown(() => FocusManager.instance.highlightStrategy =
+        FocusHighlightStrategy.automatic);
+    for (final (name, button) in [
+      ('Refresh', find.byType(RefreshWidget)),
+      ('Select', find.byKey(const ValueKey('select'))),
+    ]) {
+      Focus.of(tester.element(
+              find.descendant(of: button, matching: find.byType(Icon))))
+          .requestFocus();
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: button, matching: find.byType(NdFocusRing)),
+          findsOneWidget,
+          reason: name);
+      expect(
+          tester.getSemantics(find
+              .descendant(of: button, matching: find.byType(Semantics))
+              .first),
+          containsSemantics(label: name, isButton: true, isFocused: true));
+    }
+    semantics.dispose();
+  });
+
   forBothThemes('signed out, the address book says to sign in',
       (tester, b) async {
     await pumpScreen(tester, _home(),

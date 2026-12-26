@@ -53,34 +53,45 @@ class AccountServerGuard {
   /// Signs out at the API server given: tells it, then forgets the account.
   final Future<void> Function(String apiServer) signOut;
 
-  bool _running = false;
+  Future<bool>? _running;
 
   /// Remembers the server of now for the account that just signed in.
   Future<void> remember() async =>
       writeOption(kAccountApiServerOption, _normal(await apiServer()));
 
   /// Signs out when the account belongs to another server than the one the
-  /// computer uses now. True when it signed out.
+  /// computer uses now. True when it signed out. A caller during another
+  /// check waits for that one: signed out there is signed out here, unless
+  /// somebody signed in since, and after a keep it looks itself, as the
+  /// server may have changed.
   Future<bool> check() async {
-    if (_running) return false;
-    _running = true;
+    for (var other = _running; other != null; other = _running) {
+      if (await other && token().isEmpty) return true;
+    }
+    final check = _check();
+    _running = check;
     try {
-      final remembered = readOption(kAccountApiServerOption);
-      final current = await apiServer();
-      switch (accountServerStep(
-          token: token(), remembered: remembered, current: current)) {
-        case AccountServerStep.keep:
-          return false;
-        case AccountServerStep.remember:
-          await writeOption(kAccountApiServerOption, _normal(current));
-          return false;
-        case AccountServerStep.signOut:
-          await signOut(_normal(remembered));
-          await writeOption(kAccountApiServerOption, '');
-          return true;
-      }
+      return await check;
     } finally {
-      _running = false;
+      _running = null;
+    }
+  }
+
+  Future<bool> _check() async {
+    final remembered = readOption(kAccountApiServerOption);
+    final current = await apiServer();
+    switch (accountServerStep(
+        token: token(), remembered: remembered, current: current)) {
+      case AccountServerStep.keep:
+        return false;
+      case AccountServerStep.remember:
+        await writeOption(kAccountApiServerOption, _normal(current));
+        return false;
+      case AccountServerStep.signOut:
+        await signOut(_normal(remembered));
+        // Somebody may have signed in at the new server meanwhile
+        if (token().isEmpty) await writeOption(kAccountApiServerOption, '');
+        return true;
     }
   }
 }

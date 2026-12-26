@@ -40,6 +40,11 @@ const MAX_COMMAND_OUTPUT: usize = 16_000;
 /// the server's limits (1 MB is 1,000,000 bytes).
 const MAX_FILE_READ: usize = 1_000_000;
 const DEFAULT_FILE_READ: usize = 64_000;
+/// How long a restart waits for a service to stop
+#[cfg(windows)]
+const SERVICE_STOP_WAIT: Duration = Duration::from_secs(30);
+const MAX_EVENTS: usize = 100;
+const MAX_EVENT_CHARS: usize = 1_000;
 const HARDWARE_COLLECTION_INTERVAL: Duration = Duration::from_secs(3600);
 const TELEMETRY_SEQUENCE: &str = "neodesk-telemetry-sequence";
 const TELEMETRY_RESPONSE_SEQUENCE: &str = "neodesk-telemetry-response-sequence";
@@ -990,6 +995,12 @@ fn collect_processes() -> Value {
 }
 
 fn command_output(program: &str, args: &[&str]) -> Result<String, &'static str> {
+    full_output(program, args).map(trim_output)
+}
+
+/// All a program printed, for a list that is read from it: a cut text
+/// would miss its end.
+fn full_output(program: &str, args: &[&str]) -> Result<String, &'static str> {
     let output = Command::new(program)
         .args(args)
         .output()
@@ -997,16 +1008,15 @@ fn command_output(program: &str, args: &[&str]) -> Result<String, &'static str> 
     if !output.status.success() {
         return Err("permission_denied");
     }
-    Ok(trim_output(
-        String::from_utf8_lossy(&output.stdout).to_string(),
-    ))
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 fn collect_services() -> Value {
     #[cfg(windows)]
-    let result = command_output("sc.exe", &["query", "state=", "all"]);
+    let result =
+        full_output("sc.exe", &["query", "state=", "all"]).map(|raw| windows_services(&raw));
     #[cfg(target_os = "linux")]
-    let result = command_output(
+    let result = full_output(
         "systemctl",
         &[
             "list-units",
@@ -1014,20 +1024,23 @@ fn collect_services() -> Value {
             "--all",
             "--no-legend",
             "--no-pager",
+            // Else a sign stands before the name of a failed unit
+            "--plain",
         ],
-    );
+    )
+    .map(|raw| parse_service_rows(&raw));
     #[cfg(target_os = "macos")]
-    let result = command_output("launchctl", &["list"]);
+    let result = full_output("launchctl", &["list"]).map(|raw| parse_service_rows(&raw));
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    let result: Result<String, &'static str> = Err("unsupported");
+    let result: Result<Vec<Value>, &'static str> = Err("unsupported");
 
     match result {
-        Ok(raw) => json!({
+        Ok(services) => json!({
             "kind": "services",
             "sample_id": uuid::Uuid::new_v4().to_string(),
             "status": "ok",
             "collected_at": now_rfc3339(),
-            "data": {"services": parse_service_rows(&raw)},
+            "data": {"services": services},
         }),
         Err(status) => json!({
             "kind": "services",
@@ -1039,50 +1052,74 @@ fn collect_services() -> Value {
     }
 }
 
+/// The services `sc query` printed. Windows translates the labels, so only the
+/// layout counts: a service starts with a line that isn't indented, its name,
+/// and its state is the first indented value from 1 to 7 (the type before it
+/// is 10 or more).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_services(raw: &str) -> Vec<Value> {
+    let mut services = Vec::new();
+    let mut name = "";
+    for line in raw.lines() {
+        let Some((_, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.is_empty() {
+            if !line.starts_with(char::is_whitespace) {
+                name = value.trim();
+            }
+            continue;
+        }
+        if !line.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let state = match value.split_whitespace().next() {
+            Some("1") => "STOPPED",
+            Some("2") => "START_PENDING",
+            Some("3") => "STOP_PENDING",
+            Some("4") => "RUNNING",
+            Some("5") => "CONTINUE_PENDING",
+            Some("6") => "PAUSE_PENDING",
+            Some("7") => "PAUSED",
+            _ => continue,
+        };
+        services.push(json!({
+            "name": name,
+            "display_name": name,
+            "status": state,
+            "start_type": "unknown",
+        }));
+        if services.len() >= MAX_PROCESS_ROWS {
+            break;
+        }
+        name = "";
+    }
+    services
+}
+
+#[cfg(not(windows))]
 fn parse_service_rows(raw: &str) -> Vec<Value> {
     let mut services = Vec::new();
-    let mut current_name = String::new();
     for line in raw.lines() {
-        let trimmed = line.trim();
-        #[cfg(windows)]
-        if let Some(name) = trimmed.strip_prefix("SERVICE_NAME:") {
-            current_name = name.trim().to_owned();
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        // One that another unit names and that isn't installed
+        if fields.get(1) == Some(&"not-found") {
             continue;
         }
-        #[cfg(windows)]
-        if trimmed.starts_with("STATE") && !current_name.is_empty() {
-            let state = trimmed
-                .split_whitespace()
-                .last()
-                .unwrap_or("UNKNOWN")
-                .to_owned();
+        if fields.len() >= 3 && fields[0].ends_with(".service") {
             services.push(json!({
-                "name": current_name,
-                "display_name": current_name,
-                "status": state,
+                "name": fields[0],
+                "display_name": fields[0],
+                "status": fields[2],
                 "start_type": "unknown",
             }));
-            current_name.clear();
-            continue;
-        }
-        #[cfg(not(windows))]
-        {
-            let fields = trimmed.split_whitespace().collect::<Vec<_>>();
-            if fields.len() >= 3 && fields[0].ends_with(".service") {
-                services.push(json!({
-                    "name": fields[0],
-                    "display_name": fields[0],
-                    "status": fields[2],
-                    "start_type": "unknown",
-                }));
-            } else if fields.len() >= 3 && fields[2].contains('.') {
-                services.push(json!({
-                    "name": fields[2],
-                    "display_name": fields[2],
-                    "status": fields[1],
-                    "start_type": "unknown",
-                }));
-            }
+        } else if fields.len() >= 3 && fields[2].contains('.') {
+            services.push(json!({
+                "name": fields[2],
+                "display_name": fields[2],
+                "status": fields[1],
+                "start_type": "unknown",
+            }));
         }
         if services.len() >= MAX_PROCESS_ROWS {
             break;
@@ -1091,29 +1128,70 @@ fn parse_service_rows(raw: &str) -> Vec<Value> {
     services
 }
 
+/// The newest events of a log that ends with them, a line each
+#[cfg_attr(windows, allow(dead_code))]
+fn last_lines(raw: &str) -> Vec<String> {
+    let lines: Vec<&str> = raw.lines().collect();
+    lines[lines.len().saturating_sub(MAX_EVENTS)..]
+        .iter()
+        .map(|line| line.to_string())
+        .collect()
+}
+
+/// The events `wevtutil /rd:true /f:text` printed, each in one line and the
+/// newest last, as the other systems list them. An event has several lines
+/// there, after one that numbers it ("Event[0]").
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_events(raw: &str) -> Vec<String> {
+    let mut events: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let text = line.trim();
+        if line.starts_with("Event[") {
+            events.push(String::new());
+        } else if let Some(event) = events.last_mut() {
+            // Every event has the same log name
+            if text.is_empty() || text.starts_with("Log Name:") {
+                continue;
+            }
+            if !event.is_empty() {
+                event.push(' ');
+            }
+            event.push_str(text);
+        }
+    }
+    events.reverse();
+    events
+}
+
 fn collect_events() -> Value {
     #[cfg(windows)]
-    let result = command_output("wevtutil.exe", &["qe", "System", "/c:100", "/f:text"]);
+    let result = full_output(
+        "wevtutil.exe",
+        &["qe", "System", "/c:100", "/rd:true", "/f:text"],
+    )
+    .map(|raw| windows_events(&raw));
     #[cfg(target_os = "linux")]
-    let result = command_output(
+    let result = full_output(
         "journalctl",
         &["-n", "100", "--no-pager", "-o", "short-iso"],
-    );
+    )
+    .map(|raw| last_lines(&raw));
     #[cfg(target_os = "macos")]
-    let result = command_output("log", &["show", "--last", "1h", "--style", "compact"]);
+    let result = full_output("log", &["show", "--last", "1h", "--style", "compact"])
+        .map(|raw| last_lines(&raw));
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    let result: Result<String, &'static str> = Err("unsupported");
+    let result: Result<Vec<String>, &'static str> = Err("unsupported");
 
     match result {
-        Ok(raw) => json!({
+        Ok(events) => json!({
             "kind": "events",
             "sample_id": uuid::Uuid::new_v4().to_string(),
             "status": "ok",
             "collected_at": now_rfc3339(),
-            "data": {"events": raw.lines().take(100).map(|line| json!({
+            "data": {"events": events.iter().map(|event| json!({
                 "level": "info",
                 "source": "",
-                "message": line,
+                "message": event.chars().take(MAX_EVENT_CHARS).collect::<String>(),
             })).collect::<Vec<_>>()},
         }),
         Err(status) => json!({
@@ -1166,6 +1244,29 @@ fn activity_snapshot(app_name: String) -> Value {
     })
 }
 
+/// The program of the window in front, asked of xdotool: the window's class,
+/// and with an xdotool that can't tell it the name of the window's process.
+/// Never the title, which names the document, page or mail that is open.
+#[cfg(target_os = "linux")]
+fn active_program(
+    xdotool: impl Fn(&[&str]) -> Result<String, &'static str>,
+) -> Result<String, &'static str> {
+    if let Ok(class) = xdotool(&["getactivewindow", "getwindowclassname"]) {
+        if !class.trim().is_empty() {
+            return Ok(class);
+        }
+    }
+    let pid = xdotool(&["getactivewindow", "getwindowpid"])?;
+    let pid: u32 = pid.trim().parse().map_err(|_| "unavailable")?;
+    // A window from a sandbox names its process by the sandbox's own numbers,
+    // which are mostly the kernel's outside. Those have no command line.
+    let read = |name: &str| fs::read_to_string(format!("/proc/{pid}/{name}")).unwrap_or_default();
+    if read("cmdline").is_empty() {
+        return Err("unavailable");
+    }
+    Ok(read("comm"))
+}
+
 fn collect_activity() -> Value {
     let result = {
         #[cfg(windows)]
@@ -1182,7 +1283,7 @@ fn collect_activity() -> Value {
         }
         #[cfg(target_os = "linux")]
         {
-            command_output("xdotool", &["getactivewindow", "getwindowname"])
+            active_program(|args| command_output("xdotool", args))
         }
         #[cfg(target_os = "macos")]
         {
@@ -1255,6 +1356,23 @@ fn browse_files(args: &Value) -> Value {
     })
 }
 
+/// At most `length` bytes of the file at `path` from `offset`, with where
+/// they start and the size of the file.
+fn read_part(path: &std::path::Path, offset: u64, length: u64) -> std::io::Result<(u64, u64, Vec<u8>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let total = fs::metadata(path)?;
+    if !total.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let total = total.len();
+    let start = offset.min(total);
+    let mut file = fs::File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(length).read_to_end(&mut bytes)?;
+    Ok((start, total, bytes))
+}
+
 fn read_file(args: &Value) -> Value {
     let path = match safe_file_path(args.get("path").and_then(Value::as_str)) {
         Ok(path) => path,
@@ -1265,22 +1383,26 @@ fn read_file(args: &Value) -> Value {
         .get("length_bytes")
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_FILE_READ as u64)
-        .min(MAX_FILE_READ as u64) as usize;
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
+        .min(MAX_FILE_READ as u64);
+    let (start, total, bytes) = match read_part(&path, offset, requested) {
+        Ok(part) => part,
         Err(_) => return json!({"status": "permission_denied", "data": {}}),
     };
-    let start = (offset as usize).min(bytes.len());
-    let end = start.saturating_add(requested).min(bytes.len());
     json!({
         "status": "ok",
         "data": {
             "path": path.to_string_lossy(),
             "offset_bytes": start,
-            "total_bytes": bytes.len(),
-            "data": STANDARD.encode(&bytes[start..end]),
+            "total_bytes": total,
+            "data": STANDARD.encode(&bytes),
         },
     })
+}
+
+#[cfg(windows)]
+fn service_stopped(name: &str) -> bool {
+    command_output("sc.exe", &["query", name])
+        .map_or(false, |raw| windows_services(&raw).iter().any(|row| row["status"] == "STOPPED"))
 }
 
 fn service_control(args: &Value) -> Value {
@@ -1300,7 +1422,17 @@ fn service_control(args: &Value) -> Value {
         "start" => command_output("sc.exe", &["start", name]),
         "stop" => command_output("sc.exe", &["stop", name]),
         "restart" => {
-            let _ = command_output("sc.exe", &["stop", name]);
+            // sc returns while the service still stops, and one that has not
+            // stopped can't be started
+            if command_output("sc.exe", &["stop", name]).is_ok() {
+                let asked = Instant::now();
+                while !service_stopped(name) {
+                    if asked.elapsed() >= SERVICE_STOP_WAIT {
+                        return json!({"status": "timeout", "data": {}});
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
             command_output("sc.exe", &["start", name])
         }
         "startup" => {
@@ -1430,7 +1562,7 @@ fn command_refused(command: &str) -> bool {
 
 /// The commands the app answers at the sign-in screen of macOS and Linux
 /// (`common::serves_sign_in_screen`), and for a server that may not use its
-/// full rights (server_rights.rs). It can have full rights at the sign-in
+/// rights (server_rights.rs). It can have full rights at the sign-in
 /// screen, for the screen, the keyboard and the mouse, while it runs as the
 /// signed-in person otherwise. So whatever isn't named here, a new command too, waits for
 /// somebody to sign in or is refused.
@@ -1506,8 +1638,14 @@ pub fn process_commands_at(
                 }
             }
         }
+        // Until it is known whether the server is allowed, it hears nothing and
+        // sends the command again
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        if at_sign_in_screen(command_name) != AtSignInScreen::Runs && crate::server_rights::undecided() {
+            continue;
+        }
         // The same list where an administrator hasn't allowed the server to use
-        // the service's full rights. A fleet task hears so (fleet/mod.rs)
+        // this process's rights. A fleet task hears so (fleet/mod.rs)
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if at_sign_in_screen(command_name) == AtSignInScreen::Refused && crate::server_rights::withheld() {
             results.push(json!({
@@ -1584,6 +1722,29 @@ pub fn process_commands_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_services_are_read_in_any_language() {
+        let raw = "\r\nNOMBRE_SERVICIO: Spooler\r\nNOMBRE_MOSTRAR: Cola: 1\r\n        TIPO               : 110  WIN32_OWN_PROCESS  (interactive)\r\n        ESTADO             : 4  RUNNING \r\n                                (STOPPABLE, NOT_PAUSABLE)\r\n        CÓD_SALIDA_WIN32   : 0  (0x0)\r\n        PUNTO_COMPROB.     : 0x0\r\n\r\nSERVICE_NAME: W32Time\r\n        TYPE               : 20  WIN32_SHARE_PROCESS  \r\n        STATE              : 1  STOPPED \r\n        WIN32_EXIT_CODE    : 1077  (0x435)\r\n        CHECKPOINT         : 0x0\r\n";
+        let rows: Vec<String> = windows_services(raw)
+            .iter()
+            .map(|row| format!("{} {}", row["name"], row["status"]))
+            .collect();
+        assert_eq!(rows, ["\"Spooler\" \"RUNNING\"", "\"W32Time\" \"STOPPED\""]);
+    }
+
+    #[test]
+    fn the_newest_events_are_kept() {
+        let log: String = (0..300).map(|n| format!("{n} {}\n", "x".repeat(200))).collect();
+        let lines = last_lines(&log);
+        assert_eq!(lines.len(), MAX_EVENTS);
+        assert!(lines[0].starts_with("200 ") && lines[99].starts_with("299 "));
+        let windows = "Event[0]:\r\n  Log Name: System\r\n  Source: B\r\n  Description: \r\nnew\r\n\r\nEvent[1]:\r\n  Log Name: System\r\n  Source: A\r\n  Description: \r\nold\r\n";
+        assert_eq!(
+            windows_events(windows),
+            ["Source: A Description: old", "Source: B Description: new"]
+        );
+    }
 
     /// The tests that read the shared CPU and network sampler take turns:
     /// a reading another test takes between a test's two would leave it
@@ -1819,6 +1980,7 @@ mod tests {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_fleet_command_sent_again_is_answered_again() {
+        let _allowed = crate::server_rights::test_granted(true);
         let command = json!({
             "id": 900_101,
             "command": "fleet.run",
@@ -1831,6 +1993,54 @@ mod tests {
             assert_eq!(results[0]["status"], "unsupported");
             assert_eq!(results[0]["result"]["run_id"], 7);
         }
+    }
+
+    /// A server that no administrator allowed hears how the computer is doing,
+    /// and nothing else. While that isn't known yet, it gets no answer.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn nothing_runs_for_a_server_that_is_not_allowed() {
+        let _turn = sampler_turn();
+        let _config = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _open = crate::server_rights::test_granted(false);
+        let file = std::env::temp_dir().join(format!("nd-copy-commands-{}", uuid::Uuid::new_v4()));
+        let script = format!("echo run > \"{}\"", file.display());
+        let work = [
+            ("files.browse", json!({"path": "."})),
+            ("files.read", json!({"path": "."})),
+            ("process.terminate", json!({"pid": 0})),
+            ("service.control", json!({"name": "", "action": "stop"})),
+            ("fleet.run", json!({"run_id": 8, "type": "script", "script": script, "timeout_seconds": 30})),
+            ("fleet.compliance", json!({})),
+            ("fleet.resources", json!({"revision": "r1", "resources": []})),
+        ];
+        let answers = |first: i64| {
+            let ids = first..;
+            let commands: Vec<_> = ids.zip(&work).map(|(id, (name, args))| json!({"id": id, "command": name, "args": args})).collect();
+            process_commands(&commands)
+        };
+        let note = |value: &str| Config::set_option(crate::server_rights::OPTION.to_owned(), value.to_owned());
+        for (installed, first) in [(true, 900_201), (false, 900_301)] {
+            let _installed = crate::server_rights::test_installed(installed);
+            if installed {
+                note("");
+                assert!(answers(first).is_empty(), "no answer before it is known");
+                let results = process_commands(&[json!({"id": first + 90, "command": "collect.metrics"})]);
+                assert_eq!(results[0]["status"], "ok");
+            }
+            note(crate::server_rights::OPEN);
+            let results = answers(first);
+            assert_eq!(results.len(), work.len());
+            for (result, (name, _)) in results.iter().zip(&work) {
+                assert_eq!(result["status"], "permission_denied", "{name}: {result}");
+                assert_eq!(result["result"]["code"], "not_elevated", "{name}");
+            }
+            let results = process_commands(&[json!({"id": first + 91, "command": "collect.metrics"})]);
+            assert_eq!(results[0]["status"], "ok");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!file.exists(), "no script runs");
     }
 
     /// L500: a process that does not run the server (the window) never
@@ -1936,6 +2146,48 @@ mod tests {
         let entry = &listed["data"]["entries"][0];
         assert_eq!(entry["size_bytes"], 11, "{listed}");
         assert!(entry.get("size").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_part_of_a_huge_file_is_read_alone() {
+        use std::io::{Seek, SeekFrom, Write};
+        let Some(home) = home_directory() else { return };
+        let path = home.join(format!(".neodesk-huge-test-{}", std::process::id()));
+        // Takes no space on the disk and fits in no memory
+        let huge = 8_u64 << 40;
+        let mut file = fs::File::create(&path).unwrap();
+        let sparse = file
+            .set_len(huge)
+            .and_then(|_| file.seek(SeekFrom::Start(huge - 4)))
+            .and_then(|_| file.write_all(b"last"));
+        let end = read_file(&json!({"path": path.to_string_lossy(), "offset_bytes": huge - 4, "length_bytes": 10}));
+        let past = read_file(&json!({"path": path.to_string_lossy(), "offset_bytes": huge + 4}));
+        fs::remove_file(&path).ok();
+        sparse.unwrap();
+        assert_eq!(end["data"]["data"], STANDARD.encode(b"last"), "{end}");
+        assert_eq!(end["data"]["total_bytes"], huge);
+        assert_eq!((&past["data"]["offset_bytes"], &past["data"]["data"]), (&json!(huge), &json!("")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn app_usage_names_the_program_and_not_the_window() {
+        let own = std::process::id().to_string();
+        let xdotool = |class: Result<&'static str, &'static str>, pid: &str| {
+            let pid = pid.to_owned();
+            move |args: &[&str]| match args {
+                ["getactivewindow", "getwindowclassname"] => class.map(str::to_owned),
+                ["getactivewindow", "getwindowpid"] => Ok(pid.clone()),
+                ["getactivewindow", "getwindowname"] => Ok("Salaries.odt - Writer".to_owned()),
+                _ => Err("unsupported"),
+            }
+        };
+        assert_eq!(active_program(xdotool(Ok("libreoffice-writer"), &own)).unwrap(), "libreoffice-writer");
+        // An older xdotool doesn't know the class
+        let comm = fs::read_to_string("/proc/self/comm").unwrap();
+        assert_eq!(active_program(xdotool(Err("permission_denied"), &own)).unwrap(), comm);
+        assert!(active_program(xdotool(Ok(""), "none")).is_err());
     }
 
     #[test]

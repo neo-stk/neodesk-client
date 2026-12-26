@@ -167,15 +167,18 @@ fn enforce() -> Result<Outcome, String> {
         sys::udevadm(&["control", "--reload"])?;
     }
     let mut state = load();
+    // A disk that is gone or writable again isn't one NeoDesk set
+    state.devs.retain(|name| is_ro(name));
     let mut external = Vec::new();
     for disk in disks.iter().filter(|disk| disk.external) {
         for (name, dev) in &disk.devices {
             external.push(dev.clone());
             if !is_ro(name) {
-                set_ro(name, true)?;
-            }
-            if !state.devs.contains(name) {
+                // Saved first: later it looks like one that was read-only
+                // before the rule
                 state.devs.push(name.clone());
+                save(&state)?;
+                set_ro(name, true)?;
             }
         }
     }
@@ -225,14 +228,20 @@ fn lift() -> Result<(), String> {
     }
     let mut released = Vec::new();
     for disk in disks()? {
+        let mut disk_released = false;
         for (name, dev) in &disk.devices {
             let sys_path = format!("/sys/class/block/{name}");
             let marked = sys::udev_properties(&sys_path)
                 .iter()
                 .any(|(key, value)| key == plan::MARK && value == "1");
             if !(state.devs.contains(name) || marked) {
+                // A partition was read-only only with its disk, which comes first
+                if disk_released && !is_ro(name) {
+                    released.push(dev.clone());
+                }
                 continue;
             }
+            disk_released = true;
             if is_ro(name) {
                 set_ro(name, false)?;
             }

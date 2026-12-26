@@ -69,10 +69,13 @@ class UserModel {
 
   /// Signs out at [apiServer], the server the account belongs to, without
   /// the waiting dialog of logOut: the computer moved to another server.
+  /// The account is forgotten first: requests read its token when they
+  /// start, and the old server may take a while to answer.
   Future<void> _signOutAt(String apiServer) async {
+    final headers = getHttpHeaders();
+    headers['Content-Type'] = 'application/json';
+    await reset(resetOther: true);
     try {
-      final headers = getHttpHeaders();
-      headers['Content-Type'] = 'application/json';
       await http
           .post(Uri.parse('$apiServer/api/logout'),
               body: jsonEncode({
@@ -84,7 +87,6 @@ class UserModel {
     } catch (e) {
       debugPrint('request /api/logout of the old server failed: $e');
     }
-    await reset(resetOther: true);
   }
 
   UserModel(this.parent) {
@@ -101,12 +103,11 @@ class UserModel {
     if (bind.isDisableAccount()) return;
     networkError.value = '';
     networkErrorFromServer.value = false;
-    final token = bind.mainGetLocalOption(key: 'access_token');
-    if (token == '') {
+    if (await accountServer.check()) return;
+    if (bind.mainGetLocalOption(key: 'access_token') == '') {
       await updateOtherModels();
       return;
     }
-    if (await accountServer.check()) return;
     _updateLocalUserInfo();
     final url = await bind.mainGetApiServer();
     final body = {
@@ -119,10 +120,7 @@ class UserModel {
       final http.Response response;
       try {
         response = await http.post(Uri.parse('$url/api/currentUser'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token'
-            },
+            headers: {'Content-Type': 'application/json', ...getHttpHeaders()},
             body: json.encode(body));
       } catch (e) {
         networkError.value = e.toString();
@@ -223,10 +221,19 @@ class UserModel {
     ]);
   }
 
+  /// Signs out. [apiServer] is the server of before when the computer just
+  /// moved to another one: the account is forgotten at once then.
   Future<void> logOut({String? apiServer}) async {
+    if (apiServer != null) {
+      serverSignOut.clear();
+      final own = bind.mainGetLocalOption(key: kAccountApiServerOption);
+      return _signOutAt(own.isEmpty ? apiServer : own);
+    }
     final tag = gFFI.dialogManager.showLoading(translate('Waiting'));
     try {
-      final url = apiServer ?? await bind.mainGetApiServer();
+      // At the account's own server
+      if (await accountServer.check()) return;
+      final url = await bind.mainGetApiServer();
       final authHeaders = getHttpHeaders();
       authHeaders['Content-Type'] = "application/json";
       await http
