@@ -68,6 +68,10 @@ class _CompanionSetupState extends State<CompanionSetup> {
   /// Try another code after a failed join: the form again.
   bool _retry = false;
 
+  /// The join started from the home: the computer has a server already and
+  /// keeps it when the join fails, so the setup can be left.
+  bool _hasHome = false;
+
   static bool _settingUp(OnboardingPhase phase) =>
       phase == OnboardingPhase.notSetUp ||
       phase == OnboardingPhase.joining ||
@@ -90,6 +94,9 @@ class _CompanionSetupState extends State<CompanionSetup> {
     final before = _state.phase;
     setState(() {
       _state = s;
+      if (s.phase == OnboardingPhase.joining && !_settingUp(before)) {
+        _hasHome = true;
+      }
       if (_settingUp(s.phase)) _open = true;
       if (s.phase == OnboardingPhase.joining ||
           s.phase == OnboardingPhase.joinFailed) {
@@ -111,6 +118,12 @@ class _CompanionSetupState extends State<CompanionSetup> {
     setState(() => _open = false);
   }
 
+  /// Back to the home after a failed join.
+  void _leave() {
+    setState(() => _open = _retry = _hasHome = false);
+    widget.service.dismissFailedJoin();
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = _state;
@@ -124,7 +137,8 @@ class _CompanionSetupState extends State<CompanionSetup> {
           service: widget.service,
           initialCode: retry?.code,
           initialServer: retry?.server,
-          guardJoin: _retry ? widget.guardJoin : null);
+          guardJoin: _retry ? widget.guardJoin : null,
+          onLeave: _hasHome ? _leave : null);
     } else {
       page = _SetupJoin(
         key: const ValueKey('rcv-setup-join'),
@@ -135,6 +149,7 @@ class _CompanionSetupState extends State<CompanionSetup> {
         onTryAgain: (s.link ?? '').isEmpty
             ? null
             : () => widget.service.redeemJoin(s.link!),
+        onLeave: _hasHome ? _leave : null,
       );
     }
     return ColoredBox(
@@ -166,11 +181,15 @@ class _SetupForm extends StatefulWidget {
       required this.service,
       this.initialCode,
       this.initialServer,
-      this.guardJoin});
+      this.guardJoin,
+      this.onLeave});
   final OnboardingService service;
 
   /// Runs a join through what has to come first; null joins at once.
   final JoinGuard? guardJoin;
+
+  /// Leaves the form; null where the computer has no server yet.
+  final VoidCallback? onLeave;
 
   /// What Try another code puts back: the code, selected so typing
   /// replaces it, and its server.
@@ -391,7 +410,7 @@ class _SetupFormState extends State<_SetupForm> {
               block: true,
               kind: NdButtonKind.ghost,
               onPressed: () => setState(() => _insecureHost = null)),
-        ] else
+        ] else ...[
           NdButton.primary(
             key: const ValueKey('rcv-setup-continue'),
             label: translate('Continue'),
@@ -399,9 +418,29 @@ class _SetupFormState extends State<_SetupForm> {
             block: true,
             onPressed: _canContinue ? () => _submit() : null,
           ),
+          if (widget.onLeave != null) _LeaveButton(widget.onLeave!),
+        ],
       ],
     );
   }
+}
+
+/// Cancel under the buttons of a setup that can be left.
+class _LeaveButton extends StatelessWidget {
+  const _LeaveButton(this.onLeave);
+  final VoidCallback onLeave;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: NdButton(
+            key: const ValueKey('rcv-setup-leave'),
+            label: translate('Cancel'),
+            size: NdButtonSize.lg,
+            block: true,
+            kind: NdButtonKind.ghost,
+            onPressed: onLeave),
+      );
 }
 
 /// The join: its steps, then that the computer is connected, or why not.
@@ -412,6 +451,7 @@ class _SetupJoin extends StatelessWidget {
     required this.onDone,
     required this.onTryAnother,
     this.onTryAgain,
+    this.onLeave,
     this.logo,
   });
 
@@ -422,6 +462,9 @@ class _SetupJoin extends StatelessWidget {
   /// Redeems the same invite again (a refusal or a server that didn't
   /// answer leaves it unused).
   final VoidCallback? onTryAgain;
+
+  /// Leaves a failed join; null where the computer has no server yet.
+  final VoidCallback? onLeave;
   final Widget? logo;
 
   String get _company {
@@ -533,6 +576,7 @@ class _SetupJoin extends StatelessWidget {
                 size: NdButtonSize.lg,
                 block: true,
                 onPressed: onTryAnother),
+          if (onLeave != null) _LeaveButton(onLeave!),
         ]);
         break;
       default:

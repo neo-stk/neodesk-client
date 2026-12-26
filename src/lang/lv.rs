@@ -1064,6 +1064,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-link-title", "Pievienoties serverim {}?"),
         ("nd-join-link-text", "Šis dators pievienojas serverim {}. Cilvēki, kas to uztur, pēc tam varēs jums palīdzēt šajā datorā."),
         ("nd-join-link-unlock", "Šis dators ir serverī {}. Lai tā vietā pievienotos {}, vajag administratora tiesības vai jūsu PIN."),
+        ("nd-join-link-now", "Šis dators ir serverī {}."),
         ("nd-tb-keyboard", "Tastatūra"),
         ("nd-tb-files", "Faili"),
         ("nd-tb-full-screen", "Pilnekrāns"),

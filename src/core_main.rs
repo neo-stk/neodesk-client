@@ -683,7 +683,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                 // without rights can answer
                 #[cfg(windows)]
                 if args.get(1).map(String::as_str) == Some("--ask")
-                    && !crate::platform::windows::ask_to_allow_server(&hosts, &shown.key, confirmed)
+                    && !crate::platform::windows::ask_to_allow_server(&hosts, &shown.key, confirmed, None)
                 {
                     std::process::exit(1);
                 }

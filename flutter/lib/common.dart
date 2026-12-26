@@ -2216,6 +2216,10 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
       onboardingService.handleLink(uri.toString());
       return null;
     }
+    if (uri.authority == 'join') {
+      ndCompanionJoin?.call(uri.toString());
+      return null;
+    }
     // The Companion opens its own pages and nothing else (companion_links.dart)
     final page = ndCompanionPage(uri);
     if (page.isEmpty) return [];

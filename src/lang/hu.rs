@@ -1000,6 +1000,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-link-title", "Csatlakozik ide: {}?"),
         ("nd-join-link-text", "Ez a számítógép csatlakozik a(z) {} kiszolgálóhoz. Az üzemeltetői ezután segíthetnek Önnek ezen a számítógépen."),
         ("nd-join-link-unlock", "Ez a számítógép a(z) {} kiszolgálón van. A(z) {} kiszolgálóhoz való csatlakozáshoz helyette rendszergazdai jogok vagy a PIN-kód kell."),
+        ("nd-join-link-now", "Ez a számítógép a(z) {} kiszolgálón van."),
         ("nd-tb-keyboard", "Billentyűzet"),
         ("nd-tb-files", "Fájlok"),
         ("nd-tb-full-screen", "Teljes képernyő"),

@@ -1000,6 +1000,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-link-title", "Te alături serverului {}?"),
         ("nd-join-link-text", "Acest computer se alătură serverului {}. Cei care îl administrează te pot ajuta apoi pe acest computer."),
         ("nd-join-link-unlock", "Acest computer este pe serverul {}. Ca să te alături în schimb lui {}, ai nevoie de drepturi de administrator sau de PIN-ul tău."),
+        ("nd-join-link-now", "Acest computer este pe serverul {}."),
         ("nd-tb-keyboard", "Tastatură"),
         ("nd-tb-files", "Fișiere"),
         ("nd-tb-full-screen", "Ecran complet"),

@@ -32,6 +32,8 @@ pub mod named_caller;
 mod password_caller;
 pub mod companion;
 pub(crate) mod companion_id;
+#[cfg(any(windows, test))]
+pub(crate) mod companion_move;
 pub(crate) mod companion_policy;
 pub(crate) mod session_policy;
 pub mod scam_guard;
@@ -761,12 +763,10 @@ pub fn setup_file_install_file() -> Option<install_file::InstallFile> {
 /// companion=Y, what Install in its window writes, so `--silent-install`
 /// of an embedded build makes the managed Companion; otherwise a setup
 /// file's join invite ([`setup_file_install_file`]). `installed`: the file of
-/// the app that is installed already, Some(None) when it has none. `silent`:
-/// the install doesn't open the app.
+/// the app that is installed already, Some(None) when it has none.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn install_time_file(
     installed: Option<Option<install_file::InstallFile>>,
-    silent: bool,
 ) -> Option<install_file::InstallFile> {
     install_file::for_install(
         is_companion_package(),
@@ -775,7 +775,6 @@ pub fn install_time_file(
             invite: setup_file_install_file(),
             installed,
             own: own_install_file(),
-            silent,
         },
     )
 }
@@ -1097,6 +1096,10 @@ pub fn redeem_join(text: String) {
                 s.clear_error();
             });
             std::thread::spawn(move || {
+                #[cfg(windows)]
+                if companion::installed() && cli_join_refusal(&invite).is_some() {
+                    return join_another_server(invite);
+                }
                 let _ = join_now(invite.console, &invite.code);
             });
         }
@@ -1107,26 +1110,73 @@ pub fn redeem_join(text: String) {
     }
 }
 
-/// Joins the console with `code` and takes over its settings. Blocks; runs
-/// outside any async runtime. With the join, the console that answered.
-fn join_now(console: Option<Console>, code: &str) -> Result<(Joined, Console), OnboardError> {
-    // The join of this code that runs tells the screens how it ends
-    let Some(_run) = JoinRun::start(code) else {
-        return Err(OnboardError::WrongState);
+/// A join of the installed Companion's window to another server, which only an
+/// administrator makes: a process with those rights joins (companion_move.rs).
+#[cfg(windows)]
+fn join_another_server(invite: Invite) {
+    let Some(_run) = JoinRun::start(&invite.code) else {
+        return;
     };
-    let result = join_with(console, code);
-    STATE.update(|s| match &result {
-        Ok((joined, _)) => {
+    let invite = Invite {
+        kind: Some(Kind::Join),
+        console: invite.console.or_else(known_console),
+        ..invite
+    };
+    STATE.update(|s| s.server = invite.console.as_ref().map(|console| console.host.clone()));
+    let end = invite
+        .deep_link()
+        .ok_or(OnboardError::NeedsServer)
+        .and_then(|link| companion_move::join_as_administrator(&link));
+    if end.is_ok() {
+        let device_id = crate::ipc::get_id();
+        STATE.update(|s| {
+            s.join_step = 2;
+            s.device_id = Some(device_id);
+        });
+    }
+    show_join_end(&end);
+}
+
+/// How a join ended, for the screens: the name and the folder the invite gave
+/// this computer, or what went wrong.
+type JoinEnd = Result<(String, Option<i64>), OnboardError>;
+
+fn join_end(result: &Result<(Joined, Console), OnboardError>) -> JoinEnd {
+    match result {
+        Ok((joined, _)) => Ok((joined.device_name.clone(), joined.folder_id)),
+        Err(err) => Err(err.clone()),
+    }
+}
+
+fn show_join_end(end: &JoinEnd) {
+    STATE.update(|s| match end {
+        Ok((device_name, folder_id)) => {
             s.phase = Phase::Joined;
             s.clear_error();
-            s.device_name = Some(joined.device_name.clone()).filter(|n| !n.is_empty());
-            s.folder_id = joined.folder_id;
+            s.device_name = Some(device_name.clone()).filter(|n| !n.is_empty());
+            s.folder_id = *folder_id;
         }
         Err(err) => {
             s.phase = Phase::JoinFailed;
             s.fail(err);
         }
     });
+}
+
+/// Joins the console with `code` and takes over its settings. Blocks; runs
+/// outside any async runtime. With the join, the console that answered.
+fn join_now(console: Option<Console>, code: &str) -> Result<(Joined, Console), OnboardError> {
+    join_if(console, code, &|_| Ok(()))
+}
+
+/// [`join_now`], which takes over nothing of a server that `accept` refuses.
+fn join_if(console: Option<Console>, code: &str, accept: &Accept) -> Result<(Joined, Console), OnboardError> {
+    // The join of this code that runs tells the screens how it ends
+    let Some(_run) = JoinRun::start(code) else {
+        return Err(OnboardError::WrongState);
+    };
+    let result = join_with(console, code, accept);
+    show_join_end(&join_end(&result));
     result
 }
 
@@ -1156,7 +1206,10 @@ impl Drop for JoinRun {
     }
 }
 
-fn join_with(console: Option<Console>, code: &str) -> Result<(Joined, Console), OnboardError> {
+/// The last word on the server that answered a join.
+type Accept<'a> = dyn Fn(&Joined) -> Result<(), OnboardError> + 'a;
+
+fn join_with(console: Option<Console>, code: &str, accept: &Accept) -> Result<(Joined, Console), OnboardError> {
     let from_invite = console.is_some();
     let console = console.or_else(known_console).ok_or(OnboardError::NeedsServer)?;
     STATE.update(|s| {
@@ -1184,6 +1237,7 @@ fn join_with(console: Option<Console>, code: &str) -> Result<(Joined, Console), 
         .unwrap_or(Err(OnboardError::Server(0)))
     };
     let (joined, answered) = redeem_at(console, from_invite, redeem)?;
+    accept(&joined)?;
     STATE.update(|s| s.join_step = 1);
     #[cfg(any(target_os = "linux", windows))]
     if crate::headless::ENABLED {
@@ -1253,6 +1307,8 @@ fn apply_join(joined: &Joined, device_id: &str) -> Result<(), OnboardError> {
         changes.push((OPTION_CONSOLE.to_owned(), joined.console.clone()));
     }
     take_join_options(changes)?;
+    #[cfg(windows)]
+    companion::follow_move();
     let api = crate::get_api_server(
         joined.server.api_server.clone(),
         joined.server.id_server.clone(),
@@ -2392,6 +2448,10 @@ impl support::SupportHost for AppHost {
 /// Handles `--join <link or code>` and a support link as the only argument.
 /// None lets `core_main` go on.
 pub fn core_main_hook(args: &[String]) -> Option<Option<CoreMainAction>> {
+    #[cfg(windows)]
+    if companion_move::run(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        return Some(None);
+    }
     if let Some(action) = install_companion_command(args) {
         return Some(action);
     }
@@ -2511,6 +2571,11 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
         .or_else(known_console)
         .map(|c| c.host_port())
         .unwrap_or_default();
+    // An administrator, who names the server in the command
+    #[cfg(windows)]
+    if let Some(link) = invite.deep_link().filter(|_| companion::installed() && crate::core_main::is_root()) {
+        companion_move::offer(&link);
+    }
     match join_now(invite.console, &invite.code) {
         Ok((joined, answered)) => {
             say(&joined_line(&answered, &joined.device_name, &Config::get_id()));

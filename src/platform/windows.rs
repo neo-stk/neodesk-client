@@ -2239,7 +2239,7 @@ pub fn install_me(
     // Install in its window does (neodeskapp/neodesk#805); a setup file with
     // a join invite hands on the invite's server as the MSI's SERVER= does
     // (neodeskapp/neodesk#437). An installed Companion keeps the file it has
-    let files: Vec<(&str, String)> = crate::onboard::install_time_file(installed_companion_file()?, silent)
+    let files: Vec<(&str, String)> = crate::onboard::install_time_file(installed_companion_file()?)
         .map(|file| (crate::onboard::install_file::FILE_NAME, file.render()))
         .into_iter()
         .collect();
@@ -3516,6 +3516,13 @@ pub fn check_super_user_permission() -> ResultType<bool> {
     let exe = std::env::current_exe()?;
     let arguments = format!("--unlock-settings {}", std::process::id());
     Ok(installer_shell::run_elevated_and_wait(&exe, &arguments, false)? == 0)
+}
+
+/// Runs this app with `arguments` and administrator rights, for which Windows
+/// asks, and waits for its exit code. Err without the rights. It may show a
+/// question, which Windows would hide with a process started hidden.
+pub fn run_as_administrator(arguments: &str) -> ResultType<u32> {
+    installer_shell::run_elevated_and_wait(&std::env::current_exe()?, arguments, true)
 }
 
 pub fn elevate(arg: &str) -> ResultType<bool> {
@@ -5486,10 +5493,8 @@ fn run_after_run_cmds(silent: bool) {
         let exe = format!("{exe}");
         let mut args = vec!["/c", "timeout", "/t", "2", "&", exe.as_str()];
         // A setup file that carries an invite hands it to the installed client.
-        let join_link = crate::onboard::pending_join_deep_link();
-        if let Some(link) = join_link.as_deref() {
-            args.push(link);
-        }
+        let invite = invite_arguments();
+        args.extend(invite.iter().map(String::as_str));
         allow_err!(std::process::Command::new("cmd")
             .args(&args)
             // The setup file's name is not the installed client's
@@ -5618,14 +5623,14 @@ pub fn message_box(text: &str, copy_to_clipboard: bool) {
 
 /// Asks the administrator whether the server at `hosts` may use the service's
 /// full rights. No is the default answer. `confirmed`: the server proved that
-/// it has the key.
-pub fn ask_to_allow_server(hosts: &str, key: &str, confirmed: bool) -> bool {
+/// it has the key. `leaves`: the server the computer is on until then.
+pub fn ask_to_allow_server(hosts: &str, key: &str, confirmed: bool, leaves: Option<&str>) -> bool {
     let translate = |name: &str| crate::lang::translate(name.to_owned());
-    let mut text = format!(
-        "{}\n\n{}: {key}",
-        translate("nd-server-rights-ask").replacen("{}", hosts, 1),
-        translate("nd-set-key")
-    );
+    let mut text = translate("nd-server-rights-ask").replacen("{}", hosts, 1);
+    if let Some(server) = leaves {
+        text = format!("{text}\n\n{}", translate("nd-join-link-now").replacen("{}", server, 1));
+    }
+    text = format!("{text}\n\n{}: {key}", translate("nd-set-key"));
     if !confirmed {
         text = format!("{text}\n\n{}", translate("nd-server-rights-unsure"));
     }
@@ -6385,14 +6390,29 @@ pub fn update_installed_from_this_exe() -> ResultType<()> {
     Ok(())
 }
 
+/// How a setup file with an invite opens the installed app: with the link, and
+/// the Companion, which takes no such link from a page or a mail, with the
+/// word before it that a setup file brings it.
+fn invite_arguments() -> Vec<String> {
+    let link = crate::onboard::pending_join_deep_link();
+    let offer = link.is_some() && crate::onboard::is_companion_package();
+    offer.then(|| crate::onboard::companion_move::OFFER.to_owned()).into_iter().chain(link).collect()
+}
+
 /// Starts the installed client's window, for an exe of the same version, and
 /// hands it the invite of a setup file. The name of this process's own file
 /// stays here: with a setup file's name the installed client would open the
 /// install page.
 pub fn open_installed() {
+    use crate::install_standing::Standing;
     let (_, _, _, exe) = get_install_info();
+    // An older one, which its MSI updates, knows only links
+    let arguments = match installed_standing() {
+        Some((Standing::Same | Standing::Newer, _)) => invite_arguments(),
+        _ => crate::onboard::pending_join_deep_link().into_iter().collect(),
+    };
     allow_err!(std::process::Command::new(&exe)
-        .args(crate::onboard::pending_join_deep_link())
+        .args(arguments)
         .env_remove(PORTABLE_APPNAME_RUNTIME_ENV_KEY)
         .env_remove(crate::onboard::QUICK_SUPPORT_ENV)
         .creation_flags(CREATE_NO_WINDOW)

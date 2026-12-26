@@ -160,6 +160,23 @@ void main() {
     expect(unlocked, 1);
     expect(calls, ['guard:desk.fernhill.example', 'join']);
 
+    // The Companion on Windows: the question, and the join asks for the
+    // administrator itself.
+    calls.clear();
+    final move = guardServerChange(
+        'desk.fernhill.example', () async => calls.add('join'),
+        facts: () async => const JoinLinkFacts(
+            installed: true,
+            currentServer: '10.0.0.5:21116',
+            byAdministrator: true),
+        unlock: (_) async => unlocked++);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(NdButton, 'Join'));
+    await tester.pumpAndSettle();
+    await move;
+    expect(unlocked, 1);
+    expect(calls, ['join']);
+
     // The server it is on: no question.
     calls.clear();
     await guard('10.0.0.5', () async => calls.add('join'));
