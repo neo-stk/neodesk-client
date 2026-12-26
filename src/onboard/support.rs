@@ -51,6 +51,13 @@ pub trait SupportHost {
     fn set_grants(&self, grants: Grants);
     /// The session password the supporter connects with.
     fn password(&self) -> String;
+    /// Whether this app is registered at the applied server for this run:
+    /// its key is confirmed and it is online. Cleared when the server is
+    /// applied, so a stale registration at an earlier server never counts.
+    /// The password is handed over only once this is true (or the wait caps),
+    /// so the supporter isn't sent to connect while the device still shows
+    /// offline.
+    fn registered(&self) -> bool;
     /// True while a supporter is connected.
     fn in_session(&self) -> bool;
     /// The name of a connection that waits for the person to accept in the
@@ -87,6 +94,10 @@ pub(super) fn shown_company(own: Option<String>, redeemed: &str) -> Option<Strin
 pub struct Timing {
     pub poll: Duration,
     pub tick: Duration,
+    /// After Allow, how long to wait for the device to register before the
+    /// password is handed over anyway. Caps the wait so a server that never
+    /// answers behaves as it did before (the password still goes out).
+    pub register_wait: Duration,
 }
 
 impl Default for Timing {
@@ -94,6 +105,7 @@ impl Default for Timing {
         Self {
             poll: Duration::from_secs(5),
             tick: Duration::from_millis(250),
+            register_wait: Duration::from_secs(15),
         }
     }
 }
@@ -440,6 +452,13 @@ pub fn run(
 
     let mut handed_over = String::new();
     let mut next_try = Instant::now();
+    // Hand the password over only once this device is registered at the
+    // applied server (neo-stk/neodesk-client#520): until then the console
+    // would tell the supporter to connect while the device still shows
+    // offline. Cap the wait so a server that never confirms the registration
+    // behaves as before and the password still goes out.
+    let registered_deadline = Instant::now() + timing.register_wait;
+    let mut capped_logged = false;
     loop {
         // A Stop that came during a request goes first: no password and no
         // phase may follow it.
@@ -453,16 +472,29 @@ pub fn run(
             return after_session(&session);
         }
         let password = host.password();
-        if !password.is_empty() && password != handed_over && Instant::now() >= next_try {
-            match runtime.block_on(session.hand_over(&password)) {
-                Ok(()) => handed_over = password,
-                Err(OnboardError::SessionEnded) => {
-                    end_here(None);
-                    return after_session(&session);
-                }
-                Err(err) => {
-                    log::warn!("Quick support password not handed over: {}", err.code());
-                    next_try = Instant::now() + timing.poll;
+        let due = !password.is_empty() && password != handed_over && Instant::now() >= next_try;
+        if due {
+            // Ask whether the device is registered only while a password still
+            // waits, and the cap first so registered() short-circuits: for the
+            // installed Companion it is a request over the pipe, and asking it
+            // every tick (also after the password went over or during Stop)
+            // would load the service and could hold Stop up.
+            let past_cap = Instant::now() >= registered_deadline;
+            if past_cap && !capped_logged {
+                capped_logged = true;
+                log::warn!("Quick support: the device did not register within the wait; handing the password over anyway");
+            }
+            if past_cap || host.registered() {
+                match runtime.block_on(session.hand_over(&password)) {
+                    Ok(()) => handed_over = password,
+                    Err(OnboardError::SessionEnded) => {
+                        end_here(None);
+                        return after_session(&session);
+                    }
+                    Err(err) => {
+                        log::warn!("Quick support password not handed over: {}", err.code());
+                        next_try = Instant::now() + timing.poll;
+                    }
                 }
             }
         }
