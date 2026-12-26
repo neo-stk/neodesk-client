@@ -126,8 +126,9 @@ def registry(name):
 
 
 def firewall():
+    # Without a rule PowerShell ends with 1
     return ps(f"Get-NetFirewallRule -DisplayName '{SERVICE} Service' -ErrorAction SilentlyContinue | Sort-Object Name | "
-              "ForEach-Object { \"$($_.Name) $($_.Direction) $($_.Action) $($_.Enabled) $(($_ | Get-NetFirewallApplicationFilter).Program)\" }")
+              "ForEach-Object { \"$($_.Name) $($_.Direction) $($_.Action) $($_.Enabled) $(($_ | Get-NetFirewallApplicationFilter).Program)\" }", check=False)
 
 
 class World:
@@ -212,7 +213,11 @@ class World:
             def log_message(self, *args):
                 pass
 
-        front = http.server.ThreadingHTTPServer(("127.0.0.1", 8443), Files)
+        class Server(http.server.ThreadingHTTPServer):
+            def handle_error(self, *args):
+                """The updater hangs up once, then asks with Windows' certificates."""
+
+        front = Server(("127.0.0.1", 8443), Files)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
         front.socket = context.wrap_socket(front.socket, server_side=True, do_handshake_on_connect=False)
@@ -280,7 +285,7 @@ class Computer:
         logs = sorted((DATA / "log").rglob("*.log"), key=lambda p: p.stat().st_mtime)[-3:] if DATA.exists() else []
         records = {p.name: p.read_text(errors="replace") for p in UPDATE.glob("*.json")} if UPDATE.exists() else {}
         return "\n".join([f"services {service(SERVICE)} {service(WATCHER)}", f"program {self.installed() if BIN.exists() else 'none'}",
-                          f"records {records}", f"processes {processes()}",
+                          f"records {records}", f"settings {SETTINGS.read_text() if SETTINGS.exists() else 'none'}", f"processes {processes()}",
                           f"folder {[str(p.relative_to(DIR)) for p in DIR.rglob('*')] if DIR.exists() else []}"]
                          + [f"== {p}\n" + "\n".join(p.read_text(errors="replace").splitlines()[-30:]) for p in logs])
 
@@ -590,7 +595,7 @@ def by_hand(step, *args, name):
         time.sleep(8)
         assert c.installed() == c.world.old and c.nothing_left(), c.standing()
         c.ends(c.world.old)
-        assert not UPDATE.exists() or [p.name for p in UPDATE.iterdir()] in ([], ["lock"], ["state.json"], ["lock", "state.json"]), list(UPDATE.iterdir())
+        assert not UPDATE.exists() or [p.name for p in UPDATE.iterdir()] in ([], ["lock"], ["state.json"], ["lock", "state.json"]), c.standing()
     case(name)(run)
 
 

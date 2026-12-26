@@ -146,6 +146,11 @@ impl Every {
         now >= self.next
     }
 
+    /// How long it is until the next try.
+    pub fn left(&self, now: Instant) -> Duration {
+        self.next.saturating_duration_since(now)
+    }
+
     /// The next try after the one at `now`: up to a sixth later than
     /// `every`. After a failed check sooner, twice as long each time.
     pub fn tried(&mut self, now: Instant, ok: bool) {

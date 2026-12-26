@@ -340,6 +340,10 @@ fn run(place: &Place) {
     }
     let (first, every) = pace();
     let mut schedule = Every::new(Instant::now(), first, every);
+    log::info!(
+        "The first look for a new version is in {} s, if updates are on",
+        schedule.left(Instant::now()).as_secs()
+    );
     let mut stuck = false;
     let mut settled = false;
     loop {
