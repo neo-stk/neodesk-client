@@ -1390,7 +1390,7 @@ class FfiModel with ChangeNotifier {
       setShowMyCursor(bind.sessionGetToggleOptionSync(
           sessionId: sessionId, arg: kOptionToggleShowMyCursor));
     }
-    if (connType == ConnType.defaultConn || connType == ConnType.viewCamera) {
+    if (connTypeHasPlatformAdditions(connType)) {
       final platformAdditions = evt['platform_additions'];
       if (platformAdditions != null && platformAdditions != '') {
         try {
@@ -3632,6 +3632,14 @@ enum ConnType {
   viewCamera,
   terminal
 }
+
+// Whether a connection of this type carries the other device's
+// `platform_additions`. File transfer needs it too, for `nd_skip_unreadable`
+// so a folder's hidden files come along even when the pane hides them (#515).
+bool connTypeHasPlatformAdditions(ConnType? connType) =>
+    connType == ConnType.defaultConn ||
+    connType == ConnType.viewCamera ||
+    connType == ConnType.fileTransfer;
 
 /// Flutter state manager and data communication with the Rust core.
 class FFI {
