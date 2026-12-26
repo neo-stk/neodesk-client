@@ -26,7 +26,8 @@ case "$ARCH" in
 esac
 # A build for the updater's tests takes its releases from an address in a
 # file (Cargo.toml, update-test). Only test-update/build.sh packs one.
-if [ -z "${UPDATE_TEST_BUILD:-}" ] && grep -aq NEODESK-UPDATE-TEST-ONLY-BUILD "$BIN"; then
+# It is told by a mark, and by the path of that file should a linker drop it.
+if [ -z "${UPDATE_TEST_BUILD:-}" ] && grep -aqF -e NEODESK-UPDATE-TEST-ONLY-BUILD -e /etc/neodesk/update-test.json "$BIN"; then
   echo "build-packages.sh: $BIN was built with --features update-test" >&2; exit 2
 fi
 mkdir -p "$OUT"

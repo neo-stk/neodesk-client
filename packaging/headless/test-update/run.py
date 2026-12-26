@@ -132,7 +132,7 @@ class Computer:
     def standing(self):
         return self(
             f"echo version $(neodesk --version); systemctl show neodesk {WATCHER} -p Id,ActiveState,SubState,NRestarts; "
-            f"for f in {DATA}/*.json {DATA}/waited; do echo \"$f $(cat $f)\"; done; ls -R {STAGE}; "
+            f"for f in {DATA}/*.json; do echo \"$f $(cat $f)\"; done; ls -R {STAGE}; "
             f"journalctl -u neodesk -u {WATCHER} --no-pager | tail -15; "
             "tail -n 25 $(ls -t /root/.local/share/logs/*/server/*.log /root/.local/share/logs/*/update-verify/*.log 2>/dev/null | head -2)",
             check=False)
@@ -450,6 +450,102 @@ def away(c):
     # Not failed, so the next look installs it
     c.settings()
     c("systemctl restart neodesk")
+    c.ends(c.world.new)
+
+
+def fill(folder):
+    """Leaves no room for a single file there."""
+    return f"dd if=/dev/zero of={folder}/fill bs=64k 2>/dev/null; dd if=/dev/zero of={folder}/fill2 bs=4k 2>/dev/null; ! echo x > {folder}/probe; rm -f {folder}/probe"
+
+
+@case("full-var", "broken")
+def full_var(c):
+    """/var takes nothing any more once the new version is about to come."""
+    c(f"mkdir -p -m 700 {DATA} && mount -t tmpfs -o size=256k,mode=700 tmpfs {DATA}")
+    c.settings(stop_at="watched")
+    c.policy("Y")
+    c.stopped_at("watched")
+    c(fill(DATA))
+    c.say("/var is full: " + c(f"df --output=size,avail {DATA} | tail -1 | xargs"))
+    c.settings()
+    c.ends(c.world.old, "failed", within=90, reason="did not keep running")
+    assert c.failed() == c.world.new
+    c.watcher_said("goes back to", "The way back isn't noted: No space left on device", f"{c.world.old} is back")
+
+
+@case("full-disk", "broken")
+def full_disk(c):
+    """The program and /var lie on one disk, and what filled it takes every
+    byte that gets free: there is no room for a copy of the backup."""
+    c("mkdir /t && mount -t tmpfs -o size=$(( $(du -sm /usr/bin | cut -f1) + 180 ))m,mode=755 tmpfs /t && cp -a /usr/bin/. /t/ && "
+      f"mkdir -m 700 /t/.var && mount --move /t /usr/bin && mkdir -p -m 700 {DATA} && mount --bind /usr/bin/.var {DATA}")
+    c.settings(stop_at="watched")
+    c("systemctl restart neodesk")
+    c.policy("Y")
+    c.stopped_at("watched")
+    c(fill("/usr/bin"))
+    sh("docker", "exec", "-d", c.name, "sh", "-c", "while [ ! -e /tmp/enough ]; do cat /dev/zero >> /usr/bin/fill3; sleep 0.1; done 2>/dev/null")
+    c.say("the disk is full: " + c("df -m --output=size,avail /usr/bin | tail -1 | xargs"))
+    c.settings()
+    c.wait("the old version is back", lambda: c.running() == c.world.old and c(f"[ ! -e {STAGE} ] && echo y"), 90)
+    c.watcher_said("it is put back itself", f"{c.world.old} is back")
+    c("touch /tmp/enough; sleep 0.5; rm -f /usr/bin/fill*")
+    # Nothing could be written down, not even that it failed: tried again
+    c.wait("the console hears no more of an update", lambda: c.state()["state"] != "updating")
+    c.joined_since_now()
+    c.say(f"{c.running()} runs, console: {json.dumps(c.state())}")
+
+
+@case("watcher-ended", "mute")
+def watcher_ended(c):
+    """The watcher gets a SIGTERM. The new version doesn't start it again."""
+    c.settings(unregistered=15)
+    c.policy("Y")
+    # That program answers nothing, not even --version: it is told by its size
+    c.wait("the new version is on trial", lambda: c(
+        "[ $(stat -c %s /usr/bin/neodesk) -lt 9000000 ] && cmp /proc/$(systemctl show neodesk -p MainPID --value)/exe /usr/bin/neodesk && echo y"))
+    pid = c(f"systemctl show {WATCHER} -p MainPID --value")
+    c(f"kill -TERM {pid}")
+    c.say(f"SIGTERM to the watcher, process {pid}")
+    c.ends(c.world.old, "failed", within=90, reason="could not register, the one before could")
+
+
+@case("damaged-record", "broken")
+def damaged(c):
+    """The record of the trial doesn't read, and the new version doesn't start."""
+    c.settings(stop_at="watched")
+    c.policy("Y")
+    c.stopped_at("watched")
+    c(f"echo '{{' > {DATA}/trial.json; systemctl kill -s KILL {WATCHER} || kill -9 $(systemctl show {WATCHER} -p MainPID --value)")
+    c.settings()
+    c.wait("the new program is in place", lambda: c("head -c2 /usr/bin/neodesk") == "#!")
+    time.sleep(20)
+    kept = c(f"{STAGE}/old/neodesk --version", check=False)
+    assert kept == c.world.old, f"the backup is gone: {kept}\n{c.standing()}"
+    told = c.state()
+    assert told["state"] == "failed" and f"{STAGE}/old" in told["reason"], told
+    c.say(f"the backup is still there, console: {json.dumps(told)}")
+    # What a person does with it. The next look comes later: nothing marked it
+    c.settings(first=600, every=600)
+    c(f"install -m 755 {STAGE}/old/neodesk /usr/bin/neodesk && rm {DATA}/trial.json && systemctl restart neodesk")
+    c.ends(c.world.old, "failed", unit_new=True, within=90, reason="is damaged")
+
+
+@case("swap-keeps-failing")
+def swap_fails(c):
+    """Nothing may take the place of the program, as after chattr +i."""
+    c("mount --bind /usr/bin/neodesk /usr/bin/neodesk")
+    pid = c("systemctl show neodesk -p MainPID --value")
+    c.policy("Y")
+    c.wait("the console is told", lambda: c.state()["state"] == "cannot_update")
+    time.sleep(30)
+    loads = [a for a in c.looked_for_releases() if a["path"].endswith(".tar.gz")]
+    looks = [a for a in c.looked_for_releases() if a["path"].endswith("releases.json")]
+    assert len(loads) == 1 and len(looks) > 2, f"{len(loads)} downloads in {len(looks)} looks"
+    assert c("systemctl show neodesk -p MainPID --value") == pid and c.running() == c.world.old
+    c.say(f"{len(looks)} looks at the list, 1 download, console: {json.dumps(c.state())}")
+    # A day later
+    c(f"umount /usr/bin/neodesk; rm {DATA}/not-installed.json; systemctl restart neodesk")
     c.ends(c.world.new)
 
 
