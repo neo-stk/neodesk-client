@@ -162,6 +162,11 @@ fn fixed_text(key: &str, now: &str, headless: bool) -> String {
     if headless {
         format!("{key} was set when this computer joined its server and stays \"{now}\". To change it, join again: --enroll with the new values.")
     } else {
+        // A managed Linux Desktop joined its server too, with sudo neodesk
+        // --join, not an installer run.
+        #[cfg(target_os = "linux")]
+        return format!("{key} was set when this computer joined its server and stays \"{now}\". To change it, join again: sudo neodesk --join with the new values.");
+        #[cfg(not(target_os = "linux"))]
         format!("{key} was set when NeoDesk Companion was installed and stays \"{now}\". To change it, run the installer again with the new values.")
     }
 }
@@ -197,7 +202,9 @@ fn apply_to(
 /// with SERVER= writes the file without companion=Y: there the server is a
 /// preset the person can change later ([`apply_server_preset`]).
 fn fixes_server(file: &InstallFile, headless: bool) -> bool {
-    file.companion || headless
+    // A managed Linux Desktop fixes its server from the file as well, marked
+    // product=desktop in place of companion=Y (install_file.rs).
+    file.companion || headless || cfg!(target_os = "linux") && file.is_desktop()
 }
 
 use crate::server_rights::PRESET_TAKEN;
@@ -995,6 +1002,28 @@ group=4
         assert!(hard.is_empty());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_desktop_file_fixes_the_server_without_making_a_companion() {
+        let file = InstallFile::parse(
+            "product=desktop
+server=desk-test.example.com:21116
+key=a2V5
+api=https://desk-test.example.com
+",
+        );
+        let (mut hard, mut fixed) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+        apply_to(&file, false, &mut hard, &mut fixed);
+        let get = |key: &str| fixed.get(key).map(String::as_str);
+        assert_eq!(get(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER), Some("desk-test.example.com:21116"));
+        assert_eq!(get(keys::OPTION_KEY), Some("a2V5"));
+        assert_eq!(get(keys::OPTION_API_SERVER), Some("https://desk-test.example.com"));
+        // product=desktop is not companion=Y: the managed desktop keeps its
+        // own window and is never made incoming-only.
+        assert!(hard.is_empty(), "a managed desktop is no Companion: {hard:?}");
+        assert!(!fixed.contains_key("conn-type"), "a managed desktop is not incoming-only");
+    }
+
     #[test]
     fn a_setting_fixed_by_joining_says_how_to_change_it() {
         let key = "test-fixed-by-joining";
@@ -1008,6 +1037,11 @@ group=4
         config::OVERWRITE_SETTINGS.write().unwrap().remove(key);
         assert!(why.is_some_and(|why| why.contains(key) && why.contains("https://a.example")));
         assert!(fixed_text(key, "", true).contains("--enroll"));
+        // A non-headless install is the Mac/Windows Companion's installer,
+        // but a managed Linux Desktop joined with sudo neodesk --join.
+        #[cfg(target_os = "linux")]
+        assert!(fixed_text(key, "", false).contains("--join"));
+        #[cfg(not(target_os = "linux"))]
         assert!(fixed_text(key, "", false).contains("installer"));
     }
 

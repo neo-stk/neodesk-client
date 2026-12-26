@@ -243,12 +243,26 @@ fn paired_now() -> Option<Paired> {
 fn managed_install_file_text() -> Option<String> {
     let path = crate::headless::install_file_path();
     match crate::platform::managed_file::read(&path) {
-        Ok(text) => text,
+        Ok(text) => {
+            *LINUX_FILE_SAID.lock().unwrap() = String::new();
+            text
+        }
         Err(why) => {
-            log::warn!("root channel: {} does not count: {why}", path.display());
+            // paired_now() runs on every question of the app and every look
+            // for a server, so the same reason is logged only once.
+            let mut said = LINUX_FILE_SAID.lock().unwrap();
+            if *said != why {
+                log::warn!("root channel: {} does not count: {why}", path.display());
+                *said = why;
+            }
             None
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+lazy_static::lazy_static! {
+    static ref LINUX_FILE_SAID: Mutex<String> = Mutex::new(String::new());
 }
 
 /// Why the service may no longer work for `paired`: the file names another
@@ -311,8 +325,9 @@ fn service_key_is_private(path: &std::path::Path) -> bool {
 }
 
 /// The service's signature of `text`, for a process that runs as root. None
-/// without a key: this one makes none, which is the service's to do.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// without a key: this one makes none, which is the service's to do. Only the
+/// Mac's signed-out shell signs this way; Linux reaches it from nowhere.
+#[cfg(target_os = "macos")]
 pub fn service_signature(text: &[u8]) -> Option<String> {
     let path = service_key_path();
     let kept = service_key_is_private(&path).then(|| std::fs::read(&path).ok())??;
