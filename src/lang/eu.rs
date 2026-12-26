@@ -1029,6 +1029,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-cm-perm-block", "Nire sagua eta teklatua blokeatu"),
         ("nd-cm-perm-privacy", "Nire pantaila beltzez estali"),
         ("nd-cm-allow-elevated", "Baimendu administratzaile-eskubideekin"),
+        ("nd-cm-elevate-failed", "Ezin izan dira administratzaile-eskubideak lortu. Saiatu berriro eta aukeratu Bai Windows-ek galdetzean."),
         ("nd-cm-connected-for", "Konektatuta: {}"),
         ("nd-cm-tab-access", "Sarbidea"),
         ("nd-cm-tab-files", "Fitxategiak"),

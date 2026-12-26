@@ -1029,6 +1029,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-cm-perm-block", "Estää hiireni ja näppäimistöni"),
         ("nd-cm-perm-privacy", "Pimentää näyttöni"),
         ("nd-cm-allow-elevated", "Salli järjestelmänvalvojan oikeuksin"),
+        ("nd-cm-elevate-failed", "Järjestelmänvalvojan oikeuksia ei saatu. Yritä uudelleen ja valitse Kyllä, kun Windows kysyy."),
         ("nd-cm-connected-for", "Yhdistetty {}"),
         ("nd-cm-tab-access", "Oikeudet"),
         ("nd-cm-tab-files", "Tiedostot"),

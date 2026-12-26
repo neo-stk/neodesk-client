@@ -1029,6 +1029,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-cm-perm-block", "Blocare su ratu e su tecladu meos"),
         ("nd-cm-perm-privacy", "Fàghere nieddu s'ischermu meu"),
         ("nd-cm-allow-elevated", "Permite cun deretos de amministradore"),
+        ("nd-cm-elevate-failed", "Non s'ant otentu sos deretos de amministradore. Torra a proare e sèbera Eja cando Windows lu preguntat."),
         ("nd-cm-connected-for", "Connessu dae {}"),
         ("nd-cm-tab-access", "Permissos"),
         ("nd-cm-tab-files", "Documentos"),

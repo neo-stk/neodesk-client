@@ -1558,6 +1558,10 @@ pub mod connection_manager {
             self.push_event("show_elevation", &[("show", &show.to_string())]);
         }
 
+        fn elevation_failed(&self) {
+            self.push_event::<&str>("elevation_failed", &[]);
+        }
+
         fn update_voice_call_state(&self, client: &crate::ui_cm_interface::Client) {
             let client_json = serde_json::to_string(&client).unwrap_or("".into());
             // send to Android service, active notification no matter UI is shown or not.

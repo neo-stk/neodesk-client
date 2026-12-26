@@ -1029,6 +1029,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-cm-perm-block", "Менің тінтуірім мен пернетақтамды бұғаттау"),
         ("nd-cm-perm-privacy", "Экранымды қараңғылау"),
         ("nd-cm-allow-elevated", "Әкімші құқықтарымен рұқсат ету"),
+        ("nd-cm-elevate-failed", "Әкімші құқықтары алынбады. Қайталап көріп, Windows сұрағанда «Иә» таңдаңыз."),
         ("nd-cm-connected-for", "Қосылғанына {}"),
         ("nd-cm-tab-access", "Рұқсаттар"),
         ("nd-cm-tab-files", "Файлдар"),
