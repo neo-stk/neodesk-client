@@ -847,6 +847,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-wazuh-taken-over", "NeoDesk-palvelimesi hallitsee nyt tämän tietokoneen Wazuh-agenttia. Aiemmin sitä hallitsi edellinen palvelimesi."),
         ("nd-join-leave-password", "Vanhan palvelimen tälle tietokoneelle asettama salasana poistetaan. Jos uusi palvelin ei aseta salasanaa, aseta oma kohdassa Asetukset, Turvallisuus."),
         ("nd-console-password-ended", "Aiemman palvelimesi tälle tietokoneelle asettama salasana poistettiin. Voit asettaa oman kohdassa Asetukset, Turvallisuus."),
+        ("nd-home-password-again", "Aseta tämän tietokoneen pysyvä salasana uudelleen kohdassa Asetukset, Turvallisuus."),
         ("nd-join", "Liity"),
         ("nd-join-a-server", "Liity palvelimeen"),
         ("nd-home-this-computer", "Tämä tietokone"),

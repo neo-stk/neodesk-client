@@ -847,6 +847,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-wazuh-taken-over", "Šio kompiuterio „Wazuh“ agentą dabar valdo jūsų „NeoDesk“ serveris. Anksčiau jį valdė ankstesnis jūsų serveris."),
         ("nd-join-leave-password", "Slaptažodis, kurį šiam kompiuteriui nustatė senasis serveris, bus pašalintas. Jei naujasis serveris jokio nenustatys, nustatykite savo skiltyje Nustatymai, Sauga."),
         ("nd-console-password-ended", "Slaptažodis, kurį šiam kompiuteriui nustatė ankstesnis jūsų serveris, pašalintas. Savo galite nustatyti skiltyje Nustatymai, Sauga."),
+        ("nd-home-password-again", "Iš naujo nustatykite nuolatinį šio kompiuterio slaptažodį skiltyje Nustatymai, Sauga."),
         ("nd-join", "Prijungti"),
         ("nd-join-a-server", "Prijungti prie serverio"),
         ("nd-home-this-computer", "Šis kompiuteris"),

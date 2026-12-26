@@ -847,6 +847,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-wazuh-taken-over", "Su serbidore NeoDesk tuo gestit como s'agente Wazuh de custu elaboradore. In antis lu gestiat su serbidore tuo de in antis."),
         ("nd-join-leave-password", "Sa crae chi su serbidore betzu at impostadu pro custu elaboradore at a èssere bogada. Si su serbidore nou no nde impostat, imposta sa tua in Impostatziones, Seguresa."),
         ("nd-console-password-ended", "Sa crae chi su serbidore tuo de in antis aiat impostadu pro custu elaboradore est istada bogada. Nde podes impostare una tua in Impostatziones, Seguresa."),
+        ("nd-home-password-again", "Imposta torra sa crae permanente de custu elaboradore in Impostatziones, Seguresa."),
         ("nd-join", "Aderi"),
         ("nd-join-a-server", "Aderi a unu serbidore"),
         ("nd-home-this-computer", "Custu elaboradore"),

@@ -2123,6 +2123,23 @@ fn is_logon_screen_props(props: &str, login_account: impl FnOnce() -> bool) -> b
 }
 
 #[cfg(test)]
+mod administrator_tests {
+    use super::is_administrator;
+
+    #[test]
+    fn an_administrator_is_root_or_in_sudo_or_wheel() {
+        assert!(is_administrator(0));
+        // An account the system doesn't know
+        assert!(!is_administrator(4_000_000_123));
+        let uid = nix::unistd::getuid();
+        let groups = std::process::Command::new("id").args(["-Gn", &uid.to_string()]).output().unwrap();
+        let groups = String::from_utf8_lossy(&groups.stdout).into_owned();
+        let member = groups.split_whitespace().any(|name| name == "sudo" || name == "wheel");
+        assert_eq!(is_administrator(uid.as_raw()), uid.is_root() || member, "{groups}");
+    }
+}
+
+#[cfg(test)]
 mod logon_screen_tests {
     use super::is_logon_screen_props;
 
@@ -2150,6 +2167,28 @@ mod logon_screen_tests {
 
 pub fn is_root() -> bool {
     crate::username() == "root"
+}
+
+/// Whether the account `uid` is an administrator of this computer: root, or a
+/// member of sudo or wheel. The system is asked, so the account's primary group
+/// and the groups of a directory (LDAP, SSSD) count. An account or a group that
+/// can't be read is no administrator.
+pub(crate) fn is_administrator(uid: u32) -> bool {
+    use nix::unistd::{getgrouplist, Group, Uid, User};
+    if uid == 0 {
+        return true;
+    }
+    let groups = || {
+        let user = User::from_uid(Uid::from_raw(uid)).ok()??;
+        getgrouplist(&std::ffi::CString::new(user.name).ok()?, user.gid).ok()
+    };
+    let Some(groups) = groups() else {
+        log::warn!("The groups of the account {uid} can't be read: it counts as no administrator");
+        return false;
+    };
+    ["sudo", "wheel"]
+        .iter()
+        .any(|name| matches!(Group::from_name(name), Ok(Some(group)) if groups.contains(&group.gid)))
 }
 
 fn is_opensuse() -> bool {

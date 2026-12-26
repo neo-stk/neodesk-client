@@ -7,6 +7,7 @@ import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart'
     show
         consolePasswordEndedLine,
         orgApprovalLine,
+        passwordAgainLine,
         unattendedOffLine,
         wazuhNoticeLine;
 import 'package:flutter_test/flutter_test.dart';
@@ -56,6 +57,18 @@ void main() {
     expect(consolePasswordEndedLine('ended', permanentSet: true), isNull);
     expect(consolePasswordEndedLine('active', permanentSet: true), isNull);
     expect(consolePasswordEndedLine('', permanentSet: false), isNull);
+  });
+
+  test('the home page asks once for a password a first install left', () {
+    useLanguage('de');
+    expect(passwordAgainLine('show', permanentSet: false),
+        'Lege das permanente Passwort für diesen Computer unter Einstellungen, Sicherheit noch einmal fest.');
+    useLanguage('en');
+    expect(passwordAgainLine('show', permanentSet: false),
+        'Set the permanent password for this computer again under Settings, Security.');
+    expect(passwordAgainLine('show', permanentSet: true), isNull);
+    expect(passwordAgainLine('closed', permanentSet: false), isNull);
+    expect(passwordAgainLine('', permanentSet: false), isNull);
   });
 
   test('the home page says what became of a former server\'s Wazuh agent', () {

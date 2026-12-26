@@ -59,7 +59,9 @@ fn settled(text: &str, by_administrator: bool) -> ResultType<String> {
     Ok(toml::to_string(&settings)?)
 }
 
-fn is_administrator(uid: u32) -> bool {
+/// Whether the account `uid` is root or in the Mac's group of administrators.
+/// An account that can't be read is not.
+pub(crate) fn is_administrator(uid: u32) -> bool {
     if uid == 0 {
         return true;
     }

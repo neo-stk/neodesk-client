@@ -108,6 +108,7 @@ NOT_TEXT = {
     "nd-fleet-resources": "src/fleet/resources.rs STATE_OPTION",
     "nd-fleet-runs": "src/fleet/mod.rs LEDGER_OPTION",
     "nd-update-notice-closed": "desktop_home_page.dart local option",
+    "nd-password-notice": "local option, whether the home page asks for the password again",
     "nd-org-managed": "onboard/mod.rs OPTION_ORG_MANAGED",
     "nd-org-session-rules": "onboard/companion.rs SESSION_RULES_OPTION",
     "nd-org-shell": "headless.rs OPTION_ORG_SHELL, the shell rules of the organization's policy",

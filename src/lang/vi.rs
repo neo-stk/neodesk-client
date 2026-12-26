@@ -847,6 +847,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-wazuh-taken-over", "Máy chủ NeoDesk của bạn hiện quản lý agent Wazuh trên máy tính này. Trước đó máy chủ cũ của bạn quản lý nó."),
         ("nd-join-leave-password", "Mật khẩu mà máy chủ cũ đặt cho máy tính này sẽ bị xóa. Nếu máy chủ mới không đặt mật khẩu nào, hãy đặt mật khẩu của riêng bạn trong Cài đặt, Bảo mật."),
         ("nd-console-password-ended", "Mật khẩu mà máy chủ trước đây của bạn đặt cho máy tính này đã bị xóa. Bạn có thể đặt mật khẩu của riêng mình trong Cài đặt, Bảo mật."),
+        ("nd-home-password-again", "Đặt lại mật khẩu vĩnh viễn cho máy tính này trong Cài đặt, Bảo mật."),
         ("nd-join", "Tham gia"),
         ("nd-join-a-server", "Tham gia máy chủ"),
         ("nd-home-this-computer", "Máy tính này"),

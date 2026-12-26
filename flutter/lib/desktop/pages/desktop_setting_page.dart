@@ -3293,6 +3293,16 @@ String? consolePasswordEndedLine(String option, {required bool permanentSet}) =>
     option.trim() == 'ended' && !permanentSet
         ? tr('nd-console-password-ended')
         : null;
+
+/// The person's local option for [passwordAgainLine]: "show" from a first
+/// install that left their permanent password (src/server.rs PASSWORD_NOTICE),
+/// "closed" for good after the notice was closed or a password was set.
+const kOptionNdPasswordNotice = 'nd-password-notice';
+
+/// That the permanent password has to be set again, until the computer has
+/// one; null otherwise.
+String? passwordAgainLine(String option, {required bool permanentSet}) =>
+    option == 'show' && !permanentSet ? tr('nd-home-password-again') : null;
 /// What became of the Wazuh agent a former server managed on this computer:
 /// "taken-over" or "removed" until the notice is closed
 /// (src/fleet/wazuh/mod.rs NOTICE_OPTION).

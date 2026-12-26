@@ -847,6 +847,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-wazuh-taken-over", "Zure NeoDesk zerbitzariak kudeatzen du orain ordenagailu honetako Wazuh agentea. Lehen zure aurreko zerbitzariak kudeatzen zuen."),
         ("nd-join-leave-password", "Zerbitzari zaharrak ordenagailu honetarako ezarritako pasahitza kenduko da. Zerbitzari berriak ez badu bat ezartzen, ezarri zurea Ezarpenak, Segurtasuna atalean."),
         ("nd-console-password-ended", "Aurreko zerbitzariak ordenagailu honetarako ezarritako pasahitza kendu da. Zurea ezar dezakezu Ezarpenak, Segurtasuna atalean."),
+        ("nd-home-password-again", "Ezarri berriro ordenagailu honen betirako pasahitza Ezarpenak, Segurtasuna atalean."),
         ("nd-join", "Batu"),
         ("nd-join-a-server", "Batu zerbitzari batera"),
         ("nd-home-this-computer", "Ordenagailu hau"),

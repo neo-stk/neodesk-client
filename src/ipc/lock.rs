@@ -26,6 +26,9 @@ pub(crate) struct Peer {
     /// session host: the only peer allowed to pass a console password the
     /// root login-window process applied (neo-stk/neodesk#472).
     is_root: bool,
+    /// The account of the other end, by the socket's peer credentials.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    uid: Option<u32>,
 }
 
 /// The listener of the tests that holds the lock as the service on
@@ -39,9 +42,13 @@ pub(crate) const TEST_LOCKED_POSTFIX: &str = "_nd_settings_lock";
 pub(crate) const TEST_SERVICE_POSTFIX: &str = "_nd_settings_lock_service";
 
 /// The listener of the tests that is the root service at `_service` for a
-/// peer it started: the person's server process.
+/// peer it started: the server process of a person who is no administrator.
 #[cfg(test)]
 pub(crate) const TEST_SESSION_HOST_POSTFIX: &str = "_nd_session_host_service";
+
+/// The same for the server process of an administrator.
+#[cfg(test)]
+pub(crate) const TEST_ADMIN_SESSION_HOST_POSTFIX: &str = "_nd_admin_session_host_service";
 
 /// The listener of the tests that is the root service at `_service` for a
 /// root peer: the login-window process (neo-stk/neodesk#472).
@@ -59,15 +66,20 @@ impl Peer {
                 holds_lock: true,
                 privileged: true,
                 is_root: true,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                uid: stream.peer_uid(),
             };
         }
         #[cfg(test)]
-        if postfix == TEST_SESSION_HOST_POSTFIX {
+        if postfix == TEST_SESSION_HOST_POSTFIX || postfix == TEST_ADMIN_SESSION_HOST_POSTFIX {
             return Self {
                 pid: stream.peer_pid(),
                 holds_lock: true,
                 privileged: true,
                 is_root: false,
+                // An ID without administrator rights on every system, or root's
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                uid: Some(if postfix == TEST_SESSION_HOST_POSTFIX { 65534 } else { 0 }),
             };
         }
         #[cfg(test)]
@@ -77,6 +89,8 @@ impl Peer {
                 holds_lock: true,
                 privileged: false,
                 is_root: false,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                uid: stream.peer_uid(),
             };
         }
         #[cfg(windows)]
@@ -92,6 +106,7 @@ impl Peer {
                 holds_lock,
                 privileged: holds_lock && stream.peer_uid() == Some(0),
                 is_root: holds_lock && stream.peer_uid() == Some(0),
+                uid: stream.peer_uid(),
             };
         }
         // The root service, which takes the config of its own server
@@ -113,6 +128,7 @@ impl Peer {
                 holds_lock,
                 privileged: holds_lock && (uid == Some(0) || session_host()),
                 is_root: holds_lock && uid == Some(0),
+                uid,
             };
         }
         Self {
@@ -120,6 +136,8 @@ impl Peer {
             holds_lock: false,
             privileged: false,
             is_root: false,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            uid: None,
         }
     }
 
@@ -145,6 +163,21 @@ impl Peer {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn is_service_peer(&self) -> bool {
         self.holds_lock && self.privileged
+    }
+
+    /// Whether the account at the other end is root or an administrator of
+    /// this computer. On a thread of its own: a directory of accounts in the
+    /// network may take its time.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) async fn is_administrator(&self) -> bool {
+        let Some(uid) = self.uid else {
+            return false;
+        };
+        #[cfg(target_os = "linux")]
+        let check = move || crate::platform::linux::is_administrator(uid);
+        #[cfg(target_os = "macos")]
+        let check = move || crate::platform::macos::settings_import::is_administrator(uid);
+        tokio::task::spawn_blocking(check).await.unwrap_or(false)
     }
 
     /// Whether the peer is root itself at `_service` (not a session host),
@@ -538,7 +571,14 @@ mod response_rights_tests {
     /// unlocked it for the other locked settings.
     #[test]
     fn only_an_administrator_overrides_the_response_lock() {
-        let peer = |holds_lock, privileged| Peer { pid: Some(4242), holds_lock, privileged, is_root: false };
+        let peer = |holds_lock, privileged| Peer {
+            pid: Some(4242),
+            holds_lock,
+            privileged,
+            is_root: false,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            uid: None,
+        };
         assert!(!peer(true, false).may_override_response());
         assert!(peer(true, true).may_override_response());
         // Where this process holds no lock, nothing is protected anyway

@@ -2496,6 +2496,7 @@ fn is_service_sync_postfix(postfix: &str) -> bool {
     #[cfg(test)]
     if postfix == ipc_lock::TEST_SERVICE_POSTFIX
         || postfix == ipc_lock::TEST_SESSION_HOST_POSTFIX
+        || postfix == ipc_lock::TEST_ADMIN_SESSION_HOST_POSTFIX
         || postfix == ipc_lock::TEST_ROOT_POSTFIX
     {
         return true;
@@ -2640,13 +2641,21 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
             Data::SyncServiceConfig(config)
         }
         Data::HandOverSecrets(HandOver::Secrets(mut secrets)) if peer.is_service_peer() => {
-            // Only a service that has no key yet takes over a whole profile
-            if Config::get_existing_key_pair().is_some() && leave_locked_secrets(&mut secrets) {
+            // A first install takes over a whole profile from an administrator
+            // only. The key is looked at again after the wait for the groups
+            let first = || Config::get_existing_key_pair().is_none();
+            let whole = first() && peer.is_administrator().await && first();
+            let left = !whole && leave_locked_secrets(&mut secrets);
+            if left {
                 log::warn!("Left the password, 2FA secret or unlock PIN of an older profile: only an administrator sets them");
             }
-            let Some(public_key) = take_handed_over_secrets(*secrets) else {
+            let Some(mut public_key) = take_handed_over_secrets(*secrets) else {
                 return;
             };
+            if left {
+                // Without a key the session host knows that some were left
+                public_key.clear();
+            }
             Data::HandOverSecrets(HandOver::Held(public_key))
         }
         Data::HandOverSecrets(HandOver::Settings(configs)) if peer.is_service_peer() => {
@@ -4716,11 +4725,12 @@ pub(crate) mod device_key_tests {
             }
         };
         let public_key = crate::encode64(&own_key.1);
-        for (postfix, answer) in [
-            (ipc_lock::TEST_LOCKED_POSTFIX, ""),
-            (ipc_lock::TEST_SESSION_HOST_POSTFIX, public_key.as_str()),
+        for postfix in [
+            ipc_lock::TEST_LOCKED_POSTFIX,
+            ipc_lock::TEST_SESSION_HOST_POSTFIX,
+            ipc_lock::TEST_ADMIN_SESSION_HOST_POSTFIX,
         ] {
-            assert_eq!(held(postfix), answer, "{postfix}");
+            assert_eq!(held(postfix), "", "{postfix}");
             assert!(!Config::has_permanent_password(), "{postfix}: the password");
             assert!(Config::get_option(keys::OPTION_2FA).is_empty(), "{postfix}: the 2FA secret");
             assert!(Config::get_unlock_pin().is_empty(), "{postfix}: the unlock PIN");
@@ -5467,6 +5477,60 @@ pub(crate) mod device_key_tests {
         assert_ne!(taken.get(OPTION), taken.get("key"));
     }
 
+    /// A first install: the root service has no key. The key and the settings
+    /// of the profile come over whoever installs; the password, the 2FA secret
+    /// and the unlock PIN all from an administrator, else none of them, and the
+    /// answer without a key says so.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_first_install_takes_the_locked_secrets_from_an_administrator_only() {
+        const SERVER: &str = "custom-rendezvous-server";
+        let _lock = lock();
+        for (postfix, administrator) in [
+            (ipc_lock::TEST_SESSION_HOST_POSTFIX, false),
+            (ipc_lock::TEST_ADMIN_SESSION_HOST_POSTFIX, true),
+        ] {
+            let _files = ConfigFilesGuard::new();
+            own_key_pair();
+            Config::set_permanent_password("");
+            Config2::set(Config2::default());
+            Config::set_unlock_pin("");
+            Config::set(Config::get_for_other_process());
+            write_key_pair_to_file(&(Vec::new(), Vec::new()));
+            Config::set_holds_secrets(true);
+            assert!(Config::get_existing_key_pair().is_none(), "the test's service has a key");
+            start_test_listener(postfix);
+
+            let mut handed = TestSecrets::new("handed-password").handed();
+            handed.unlock_pin = Some("2468".to_owned());
+            let key_pair = handed.key_pair.clone().unwrap();
+            let config: Config = serde_json::from_value(serde_json::json!({ "id": "987654321" })).unwrap();
+            let mut config2 = Config2::default();
+            config2.options.insert(SERVER.to_owned(), "desk.example.com".to_owned());
+            let answers = ask(
+                postfix,
+                &[
+                    request(&Data::HandOverSecrets(HandOver::Settings(Box::new((config, config2))))),
+                    request(&Data::HandOverSecrets(HandOver::Secrets(Box::new(handed)))),
+                ],
+            )
+            .expect("the test IPC server answers");
+            let held = answers.iter().find_map(|answer| match answer_of(Some(answer)) {
+                Some(Data::HandOverSecrets(HandOver::Held(key))) => Some(key),
+                _ => None,
+            });
+            let public_key = crate::encode64(&key_pair.1);
+            assert_eq!(held.as_deref(), Some(if administrator { public_key.as_str() } else { "" }));
+            assert!(Config::get_key_pair() == key_pair, "{postfix}: the key");
+            assert_eq!(Config::get_id(), "987654321", "{postfix}");
+            assert_eq!(Config::get_option(SERVER), "desk.example.com", "{postfix}");
+            assert_eq!(Config::has_local_permanent_password(), administrator, "{postfix}: the password");
+            assert_eq!(!Config::get_option(keys::OPTION_2FA).is_empty(), administrator, "{postfix}: the 2FA secret");
+            assert_eq!(!Config::get_unlock_pin().is_empty(), administrator, "{postfix}: the unlock PIN");
+            Config::set_unlock_pin("");
+        }
+    }
+
     /// A root service without a config of its own: on a Mac that comes from
     /// 1.5.0 its server process took that empty config over its own, and
     /// the computer lost its server (neodeskapp/neodesk#642). The requests
@@ -5478,7 +5542,7 @@ pub(crate) mod device_key_tests {
         const SERVER: &str = "custom-rendezvous-server";
         let _lock = lock();
         let _files = ConfigFilesGuard::new();
-        let postfix = ipc_lock::TEST_SESSION_HOST_POSTFIX;
+        let postfix = ipc_lock::TEST_ADMIN_SESSION_HOST_POSTFIX;
         // The root service at its first start: an ID it made, one setting
         // an administrator gave it, no key
         own_key_pair();

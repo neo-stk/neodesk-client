@@ -847,6 +847,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-wazuh-taken-over", "Agentom Wazuh na ovom računalu sada upravlja vaš poslužitelj NeoDesk. Prije je njime upravljao vaš prijašnji poslužitelj."),
         ("nd-join-leave-password", "Lozinka koju je stari poslužitelj postavio za ovo računalo bit će uklonjena. Ako novi poslužitelj ne postavi nijednu, postavite vlastitu u Postavke, Sigurnost."),
         ("nd-console-password-ended", "Lozinka koju je vaš prijašnji poslužitelj postavio za ovo računalo uklonjena je. Vlastitu možete postaviti u Postavke, Sigurnost."),
+        ("nd-home-password-again", "Ponovno postavite trajnu lozinku za ovo računalo u Postavke, Sigurnost."),
         ("nd-join", "Pridruži se"),
         ("nd-join-a-server", "Pridruži se poslužitelju"),
         ("nd-home-this-computer", "Ovo računalo"),
