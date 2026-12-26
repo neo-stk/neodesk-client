@@ -55,9 +55,8 @@ def address(name):
 class Console:
     """The console's API, signed in as its first administrator."""
 
-    def __init__(self, password):
-        # Over HTTPS: the server vouches for a browser's shell only there
-        self.base, self.csrf, self.lock = f"https://{address(SERVER)}:5443", None, threading.Lock()
+    def __init__(self, base, password):
+        self.base, self.csrf, self.lock = base, None, threading.Lock()
         self.open = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
             urllib.request.HTTPSHandler(context=ssl._create_unverified_context())).open
@@ -289,7 +288,8 @@ class World:
                    for x in ("--network-alias", name)]
         sh("docker", "run", "-d", "--name", FRONT, "--network", NET, *aliases, "-v", f"{HERE}:/t:ro",
            "-v", f"{self.work}/releases:/releases:ro", "-v", f"{front}:/log", self.image, "python3", "/t/front.py", SERVER)
-        self.console = Console(password.read_text())
+        # Over HTTPS: the server vouches for a browser's shell only there
+        self.console = Console(f"https://{address(SERVER)}:5443", password.read_text())
         self.key = sh("docker", "exec", SERVER, "cat", "/opt/neodesk/data/id_ed25519.pub")
         made = self.console("POST", "/api/panel/tokens", {"name": f"update test {secrets.token_hex(3)}", "max_uses": 100, "kind": "rollout", "expires_in_seconds": 86400})
         self.token = made["data"]["token"]

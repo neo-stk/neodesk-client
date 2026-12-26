@@ -1,0 +1,660 @@
+#!/usr/bin/env python3
+"""Proves the updater of NeoDesk Headless on Windows: each case installs the
+old version with install.ps1 and joins it to a real NeoDesk server on the same
+computer. The Windows side of ../run.py, for a throwaway runner and as an
+administrator only: it changes services, the firewall, the certificates the
+computer trusts and its hosts file.
+
+    windows/build.sh <work>
+    python windows/run.py <work> --server <neodesk-server-windows-amd64.exe> [--part 1/3] [case ...]
+
+"Killed" is TerminateProcess for every process of NeoDesk and of its updater at
+the same moment, and Windows starts their services again by itself. That shows
+every interrupted step, not a start of the computer nor what a disk loses of its
+cache: a runner can't be switched off.
+"""
+
+import argparse
+import ctypes
+import hashlib
+import http.server
+import json
+import os
+import re
+import secrets
+import shutil
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.request
+import winreg
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from run import OPTION, Console, seconds  # noqa: E402
+
+SERVICE, WATCHER = "NeoDesk Headless", "NeoDesk Headless Update"
+DIR = Path(os.environ["ProgramFiles"]) / SERVICE
+BIN, UPDATE = DIR / "neodesk.exe", DIR / "update"
+STAGE = UPDATE / "stage"
+DATA = Path(os.environ["ProgramData"]) / SERVICE
+SETTINGS, STEP = (Path(os.environ["ProgramData"]) / f"neodesk-update-test{end}" for end in (".json", "-step"))
+HOSTS = Path(os.environ["SystemRoot"]) / "System32/drivers/etc/hosts"
+# The ID server and the API have names of their own, so one can go alone
+ID_NAME, API = "nd-id.test", "http://nd-api.test:21121"
+RELEASES = "https://localhost:8443"
+FAST = {"first": 1, "every": 6, "settle": 4, "down": 25, "unregistered": 15, "probe": 40, "total": 70}
+CALM = {"first": 600, "every": 600}
+# Owned by Administrators or SYSTEM, which alone have a right, and nothing from
+# the folder above
+PRIVATE = re.compile(r"O:(BA|SY)G:\S+?D:P(AI)?\(A;OICI;FA;;;SY\)\(A;OICI;FA;;;BA\)")
+
+
+def sh(*args, check=True, timeout=60):
+    done = subprocess.run([str(a) for a in args], capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    out = done.stdout.decode(errors="replace").strip()
+    if check and done.returncode:
+        raise RuntimeError(f"{' '.join(map(str, args))[:300]}: exit {done.returncode} {out[-800:]} {done.stderr.decode(errors='replace')[-800:]}")
+    return out
+
+
+def ps(script, check=True, timeout=60):
+    return sh("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "$ProgressPreference='SilentlyContinue'; " + script, check=check, timeout=timeout)
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def sc(*args):
+    return sh("sc.exe", *args, check=False)
+
+
+def service(name):
+    """State, process ID and exit code as Windows has them; None without it."""
+    out = sc("queryex", name)
+    got = dict(line.split(":", 1) for line in out.splitlines() if ":" in line)
+    got = {k.strip(): v.split() for k, v in got.items()}
+    return {"state": got["STATE"][1], "pid": int(got["PID"][0])} if "STATE" in got else None
+
+
+def processes():
+    """Every neodesk.exe with its parent, path and arguments."""
+    out = ps("@(Get-CimInstance Win32_Process -Filter \"Name='neodesk.exe'\" | Select-Object ProcessId, ParentProcessId, ExecutablePath, CommandLine) | ConvertTo-Json -Compress")
+    got = json.loads(out or "[]")
+    return got if isinstance(got, list) else [got]
+
+
+def under(folder):
+    return [p for p in processes() if (p["ExecutablePath"] or "").lower().startswith(str(folder).lower() + "\\")]
+
+
+def kill(pids):
+    """At the same moment, so none of them sees another go."""
+    kernel = ctypes.windll.kernel32
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handles = [(pid, kernel.OpenProcess(0x100001, False, pid)) for pid in pids]
+    for _, handle in handles:
+        if handle:
+            kernel.TerminateProcess(ctypes.c_void_p(handle), 137)
+    for pid, handle in handles:
+        if handle:
+            ended = kernel.WaitForSingleObject(ctypes.c_void_p(handle), 10000) == 0
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+            assert ended, f"process {pid} is still there"
+
+
+def sddl(path):
+    return ps(f"(Get-Acl -LiteralPath '{path}').Sddl")
+
+
+def registry(name):
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\NeoDesk\{SERVICE}", 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            return winreg.QueryValueEx(key, name)[0]
+    except FileNotFoundError:
+        return None
+
+
+def firewall():
+    return ps(f"Get-NetFirewallRule -DisplayName '{SERVICE} Service' -ErrorAction SilentlyContinue | Sort-Object Name | "
+              "ForEach-Object { \"$($_.Name) $($_.Direction) $($_.Action) $($_.Enabled) $(($_ | Get-NetFirewallApplicationFilter).Program)\" }")
+
+
+class World:
+    """The server and the releases, there for all cases."""
+
+    def __init__(self, work, server):
+        self.work, self.binary, self.process = work, server, None
+        versions = sorted(p.name.removeprefix("neodesk-headless-").split("-windows-")[0] for p in (work / "packages").glob("*.zip"))
+        self.old = next(v for v in versions if "-rc." in v)
+        self.new = next(v for v in versions if "-rc." not in v)
+        for version in versions:
+            shutil.unpack_archive(work / "packages" / f"neodesk-headless-{version}-windows-x86_64.zip", work / "unpacked")
+        self.hashes = {sha(self.package(self.old) / "neodesk.exe"): self.old, sha(self.package(self.new) / "neodesk.exe"): self.new,
+                       sha(work / "broken.exe"): "broken", sha(work / "mute.exe"): "mute"}
+        self.password = "Test-" + secrets.token_urlsafe(18) + "!7"
+        self.asked = []
+
+    def package(self, version):
+        return self.work / "unpacked" / f"neodesk-headless-{version}-windows-x86_64"
+
+    def names(self, **other):
+        """Where the two names of the server lead to."""
+        kept = [line for line in HOSTS.read_text().splitlines() if ".test" not in line]
+        at = {ID_NAME: "127.0.0.1", "nd-api.test": "127.0.0.1", **{k.replace("_", "-") + ".test": v for k, v in other.items()}}
+        HOSTS.write_text("\n".join(kept + [f"{ip} {name}" for name, ip in at.items()]) + "\n")
+        sh("ipconfig", "/flushdns")
+
+    def up(self):
+        self.names()
+        self.serve_releases()
+        self.start_server()
+        self.console = Console("http://127.0.0.1:3375", self.password)
+        self.key = (self.work / "server/id_ed25519.pub").read_text().strip()
+        made = self.console("POST", "/api/panel/tokens", {"name": f"update test {secrets.token_hex(3)}", "max_uses": 100, "kind": "rollout", "expires_in_seconds": 86400})
+        self.token = made["data"]["token"]
+
+    def start_server(self):
+        folder = self.work / "server"
+        folder.mkdir(exist_ok=True)
+        env = {**os.environ, "API_HOST": "0.0.0.0", "INIT_ADMIN_USER": "admin", "INIT_ADMIN_PASS": self.password,
+               "DEFAULT_ADMIN_PASSWORD": self.password, "NEODESK_COMPANION_AUTO_IMPORT": "off", "AGENT_BUILD_WORKER": "off",
+               "LOGIN_RATE_LIMIT_MAX": "100000", "RATE_LIMIT_MAX": "1000000", "PANEL_READ_RATE_LIMIT_MAX": "1000000",
+               "SIGNAL_RATE_LIMIT_PER_IP": "2000", "RELAY_SERVERS": ID_NAME, "ALWAYS_USE_RELAY": "Y"}
+        log = open(folder / "server.log", "ab")
+        self.process = subprocess.Popen([str(self.binary), "-api-port", "21121", "-db", "db.sqlite3", "-key-file", "id_ed25519"],
+                                        cwd=folder, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+        end = time.monotonic() + 90
+        while True:
+            try:
+                for url in ("http://127.0.0.1:21121/api/health", "http://127.0.0.1:3375/api/auth/login-page"):
+                    urllib.request.urlopen(url, timeout=3).read()
+                return
+            except OSError:
+                assert self.process.poll() is None and time.monotonic() < end, (folder / "server.log").read_text(errors="replace")[-3000:]
+                time.sleep(0.5)
+
+    def stop_server(self):
+        self.process.kill()
+        self.process.wait()
+
+    def serve_releases(self):
+        """Over HTTPS the computer trusts, as GitHub's."""
+        key, cert = self.work / "front.key", self.work / "front.pem"
+        sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3", "-subj", "/CN=NeoDesk update test",
+           "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert)
+        sh("certutil", "-addstore", "-f", "Root", cert)
+        root, asked = (self.work / "releases").resolve(), self.asked
+
+        class Files(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                file = (root / self.path.lstrip("/")).resolve()
+                found = root in file.parents and file.is_file()
+                data = file.read_bytes() if found else b""
+                asked.append((time.time(), self.path))
+                self.send_response(200 if found else 404)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        front = http.server.ThreadingHTTPServer(("127.0.0.1", 8443), Files)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        front.socket = context.wrap_socket(front.socket, server_side=True, do_handshake_on_connect=False)
+        threading.Thread(target=front.serve_forever, daemon=True).start()
+
+
+class Computer:
+    def __init__(self, world, release):
+        self.world, self.release, self.log = world, release, []
+        self.clean()
+        self.settings(**CALM)
+        self.install(self.world.old, "-Enroll", "-Server", f"{ID_NAME}:21116", "-Key", world.key, "-Api", API,
+                     "-Token", world.token, "-ShellUser", os.environ["USERNAME"], "-FirewallRules", "1")
+        self.id = self.neodesk("--get-id").splitlines()[-1]
+        self.wait("the server has it", self.server_has_it, 90)
+        self.wait("its version is in the registry", lambda: registry("Version") == world.old)
+        self.before = {"recovery": self.recovery(), "rights": sddl(BIN), "firewall": firewall(), "config": sc("qc", SERVICE)}
+        assert "RESTART" in self.before["recovery"] and self.before["firewall"].count(str(BIN)) == 2, self.before
+
+    def say(self, text):
+        self.log.append(f"    {time.strftime('%H:%M:%S')} {text}")
+
+    def wait(self, what, look, within=60):
+        end = time.monotonic() + within
+        while time.monotonic() < end:
+            try:
+                got = look()
+            except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired):
+                got = None
+            if got:
+                return got
+            time.sleep(0.3)
+        raise AssertionError(f"not within {within} s: {what}\n{self.standing()}")
+
+    # What the computer has
+
+    def neodesk(self, *args, timeout=40):
+        return sh(BIN, *args, timeout=timeout)
+
+    def installed(self):
+        """Which program is there: a version, broken or mute."""
+        return self.world.hashes.get(sha(BIN), "unknown")
+
+    def state(self):
+        try:
+            return json.loads((UPDATE / "state.json").read_text())
+        except FileNotFoundError:
+            return {"state": "idle"}
+
+    def recovery(self):
+        return sc("qfailure", SERVICE) + sc("qfailureflag", SERVICE)
+
+    def server_has_it(self):
+        device = self.world.console("GET", f"/api/devices/{self.id}")
+        device = device.get("data", device)
+        device = device.get("device", device)
+        return device if device.get("online") else None
+
+    def heard(self, stamp):
+        device = self.server_has_it()
+        return device and device.get("last_online") and seconds(device["last_online"]) >= stamp - 2
+
+    def standing(self):
+        logs = sorted((DATA / "log").rglob("*.log"), key=lambda p: p.stat().st_mtime)[-3:] if DATA.exists() else []
+        records = {p.name: p.read_text(errors="replace") for p in UPDATE.glob("*.json")} if UPDATE.exists() else {}
+        return "\n".join([f"services {service(SERVICE)} {service(WATCHER)}", f"program {self.installed() if BIN.exists() else 'none'}",
+                          f"records {records}", f"processes {processes()}",
+                          f"folder {[str(p.relative_to(DIR)) for p in DIR.rglob('*')] if DIR.exists() else []}"]
+                         + [f"== {p}\n" + "\n".join(p.read_text(errors="replace").splitlines()[-30:]) for p in logs])
+
+    # What the test does to it
+
+    def script(self, version, *args, timeout=180):
+        return sh("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", self.world.package(version) / "install.ps1", *args, timeout=timeout)
+
+    def install(self, version, *args):
+        return self.script(version, *args)
+
+    def clean(self):
+        """No NeoDesk, whatever the case before left."""
+        self.free()
+        self.world.names()
+        if self.world.process.poll() is not None:
+            self.world.start_server()
+        self.script(self.world.old, "-Uninstall")
+        assert not DIR.exists() and not service(SERVICE) and not service(WATCHER), self.standing()
+        SETTINGS.unlink(missing_ok=True)
+
+    def settings(self, **more):
+        text = json.dumps({"releases": f"{RELEASES}/{self.release}", **FAST, **more})
+        temp = SETTINGS.with_suffix(".new")
+        temp.write_text(text)
+        os.replace(temp, SETTINGS)
+        if "stop_at" not in more:
+            STEP.unlink(missing_ok=True)
+
+    def free(self):
+        SETTINGS.unlink(missing_ok=True)
+        STEP.unlink(missing_ok=True)
+
+    def updates(self, value="Y", **settings):
+        """The setting on, and the service started anew: it looks for a release
+        soon after its start."""
+        self.neodesk("--option", OPTION, value)
+        self.settings(**settings)
+        ps(f"Restart-Service '{SERVICE}'")
+
+    def stopped_at(self, step, within=90):
+        self.wait(f"it stops at {step}", lambda: STEP.read_text() == step, within)
+        self.say(f"stopped at {step}: {self.installed()} is installed, {SERVICE} {service(SERVICE)}, updater {service(WATCHER)}")
+
+    def kill_all(self, **settings):
+        """Every process of NeoDesk and of the updater. `settings` hold once
+        Windows starts their services again, five seconds later or more."""
+        found = under(DIR)
+        assert found, "nothing to kill"
+        kill([p["ProcessId"] for p in found])
+        self.settings(**settings)
+        self.say("killed " + ", ".join(f"{p['ProcessId']} {(p['CommandLine'] or '').split('neodesk.exe')[-1].strip(chr(34) + ' ')}" for p in found))
+
+    # What has to be true at the end
+
+    def nothing_left(self):
+        return not service(WATCHER) and not STAGE.exists() and not (UPDATE / "trial.json").exists() and not under(UPDATE)
+
+    def ends(self, version, state="idle", within=120, reason=""):
+        self.wait(f"{version} runs and nothing of the update is left", lambda: self.installed() == version and self.nothing_left()
+                  and service(SERVICE)["state"] == "RUNNING", within)
+        assert self.neodesk("--version") == version
+        told = self.state()
+        assert told["state"] == state and reason in told.get("reason", ""), f"the console is told {told}\n{self.standing()}"
+        self.wait(f"the registry says {version}", lambda: registry("Version") == version, 30)
+        after = {"recovery": self.recovery(), "rights": sddl(BIN), "firewall": firewall(), "config": sc("qc", SERVICE)}
+        for what, was in self.before.items():
+            assert after[what] == was, f"{what} changed:\n{was}\n-->\n{after[what]}"
+        assert registry("InstallKind") == "portable" and registry("FIREWALLRULES") == "1"
+        pid, stamp = service(SERVICE)["pid"], time.time()
+        self.wait("the server hears from it", lambda: self.heard(stamp), 90)
+        assert service(SERVICE)["pid"] == pid, "the service restarted meanwhile"
+        assert self.neodesk("--get-id").splitlines()[-1] == self.id, "another ID"
+        self.say(f"ends with {version}: joined, registry {registry('Version')}, recovery, rights and firewall as before, console {json.dumps(told)}")
+
+    def failed(self):
+        file = UPDATE / "failed.json"
+        return json.loads(file.read_text()) if file.exists() else ""
+
+    def watcher_said(self, *words):
+        """These, in this order, in what the updater wrote down."""
+        log = "".join(p.read_text(errors="replace") for p in sorted((DATA / "log").rglob("*.log")) if "update-verify" in str(p))
+        at = [log.find(word) for word in words]
+        assert -1 not in at and at == sorted(at), f"{list(zip(words, at))}\n{log[-4000:]}"
+
+    def on_trial(self, program=None):
+        self.wait("the new version is on trial", lambda: self.installed() == (program or self.world.new)
+                  and service(SERVICE)["state"] == "RUNNING" and service(WATCHER)["state"] == "RUNNING", 90)
+
+
+CASES = {}
+
+
+def case(name, release="good"):
+    def note(run):
+        CASES[name] = (release, run)
+        return run
+    return note
+
+
+@case("good-update")
+def good(c):
+    c.updates(stop_at="watched")
+    c.stopped_at("watched")
+    # The updater before anything is swapped
+    config = sc("qc", WATCHER)
+    for word in ("AUTO_START", "LocalSystem", f'"{STAGE}\\old\\neodesk.exe" --update-verify'):
+        assert word in config, f"{word} is not in\n{config}"
+    assert service(WATCHER)["state"] == "RUNNING" and c.installed() == c.world.old
+    assert c.world.hashes[sha(STAGE / "old/neodesk.exe")] == c.world.old == c.world.hashes[sha(STAGE / "restore")]
+    for folder in (UPDATE, STAGE, STAGE / "old", STAGE / "new"):
+        rights = sddl(folder)
+        assert PRIVATE.fullmatch(rights), f"{folder}: {rights}"
+    c.say(f"the updater: automatic start, LocalSystem, {STAGE}\\old\\neodesk.exe; {rights}")
+    c.settings()
+    c.ends(c.world.new)
+    assert not c.failed()
+
+
+@case("setting-off")
+def off(c):
+    stamp = time.time()
+    c.updates("N")
+    time.sleep(20)
+    c.ends(c.world.old)
+    asked = [a for a in c.world.asked if a[0] > stamp]
+    assert not asked, f"it looked for releases: {asked}"
+    c.say("asked for no release in 20 s, with a look due every 6 s")
+
+
+@case("does-not-start", "broken")
+def broken(c):
+    c.updates()
+    c.wait("the new version failed", c.failed, 150)
+    c.ends(c.world.old, "failed", reason="did not keep running")
+    assert c.failed() == c.world.new
+    stamp = time.time()
+    time.sleep(16)
+    packages = [a for a in c.world.asked if a[0] > stamp and a[1].endswith(".zip")]
+    assert not packages, "the failed version was downloaded again"
+    c.ends(c.world.old, "failed")
+
+
+@case("new-version-at-fault", "mute")
+def mute(c):
+    """The new version runs and never registers, the old one does right away."""
+    c.updates()
+    c.on_trial("mute")
+    c.wait("the new version failed", c.failed, 120)
+    c.ends(c.world.old, "failed", reason="could not register, the one before could")
+    c.watcher_said("the new version is not registered", f"{c.world.old} is back", f"Asked {c.world.old}: the new version could not register")
+
+
+@case("registration-down")
+def registration_down(c):
+    """The API answers, the ID server is there for neither version: no mark."""
+    c.updates(stop_at="watched")
+    c.stopped_at("watched")
+    c.world.names(nd_id="192.0.2.1")
+    c.settings()
+    c.wait("both were asked", lambda: c.state()["state"] == "rolled_back", 200)
+    c.watcher_said("the new version is not registered", f"{c.world.old} is back", "neither version could register")
+    assert c.installed() == c.world.old and not c.failed(), c.standing()
+    c.say(f"registration down: {c.installed()} is back, console {json.dumps(c.state())}, no mark")
+    c.world.names()
+    c.ends(c.world.new, within=200)
+
+
+@case("registration-refused")
+def refused(c):
+    """The server refuses the device whatever the version: no mark."""
+    slow = {"unregistered": 600, "probe": 600, "total": 600}
+    c.updates(stop_at="watched", **slow)
+    c.stopped_at("watched")
+    c.world.console("POST", f"/api/devices/{c.id}/ban", {"reason": "update test"})
+    c.settings(**slow)
+    c.wait("both were asked", lambda: c.state()["state"] == "rolled_back", 200)
+    c.watcher_said("rejected: true", "the server refused the registration of the new version", f"{c.world.old} is back", "the server refuses this device")
+    assert c.installed() == c.world.old and not c.failed(), c.standing()
+    c.say(f"blocked: {c.installed()} is back, console {json.dumps(c.state())}, no mark")
+    c.world.console("POST", f"/api/devices/{c.id}/unban", {})
+    c.ends(c.world.new, within=200)
+
+
+@case("server-away")
+def away(c):
+    c.updates(stop_at="watched")
+    c.stopped_at("watched")
+    c.world.stop_server()
+    c.settings(**CALM)
+    c.wait("the old version is back", lambda: c.state()["state"] == "rolled_back" and c.installed() == c.world.old, 200)
+    assert not c.failed(), "the version was marked as failed"
+    c.world.start_server()
+    c.ends(c.world.old, "rolled_back", reason="could not be reached")
+    # Not failed, so the next look installs it
+    c.settings()
+    ps(f"Restart-Service '{SERVICE}'")
+    c.ends(c.world.new)
+
+
+def killed(step, version, release="good", state="idle"):
+    def run(c):
+        c.updates(stop_at=step)
+        c.stopped_at(step)
+        # No look of its own afterwards: what is left has to settle by itself
+        c.kill_all(**CALM)
+        c.ends(getattr(c.world, version), state)
+    case(f"killed-at-{step}", release)(run)
+
+
+for at in ("staged", "backed_up", "watched", "stopped"):
+    killed(at, "old")
+for at in ("renamed", "committed"):
+    killed(at, "new")
+killed("restored", "old", "broken", "failed")
+
+
+@case("killed-in-the-rollback", "broken")
+def killed_rollback(c):
+    """While the failed version is stopped and the old one not back yet."""
+    c.updates(stop_at="renamed")
+    c.stopped_at("renamed")
+    c.settings(stop_at="stopped")
+    c.stopped_at("stopped", 180)
+    assert c.installed() == "broken"
+    c.kill_all(**CALM)
+    c.ends(c.world.old, "failed")
+
+
+@case("killed-in-the-trial")
+def killed_trial(c):
+    c.updates(settle=30)
+    c.wait("the new version is accepted, not settled", lambda: (UPDATE / "accepted.json").exists() and (UPDATE / "trial.json").exists(), 90)
+    assert c.installed() == c.world.new
+    c.kill_all(**CALM)
+    c.ends(c.world.new, within=180)
+
+
+@case("updater-killed-again-and-again", "mute")
+def killed_often(c):
+    c.updates()
+    c.on_trial("mute")
+    for _ in range(4):
+        pid = c.wait("the updater runs", lambda: (service(WATCHER) or {}).get("pid"), 30)
+        kill([pid])
+        c.say(f"killed the updater, process {pid}")
+        time.sleep(1)
+    c.ends(c.world.old, "failed", within=200)
+
+
+@case("held-by-a-scanner")
+def held(c):
+    """Somebody has the installed program open, and lets nobody replace it."""
+    c.updates(stop_at="stopped")
+    c.stopped_at("stopped")
+    kernel = ctypes.windll.kernel32
+    kernel.CreateFileW.restype = ctypes.c_void_p
+    # Reads, and shares only reading
+    handle = kernel.CreateFileW(str(BIN), 0x80000000, 1, None, 3, 0, None)
+    assert handle not in (None, ctypes.c_void_p(-1).value), "it can't be opened"
+    c.settings()
+    time.sleep(12)
+    assert c.installed() == c.world.old
+    kernel.CloseHandle(ctypes.c_void_p(handle))
+    c.say("held for 12 s")
+    c.ends(c.world.new)
+    c.watcher_said("is held, trying again")
+
+
+@case("taken-by-a-scanner")
+def taken(c):
+    """The new program goes away right after the swap."""
+    c.updates(stop_at="renamed")
+    c.stopped_at("renamed")
+    BIN.unlink()
+    c.settings(**CALM)
+    c.ends(c.world.old, "failed", within=180)
+
+
+def by_hand(step, *args, name):
+    """Somebody runs install.ps1 while an update is under way."""
+    def run(c):
+        c.updates(stop_at=step, settle=600, total=900)
+        if step:
+            c.stopped_at(step)
+        else:
+            c.on_trial()
+            c.wait("a trial", lambda: (UPDATE / "trial.json").exists())
+        watcher = service(WATCHER)
+        assert watcher["state"] == "RUNNING" and STAGE.exists()
+        # It stays where it is, and what is installed then looks for nothing
+        c.settings(stop_at=step, settle=600, total=900, **CALM)
+        began = time.monotonic()
+        c.script(c.world.old, *args)
+        c.say(f"install.ps1 {' '.join(args)} in {time.monotonic() - began:.0f} s, the updater was {watcher}")
+        assert c.nothing_left(), c.standing()
+        if "-Uninstall" in args:
+            time.sleep(8)
+            assert not DIR.exists() and not service(SERVICE) and not service(WATCHER) and not processes(), c.standing()
+            assert registry("Version") is None and registry("InstallKind") is None and not firewall()
+            c.say("nothing of NeoDesk is left: no service, folder, process, registry key or firewall rule")
+            return
+        time.sleep(8)
+        assert c.installed() == c.world.old and c.nothing_left(), c.standing()
+        c.ends(c.world.old)
+        assert not UPDATE.exists() or [p.name for p in UPDATE.iterdir()] in ([], ["lock"], ["state.json"], ["lock", "state.json"]), list(UPDATE.iterdir())
+    case(name)(run)
+
+
+by_hand("", name="install-by-hand-in-the-trial")
+by_hand("watched", name="install-by-hand-before-the-swap")
+by_hand("renamed", name="install-by-hand-after-the-rename")
+by_hand("", "-Uninstall", name="uninstall-in-the-trial")
+by_hand("watched", "-Uninstall", name="uninstall-before-the-swap")
+
+
+@case("another-installer")
+def another(c):
+    """A package that is updated in another way writes another word."""
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\NeoDesk\{SERVICE}", 0, winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY) as key:
+        winreg.SetValueEx(key, "InstallKind", 0, winreg.REG_SZ, "msi")
+    stamp = time.time()
+    c.updates()
+    time.sleep(20)
+    assert c.installed() == c.world.old and not [a for a in c.world.asked if a[0] > stamp], c.standing()
+    c.say("InstallKind msi: no look for a release")
+    # An install from before the word: its service starts exactly this program
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\NeoDesk\{SERVICE}", 0, winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY) as key:
+        winreg.DeleteValue(key, "InstallKind")
+    ps(f"Restart-Service '{SERVICE}'")
+    c.wait("it updates without the word", lambda: c.installed() == c.world.new and c.nothing_left(), 120)
+    c.say("no InstallKind, as from an older install.ps1: updated")
+
+
+@case("fleet-task")
+def fleet(c):
+    flag = Path(os.environ["ProgramData"]) / "nd-update-test"
+    shutil.rmtree(flag, ignore_errors=True)
+    flag.mkdir()
+    c.settings()
+    ps(f"Restart-Service '{SERVICE}'")
+    c.wait("the server hears from it", lambda: c.heard(time.time() - 5), 60)
+    c.world.console("POST", "/api/automation/commands", {
+        "device_id": c.id, "command_type": "shell",
+        "payload": f"cmd /c \"echo x> {flag}\\began & ping -n 60 127.0.0.1 >nul & echo x> {flag}\\ended\""})
+    c.wait("the task runs", lambda: (flag / "began").exists(), 90)
+    c.neodesk("--option", OPTION, "Y")
+    c.wait("the update waits", lambda: c.state()["state"] == "waiting", 55)
+    assert not (flag / "ended").exists() and c.installed() == c.world.old, "the task was over before"
+    c.say(f"a task runs: still {c.installed()}, console {json.dumps(c.state())}")
+    c.wait("the task ended by itself", lambda: (flag / "ended").exists(), 90)
+    c.ends(c.world.new, within=150)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("work", type=Path)
+    parser.add_argument("cases", nargs="*")
+    parser.add_argument("--server", type=Path, required=True)
+    parser.add_argument("--part", default="1/1", help="which part of the cases, 2/3 for every third from the second")
+    args = parser.parse_args()
+    world = World(args.work.resolve(), args.server.resolve())
+    world.up()
+    part, parts = map(int, args.part.split("/"))
+    wanted = args.cases or list(CASES)[part - 1::parts]
+    passed = []
+    for name in wanted:
+        release, run = CASES[name]
+        began, c = time.monotonic(), None
+        try:
+            c = Computer(world, release)
+            run(c)
+            result = "PASS"
+        except Exception as err:
+            result = "FAIL " + (str(err) if isinstance(err, AssertionError) and str(err) else traceback.format_exc())
+        passed.append(result == "PASS")
+        print(f"{result.splitlines()[0][:200]} {name} ({time.monotonic() - began:.0f} s)", *(c.log if c else []), sep="\n", flush=True)
+        if result != "PASS":
+            print(result, flush=True)
+    print(f"\n{sum(passed)} of {len(passed)} cases passed")
+    return 0 if all(passed) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
