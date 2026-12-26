@@ -5,17 +5,25 @@
 //! earlier revision and the list no longer has is taken away again, so the
 //! client remembers what it set up and the revision it came with.
 
-use std::{net::IpAddr, sync::Mutex};
+use std::{
+    net::IpAddr,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
+use hbb_common::log;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::host;
+use super::{dns, host};
 
 const STATE_OPTION: &str = "nd-fleet-resources";
+/// How long a removal of the DNS servers that failed waits for the next try
+const DNS_RETRY: Duration = Duration::from_secs(600);
 
 lazy_static::lazy_static! {
     static ref APPLY_LOCK: Mutex<()> = Mutex::new(());
+    static ref DNS_TRIED: Mutex<Option<Instant>> = Mutex::new(None);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +94,16 @@ pub struct Saved {
     pub revision: String,
     #[serde(default)]
     pub applied: Vec<Applied>,
+    /// The computer's own DNS servers while ours are set. Without a dns item
+    /// beside them they still have to be put back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns: Option<dns::Before>,
+}
+
+impl Saved {
+    fn has_dns_items(&self) -> bool {
+        self.applied.iter().any(|a| a.kind == Kind::Dns.name())
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -106,6 +124,11 @@ pub trait Backend {
     fn set_dns(&mut self, servers: &[IpAddr]) -> Result<String, ItemError>;
     /// Gives the adapters their own DNS servers back
     fn reset_dns(&mut self, handle: &str) -> Result<(), String>;
+    /// Where the computer's own DNS servers have to be saved. set_dns and
+    /// reset_dns are then only for what a version before that set up.
+    fn adapters(&mut self) -> Option<&mut dyn dns::Adapters> {
+        None
+    }
 }
 
 fn clean_text(value: &str, max: usize) -> Option<String> {
@@ -333,10 +356,22 @@ pub fn reconcile(args: &Value, saved: &Saved, backend: &mut dyn Backend) -> (Sav
         .cloned()
         .collect();
 
+    let mut dns_before = saved.dns.clone();
+    let own_dns = dns_before.is_some() || old_dns.is_none();
+
     // DNS: the servers of all dns items in their order
     let dns_items: Vec<&Resource> = desired.iter().filter(|r| r.kind == Kind::Dns).collect();
     if dns_items.is_empty() {
-        if let Some(handle) = old_dns {
+        if let Some(before) = &saved.dns {
+            match put_dns_back(backend, before) {
+                Ok(()) => {
+                    dns_before = None;
+                    removed.push(item(0, "ok", "DNS servers reset."));
+                }
+                // retry_dns tries again
+                Err(message) => removed.push(item(0, "error", message)),
+            }
+        } else if let Some(handle) = old_dns {
             match backend.reset_dns(&handle) {
                 Ok(()) => removed.push(item(0, "ok", "DNS servers reset.")),
                 Err(message) => {
@@ -360,7 +395,12 @@ pub fn reconcile(args: &Value, saved: &Saved, backend: &mut dyn Backend) -> (Sav
                 }
             }
         }
-        let outcome = backend.set_dns(&servers);
+        let outcome = match backend.adapters().filter(|_| own_dns) {
+            Some(adapters) => dns::set(adapters, &mut dns_before, &servers)
+                .map(|_| "adapters".to_owned())
+                .map_err(ItemError::Failed),
+            None => backend.set_dns(&servers),
+        };
         for resource in &dns_items {
             match &outcome {
                 Ok(handle) => {
@@ -379,6 +419,16 @@ pub fn reconcile(args: &Value, saved: &Saved, backend: &mut dyn Backend) -> (Sav
             }
         }
         if outcome.is_err() {
+            if old_dns.is_none() {
+                // Nothing half done stays
+                if let Some(before) = &dns_before {
+                    if put_dns_back(backend, before).is_ok() {
+                        dns_before = None;
+                    }
+                } else if backend.adapters().is_none() {
+                    let _ = backend.reset_dns("");
+                }
+            }
             if let Some(handle) = &old_dns {
                 // Still in place from before
                 applied_now.extend(
@@ -444,6 +494,7 @@ pub fn reconcile(args: &Value, saved: &Saved, backend: &mut dyn Backend) -> (Sav
         Saved {
             revision,
             applied: applied_now,
+            dns: dns_before,
         },
         status.to_owned(),
         result,
@@ -462,6 +513,59 @@ fn applied_of(resource: &Resource, handle: String) -> Applied {
 
 pub fn load_saved() -> Saved {
     serde_json::from_str(&host::load(STATE_OPTION)).unwrap_or_default()
+}
+
+fn put_dns_back(backend: &mut dyn Backend, before: &dns::Before) -> Result<(), String> {
+    match backend.adapters() {
+        Some(adapters) => dns::put_back(adapters, before),
+        None => Ok(()),
+    }
+}
+
+/// Called while APPLY_LOCK is held. Whether the disk has them
+#[cfg(any(windows, target_os = "macos"))]
+pub fn save_dns(before: &dns::Before) -> bool {
+    let saved = Saved {
+        dns: Some(before.clone()),
+        ..load_saved()
+    };
+    host::store_for_sure(STATE_OPTION, serde_json::to_string(&saved).unwrap_or_default())
+}
+
+/// Puts the computer's own DNS servers back where that failed or the app ended
+/// before. Without them it may never reach the server that would ask again.
+pub fn retry_dns() {
+    let now = Instant::now();
+    {
+        let mut tried = DNS_TRIED.lock().unwrap_or_else(|err| err.into_inner());
+        if tried.map_or(false, |at| now.duration_since(at) < DNS_RETRY) {
+            return;
+        }
+        *tried = Some(now);
+    }
+    let left = |saved: &Saved| saved.dns.is_some() && !saved.has_dns_items();
+    if !left(&load_saved()) || !host::is_elevated() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("fleet-dns".to_owned())
+        .spawn(move || {
+            let _lock = APPLY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+            let mut saved = load_saved();
+            let Some(before) = saved.dns.take().filter(|_| !saved.has_dns_items()) else {
+                return;
+            };
+            match put_dns_back(&mut *platform_backend(), &before) {
+                Ok(()) => host::store(
+                    STATE_OPTION,
+                    serde_json::to_string(&saved).unwrap_or_default(),
+                ),
+                Err(err) => log::error!("The computer's DNS servers are not back yet: {err}"),
+            }
+        });
+    if let Err(err) = spawned {
+        log::error!("fleet DNS thread did not start: {err}");
+    }
 }
 
 /// fleet.resources on this computer
@@ -487,11 +591,11 @@ pub fn apply(args: &Value) -> (String, Value) {
 fn platform_backend() -> Box<dyn Backend> {
     #[cfg(windows)]
     {
-        Box::new(windows_backend::Windows)
+        Box::new(windows_backend::Windows(dns::System))
     }
     #[cfg(not(windows))]
     {
-        Box::new(unix_backend::Unix)
+        Box::new(unix_backend::Unix::default())
     }
 }
 
@@ -500,7 +604,7 @@ mod windows_backend {
     use super::*;
     use crate::fleet::win;
 
-    pub struct Windows;
+    pub struct Windows(pub dns::System);
 
     fn q(value: &str) -> String {
         host::ps_quote(value)
@@ -742,6 +846,10 @@ Clear-DnsClientCache
             )
             .map(|_| ())
         }
+
+        fn adapters(&mut self) -> Option<&mut dyn dns::Adapters> {
+            Some(&mut self.0)
+        }
     }
 }
 
@@ -751,7 +859,11 @@ mod unix_backend {
     use crate::fleet::process;
     use std::time::Duration;
 
-    pub struct Unix;
+    #[derive(Default)]
+    pub struct Unix {
+        #[cfg(target_os = "macos")]
+        adapters: dns::System,
+    }
 
     fn sh(script: &str) -> Result<String, String> {
         process::quick("/bin/sh", &["-c", script], Duration::from_secs(120))
@@ -810,6 +922,11 @@ mod unix_backend {
         fn reset_dns(&mut self, handle: &str) -> Result<(), String> {
             reset_dns(handle)
         }
+
+        #[cfg(target_os = "macos")]
+        fn adapters(&mut self) -> Option<&mut dyn dns::Adapters> {
+            Some(&mut self.adapters)
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -835,8 +952,11 @@ mod unix_backend {
             ));
         }
         if !std::path::Path::new(RESOLV_BACKUP).exists() {
-            std::fs::copy(resolv, RESOLV_BACKUP)
-                .map_err(|err| ItemError::Failed(format!("{RESOLV_BACKUP}: {err}")))?;
+            std::fs::copy(resolv, RESOLV_BACKUP).map_err(|err| {
+                // Half a copy must never be put back
+                let _ = std::fs::remove_file(RESOLV_BACKUP);
+                ItemError::Failed(format!("{RESOLV_BACKUP}: {err}"))
+            })?;
         }
         let contents = list
             .split(' ')
@@ -945,6 +1065,95 @@ mod tests {
         fail_remove: Vec<i64>,
         unsupported: Vec<Kind>,
         dns_fails: bool,
+        adapters: Option<Machine>,
+    }
+
+    /// Adapters with fixed servers, as dns.rs sees them
+    #[derive(Default)]
+    struct Machine {
+        slots: Vec<(dns::Slot, bool)>,
+        /// Their servers can't be changed
+        broken: Vec<&'static str>,
+        /// Changes are stored and don't take effect
+        stuck: bool,
+        in_use: Vec<(dns::Slot, bool)>,
+        fixed_address: Vec<&'static str>,
+        disk: Option<dns::Before>,
+        disk_full: bool,
+    }
+
+    impl dns::Adapters for Machine {
+        fn read(&mut self) -> Result<Vec<(dns::Slot, bool)>, String> {
+            Ok(self.slots.clone())
+        }
+
+        fn write(&mut self, slots: &[dns::Slot]) -> Result<(), String> {
+            assert!(self.disk.is_some(), "changed before anything was saved");
+            for slot in slots.iter().filter(|slot| !self.broken.contains(&slot.id.as_str())) {
+                self.slots.iter_mut().find(|(s, _)| s.id == slot.id).unwrap().0 = slot.clone();
+            }
+            let broken = slots.iter().any(|slot| self.broken.contains(&slot.id.as_str()));
+            if broken || self.stuck {
+                return Err("busy".into());
+            }
+            self.in_use = self.slots.clone();
+            Ok(())
+        }
+
+        fn has_dhcp(&mut self, id: &str) -> bool {
+            !self.fixed_address.contains(&id)
+        }
+
+        fn save(&mut self, before: &dns::Before) -> bool {
+            if !self.disk_full {
+                self.disk = Some(before.clone());
+            }
+            !self.disk_full
+        }
+    }
+
+    const LAN4: &str = r"Tcpip\{lan}";
+    const LAN6: &str = r"Tcpip6\{lan}";
+    const WIFI: &str = r"Tcpip\{wifi}";
+
+    fn slot(id: &str, servers: &[&str]) -> (dns::Slot, bool) {
+        let servers = servers.iter().map(|s| s.to_string()).collect();
+        (dns::Slot { id: id.to_owned(), servers }, true)
+    }
+
+    /// Fixed servers on one adapter, DHCP on the other
+    fn machine() -> Fake {
+        let slots = vec![
+            slot(LAN4, &["10.0.0.1", "10.0.0.2"]),
+            slot(LAN6, &["fe80::1%7"]),
+            slot(WIFI, &[]),
+        ];
+        Fake { adapters: Some(Machine { slots, ..Default::default() }), ..Default::default() }
+    }
+
+    impl Fake {
+        fn machine(&mut self) -> &mut Machine {
+            self.adapters.as_mut().unwrap()
+        }
+
+        fn servers(&self, id: &str) -> String {
+            let slots = &self.adapters.as_ref().unwrap().slots;
+            slots.iter().find(|(slot, _)| slot.id == id).unwrap().0.servers.join(" ")
+        }
+
+        /// Applies a dns resource with these servers, or none, as after a
+        /// restart of the app
+        fn dns(&mut self, saved: &mut Saved, servers: &str) -> String {
+            let list = match servers {
+                "" => vec![],
+                servers => vec![json!({"id": 3, "type": "dns", "name": "", "address": servers})],
+            };
+            let stored = serde_json::to_string(saved).unwrap();
+            let (next, status, _) =
+                reconcile(&args("r", list), &serde_json::from_str(&stored).unwrap(), self);
+            *saved = next;
+            status
+        }
     }
 
     impl Backend for Fake {
@@ -989,6 +1198,10 @@ mod tests {
         fn reset_dns(&mut self, handle: &str) -> Result<(), String> {
             self.calls.push(format!("reset dns {handle}"));
             Ok(())
+        }
+
+        fn adapters(&mut self) -> Option<&mut dyn dns::Adapters> {
+            self.adapters.as_mut().map(|adapters| adapters as _)
         }
     }
 
@@ -1135,6 +1348,7 @@ mod tests {
                 address: "\\\\srv\\p".into(),
                 handle: "unc:\\\\srv\\p".into(),
             }],
+            ..Default::default()
         };
         let mut fake = Fake {
             fail_remove: vec![9],
@@ -1210,6 +1424,136 @@ mod tests {
     }
 
     #[test]
+    fn a_computer_gets_its_first_dns_servers_back() {
+        let (mut fake, mut saved) = (machine(), Saved::default());
+        assert_eq!(fake.dns(&mut saved, "1.1.1.1, 2606:4700:4700::1111"), "ok");
+        assert_eq!(fake.servers(LAN4), "1.1.1.1");
+        assert_eq!(fake.servers(LAN6), "2606:4700:4700::1111");
+        assert_eq!(fake.servers(WIFI), "1.1.1.1");
+        // Another list, twice. It has no IPv6 server any more
+        fake.dns(&mut saved, "8.8.8.8");
+        fake.dns(&mut saved, "8.8.8.8");
+        assert_eq!((fake.servers(LAN4), fake.servers(LAN6)), ("8.8.8.8".into(), "fe80::1%7".into()));
+        assert_eq!(fake.dns(&mut saved, ""), "ok");
+        assert_eq!(fake.machine().slots, machine().machine().slots);
+        assert_eq!(saved.dns, None);
+        assert!(fake.calls.is_empty(), "{:?}", fake.calls);
+    }
+
+    #[test]
+    fn only_our_dns_servers_are_taken_away() {
+        let (mut fake, mut saved) = (machine(), Saved::default());
+        fake.dns(&mut saved, "1.1.1.1");
+        // One is off while the list changes and one is new
+        fake.machine().slots[0].1 = false;
+        fake.machine().slots.push(slot(r"Tcpip\{usb}", &[]));
+        fake.dns(&mut saved, "8.8.8.8");
+        assert_eq!(fake.servers(LAN4), "1.1.1.1");
+        assert_eq!(fake.servers(r"Tcpip\{usb}"), "8.8.8.8");
+        // One is set by hand, and one was never ours though it has the same
+        fake.machine().slots[2] = slot(WIFI, &["8.8.8.8", "9.9.9.9"]);
+        fake.machine().slots.push(slot(r"Tcpip\{late}", &["8.8.8.8"]));
+        assert_eq!(fake.dns(&mut saved, ""), "ok");
+        assert_eq!(fake.servers(LAN4), "10.0.0.1 10.0.0.2");
+        assert_eq!(fake.servers(r"Tcpip\{usb}"), "");
+        assert_eq!(fake.servers(WIFI), "8.8.8.8 9.9.9.9");
+        assert_eq!(fake.servers(r"Tcpip\{late}"), "8.8.8.8");
+    }
+
+    #[test]
+    fn own_dns_servers_are_kept_until_all_are_back() {
+        let (mut fake, mut saved) = (machine(), Saved::default());
+        fake.dns(&mut saved, "1.1.1.1");
+        fake.machine().broken = vec![LAN4];
+        assert_eq!(fake.dns(&mut saved, ""), "error");
+        assert_eq!(fake.servers(WIFI), "");
+        // What retry_dns looks for
+        assert!(saved.dns.is_some() && !saved.has_dns_items());
+        // The resource is there again before that
+        fake.machine().broken.clear();
+        fake.dns(&mut saved, "8.8.8.8");
+        assert_eq!(fake.dns(&mut saved, ""), "ok");
+        assert_eq!(fake.machine().slots, machine().machine().slots);
+        assert_eq!(saved.dns, None);
+    }
+
+    #[test]
+    fn dns_servers_that_are_back_but_not_in_use_are_tried_again() {
+        let (mut fake, mut saved) = (machine(), Saved::default());
+        fake.dns(&mut saved, "1.1.1.1");
+        fake.machine().stuck = true;
+        assert_eq!(fake.dns(&mut saved, ""), "error");
+        assert_eq!(fake.machine().slots, machine().machine().slots);
+        fake.machine().stuck = false;
+        put_dns_back(&mut fake, saved.dns.as_ref().unwrap()).unwrap();
+        assert_eq!(fake.machine().in_use, machine().machine().slots);
+    }
+
+    #[test]
+    fn a_copied_adapter_does_not_keep_our_dns_servers() {
+        const COPY: &str = r"Tcpip\{copy}";
+        const FIXED: &str = r"Tcpip\{fixed}";
+        let (mut fake, mut saved) = (machine(), Saved::default());
+        fake.dns(&mut saved, "1.1.1.1");
+        fake.machine().slots.extend([slot(COPY, &["1.1.1.1"]), slot(FIXED, &["1.1.1.1"])]);
+        fake.machine().fixed_address = vec![FIXED];
+        fake.dns(&mut saved, "8.8.8.8");
+        assert_eq!(fake.dns(&mut saved, ""), "ok");
+        assert_eq!(fake.servers(COPY), "");
+        // Nothing else would give it any
+        assert_eq!(fake.servers(FIXED), "1.1.1.1");
+    }
+
+    #[test]
+    fn dns_servers_that_can_not_be_saved_stay() {
+        let (mut fake, mut saved) = (machine(), Saved::default());
+        fake.machine().disk_full = true;
+        assert_eq!(fake.dns(&mut saved, "1.1.1.1"), "error");
+        assert_eq!(fake.machine().slots, machine().machine().slots);
+        let mut fake = machine();
+        fake.machine().slots[2] = slot(WIFI, &["1.1.1.1'; calc; '"]);
+        assert_eq!(fake.dns(&mut saved, "1.1.1.1"), "error");
+        assert_eq!(fake.servers(LAN4), "10.0.0.1 10.0.0.2");
+        assert_eq!(saved, Saved { revision: "r".into(), ..Default::default() });
+        assert!(fake.calls.is_empty(), "{:?}", fake.calls);
+    }
+
+    #[test]
+    fn a_dns_change_that_stopped_half_way_is_undone() {
+        // One adapter failed
+        let (mut fake, mut saved) = (machine(), Saved::default());
+        fake.machine().broken = vec![WIFI];
+        assert_eq!(fake.dns(&mut saved, "1.1.1.1"), "error");
+        assert_eq!(fake.machine().slots, machine().machine().slots);
+        // The app ended with one adapter changed, the note about it is all
+        // there is
+        let mut fake = machine();
+        fake.dns(&mut saved, "1.1.1.1");
+        let mut saved = Saved { dns: fake.machine().disk.clone(), ..Default::default() };
+        fake.machine().slots[0] = slot(LAN4, &["10.0.0.1", "10.0.0.2"]);
+        fake.dns(&mut saved, "8.8.8.8");
+        assert_eq!(fake.servers(LAN4), "8.8.8.8");
+        fake.dns(&mut saved, "");
+        assert_eq!(fake.machine().slots, machine().machine().slots);
+        // The same where the servers are in files of their own
+        let mut fake = Fake { dns_fails: true, ..Default::default() };
+        fake.dns(&mut Saved::default(), "1.1.1.1");
+        assert_eq!(fake.calls, vec!["dns 1.1.1.1", "reset dns "]);
+    }
+
+    #[test]
+    fn dns_set_before_anything_was_saved_goes_the_old_way() {
+        let mut fake = machine();
+        let old = r#"{"revision":"r","applied":[{"id":3,"type":"dns","name":"","address":"1.1.1.1","handle":"networksetup"}]}"#;
+        let mut saved: Saved = serde_json::from_str(old).unwrap();
+        fake.dns(&mut saved, "8.8.8.8");
+        assert_eq!(saved.dns, None);
+        fake.dns(&mut saved, "");
+        assert_eq!(fake.calls, vec!["dns 8.8.8.8", "reset dns networksetup"]);
+        assert!(saved.applied.is_empty());
+    }
+
+    #[test]
     fn addresses_are_checked() {
         assert_eq!(dns_servers("1.1.1.1 2606:4700::1111").unwrap().len(), 2);
         assert!(dns_servers("").is_err());
@@ -1272,7 +1616,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn printers_drives_and_vpns_are_unsupported_here() {
-        let mut backend = unix_backend::Unix;
+        let mut backend = unix_backend::Unix::default();
         for kind in [Kind::Printer, Kind::NetworkDrive, Kind::Vpn] {
             let resource = Resource {
                 id: 1,
