@@ -1240,6 +1240,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "מאפשר למי ששולט במחשב הזה להדפיס במדפסת שלו."),
         ("nd-print-nobody", "{} לא הודפס: לא מחובר אף אחד שיכול להדפיס אותו."),
         ("nd-print-too-large", "{} לא הודפס: הוא גדול מדי להדפסה מרחוק."),
+        ("nd-print-unreadable", "{} לא הודפס: לא ניתן היה לקרוא את משימת ההדפסה. נסה שוב."),
         ("nd-print-waiting", "משימות הדפסה נוספות בהמתנה: {}"),
         ("nd-print-refuse-all", "דחיית הכול"),
         ("nd-print-too-many", "הגיעו יותר מ-{} משימות הדפסה בתוך דקה, ולכן נדרש אישור לכל אחת."),

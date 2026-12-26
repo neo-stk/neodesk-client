@@ -1240,6 +1240,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Leidžia šį kompiuterį valdantiems žmonėms spausdinti savo spausdintuvu."),
         ("nd-print-nobody", "{} neišspausdinta: neprisijungęs niekas, kas galėtų tai išspausdinti."),
         ("nd-print-too-large", "{} neišspausdinta: per didelis nuotoliniam spausdinimui."),
+        ("nd-print-unreadable", "{} neišspausdinta: spausdinimo užduoties nuskaityti nepavyko. Bandykite dar kartą."),
         ("nd-print-waiting", "Kitos laukiančios spausdinimo užduotys: {}"),
         ("nd-print-refuse-all", "Atmesti visas"),
         ("nd-print-too-many", "Per minutę gauta daugiau spausdinimo užduočių nei {}, todėl dėl kiekvienos klausiama atskirai."),

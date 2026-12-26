@@ -1240,6 +1240,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "讓控制這台電腦的人用自己的印表機列印。"),
         ("nd-print-nobody", "{} 未列印：沒有可以列印它的人連線。"),
         ("nd-print-too-large", "{} 未列印：檔案太大，無法遠端列印。"),
+        ("nd-print-unreadable", "{} 未列印：無法讀取列印工作。再試一次。"),
         ("nd-print-waiting", "其他等待中的列印工作：{}"),
         ("nd-print-refuse-all", "全部拒絕"),
         ("nd-print-too-many", "一分鐘內收到超過 {} 個列印工作，因此每個工作都會先詢問。"),

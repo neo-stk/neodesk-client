@@ -1304,6 +1304,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Memungkinkan orang yang mengontrol komputer ini mencetak di printer mereka sendiri."),
         ("nd-print-nobody", "{} tidak dicetak: tidak ada orang yang terhubung yang bisa mencetaknya."),
         ("nd-print-too-large", "{} tidak dicetak: terlalu besar untuk pencetakan jarak jauh."),
+        ("nd-print-unreadable", "{} tidak dicetak: tugas cetak tidak dapat dibaca. Coba lagi."),
         ("nd-print-waiting", "Tugas cetak lain yang menunggu: {}"),
         ("nd-print-refuse-all", "Tolak semua"),
         ("nd-print-too-many", "Lebih dari {} tugas cetak masuk dalam satu menit, jadi setiap tugas meminta konfirmasi."),

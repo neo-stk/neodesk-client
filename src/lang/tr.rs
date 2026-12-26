@@ -1304,6 +1304,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Bu bilgisayarı kontrol eden kişilerin kendi yazıcılarında yazdırmasını sağlar."),
         ("nd-print-nobody", "{} yazdırılmadı: onu yazdırabilecek kimse bağlı değil."),
         ("nd-print-too-large", "{} yazdırılmadı: uzaktan yazdırma için çok büyük."),
+        ("nd-print-unreadable", "{} yazdırılmadı: yazdırma işi okunamadı. Tekrar deneyin."),
         ("nd-print-waiting", "Bekleyen diğer yazdırma işleri: {}"),
         ("nd-print-refuse-all", "Tümünü reddet"),
         ("nd-print-too-many", "Bir dakika içinde {} taneden fazla yazdırma işi geldi, bu yüzden her biri için onay isteniyor."),

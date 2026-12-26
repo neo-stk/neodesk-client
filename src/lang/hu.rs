@@ -1240,6 +1240,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Akik ezt a számítógépet vezérlik, a saját nyomtatójukra nyomtathatnak."),
         ("nd-print-nobody", "{} nem lett kinyomtatva: senki sincs csatlakozva, aki ki tudná nyomtatni."),
         ("nd-print-too-large", "{} nem lett kinyomtatva: túl nagy a távoli nyomtatáshoz."),
+        ("nd-print-unreadable", "{} nem lett kinyomtatva: a nyomtatási feladatot nem sikerült beolvasni. Próbálja újra."),
         ("nd-print-waiting", "További várakozó nyomtatási feladatok: {}"),
         ("nd-print-refuse-all", "Összes elutasítása"),
         ("nd-print-too-many", "Egy percen belül több mint {} nyomtatási feladat érkezett, ezért mindegyikhez jóváhagyás kell."),

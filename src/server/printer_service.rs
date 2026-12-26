@@ -104,10 +104,18 @@ fn is_mine(job: &Job) -> bool {
 /// queue in any case, so it can't go to a later caller.
 fn take(queue: &Queue, job: &Job, caller: i32) -> ResultType<()> {
     let data = read_as_person(queue, job.id);
-    queue.remove(job.id)?;
+    let was_there = queue.remove(job.id)?;
     match data {
-        Err(err) => log::error!("{err}"),
-        Ok(data) => {
+        Err(err) => {
+            log::error!("{err}");
+            // Gone: their other session's server took it
+            if was_there {
+                tell_person("nd-print-unreadable", &job.document);
+            }
+        }
+        // Not told: it names the document
+        Ok(None) => log::warn!("Print job {} was dropped: somebody else printed it", job.id),
+        Ok(Some(data)) => {
             let size = data.len();
             if crate::server::on_printer_data(caller, data) {
                 log::info!("Print job {}, {size} bytes, goes to the caller", job.id);
@@ -162,7 +170,7 @@ fn tell_person(text: &str, document: &str) {
 
 /// As the signed-in person: Windows checks that the job is theirs, also when
 /// a local account and one of a domain have the same name.
-fn read_as_person(queue: &Queue, id: u32) -> ResultType<Vec<u8>> {
+fn read_as_person(queue: &Queue, id: u32) -> ResultType<Option<Vec<u8>>> {
     with_persons_token(|token| queue.read(id, token))
 }
 

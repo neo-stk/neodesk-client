@@ -1304,6 +1304,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "このコンピューターを操作する人が、自分のプリンターで印刷できるようにします。"),
         ("nd-print-nobody", "{} は印刷されませんでした。印刷できる人が接続していません。"),
         ("nd-print-too-large", "{} は印刷されませんでした。リモート印刷には大きすぎます。"),
+        ("nd-print-unreadable", "{} は印刷されませんでした。印刷ジョブを読み取れませんでした。もう一度お試しください。"),
         ("nd-print-waiting", "待機中のその他の印刷ジョブ: {}"),
         ("nd-print-refuse-all", "すべて拒否"),
         ("nd-print-too-many", "1 分以内に {} 件を超える印刷ジョブが届いたため、1 件ごとに確認します。"),

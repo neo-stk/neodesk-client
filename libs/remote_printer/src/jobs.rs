@@ -20,7 +20,7 @@ use std::{
 use winapi::{
     shared::{
         minwindef::{FALSE, FILETIME},
-        winerror::{ERROR_INVALID_PARAMETER, ERROR_INVALID_PRINTER_NAME},
+        winerror::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_INVALID_PRINTER_NAME},
     },
     um::{
         handleapi::INVALID_HANDLE_VALUE,
@@ -241,15 +241,16 @@ impl Queue {
         Ok(jobs)
     }
 
-    /// Reads a job as the person of `token`, so the spooler refuses one that
-    /// isn't theirs.
-    pub fn read(&self, id: u32, token: HANDLE) -> ResultType<Vec<u8>> {
+    /// Reads a job as the person of `token`. None: the spooler refuses it, as
+    /// it isn't theirs.
+    pub fn read(&self, id: u32, token: HANDLE) -> ResultType<Option<Vec<u8>>> {
         let job = {
             let _as_user = AsUser::new(token)?;
             open(&format!("{}, Job {id}", self.name), 0)
         };
         let job = match job {
             Ok(job) => job,
+            Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as _) => return Ok(None),
             Err(err) => bail!("print job {id} can't be opened: {err}"),
         };
         let mut data = Vec::new();
@@ -269,7 +270,7 @@ impl Queue {
         };
         unsafe { ClosePrinter(job) };
         match result {
-            Ok(()) => Ok(data),
+            Ok(()) => Ok(Some(data)),
             Err(err) => bail!("print job {id} can't be read: {err}"),
         }
     }
@@ -278,20 +279,21 @@ impl Queue {
     pub fn clear(&self) -> ResultType<()> {
         let mut result = Ok(());
         for job in self.jobs()? {
-            result = result.and(self.remove(job.id));
+            result = result.and(self.remove(job.id).map(|_| ()));
         }
         result
     }
 
-    /// Removes a job; one that is gone already is no error.
-    pub fn remove(&self, id: u32) -> ResultType<()> {
+    /// Removes a job. False: it was gone already.
+    pub fn remove(&self, id: u32) -> ResultType<bool> {
         if unsafe { SetJobW(self.printer, id, 0, null_mut(), JOB_CONTROL_DELETE) } == FALSE {
             let err = io::Error::last_os_error();
             if err.raw_os_error() != Some(ERROR_INVALID_PARAMETER as _) {
                 bail!("print job {id} can't be removed: {err}");
             }
+            return Ok(false);
         }
-        Ok(())
+        Ok(true)
     }
 }
 

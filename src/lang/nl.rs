@@ -1240,6 +1240,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-printer-hint", "Hiermee kunnen mensen die deze computer bedienen op hun eigen printer afdrukken."),
         ("nd-print-nobody", "{} is niet afgedrukt: er is niemand verbonden die het kan afdrukken."),
         ("nd-print-too-large", "{} is niet afgedrukt: het is te groot om op afstand af te drukken."),
+        ("nd-print-unreadable", "{} is niet afgedrukt: de afdruktaak kon niet worden gelezen. Probeer het opnieuw."),
         ("nd-print-waiting", "Meer wachtende afdruktaken: {}"),
         ("nd-print-refuse-all", "Alles weigeren"),
         ("nd-print-too-many", "Er kwamen meer dan {} afdruktaken binnen een minuut, daarom wordt bij elke taak eerst gevraagd."),
