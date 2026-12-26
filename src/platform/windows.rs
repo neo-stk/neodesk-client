@@ -5499,6 +5499,8 @@ fn run_after_run_cmds(silent: bool) {
         }
         allow_err!(std::process::Command::new("cmd")
             .args(&args)
+            // The setup file's name is not the installed client's
+            .env_remove(PORTABLE_APPNAME_RUNTIME_ENV_KEY)
             .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
             .spawn());
     }
@@ -6390,10 +6392,16 @@ pub fn update_installed_from_this_exe() -> ResultType<()> {
     Ok(())
 }
 
-/// Starts the installed client's window, for an exe of the same version.
+/// Starts the installed client's window, for an exe of the same version, and
+/// hands it the invite of a setup file. The name of this process's own file
+/// stays here: with a setup file's name the installed client would open the
+/// install page.
 pub fn open_installed() {
     let (_, _, _, exe) = get_install_info();
     allow_err!(std::process::Command::new(&exe)
+        .args(crate::onboard::pending_join_deep_link())
+        .env_remove(PORTABLE_APPNAME_RUNTIME_ENV_KEY)
+        .env_remove(crate::onboard::QUICK_SUPPORT_ENV)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn());
 }
