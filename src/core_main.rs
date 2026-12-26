@@ -43,6 +43,12 @@ fn finish_macos_update(result: hbb_common::ResultType<()>) -> Option<CoreMainAct
 /// If it returns [`Some`], the action determines whether to start the UI or report failure.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn core_main() -> Option<CoreMainAction> {
+    // Rust's own main does this, but the desktop program's isn't one: writing to
+    // a connection that broke is an error then, and doesn't end the process
+    #[cfg(unix)]
+    unsafe {
+        hbb_common::libc::signal(hbb_common::libc::SIGPIPE, hbb_common::libc::SIG_IGN);
+    }
     // Before global_init: with drm its is_x11() can read Config (allow-drm-login-screen), and
     // Config loads from a path named after the custom client's app name. The probe dispatch runs
     // first, because the probe child must not get past it; global_init repeats it.
