@@ -2532,6 +2532,7 @@ pub(crate) fn keep_service_owned(
 ) {
     crate::kx_minimum::keep(incoming, current);
     crate::server_rights::keep(incoming, current);
+    crate::hbbs_http::sync::keep_server_managed(incoming, current);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     crate::onboard::keep_service_options(incoming, current);
 }

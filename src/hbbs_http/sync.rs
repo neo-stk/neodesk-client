@@ -1040,6 +1040,27 @@ pub const OPTION_SERVER_MANAGED: &str = "nd-server-managed";
 /// strategy writes it.
 pub const OPTION_SERVER_MANAGED_OWN: &str = "nd-server-managed-own";
 
+/// Keeps the notes that record which options the server manages
+/// ([`OPTION_SERVER_MANAGED`], [`OPTION_SERVER_MANAGED_OWN`]) as the service
+/// last wrote them: only the service's own strategy sets these, so a config
+/// that comes in from any other process leaves them as they are. Set when the
+/// service has them, removed when it doesn't.
+pub fn keep_server_managed(
+    incoming: &mut HashMap<String, String>,
+    current: &HashMap<String, String>,
+) {
+    for key in [OPTION_SERVER_MANAGED, OPTION_SERVER_MANAGED_OWN] {
+        match current.get(key) {
+            Some(value) => {
+                incoming.insert(key.to_owned(), value.clone());
+            }
+            None => {
+                incoming.remove(key);
+            }
+        }
+    }
+}
+
 /// Whether `value` is one a server may give a managed option: Y or N for
 /// Install updates automatically, stable or beta for the channel.
 fn managed_value_valid(key: &str, value: &str) -> bool {
@@ -1413,6 +1434,57 @@ mod tests {
         apply_strategy_options(&mut options, &strategy, &HashMap::new(), |_| false);
         assert!(!options.contains_key("update-channel"));
         assert!(!is_server_managed(&options, "update-channel"));
+    }
+
+    #[test]
+    fn the_managed_notes_come_only_from_the_service() {
+        // Whatever a config from another process carries for the notes, the
+        // service's own values stand.
+        let service = map(&[
+            (OPTION_SERVER_MANAGED, "allow-auto-update"),
+            (OPTION_SERVER_MANAGED_OWN, r#"{"allow-auto-update":""}"#),
+        ]);
+        let mut incoming = map(&[
+            (OPTION_SERVER_MANAGED, ""),
+            (OPTION_SERVER_MANAGED_OWN, r#"{"allow-auto-update":"Y","allow-headless-auto-update":"Y"}"#),
+        ]);
+        keep_server_managed(&mut incoming, &service);
+        assert_eq!(incoming[OPTION_SERVER_MANAGED], "allow-auto-update");
+        assert_eq!(incoming[OPTION_SERVER_MANAGED_OWN], r#"{"allow-auto-update":""}"#);
+        // When the service keeps no notes, an incoming config can't add them.
+        let mut added = map(&[
+            (OPTION_SERVER_MANAGED, "allow-headless-auto-update"),
+            (OPTION_SERVER_MANAGED_OWN, r#"{"allow-headless-auto-update":"Y"}"#),
+        ]);
+        keep_server_managed(&mut added, &HashMap::new());
+        assert!(!added.contains_key(OPTION_SERVER_MANAGED));
+        assert!(!added.contains_key(OPTION_SERVER_MANAGED_OWN));
+    }
+
+    #[test]
+    fn a_config_from_elsewhere_cannot_forge_the_hand_back() {
+        // The server manages a setting on a device that had no own value.
+        let mut service = HashMap::new();
+        let policy = map(&[("allow-auto-update", "Y")]);
+        apply_strategy_options(&mut service, &policy, &HashMap::new(), |_| false);
+        assert_eq!(service["allow-auto-update"], "Y");
+        assert!(is_server_managed(&service, "allow-auto-update"));
+
+        // A config from another process forges the "own" note to claim the
+        // device had chosen a locked setting, so a later hand-back would set it.
+        let mut forged = service.clone();
+        forged.insert(
+            OPTION_SERVER_MANAGED_OWN.to_owned(),
+            r#"{"allow-auto-update":"","allow-headless-auto-update":"Y"}"#.to_owned(),
+        );
+        // The service restores its own notes before the config is taken on.
+        keep_server_managed(&mut forged, &service);
+
+        // The server stops managing: the handed-back values are the device's
+        // real ones, so the forged setting is never introduced.
+        apply_strategy_options(&mut forged, &HashMap::new(), &HashMap::new(), |_| false);
+        assert!(!forged.contains_key("allow-auto-update"));
+        assert!(!forged.contains_key("allow-headless-auto-update"));
     }
 
     #[test]
