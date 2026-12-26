@@ -325,7 +325,18 @@ fn lock_platform() -> Outcome {
     let start = Instant::now();
     loop {
         let locked = locked_now();
-        if locked == sessions.len() || start.elapsed() >= Duration::from_secs(5) {
+        if locked == sessions.len() {
+            return lock_result(sessions.len(), locked);
+        }
+        if start.elapsed() >= Duration::from_secs(5) {
+            // Every session got the request but none reports itself locked:
+            // the desktop runs no screen locker, so nothing acts on it.
+            if locked == 0 {
+                return Outcome::failed(
+                    code::FAILED,
+                    "This desktop has no screen locker running, so the lock had no effect.",
+                );
+            }
             return lock_result(sessions.len(), locked);
         }
         std::thread::sleep(Duration::from_millis(250));
