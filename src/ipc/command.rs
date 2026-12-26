@@ -26,6 +26,8 @@ const PAUSE: Duration = Duration::from_millis(200);
 pub enum Change {
     /// Options by name; an empty value clears one.
     Options(Vec<(String, String)>),
+    /// The options of a join ([`has_server`]).
+    Join(Vec<(String, String)>),
     Password(String),
     Id(String),
     UnlockPin(String),
@@ -104,16 +106,19 @@ pub(crate) async fn hand_over_async(change: &Change) -> ResultType<Taken> {
     Ok(Taken::File)
 }
 
-/// Waits for the server process of a running service. On Windows only it can
-/// say the service's ID and settings: a command that asks before it listens
-/// would take the administrator's own profile for them.
-#[cfg(windows)]
+/// Whether the server process answers. On Windows it waits for the one of a
+/// running service. There only it can say the service's ID and settings: a
+/// command that asks before it listens would take the administrator's own
+/// profile for them.
 #[tokio::main(flavor = "current_thread")]
-pub async fn wait_for_server() {
+pub async fn wait_for_server() -> bool {
     let until = Instant::now() + PATIENCE;
-    while service_runs() && Instant::now() < until {
+    loop {
         if connect(1000, "").await.is_ok() {
-            return;
+            return true;
+        }
+        if !cfg!(windows) || !service_runs() || Instant::now() >= until {
+            return false;
         }
         sleep(PAUSE).await;
     }
@@ -182,7 +187,7 @@ where
     T: AsyncRead + AsyncWrite + std::marker::Unpin,
 {
     match change {
-        Change::Options(changes) => {
+        Change::Options(changes) | Change::Join(changes) => {
             let mut options = ask_options(conn).await?;
             put(&mut options, changes);
             say_set(&mut options, changes);
@@ -191,7 +196,7 @@ where
                 Some(Data::Options(None)) => {}
                 _ => bail!("no answer to the options"),
             }
-            has(&ask_options(conn).await?, changes)
+            has_change(&ask_options(conn).await?, change, changes)
         }
         Change::Password(password) => {
             conn.send_config("permanent-password", password.clone()).await?;
@@ -288,17 +293,43 @@ fn has(options: &HashMap<String, String>, changes: &[(String, String)]) -> Resul
     Ok(())
 }
 
+/// Whether `options` have the server of a join, by its ID server and key. A
+/// fixed API or console address of the same server may be written differently.
+pub(crate) fn has_server(options: &HashMap<String, String>, changes: &[(String, String)]) -> ResultType<()> {
+    use crate::onboard::join_rights::server_host;
+    let others: Vec<_> = changes
+        .iter()
+        .filter(|(name, value)| {
+            let now = options.get(name).map_or("", String::as_str);
+            match name.as_str() {
+                config::keys::OPTION_CUSTOM_RENDEZVOUS_SERVER => server_host(now) != server_host(value),
+                config::keys::OPTION_KEY => now.trim() != value.trim(),
+                _ => false,
+            }
+        })
+        .cloned()
+        .collect();
+    has(options, &others)
+}
+
+fn has_change(options: &HashMap<String, String>, change: &Change, changes: &[(String, String)]) -> ResultType<()> {
+    match change {
+        Change::Join(_) => has_server(options, changes),
+        _ => has(options, changes),
+    }
+}
+
 /// Writes `change` to the settings file the service reads at its start. Only
 /// root and LocalSystem have that one as their own.
 fn write(change: &Change) -> ResultType<()> {
     super::note_held_secrets();
     let taken = match change {
-        Change::Options(changes) => {
+        Change::Options(changes) | Change::Join(changes) => {
             let mut options = Config::get_options();
             put(&mut options, changes);
             say_set(&mut options, changes);
             take_options(options);
-            return has(&Config::get_options(), changes);
+            return has_change(&Config::get_options(), change, changes);
         }
         Change::Password(password) => Config::set_permanent_password(password),
         Change::Id(id) => {
@@ -445,6 +476,24 @@ mod tests {
         assert!(has(&now, &change("mine")).unwrap_err().is::<Kept>());
         assert!(has(&now, &change("server's")).is_ok());
         assert!(has(&HashMap::new(), &change("")).is_ok());
+    }
+
+    /// An installed Companion has its server fixed, with an API address that
+    /// can differ from the one a join of the same server brings.
+    #[test]
+    fn a_join_is_saved_when_the_computer_has_its_server() {
+        let options = |id: &str, key: &str, api: &str| {
+            [("custom-rendezvous-server", id), ("key", key), ("api-server", api)]
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        };
+        let now: HashMap<String, String> =
+            options("desk.example.com", "KEY", "https://desk.example.com").into();
+        let saved = |id: &str, key: &str| {
+            has_server(&now, &options(id, key, "https://desk.example.com:21121")).is_ok()
+        };
+        assert!(saved("desk.example.com:21116", "KEY"));
+        assert!(!saved("other.example.com", "KEY"));
+        assert!(!saved("desk.example.com", "OTHER"));
     }
 
     /// The way into the root service stays closed to everyone but root,

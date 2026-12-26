@@ -1117,6 +1117,7 @@ fn join_errors_are_in_the_app_language() {
         OnboardError::WrongState,
         OnboardError::SessionEnded,
         OnboardError::NoDeviceId,
+        OnboardError::NoService,
         OnboardError::Server(500),
     ] {
         let (en, de) = (err.message_in("s", "en"), err.message_in("s", "de"));
@@ -1682,6 +1683,21 @@ fn a_join_without_a_proof_from_the_service_goes_out_unsigned() {
         assert!(!sent[0].headers.contains_key(name), "the window sent {name}");
     }
     assert_eq!(sent[0].body["public_key"], json!(crate::encode64(&service_public)));
+}
+
+/// The service of an installed client keeps the settings and the device token
+/// of a join. While it doesn't answer, the join says so and leaves its code
+/// unused.
+#[test]
+fn a_join_without_the_service_fails_before_its_code_is_used() {
+    use crate::ipc::device_key_tests::*;
+    let _lock = lock();
+    let _files = ConfigFilesGuard::new();
+    let _not_holder = NotSecretsHolder::new();
+    let console = FakeConsole::start(|_| (500, Value::Null));
+    let result = super::join_with(Some(console.console()), "ABCDEF23");
+    assert_eq!(result.err(), Some(OnboardError::NoService));
+    assert!(console.requests_to("/api/onboard/join").is_empty(), "the code was sent");
 }
 
 // The window of an installed client does not hold the device's secrets (L442).

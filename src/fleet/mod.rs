@@ -15,6 +15,8 @@
 //! that sent the command.
 
 mod compliance;
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+mod dns;
 mod host;
 mod identity;
 pub(crate) mod place;
@@ -341,6 +343,7 @@ fn finish(job: (Server, Job), status: &str, result: Value) {
 /// (hbbs_http/result_pace.rs). A former server's are dropped: the new one
 /// would take them for its own commands with the same ids.
 pub fn take_results(server: &Server) -> Vec<Value> {
+    resources::retry_dns();
     state()
         .queue
         .drain(..)

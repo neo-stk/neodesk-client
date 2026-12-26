@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart' show trimID;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 
+import 'first_start_view.dart' show onboardingErrorText;
 import 'onboarding_service.dart';
 
 /// Joining a server: progress, done and failed, on the first-start column.
@@ -84,16 +85,14 @@ class JoiningView extends StatelessWidget {
         break;
       case OnboardingPhase.joinFailed:
         final kind = state.errorKind ?? OnboardingError.other;
-        // The invite still works after a refusal or when the server didn't
-        // answer: the same one can be tried again.
-        final sameInviteWorks = kind == OnboardingError.refused ||
-            kind == OnboardingError.unreachable;
-        final tryAgain = sameInviteWorks ? onTryAgain : null;
+        final tryAgain = kind.inviteStillWorks ? onTryAgain : null;
         children.addAll([
           _title(tr('nd-join-failed-title'), t.title),
           const SizedBox(height: 12),
-          Text(_failedLead(kind), style: t.lead),
-          const SizedBox(height: 24),
+          if (!kind.onThisComputer) ...[
+            Text(_failedLead(kind), style: t.lead),
+            const SizedBox(height: 24),
+          ],
           NdNotice(tone: NdTone.danger, text: joinFailedNotice(state)),
           const SizedBox(height: 24),
           if (joinFailedNext(state) case final next?) ...[
@@ -193,6 +192,9 @@ String joinFailedNotice(OnboardingState state) {
   if (kind == OnboardingError.unreachable) {
     return onboardingFailedReach(state.server);
   }
+  if (kind.onThisComputer) {
+    return state.error ?? onboardingErrorText(kind, state.server);
+  }
   final reason = (state.reason ?? '').trim();
   final answer = (kind == OnboardingError.refused && reason.isNotEmpty
           ? reason
@@ -208,6 +210,7 @@ String joinFailedNotice(OnboardingState state) {
 /// says it already: the core's sentence for an unknown, expired or used
 /// code asks for a new invite, the one for too many tries says to wait.
 String? joinFailedNext(OnboardingState state) {
+  if (state.errorKind == OnboardingError.noService) return null;
   final saysWhatToDo = (state.error ?? '').trim().isNotEmpty &&
       (state.errorKind == OnboardingError.expired ||
           state.errorKind == OnboardingError.tooManyTries);

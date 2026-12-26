@@ -48,6 +48,12 @@ const CONFIRM_INTERVAL: Duration = Duration::from_secs(if cfg!(test) { 0 } else 
 /// How long another answer to a RegisterPk can follow UUID_MISMATCH when the
 /// server can't be asked.
 const OTHER_ANSWER_TIME: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3_000 });
+/// How often a server that answers with an error of its own is asked to move
+/// the Companion's device, and the wait in between.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const MOVE_TRIES: usize = 5;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const MOVE_RETRY_WAIT: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 3 });
 
 fn reconnect_wait(elapsed: Duration, timeout_ms: u64) -> Duration {
     Duration::from_millis(timeout_ms).saturating_sub(elapsed)
@@ -59,7 +65,9 @@ fn reconnect_wait(elapsed: Duration, timeout_ms: u64) -> Duration {
 /// request carries the Companion's key, and a server moves a device only
 /// when it holds that key for the old ID: the device keeps its name,
 /// folder, policies and token, and Desktop's device under that ID stays
-/// Desktop's. A server that can't be reached is asked again next time.
+/// Desktop's. A server that can't be reached is asked again next time. One
+/// with an error of its own is asked again right away: once the new ID is
+/// registered, it can't move the old device there any more.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn move_companion_device(servers: &[String]) {
     let option = crate::onboard::OPTION_COMPANION_MOVED_FROM;
@@ -73,8 +81,19 @@ async fn move_companion_device(servers: &[String]) {
         let pk = Config::get_key_pair().1;
         let uuid = hbb_common::get_uuid();
         for host in servers {
-            match ask_to_move_device(host, &from, &id, &uuid, &pk).await {
-                Ok(result) => log::info!("{host} answered the move of device {from} to {id}: {result:?}"),
+            let mut result = ask_to_move_device(host, &from, &id, &uuid, &pk).await;
+            for _ in 1..MOVE_TRIES {
+                if !matches!(result, Ok(register_pk_response::Result::SERVER_ERROR)) {
+                    break;
+                }
+                tokio::time::sleep(MOVE_RETRY_WAIT).await;
+                result = ask_to_move_device(host, &from, &id, &uuid, &pk).await;
+            }
+            match result {
+                Ok(result) => {
+                    answered &= result != register_pk_response::Result::SERVER_ERROR;
+                    log::info!("{host} answered the move of device {from} to {id}: {result:?}");
+                }
                 Err(err) => {
                     answered = false;
                     log::warn!("Could not ask {host} to move device {from} to {id}: {err}");
@@ -134,9 +153,11 @@ async fn ask_over_tcp(
             union: Some(rendezvous_message::Union::RegisterPkResponse(rpr)),
             ..
         }) => Ok(Some(
+            // An answer this version doesn't know is a refusal, not an error
+            // that passes
             rpr.result
                 .enum_value()
-                .unwrap_or(register_pk_response::Result::SERVER_ERROR),
+                .unwrap_or(register_pk_response::Result::INVALID_ID_FORMAT),
         )),
         _ => bail!("no answer"),
     }
@@ -534,10 +555,11 @@ impl RendezvousMediator {
                     continue;
                 }
                 says_no_server(&mut said_no_server, false);
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                move_companion_device(&servers).await;
+                // Before the move, which can wait: a restart meanwhile counts
                 SHOULD_EXIT.store(false, Ordering::SeqCst);
                 MANUAL_RESTARTED.store(false, Ordering::SeqCst);
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                move_companion_device(&servers).await;
                 for host in servers.clone() {
                     let server = server.clone();
                     let timeout = timeout.clone();
@@ -2055,6 +2077,31 @@ mod tests {
         assert_eq!(id_after(nobody, true, new_id()).await, "111222333");
         // Over the encrypted connection the new ID is taken at once
         assert_eq!(id_after(nobody, false, new_id()).await, "office-pc");
+    }
+
+    /// The Companion's move to its own ID stays open while the server has an
+    /// error, and is done with any other answer.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[tokio::test]
+    async fn a_companions_move_outlasts_a_server_error() {
+        let _config = own_config();
+        use hbb_common::{config::Config, rendezvous_proto::register_pk_response::Result as Answer};
+        static ASKED: super::AtomicUsize = super::AtomicUsize::new(0);
+        let option = crate::onboard::OPTION_COMPANION_MOVED_FROM;
+        Config::set_id("111222333");
+        Config::set_option(option.to_owned(), "office-pc".to_owned());
+        let server = tcp_server(|_| Answer::SERVER_ERROR).await;
+        super::move_companion_device(&[server]).await;
+        assert_eq!(Config::get_option(option), "office-pc");
+        // The error passes
+        let server = tcp_server(|_| match ASKED.fetch_add(1, Ordering::SeqCst) {
+            0 | 1 => Answer::SERVER_ERROR,
+            _ => Answer::OK,
+        })
+        .await;
+        super::move_companion_device(&[server]).await;
+        assert_eq!(Config::get_option(option), "");
+        assert_eq!(ASKED.load(Ordering::SeqCst), 3);
     }
 
     /// A cloned computer gets an ID of its own, and the others keep theirs.

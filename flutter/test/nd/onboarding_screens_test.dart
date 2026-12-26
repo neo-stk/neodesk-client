@@ -3,6 +3,7 @@ import 'package:flutter_hbb/onboarding/first_start_view.dart';
 import 'package:flutter_hbb/onboarding/joining_view.dart';
 import 'package:flutter_hbb/onboarding/onboarding_flow.dart';
 import 'package:flutter_hbb/onboarding/onboarding_service.dart';
+import 'package:flutter_hbb/onboarding/onboarding_service_ffi.dart';
 import 'package:flutter_hbb/onboarding/setup_by_hand.dart';
 import 'package:flutter_hbb/common/widgets/branding_logo.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -179,6 +180,28 @@ void main() {
     await tester.tap(find.text('Try again'));
     expect(triedAgain, 1);
     await shot(tester, 'client-joining-refused', b);
+  });
+
+  testWidgets('a join without the service blames neither server nor invite',
+      (tester) async {
+    var triedAgain = 0;
+    await pumpScreen(
+        tester,
+        mainWindow(JoiningView(
+            state: parseOnboardingState('{"phase":"joinFailed",'
+                '"server":"10.10.10.74","error":"no_service",'
+                '"errorText":"The NeoDesk service isn\'t running."}'),
+            onDone: () {},
+            onTryAnother: () {},
+            onSetUpByHand: () {},
+            onTryAgain: () => triedAgain++)),
+        size: mainSize);
+    expect(find.text("The NeoDesk service isn't running."), findsOneWidget);
+    expect(find.textContaining('10.10.10.74 answered'), findsNothing);
+    expect(find.textContaining("didn't accept"), findsNothing);
+    expect(find.textContaining('for a new one'), findsNothing);
+    await tester.tap(find.text('Try again'));
+    expect(triedAgain, 1);
   });
 
   testWidgets('an invite the server did not take still asks for a new one',

@@ -1140,6 +1140,10 @@ fn join_with(console: Option<Console>, code: &str) -> Result<(Joined, Console), 
         s.server = Some(console.host.clone());
         s.clear_error();
     });
+    // Without the service nothing keeps the join, and its code would be used up
+    if !Config::holds_secrets() && !crate::ipc::command::wait_for_server() {
+        return Err(OnboardError::NoService);
+    }
     // The server process's ID, which it signs the join with (L483)
     let device_id = crate::ipc::get_id();
     let from_server_process = block_on(crate::ipc::pairing_proof(
@@ -1241,9 +1245,15 @@ fn apply_join(joined: &Joined, device_id: &str) -> Result<(), OnboardError> {
             store_device_token(&payload);
         } else {
             log::warn!("The service did not take the device token of the join");
+            return Err(not_saved_without_service());
         }
     }
     Ok(())
+}
+
+/// The service was there before the code was used, and no longer answers.
+fn not_saved_without_service() -> OnboardError {
+    OnboardError::NotSaved(crate::lang::translate("nd-home-status-no-service".to_owned()))
 }
 
 /// Stores the server of a join. An administrator who joins allows the server
@@ -1252,8 +1262,9 @@ fn apply_join(joined: &Joined, device_id: &str) -> Result<(), OnboardError> {
 /// a server that is allowed.
 fn take_join_options(changes: Vec<(String, String)>) -> Result<(), OnboardError> {
     if crate::core_main::by_administrator() {
-        if let Err(err) = crate::ipc::command::hand_over(crate::ipc::command::Change::Options(changes)) {
+        if let Err(err) = crate::ipc::command::hand_over(crate::ipc::command::Change::Join(changes)) {
             log::warn!("Join settings not saved: {err}");
+            return Err(OnboardError::NotSaved(err.to_string()));
         }
         return Ok(());
     }
@@ -1264,7 +1275,7 @@ fn take_join_options(changes: Vec<(String, String)>) -> Result<(), OnboardError>
     }
     let current = crate::ipc::get_options();
     let mut options = current.clone();
-    for (key, value) in changes {
+    for (key, value) in changes.clone() {
         if value.is_empty() {
             options.remove(&key);
         } else {
@@ -1274,10 +1285,18 @@ fn take_join_options(changes: Vec<(String, String)>) -> Result<(), OnboardError>
     let replaces = !crate::server_rights::keeps_allowed(&options, &current);
     if let Err(err) = crate::ipc::set_options(options) {
         log::warn!("Join settings not saved: {err}");
+        return Err(not_saved_without_service());
     }
     // The service took it from an unlocked window alone
-    if replaces && crate::server_rights::keeps_allowed(&crate::ipc::get_options(), &current) {
+    let now = crate::ipc::get_options();
+    if replaces && crate::server_rights::keeps_allowed(&now, &current) {
         return Err(OnboardError::Locked);
+    }
+    // The service keeps a server that is fixed or locked without a word
+    if let Err(err) = crate::ipc::command::has_server(&now, &changes) {
+        log::warn!("Join settings not saved: {err}");
+        return Err(companion::fixed_by_joining(config::keys::OPTION_CUSTOM_RENDEZVOUS_SERVER)
+            .map_or(OnboardError::Locked, OnboardError::NotSaved));
     }
     Ok(())
 }
@@ -2460,6 +2479,12 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
             say(&joined_line(&answered, &joined.device_name, &Config::get_id()));
             None
         }
+        // Its service has a socket that only root reaches
+        #[cfg(target_os = "linux")]
+        Err(OnboardError::NoService) if crate::headless::ENABLED && !crate::core_main::is_root() => {
+            say_to("Run it with sudo: the service's settings belong to root.", true);
+            std::process::exit(1);
+        }
         Err(err) => exit_with(&err, &server),
     }
 }
@@ -2523,7 +2548,12 @@ fn run_in_terminal() {
             std::thread::sleep(Duration::from_millis(250));
             continue;
         }
-        if let Ok(line) = lines_rx.recv_timeout(Duration::from_millis(250)) {
+        let line = lines_rx.recv_timeout(Duration::from_millis(250));
+        if line == Err(mpsc::RecvTimeoutError::Disconnected) {
+            // The input is closed, and then the line above doesn't wait
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if let Ok(line) = line {
             let line = line.trim().to_ascii_lowercase();
             match state.phase {
                 Phase::SupportConsent => {

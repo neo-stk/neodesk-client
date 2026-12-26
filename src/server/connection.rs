@@ -4233,7 +4233,6 @@ impl Connection {
         (crate::headless::ENABLED && self.terminal).then(crate::headless::shell_off).flatten()
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     /// NeoDesk Headless: starts the file helper as the shell account and
     /// puts it where the connection manager would be.
     #[cfg(any(target_os = "linux", windows))]
@@ -4367,6 +4366,7 @@ impl Connection {
         Ok(())
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn try_start_cm_ipc(&mut self) {
         // NeoDesk Headless has no connection manager; a file session gets
         // its helper once it is let in (start_file_helper)
