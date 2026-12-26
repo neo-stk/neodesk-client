@@ -912,6 +912,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-password", "Parole, ko šim datoram iestatīja vecais serveris, tiks noņemta. Ja jaunais serveris nevienu neiestatīs, iestatiet savu sadaļā Iestatījumi, Drošība."),
         ("nd-console-password-ended", "Parole, ko šim datoram iestatīja jūsu iepriekšējais serveris, ir noņemta. Savu varat iestatīt sadaļā Iestatījumi, Drošība."),
         ("nd-home-password-again", "Iestatiet šī datora pastāvīgo paroli vēlreiz sadaļā Iestatījumi, Drošība."),
+        ("nd-home-password-2fa-again", "Iestatiet šī datora pastāvīgo paroli un divu faktoru autentifikāciju vēlreiz sadaļā Iestatījumi, Drošība."),
         ("nd-join", "Pievienoties"),
         ("nd-join-a-server", "Pievienoties serverim"),
         ("nd-home-this-computer", "Šis dators"),

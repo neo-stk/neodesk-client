@@ -912,6 +912,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-password", "Lozinka koju je stari server postavio za ovaj računar biće uklonjena. Ako novi server ne postavi nijednu, postavite svoju u Postavke, Bezbednost."),
         ("nd-console-password-ended", "Lozinka koju je vaš prethodni server postavio za ovaj računar je uklonjena. Svoju možete postaviti u Postavke, Bezbednost."),
         ("nd-home-password-again", "Ponovo postavite trajnu lozinku za ovaj računar u Postavke, Bezbednost."),
+        ("nd-home-password-2fa-again", "Ponovo postavite trajnu lozinku i dvofaktorsku autentifikaciju za ovaj računar u Postavke, Bezbednost."),
         ("nd-join", "Pridruži se"),
         ("nd-join-a-server", "Pridruži se serveru"),
         ("nd-home-this-computer", "Ovaj računar"),

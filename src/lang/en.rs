@@ -345,6 +345,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-password", "The password the old server set for this computer will be removed. If the new server sets none, set your own under Settings, Security."),
         ("nd-console-password-ended", "The password your former server set for this computer was removed. You can set your own under Settings, Security."),
         ("nd-home-password-again", "Set the permanent password for this computer again under Settings, Security."),
+        ("nd-home-password-2fa-again", "Set the permanent password and two-factor authentication for this computer again under Settings, Security."),
         ("nd-join", "Join"),
         ("nd-join-a-server", "Join a server"),
         ("nd-home-this-computer", "This computer"),

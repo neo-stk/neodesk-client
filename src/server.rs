@@ -16,7 +16,7 @@ use hbb_common::{
     allow_err,
     anyhow::Context,
     bail,
-    config::{Config, CONNECT_TIMEOUT, RELAY_PORT},
+    config::{keys::OPTION_2FA, Config, CONNECT_TIMEOUT, RELAY_PORT},
     log,
     message_proto::*,
     protobuf::{Enum, Message as _},
@@ -1006,7 +1006,7 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
     let tries = if private { 30 } else { 3 };
     for _ in 0..tries {
         if let Ok(mut conn) = crate::ipc::connect_service(1000).await {
-            let mut password_left = false;
+            let (mut password_left, mut two_factor_left) = (false, false);
             if private {
                 if let Some(secrets) = Config::secrets_in_files() {
                     // A profile that still holds the device's key hands its
@@ -1024,6 +1024,7 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
                         }
                     }
                     let password = secrets.permanent_password.is_some();
+                    let two_factor = secrets.options.contains_key(OPTION_2FA);
                     let handover =
                         Data::HandOverSecrets(crate::ipc::HandOver::Secrets(Box::new(secrets)));
                     let held = match conn.send(&handover).await {
@@ -1036,6 +1037,7 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
                         continue;
                     };
                     password_left = password && key.is_empty();
+                    two_factor_left = two_factor && key.is_empty();
                 }
             }
             let request = if private {
@@ -1050,9 +1052,7 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
                         let _restart = crate::ipc::CheckIfRestart::new();
                         if Config::set_service_config(config, config2) {
                             Config::remove_secrets_from_files();
-                            if password_left {
-                                note_password_left();
-                            }
+                            note_secrets_left(password_left, two_factor_left);
                             true
                         } else {
                             false
@@ -1087,21 +1087,30 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
     log::warn!("Could not sync config with the root service");
 }
 
-/// The person's local option that has the home page ask for the permanent
-/// password again: "show", then "closed" for good (desktop_home_page.dart).
+/// The person's local option that has the home page ask for what the root
+/// service left of this profile: "show" for the permanent password, "show-2fa"
+/// for the password and two-factor authentication, then "closed" for good
+/// (desktop_home_page.dart).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const PASSWORD_NOTICE: &str = "nd-password-notice";
 
-/// The root service left the permanent password of this profile. Says so once,
-/// where the computer has none now and the person can set one.
+/// The root service left the permanent password or the 2FA secret of this
+/// profile, whose copies are gone now. Says so once, where the computer has
+/// none.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn note_password_left() {
+fn note_secrets_left(password: bool, two_factor: bool) {
     use hbb_common::config::LocalConfig;
-    if !Config::has_permanent_password()
-        && !Config::is_disable_change_permanent_password()
-        && LocalConfig::get_option_from_file(PASSWORD_NOTICE).is_empty()
-    {
-        LocalConfig::set_option(PASSWORD_NOTICE.to_owned(), "show".to_owned());
+    let password = password
+        && !Config::has_permanent_password()
+        && !Config::is_disable_change_permanent_password();
+    let two_factor = two_factor && Config::get_option(OPTION_2FA).is_empty();
+    let notice = match (password, two_factor) {
+        (_, true) => "show-2fa",
+        (true, false) => "show",
+        (false, false) => return,
+    };
+    if LocalConfig::get_option_from_file(PASSWORD_NOTICE).is_empty() {
+        LocalConfig::set_option(PASSWORD_NOTICE.to_owned(), notice.to_owned());
     }
 }
 

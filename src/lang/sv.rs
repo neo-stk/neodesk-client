@@ -848,6 +848,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-password", "Lösenordet som den gamla servern har satt för den här datorn tas bort. Om den nya servern inte sätter något kan du sätta ett eget under Inställningar, Säkerhet."),
         ("nd-console-password-ended", "Lösenordet som din tidigare server hade satt för den här datorn har tagits bort. Du kan sätta ett eget under Inställningar, Säkerhet."),
         ("nd-home-password-again", "Ställ in det permanenta lösenordet för den här datorn igen under Inställningar, Säkerhet."),
+        ("nd-home-password-2fa-again", "Ställ in det permanenta lösenordet och tvåstegsverifieringen för den här datorn igen under Inställningar, Säkerhet."),
         ("nd-join", "Gå med"),
         ("nd-join-a-server", "Gå med i en server"),
         ("nd-home-this-computer", "Den här datorn"),

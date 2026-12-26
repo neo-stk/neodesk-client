@@ -848,6 +848,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-password", "Heslo, které pro tento počítač nastavil starý server, bude odstraněno. Pokud nový server žádné nenastaví, nastavte si vlastní v Nastavení, Zabezpečení."),
         ("nd-console-password-ended", "Heslo, které pro tento počítač nastavil váš předchozí server, bylo odstraněno. Vlastní heslo můžete nastavit v Nastavení, Zabezpečení."),
         ("nd-home-password-again", "Nastavte znovu trvalé heslo pro tento počítač v Nastavení, Zabezpečení."),
+        ("nd-home-password-2fa-again", "Nastavte znovu trvalé heslo a dvoufaktorové ověřování pro tento počítač v Nastavení, Zabezpečení."),
         ("nd-join", "Připojit"),
         ("nd-join-a-server", "Připojit k serveru"),
         ("nd-home-this-computer", "Tento počítač"),

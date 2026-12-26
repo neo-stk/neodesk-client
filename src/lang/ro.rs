@@ -848,6 +848,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-password", "Parola setată de vechiul server pentru acest computer va fi eliminată. Dacă noul server nu setează niciuna, setează una proprie în Setări, Securitate."),
         ("nd-console-password-ended", "Parola setată de fostul tău server pentru acest computer a fost eliminată. Poți seta una proprie în Setări, Securitate."),
         ("nd-home-password-again", "Setează din nou parola permanentă a acestui computer în Setări, Securitate."),
+        ("nd-home-password-2fa-again", "Setează din nou parola permanentă și autentificarea în doi pași pentru acest computer în Setări, Securitate."),
         ("nd-join", "Alătură-te"),
         ("nd-join-a-server", "Alătură-te unui server"),
         ("nd-home-this-computer", "Acest computer"),

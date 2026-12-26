@@ -904,6 +904,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-password", "Kata sandi yang ditetapkan server lama untuk komputer ini akan dihapus. Jika server baru tidak menetapkannya, tetapkan milik Anda sendiri di Pengaturan, Keamanan."),
         ("nd-console-password-ended", "Kata sandi yang ditetapkan server Anda sebelumnya untuk komputer ini telah dihapus. Anda dapat menetapkan milik Anda sendiri di Pengaturan, Keamanan."),
         ("nd-home-password-again", "Tetapkan lagi kata sandi permanen untuk komputer ini di Pengaturan, Keamanan."),
+        ("nd-home-password-2fa-again", "Tetapkan lagi kata sandi permanen dan autentikasi dua faktor untuk komputer ini di Pengaturan, Keamanan."),
         ("nd-join", "Gabung"),
         ("nd-join-a-server", "Bergabung ke server"),
         ("nd-home-this-computer", "Komputer ini"),

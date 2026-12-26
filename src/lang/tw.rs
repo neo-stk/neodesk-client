@@ -848,6 +848,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-password", "舊伺服器為這台電腦設定的密碼將會移除。如果新伺服器沒有設定密碼，請在「設定」的「安全性」中設定自己的密碼。"),
         ("nd-console-password-ended", "你先前的伺服器為這台電腦設定的密碼已移除。你可以在「設定」的「安全性」中設定自己的密碼。"),
         ("nd-home-password-again", "請在「設定」的「安全性」中重新設定這台電腦的固定密碼。"),
+        ("nd-home-password-2fa-again", "請在「設定」的「安全性」中重新設定這台電腦的固定密碼和二步驟驗證。"),
         ("nd-join", "加入"),
         ("nd-join-a-server", "加入伺服器"),
         ("nd-home-this-computer", "這台電腦"),

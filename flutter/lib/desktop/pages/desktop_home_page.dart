@@ -152,8 +152,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         final endedPasswordLine = consolePasswordEndedLine(
             bind.mainGetOptionSync(key: kOptionNdConsolePassword),
             permanentSet: _permanentPasswordSet());
-        final passwordLine = passwordAgainLine(_passwordNotice.value,
-            permanentSet: _permanentPasswordSet());
+        final passwordLine = _passwordLine();
         final wazuhLine =
             wazuhNoticeLine(bind.mainGetOptionSync(key: kOptionNdWazuhNotice));
         final notices = <Widget>[
@@ -295,6 +294,16 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   bool _permanentPasswordSet() =>
       bind.mainGetCommonSync(key: 'permanent-password-set') == 'true';
+
+  /// Asks the service only while there may be something to say.
+  String? _passwordLine() {
+    final notice = _passwordNotice.value;
+    return notice.startsWith('show')
+        ? passwordAgainLine(notice,
+            permanentSet: _permanentPasswordSet(),
+            twoFactorSet: bind.mainHasValid2FaSync())
+        : null;
+  }
 
   void _readPasswordNotice() => _passwordNotice.value =
       bind.mainGetLocalOptionFromFile(key: kOptionNdPasswordNotice);
@@ -601,7 +610,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       await gFFI.serverModel.fetchID();
       final standing = bind.mainGetOptionSync(key: 'neodesk-device-standing');
       if (_standing.value != standing) _standing.value = standing;
-      if (_passwordNotice.value == 'show' && _permanentPasswordSet()) {
+      if (_passwordNotice.value.startsWith('show') && _passwordLine() == null) {
         await _closePasswordNotice();
       }
       final error = await bind.mainGetError();

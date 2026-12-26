@@ -848,6 +848,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-leave-password", "La password impostata dal vecchio server per questo computer verrà rimossa. Se il nuovo server non ne imposta una, impostane una tua in Impostazioni, Sicurezza."),
         ("nd-console-password-ended", "La password impostata dal tuo server precedente per questo computer è stata rimossa. Puoi impostarne una tua in Impostazioni, Sicurezza."),
         ("nd-home-password-again", "Imposta di nuovo la password permanente di questo computer in Impostazioni, Sicurezza."),
+        ("nd-home-password-2fa-again", "Imposta di nuovo la password permanente e l'autenticazione a due fattori di questo computer in Impostazioni, Sicurezza."),
         ("nd-join", "Unisciti"),
         ("nd-join-a-server", "Unisciti a un server"),
         ("nd-home-this-computer", "Questo computer"),
