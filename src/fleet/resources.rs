@@ -629,6 +629,24 @@ mod windows_backend {
         )
     }
 
+    /// Connects the printer for every user (`/ga`) or takes that back (`/gd`),
+    /// each effective at their next sign-in. rundll32 passes no failure of
+    /// printui on, so the script looks at the connections in the registry.
+    fn printer_for_everyone(option: &str, path: &str) -> String {
+        let (wrong, message) = if option == "/ga" {
+            ("-not $found", "Windows did not add the printer connection.")
+        } else {
+            ("$found", "Windows did not remove the printer connection.")
+        };
+        format!(
+            r#"$path = {path}
+Start-Process -FilePath rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry {option} /q /n"' + $path + '"') -Wait -ErrorAction Stop
+$found = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Connections' -ErrorAction SilentlyContinue | Where-Object {{ $_.GetValue('Printer') -eq $path }}
+if ({wrong}) {{ throw '{message}' }}"#,
+            path = q(path)
+        )
+    }
+
     impl Backend for Windows {
         fn add(
             &mut self,
@@ -641,11 +659,7 @@ mod windows_backend {
                     if let Some(path) = unc_path(&resource.address) {
                         // For every user at logon, and right away for the
                         // one signed in
-                        win::ps(&format!(
-                            "$r = Start-Process -FilePath rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry /ga /q /n\"' + {p} + '\"') -Wait -PassThru\nif ($r.ExitCode -ne 0) {{ throw ('printui failed: ' + $r.ExitCode) }}",
-                            p = q(&path)
-                        ))
-                        .map_err(failed)?;
+                        win::ps(&printer_for_everyone("/ga", &path)).map_err(failed)?;
                         let now = win::ps_as_user(&format!(
                             "Add-Printer -ConnectionName {p} -ErrorAction Stop",
                             p = q(&path)
@@ -779,14 +793,7 @@ Get-ChildItem Registry::HKEY_USERS | Where-Object {{ $_.PSChildName -match '^S-1
                         let Some(path) = unc_path(path) else {
                             return Ok(());
                         };
-                        // rundll32 passes no failure of printui on, so the
-                        // connection in the registry says whether it is gone
-                        win::ps(&format!(
-                            r#"Start-Process -FilePath rundll32.exe -ArgumentList ('printui.dll,PrintUIEntry /gd /q /n"' + {p} + '"') -Wait -ErrorAction Stop
-$key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Connections\' + {p}.Replace('\', ',')
-if (Test-Path -LiteralPath $key) {{ throw 'Windows did not remove the printer connection.' }}"#,
-                            p = q(&path)
-                        ))?;
+                        win::ps(&printer_for_everyone("/gd", &path))?;
                         if let Err(message) = win::ps_as_user(&remove_printer(&path)) {
                             hbb_common::log::info!(
                                 "printer removal for the signed-in user: {message}"
