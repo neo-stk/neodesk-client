@@ -1029,6 +1029,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-cm-perm-block", "என் சுட்டி, விசைப்பலகையைத் தடுத்தல்"),
         ("nd-cm-perm-privacy", "என் திரையை இருட்டாக்குதல்"),
         ("nd-cm-allow-elevated", "நிர்வாகி உரிமைகளுடன் அனுமதி"),
+        ("nd-cm-elevate-failed", "நிர்வாகி உரிமைகள் கிடைக்கவில்லை. மீண்டும் முயன்று, Windows கேட்கும்போது ஆம் என்பதைத் தேர்ந்தெடுக்கவும்."),
         ("nd-cm-connected-for", "{} இணைந்துள்ளது"),
         ("nd-cm-tab-access", "அணுகல்"),
         ("nd-cm-tab-files", "கோப்புகள்"),

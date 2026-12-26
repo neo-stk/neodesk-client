@@ -438,6 +438,7 @@ class ConnectionManagerState extends State<ConnectionManager>
       return CmBarOrCard(
         barAllowed: barAllowed,
         panelOpen: barAllowed && tab != CmTab.access,
+        news: serverModel.elevationFailures,
         onShape: (shape) => applyCmShape(shape, wide: wide),
         bar: (expand) => _bar(context, serverModel, primary!, tab, expand),
         card: (collapse) => _cardFrame(context, _card(serverModel, collapse)),
@@ -1069,6 +1070,8 @@ class _CmControlPanel extends StatelessWidget {
                   checkClickTime(client.id, () => handleSwitchBack(context)),
             ),
           ]),
+        if (showElevation && model.elevationFailures > 0)
+          const CmElevationFailed(),
         if (showElevation)
           _row([
             NdButton(

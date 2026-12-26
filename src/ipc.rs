@@ -386,6 +386,7 @@ pub enum DataPortableService {
     RequestStart,
     WillClose,
     CmShowElevation(bool),
+    CmElevationFailed,
     ReleaseKeys(bool),
 }
 
@@ -1065,23 +1066,30 @@ fn bool_to_yn(value: bool) -> String {
     if value { "Y" } else { "N" }.to_owned()
 }
 
+/// The pipe `postfix` of the portable service's launcher, from its helper:
+/// named as the launcher names it, also when the launcher is a quick support
+/// process and the helper isn't (portable_service::QUICK_SUPPORT_ARG).
+#[cfg(any(windows, all(test, target_os = "linux")))]
+pub(crate) fn launcher_ipc_path(postfix: &str, quick_support: bool) -> String {
+    if quick_support {
+        quick_support_ipc_path(postfix)
+    } else {
+        own_ipc_names(Config::ipc_path(postfix))
+    }
+}
+
+/// The IPC path of `postfix` in a quick support process. It is quick support
+/// from every package, the Companion's too (onboard::is_companion_package),
+/// so the Companion's own names have no part in it.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn quick_support_ipc_path(postfix: &str) -> String {
+    crate::onboard::namespaced_ipc_path(&package_ipc_names(Config::ipc_path(postfix), false))
+}
+
 /// The IPC path of `postfix` for this process. A quick support process uses
 /// names of its own, so it never reaches an installed client's server,
 /// connection manager or service. The pipes of an installed client's
 /// service on Windows have protected names.
-/// The pipe `postfix` of the portable service's launcher, from its helper:
-/// named as the launcher names it, also when the launcher is a quick support
-/// process and the helper isn't (portable_service::QUICK_SUPPORT_ARG).
-#[cfg(windows)]
-pub(crate) fn launcher_ipc_path(postfix: &str, quick_support: bool) -> String {
-    let path = own_ipc_names(Config::ipc_path(postfix));
-    if quick_support {
-        crate::onboard::namespaced_ipc_path(&path)
-    } else {
-        path
-    }
-}
-
 pub(crate) fn ipc_path(postfix: &str) -> String {
     // The connection window can have a name of its own
     #[cfg(windows)]
@@ -1091,11 +1099,11 @@ pub(crate) fn ipc_path(postfix: &str) -> String {
         cm_pipe::COMMON_NAME => cm_name.as_str(),
         _ => postfix,
     };
-    let path = own_ipc_names(Config::ipc_path(postfix));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if crate::onboard::is_quick_support() {
-        return crate::onboard::namespaced_ipc_path(&path);
+        return quick_support_ipc_path(postfix);
     }
+    let path = own_ipc_names(Config::ipc_path(postfix));
     #[cfg(windows)]
     if is_shared_pipe_on_windows(postfix) && is_installed_once() {
         return protected_pipe_path(&path);
@@ -1117,12 +1125,21 @@ fn own_ipc_names(path: String) -> String {
     let own = crate::platform::macos::uses_own_jobs();
     #[cfg(any(windows, target_os = "linux"))]
     let own = crate::onboard::is_companion_package();
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let own = false;
+    package_ipc_names(path, own)
+}
+
+/// `path` with the Companion's name in it (`companion`) or Desktop's.
+fn package_ipc_names(path: String, companion: bool) -> String {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    let path = if own {
+    let path = if companion {
         crate::onboard::companion_id::companion_ipc_path(&path, hbb_common::config::EXE_NAME)
     } else {
         path
     };
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let _ = companion;
     #[cfg(test)]
     return path.replacen(
         hbb_common::config::EXE_NAME,
@@ -5593,5 +5610,21 @@ mod companion_socket_tests {
         assert_eq!(path(false, ""), "/tmp/neodesk-test-1000/ipc");
         assert_eq!(path(true, "_service"), "/tmp/neodesk-test-companion-service/ipc_service");
         assert_eq!(path(true, ""), "/tmp/neodesk-test-companion-1000/ipc");
+    }
+
+    /// A quick support process is quick support from the Companion's file too
+    /// (onboard::is_companion_package), and its helper, which isn't one, looks
+    /// for the same pipe (neodeskapp/neodesk-client#518).
+    #[test]
+    fn the_helper_finds_quick_support_from_every_package() {
+        let of_helper = |generic: bool| {
+            crate::onboard::GENERIC_BUILD_FOR_TEST.with(|g| g.set(Some(generic)));
+            let path = launcher_ipc_path("_portable_service", true);
+            crate::onboard::GENERIC_BUILD_FOR_TEST.with(|g| g.set(None));
+            path
+        };
+        assert_eq!(of_helper(true), quick_support_ipc_path("_portable_service"));
+        assert_eq!(of_helper(false), quick_support_ipc_path("_portable_service"));
+        assert!(!quick_support_ipc_path("_portable_service").contains("companion"));
     }
 }

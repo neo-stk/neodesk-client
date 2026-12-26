@@ -285,6 +285,38 @@ void main() {
     expect(find.text(viewing, findRichText: true), findsOneWidget);
   });
 
+  testWidgets('without administrator rights the card opens and says it, and '
+      'collapses again', (tester) async {
+    useLanguage('en');
+    final failures = ValueNotifier(0);
+    await pumpScreen(
+        tester,
+        ValueListenableBuilder<int>(
+          valueListenable: failures,
+          builder: (_, n, __) => CmBarOrCard(
+            barAllowed: true,
+            news: n,
+            bar: (expand) => _bar([_mara], expand),
+            card: (collapse) => Column(children: [
+              Expanded(child: _card([_mara], collapse)),
+              if (n > 0) const CmElevationFailed(),
+            ]),
+          ),
+        ),
+        size: _windowSize);
+    expect(find.text(viewing, findRichText: true), findsOneWidget);
+    failures.value = 1;
+    await tester.pump();
+    expect(find.text(viewing, findRichText: true), findsNothing);
+    expect(
+        find.text("Couldn't get administrator rights. Try again, and choose "
+            'Yes when Windows asks.'),
+        findsOneWidget);
+    await tester.tap(find.byTooltip(tr('nd-cm-bar-collapse')));
+    await tester.pump();
+    expect(find.text(viewing, findRichText: true), findsOneWidget);
+  });
+
   testWidgets('several people: the bar counts them, expanding shows a tab each',
       (tester) async {
     useLanguage('en');

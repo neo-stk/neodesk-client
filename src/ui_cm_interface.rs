@@ -220,6 +220,9 @@ pub trait InvokeUiCM: Send + Clone + 'static + Sized {
 
     fn show_elevation(&self, show: bool);
 
+    /// Elevate ended without administrator rights.
+    fn elevation_failed(&self);
+
     fn update_voice_call_state(&self, client: &Client);
 
     fn file_transfer_log(&self, action: &str, log: &str);
@@ -729,6 +732,9 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                 }
                                 Data::DataPortableService(ipc::DataPortableService::CmShowElevation(show)) => {
                                     self.cm.show_elevation(show);
+                                }
+                                Data::DataPortableService(ipc::DataPortableService::CmElevationFailed) => {
+                                    self.cm.elevation_failed();
                                 }
                                 Data::StartVoiceCall => {
                                     self.cm.voice_call_started(self.conn_id);
@@ -1982,6 +1988,7 @@ mod tests {
             fn change_theme(&self, _: String) {}
             fn change_language(&self) {}
             fn show_elevation(&self, _: bool) {}
+            fn elevation_failed(&self) {}
             fn update_voice_call_state(&self, _: &Client) {}
             fn file_transfer_log(&self, _: &str, log: &str) {
                 self.0.send(log.to_owned()).unwrap();
@@ -2067,6 +2074,7 @@ mod tests {
             fn change_theme(&self, _: String) {}
             fn change_language(&self) {}
             fn show_elevation(&self, _: bool) {}
+            fn elevation_failed(&self) {}
             fn update_voice_call_state(&self, _: &Client) {}
             fn file_transfer_log(&self, _: &str, _: &str) {}
         }
