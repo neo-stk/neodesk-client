@@ -748,7 +748,11 @@ key={key}
     }
     out.push_str(&format!("token={token}
 "));
-    if let Some(group) = value("--group").filter(|g| ok(g)) {
+    // A folder's name may have spaces
+    if let Some(group) = value("--group").filter(|g| !g.is_empty()) {
+        if group.chars().any(char::is_control) {
+            return Err("--group needs a folder's ID or name on one line".to_owned());
+        }
         out.push_str(&format!("group={group}
 "));
     }
@@ -1035,6 +1039,10 @@ group=12
         let file = crate::onboard::install_file::InstallFile::parse(&text);
         assert!(!file.companion);
         assert_eq!((file.server.as_str(), file.token.as_str(), file.group.as_str()), ("sup.example.com:21116", "tok-123", "12"));
+        let named = |group| enroll_file(&args(&["--server", "x", "--key", "k", "--token", "t", "--group", group]));
+        let file = crate::onboard::install_file::InstallFile::parse(&named("Front Office").unwrap());
+        assert_eq!(file.group, "Front Office");
+        assert!(named("Front\nadmission=1").is_err());
         assert!(enroll_file(&args(&["--server", "x", "--key", "k"])).is_err(), "no token");
         assert!(enroll_file(&args(&["--server", "x y", "--key", "k", "--token", "t"])).is_err());
         assert!(enroll_file(&args(&["--server", "x", "--key", "k", "--token", "t", "--api", "ftp://x"])).is_err());

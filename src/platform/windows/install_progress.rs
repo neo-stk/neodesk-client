@@ -18,6 +18,9 @@ struct Progress {
     /// The install folder's size when the install began (an update replaces
     /// a full folder).
     first_kb: u64,
+    /// The smallest size seen since: an install empties the folder first,
+    /// an update copies over the old files.
+    least_kb: u64,
     copying: bool,
     script_done: bool,
     error: Option<String>,
@@ -27,10 +30,12 @@ static PROGRESS: Mutex<Option<Progress>> = Mutex::new(None);
 
 /// The install script is about to ask for permission and run.
 pub fn begin(folder: &str, total_kb: u64) {
+    let first_kb = size_kb(Path::new(folder));
     *PROGRESS.lock().unwrap() = Some(Progress {
         folder: PathBuf::from(folder),
         total_kb,
-        first_kb: size_kb(Path::new(folder)),
+        first_kb,
+        least_kb: first_kb,
         copying: false,
         script_done: false,
         error: None,
@@ -54,6 +59,7 @@ pub fn failed(error: &str) {
                 folder: PathBuf::new(),
                 total_kb: 0,
                 first_kb: 0,
+                least_kb: 0,
                 copying: false,
                 script_done: false,
                 error: Some(error.to_owned()),
@@ -63,7 +69,8 @@ pub fn failed(error: &str) {
 }
 
 /// The step for the install page: {"step": "preparing" | "permission" |
-/// "copying" | "service" | "starting" | "failed", "percent": 0..100,
+/// "copying" | "service" | "starting" | "failed", "percent": 0..100 or null
+/// when old files fill the folder and its size does not show the copy,
 /// "error": "...", "cancelled": bool}.
 pub fn json() -> String {
     let mut lock = PROGRESS.lock().unwrap();
@@ -88,12 +95,15 @@ pub fn json() -> String {
     if now != p.first_kb {
         p.copying = true;
     }
+    p.least_kb = p.least_kb.min(now);
     let (step, percent) = if !p.copying {
-        ("permission", 0)
+        ("permission", Some(0))
+    } else if p.least_kb * 2 > p.total_kb {
+        ("copying", None)
     } else if now * 100 < p.total_kb * 97 {
-        ("copying", (now * 100 / p.total_kb.max(1)).min(99))
+        ("copying", Some((now * 100 / p.total_kb.max(1)).min(99)))
     } else {
-        ("service", 100)
+        ("service", Some(100))
     };
     serde_json::json!({ "step": step, "percent": percent }).to_string()
 }

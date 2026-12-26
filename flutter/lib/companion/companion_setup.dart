@@ -419,7 +419,8 @@ class _SetupJoin extends StatelessWidget {
   final VoidCallback onDone;
   final VoidCallback onTryAnother;
 
-  /// Redeems the same invite again (a refusal leaves it unused).
+  /// Redeems the same invite again (a refusal or a server that didn't
+  /// answer leaves it unused).
   final VoidCallback? onTryAgain;
   final Widget? logo;
 
@@ -494,7 +495,9 @@ class _SetupJoin extends StatelessWidget {
         break;
       case OnboardingPhase.joinFailed:
         final kind = state.errorKind ?? OnboardingError.other;
-        final tryAgain = kind == OnboardingError.refused ? onTryAgain : null;
+        final sameInviteWorks = kind == OnboardingError.refused ||
+            kind == OnboardingError.unreachable;
+        final tryAgain = sameInviteWorks ? onTryAgain : null;
         children.addAll([
           Semantics(
             header: true,

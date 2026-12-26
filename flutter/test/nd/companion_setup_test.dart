@@ -185,6 +185,22 @@ void main() {
     expect(find.text(tr('nd-join-done-title', [fernServer])), findsOneWidget);
   });
 
+  testWidgets('an unreachable server can be tried again with the same invite',
+      (tester) async {
+    final service = FakeOnboardingService()
+      ..nextJoinError = OnboardingError.unreachable;
+    await pumpScreen(tester, companionSetupScreen(service),
+        size: companionSetupSize);
+    await tester.pump();
+    await _type(tester, _invite, _link);
+    await tester.tap(find.byKey(_continue));
+    await _join(tester);
+    service.nextJoinError = null;
+    await tester.tap(find.byKey(const ValueKey('rcv-setup-try-again')));
+    await _join(tester);
+    expect(service.current.phase, OnboardingPhase.joined);
+  });
+
   testWidgets('the end of the setup shows no ID', (tester) async {
     await pumpScreen(tester, companionSetupDoneScreen(),
         size: companionSetupSize);

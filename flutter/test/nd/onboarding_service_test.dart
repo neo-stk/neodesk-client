@@ -18,6 +18,16 @@ void main() {
       expect(i.code, '7KQ4M2XD');
     });
 
+    test('an IPv6 address keeps its brackets', () {
+      for (final (link, host) in [
+        ('https://[2001:db8::1]:3375/join/7KQ4M2XD', '[2001:db8::1]:3375'),
+        ('https://[2001:db8::1]/join/7KQ4M2XD', '[2001:db8::1]'),
+        ('neodesk://join/[2001:db8::1]:3375/7KQ4M2XD', '[2001:db8::1]:3375'),
+      ]) {
+        expect(InviteInput.parse(link).host, host);
+      }
+    });
+
     test('plain HTTP is flagged by scheme and by ?http=1', () {
       expect(InviteInput.parse('http://h.example/join/7KQ4-M2XD').isPlainHttp,
           isTrue);
