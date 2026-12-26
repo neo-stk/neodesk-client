@@ -16,9 +16,11 @@ ExecStop=/usr/bin/pkill -f "^([^ ]*/)?neodesk --"
 PIDFile=/run/neodesk.pid
 KillMode=mixed
 TimeoutStopSec=30
-# Back after a crash, as on Windows and macOS; a stop or the tray's
-# Stop service is no failure
-Restart=on-failure
+# Back after a crash and after the service ends itself when its server
+# changes (root_channel.rs exits 0, as the Mac's launchd brings it back).
+# A systemctl stop (Stop service in the tray, uninstall) is a manual stop,
+# which systemd never restarts; a pause keeps the process and serves nothing.
+Restart=always
 RestartSec=5
 User=root
 LimitNOFILE=100000
