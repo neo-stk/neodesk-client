@@ -3,6 +3,7 @@
 // refused upgrades (the console's chat PROTOCOL.md, sections 1, 3 to 7, 9
 // and 10).
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -973,6 +974,50 @@ void main() {
         final send = server.last.of('send').single;
         expect(send['attachments'], ['id-/tmp/a.png', 'id-/tmp/b.txt']);
         expect(send['text'], 'see the picture');
+      });
+    });
+
+    test('a reconnect during an upload uploads the files and sends the message once', () {
+      fakeAsync((async) {
+        final server = Server();
+        final files = FakeFiles()..hold = Completer<void>();
+        final m = NdChatModel(connect: server.connect, files: files, random: Random(1), now: () => t0);
+        m.start();
+        open(async, server);
+        m.sendMessage('the log', paths: ['/tmp/a.log']);
+        async.flushMicrotasks();
+        server.last.drop();
+        async.flushMicrotasks();
+        async.elapse(const Duration(seconds: 2));
+        open(async, server);
+        expect(m.connected, isTrue);
+        files.hold!.complete();
+        async.flushMicrotasks();
+        expect(files.uploaded, ['/tmp/a.log']);
+        expect(server.last.of('send').single['attachments'], ['id-/tmp/a.log']);
+      });
+    });
+
+    test('an upload that dies with the old connection goes again after the reconnect', () {
+      fakeAsync((async) {
+        final server = Server();
+        final held = Completer<void>();
+        final files = FakeFiles()..hold = held;
+        final m = NdChatModel(connect: server.connect, files: files, random: Random(1), now: () => t0);
+        m.start();
+        open(async, server);
+        m.sendMessage('the log', paths: ['/tmp/a.log']);
+        async.flushMicrotasks();
+        server.last.drop();
+        async.flushMicrotasks();
+        async.elapse(const Duration(seconds: 2));
+        open(async, server);
+        expect(m.connected, isTrue);
+        files.hold = null;
+        held.completeError('connection lost');
+        async.flushMicrotasks();
+        expect(files.uploaded, ['/tmp/a.log', '/tmp/a.log']);
+        expect(server.last.of('send').single['attachments'], ['id-/tmp/a.log']);
       });
     });
 

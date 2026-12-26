@@ -212,6 +212,7 @@ class NdChatPending {
   /// The files to upload; [fileIds] holds their ids once uploaded.
   final List<String> paths;
   List<String>? fileIds;
+  bool uploading = false;
   NdChatSendState state = NdChatSendState.sending;
 
   /// Why sending failed, when it was a file.
@@ -299,6 +300,10 @@ class NdChatModel extends ChangeNotifier {
   bool _disposed = false;
 
   bool connected = false;
+
+  /// Counts the connections, so the window can load again what failed
+  /// before the newest one.
+  int connections = 0;
   NdChatAvailability availability = NdChatAvailability.unknown;
   String deviceId = '';
 
@@ -598,6 +603,7 @@ class NdChatModel extends ChangeNotifier {
 
   void _onWelcome(Map v) {
     connected = true;
+    connections++;
     availability = NdChatAvailability.available;
     _attempt = 0;
     _startTries = 0;
@@ -863,21 +869,31 @@ class NdChatModel extends ChangeNotifier {
   }
 
   Future<void> _deliver(NdChatPending p) async {
+    // The delivery that uploads sends the message as well.
+    if (p.uploading) return;
     if (p.paths.isNotEmpty && p.fileIds == null) {
       final f = files;
       if (f == null) {
         _fail(p, NdChatFileProblem.uploadFailed);
         return;
       }
+      p.uploading = true;
       final ids = <String>[];
       for (final path in p.paths) {
         NdChatUpload up;
-        try {
-          up = await f.upload(path);
-        } catch (_) {
-          up = const NdChatUpload(0, null);
-        }
+        int before;
+        // An upload that died with the old connection goes again on the
+        // new one.
+        do {
+          before = connections;
+          try {
+            up = await f.upload(path);
+          } catch (_) {
+            up = const NdChatUpload(0, null);
+          }
+        } while (up.status == 0 && connections != before && !_disposed);
         if (up.status != 200 || up.fileId == null) {
+          p.uploading = false;
           _fail(
               p,
               up.status == 507
@@ -891,6 +907,7 @@ class NdChatModel extends ChangeNotifier {
         }
         ids.add(up.fileId!);
       }
+      p.uploading = false;
       p.fileIds = ids;
     }
     if (!pending.contains(p) || p.state != NdChatSendState.sending) return;

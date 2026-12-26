@@ -2,6 +2,7 @@
 // section 9): what the person sees, the keyboard, the screen reader labels,
 // German, and the client's small windows.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -26,6 +27,9 @@ class Actions {
   final opened = <Uri>[];
   final helperAsked = <String>[];
   Uint8List? helperBytes;
+
+  /// Holds the helper's picture until it is completed.
+  Completer<void>? helperHold;
   final picturesAsked = <String>[];
   Uint8List? pictureBytes;
   String? saveTo = '/home/me/Downloads/report.pdf';
@@ -43,6 +47,7 @@ class Actions {
         openLink: opened.add,
         helperPicture: (version) async {
           helperAsked.add(version);
+          await helperHold?.future;
           return helperBytes;
         },
       );
@@ -632,6 +637,64 @@ void main() {
     });
   });
 
+  testWidgets('pictures that failed to load are asked for again after a reconnect', (tester) async {
+    await withChat(tester, (chat) async {
+      void open() {
+        chat.open(messages: [
+          {...msg(1, text: ''), 'attachments': [file('error.png', 48213, picture: true)]},
+        ]);
+        chat.serve({'type': 'helper', 'name': 'Anna Weber', 'state': 'open', 'picture': 'v1'});
+      }
+
+      open();
+      await tester.pump();
+      await tester.pump();
+      expect(chat.actions.picturesAsked, ['error.png']);
+      expect(chat.actions.helperAsked, ['v1']);
+
+      chat.actions.pictureBytes = chat.actions.helperBytes = base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC');
+      for (var i = 0; i < 2; i++) {
+        chat.server.last.drop();
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+        open();
+        await tester.pump();
+        await tester.pump();
+      }
+      expect(chat.actions.picturesAsked, ['error.png', 'error.png']);
+      expect(chat.actions.helperAsked, ['v1', 'v1']);
+      expect(find.byKey(const ValueKey('nd-avatar-picture')), findsOneWidget);
+    });
+  });
+
+  testWidgets("a reconnect while the helper's picture loads starts no second download", (tester) async {
+    await withChat(tester, (chat) async {
+      void open() {
+        chat.open();
+        chat.serve({'type': 'helper', 'name': 'Anna Weber', 'state': 'open', 'picture': 'v1'});
+      }
+
+      chat.actions.helperHold = Completer<void>();
+      chat.actions.helperBytes = base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC');
+      open();
+      await tester.pump();
+      chat.server.last.drop();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      open();
+      await tester.pump();
+      await tester.pump();
+      expect(chat.model.connections, 2);
+      expect(chat.actions.helperAsked, ['v1']);
+      chat.actions.helperHold!.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('nd-avatar-picture')), findsOneWidget);
+    });
+  });
+
   testWidgets('http and https addresses are links and nothing else is', (tester) async {
     await withChat(tester, (chat) async {
       chat.open(messages: [
@@ -651,6 +714,17 @@ void main() {
       expect(chat.actions.opened.single.toString(), 'https://help.example.com/printer');
       expect(rich.text.toPlainText(), contains('**bold** <b>x</b>'));
     });
+  });
+
+  test('a link keeps the closing bracket it opens and leaves the sentence its own', () {
+    List<String?> links(String text) => [
+          for (final s in ndChatTextSpans(text, const TextStyle(), (_) {}))
+            if (s is TextSpan && s.recognizer != null) s.text
+        ];
+    const page = 'https://en.wikipedia.org/wiki/Foo_(bar)';
+    expect(links(page), [page]);
+    expect(links('(see $page).'), [page]);
+    expect(links('(see https://example.com/a)'), ['https://example.com/a']);
   });
 
   testWidgets('a file sent while the server starts says to try again in a moment', (tester) async {
@@ -684,6 +758,25 @@ void main() {
       await key(tester, LogicalKeyboardKey.enter);
       await tester.pump();
       expect(chat.server.last.of('send').single['attachments'], ['id-/tmp/shot.png']);
+    });
+  });
+
+  testWidgets('files picked for a new message stay when an old one is edited', (tester) async {
+    await withChat(tester, (chat) async {
+      chat.open(messages: [msg(1, from: me, text: 'Helo')]);
+      await tester.pump();
+      chat.actions.picked.add([NdChatLocalFile('/tmp/shot.png', 2048)]);
+      await tester.tap(find.bySemanticsLabel('Attach files'));
+      await tester.pump();
+      await tester.tap(find.bySemanticsLabel('Message options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit'));
+      await tester.pumpAndSettle();
+      await enter(tester, 'Hello');
+      await key(tester, LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(chat.server.last.of('edit').single['text'], 'Hello');
+      expect(find.text('shot.png (2 kB)'), findsOneWidget);
     });
   });
 

@@ -195,7 +195,7 @@ class _NdChatPageState extends State<NdChatPage> {
     }
     setState(() {
       _text.clear();
-      _files.clear();
+      if (editing == null) _files.clear();
       _replyTo = null;
       _editing = null;
     });
@@ -390,7 +390,8 @@ class _NdChatPageState extends State<NdChatPage> {
               key: const ValueKey('nd-chat-helper-avatar'),
               name: _m.helperName!,
               version: _m.helperPicture,
-              load: widget.actions.helperPicture),
+              load: widget.actions.helperPicture,
+              connections: _m.connections),
           const SizedBox(width: 10),
         ],
         Expanded(
@@ -514,7 +515,7 @@ class _NdChatPageState extends State<NdChatPage> {
     final now = _m.localNow.toLocal();
     final today = DateTime(now.year, now.month, now.day);
     if (d == today) return tr('nd-chat-today');
-    if (d == today.subtract(const Duration(days: 1))) {
+    if (d == DateTime(now.year, now.month, now.day - 1)) {
       return tr('nd-chat-yesterday');
     }
     return NdFormat.date(d);
@@ -675,12 +676,16 @@ List<InlineSpan> ndChatTextSpans(
   var at = 0;
   for (final m in re.allMatches(text)) {
     var url = m.group(0)!;
-    // Punctuation after an address belongs to the sentence.
-    final trail = RegExp(r'[.,;:!?)\]]+$').firstMatch(url);
-    var end = m.end;
-    if (trail != null) {
-      url = url.substring(0, trail.start);
-      end -= trail.end - trail.start;
+    // Punctuation after an address belongs to the sentence, a closing
+    // bracket only when the address doesn't open it.
+    while (RegExp(r'[.,;:!?)\]]$').hasMatch(url)) {
+      final open = url.endsWith(')') ? '(' : url.endsWith(']') ? '[' : null;
+      if (open != null &&
+          open.allMatches(url).length >=
+              url[url.length - 1].allMatches(url).length) {
+        break;
+      }
+      url = url.substring(0, url.length - 1);
     }
     final uri = Uri.tryParse(url);
     if (uri == null || uri.host.isEmpty) continue;
@@ -691,7 +696,7 @@ List<InlineSpan> ndChatTextSpans(
       recognizer: TapGestureRecognizer()..onTap = () => open(uri),
       mouseCursor: SystemMouseCursors.click,
     ));
-    at = end;
+    at = m.start + url.length;
   }
   if (at < text.length) spans.add(TextSpan(text: text.substring(at)));
   return spans;
@@ -924,7 +929,8 @@ class _MessageRow extends StatelessWidget {
       content.add(Padding(
         padding: EdgeInsets.only(top: content.isEmpty ? 0 : 6),
         child: f.isPicture
-            ? _Picture(file: f, actions: actions)
+            ? _Picture(
+                file: f, actions: actions, connections: model.connections)
             : _FileRow(file: f, onSave: () => onSave(f)),
       ));
     }
@@ -1056,16 +1062,34 @@ class _Quote extends StatelessWidget {
 }
 
 class _Picture extends StatefulWidget {
-  const _Picture({required this.file, required this.actions});
+  const _Picture(
+      {required this.file, required this.actions, required this.connections});
   final NdChatFile file;
   final NdChatPageActions actions;
+  final int connections;
 
   @override
   State<_Picture> createState() => _PictureState();
 }
 
 class _PictureState extends State<_Picture> {
-  late final Future<Uint8List?> _bytes = widget.actions.picture(widget.file);
+  late Future<Uint8List?> _bytes = _load();
+  bool _missing = false;
+
+  Future<Uint8List?> _load() async {
+    final bytes = await widget.actions.picture(widget.file);
+    _missing = bytes == null;
+    return bytes;
+  }
+
+  @override
+  void didUpdateWidget(_Picture old) {
+    super.didUpdateWidget(old);
+    if (_missing && old.connections != widget.connections) {
+      _missing = false;
+      _bytes = _load();
+    }
+  }
 
   Size get _size {
     final w = (widget.file.width ?? 1).toDouble();
@@ -1563,10 +1587,15 @@ extension on NdButton {
 /// anew. Hidden from screen readers: the line beside it names the helper.
 class _HelperAvatar extends StatefulWidget {
   const _HelperAvatar(
-      {super.key, required this.name, required this.version, required this.load});
+      {super.key,
+      required this.name,
+      required this.version,
+      required this.load,
+      required this.connections});
   final String name;
   final String? version;
   final Future<Uint8List?> Function(String version)? load;
+  final int connections;
 
   @override
   State<_HelperAvatar> createState() => _HelperAvatarState();
@@ -1575,6 +1604,7 @@ class _HelperAvatar extends StatefulWidget {
 class _HelperAvatarState extends State<_HelperAvatar> {
   Uint8List? _bytes;
   String? _loaded;
+  bool _missing = false;
 
   @override
   void initState() {
@@ -1585,12 +1615,15 @@ class _HelperAvatarState extends State<_HelperAvatar> {
   @override
   void didUpdateWidget(_HelperAvatar old) {
     super.didUpdateWidget(old);
-    if (old.version != widget.version) _fetch();
+    final again = _missing && old.connections != widget.connections;
+    if (again) _loaded = null;
+    if (again || old.version != widget.version) _fetch();
   }
 
   void _fetch() {
     final version = widget.version;
     final load = widget.load;
+    _missing = false;
     if (version == null || load == null) {
       _bytes = null;
       _loaded = null;
@@ -1600,6 +1633,7 @@ class _HelperAvatarState extends State<_HelperAvatar> {
     _loaded = version;
     load(version).then((bytes) {
       if (!mounted || _loaded != version) return;
+      _missing = bytes == null;
       setState(() => _bytes = bytes);
     }, onError: (_) {});
   }
