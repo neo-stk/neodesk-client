@@ -2479,6 +2479,12 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
             say(&joined_line(&answered, &joined.device_name, &Config::get_id()));
             None
         }
+        // Its service has a socket that only root reaches
+        #[cfg(target_os = "linux")]
+        Err(OnboardError::NoService) if crate::headless::ENABLED && !crate::core_main::is_root() => {
+            say_to("Run it with sudo: the service's settings belong to root.", true);
+            std::process::exit(1);
+        }
         Err(err) => exit_with(&err, &server),
     }
 }
