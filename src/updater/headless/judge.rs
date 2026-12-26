@@ -262,6 +262,15 @@ mod tests {
         assert_eq!(verdict, Verdict::Back(Back::AskOld, REJECTED));
     }
 
+    /// The word of a refusal stays when the loop that registers starts again.
+    #[test]
+    fn a_registration_taken_after_a_refusal_counts() {
+        let taken = Look { accepted: true, rejected: true, ..UP };
+        assert_eq!(judge(|_| taken).0, Verdict::Healthy);
+        let mut probe = Probe::new(Limits::default(), REJECTED);
+        assert_eq!(probe.look(TICK, true, true), Some((Back::Failed, REJECTED_ALONE)));
+    }
+
     #[test]
     fn silence_for_five_minutes_asks_the_old_version_and_marks_nothing() {
         assert_eq!(judge(|_| UP), (Verdict::Back(Back::AskOld, SILENCE), 300));

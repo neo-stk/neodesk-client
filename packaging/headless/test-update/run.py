@@ -33,7 +33,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NET, SERVER, FRONT = "hsu-net", "hsu-srv", "hsu-front"
-SERVER_IMAGE = os.environ.get("ND_SERVER_IMAGE", "ghcr.io/neo-stk/neodesk:4.3.3")
+SERVER_IMAGE = os.environ.get("ND_SERVER_IMAGE", "ghcr.io/neo-stk/neodesk:4.3.4")
 OPTION = "allow-headless-auto-update"
 FAST = {"first": 1, "every": 6, "settle": 4, "down": 15, "unregistered": 12, "probe": 25, "total": 30}
 STAGE, DATA = "/usr/bin/.neodesk-update", "/var/lib/neodesk-update"
@@ -384,6 +384,32 @@ def registration_down(c):
     c.say(f"registration down: {c.running()} runs, console: {json.dumps(c.state())}, failed mark: none")
     c("sed '/^127.0.0.9/d' /etc/hosts > /tmp/hosts && cat /tmp/hosts > /etc/hosts")
     c.ends(c.world.new, within=150)
+
+
+@case("loop-restarts-in-trial")
+def loop_restarts(c):
+    """The loop that registers is made to start again while the new version is
+    on trial: only the server's answer to a registration counts."""
+    slow = {"unregistered": 600, "total": 600}
+    c.settings(stop_at="watched", **slow)
+    c.policy("Y")
+    c.stopped_at("watched")
+    c(f"echo '127.0.0.9 {SERVER}' >> /etc/hosts")
+    c.settings(**slow)
+    c.wait("the new version is on trial", lambda: c.running() == c.world.new)
+    service = c("systemctl show neodesk -p MainPID --value")
+    c.wait("the settings answer", lambda: c("neodesk --option disable-udp Y >/dev/null; neodesk --option disable-udp | tail -1") == "Y")
+    time.sleep(5)
+    words = c(f"ls {DATA}")
+    assert "accepted" not in words and "rejected" not in words and "trial" in words, words
+    c.say(f"restarted without the ID server: {words.split()}")
+    c("sed '/^127.0.0.9/d' /etc/hosts > /tmp/hosts && cat /tmp/hosts > /etc/hosts")
+    c("neodesk --option disable-udp N")
+    restarts = int(c("cat /root/.local/share/logs/*/server/*.log | grep -c 'server restart'"))
+    assert restarts >= 2, f"{restarts} restarts of the loop"
+    c.ends(c.world.new, within=90)
+    assert c("systemctl show neodesk -p MainPID --value") == service, "the service restarted"
+    c.say(f"{restarts} restarts of the loop in the same service, then the server took it")
 
 
 @case("registration-refused", api=f"http://{SERVER}:21121")

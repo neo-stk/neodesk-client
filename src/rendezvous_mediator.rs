@@ -783,7 +783,7 @@ impl RendezvousMediator {
                 update_latency();
                 crate::hbbs_http::neodesk::note_register_pk_answer(rpr.result.enum_value().ok());
                 #[cfg(target_os = "linux")]
-                let asked = self.nd_last_key != LastKey::Answered;
+                let asked = self.nd_last_key.waits();
                 let turned_down = self.nd_last_key.answer(rpr.result.enum_value().ok());
                 match rpr.result.enum_value() {
                     Ok(register_pk_response::Result::OK) => {
@@ -841,7 +841,9 @@ impl RendezvousMediator {
                     }
                 }
                 // Only here: over UDP the answer is the ID server's (Replies),
-                // and it is one to a RegisterPk this process sent
+                // and it is one to a RegisterPk this loop sent. A restart of the
+                // loop waits for nothing until it sends its own, and the move of
+                // a Companion's device asks on a connection of its own
                 #[cfg(target_os = "linux")]
                 crate::updater::headless::note_answer(asked, rpr.result.enum_value().ok());
                 if rpr.keep_alive > 0 {
@@ -2102,6 +2104,44 @@ mod tests {
         super::move_companion_device(&[server]).await;
         assert_eq!(Config::get_option(option), "");
         assert_eq!(ASKED.load(Ordering::SeqCst), 3);
+    }
+
+    /// What the update of NeoDesk Headless hears (updater/headless.rs): only
+    /// the answer to the registration the loop itself has open.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[tokio::test]
+    async fn only_the_loops_own_registration_waits_for_an_answer() {
+        let _config = own_config();
+        use hbb_common::{config::Config, rendezvous_proto::register_pk_response::Result as Answer, udp::FramedSocket};
+        let mut socket = FramedSocket::new("127.0.0.1:0").await.unwrap();
+        let target = socket.local_addr().unwrap().into_target_addr().unwrap();
+        let started = || RendezvousMediator {
+            addr: target.clone(),
+            host: target.to_string(),
+            host_prefix: "waits-test".to_owned(),
+            keep_alive: 0,
+            nd_udp: None,
+            nd_last_key: Default::default(),
+        };
+        super::NEEDS_DEPLOY.store(false, Ordering::SeqCst);
+        let server = crate::server::new_for_test();
+        let mut mediator = started();
+        assert!(!mediator.nd_last_key.waits(), "it sent none yet");
+        // The server answers the move of a device, after errors too
+        let option = crate::onboard::OPTION_COMPANION_MOVED_FROM;
+        Config::set_id("111222333");
+        Config::set_option(option.to_owned(), "office-pc".to_owned());
+        super::move_companion_device(&[tcp_server(|_| Answer::OK).await]).await;
+        assert_eq!(Config::get_option(option), "", "the move was answered");
+        assert!(!mediator.nd_last_key.waits(), "the move isn't the loop's");
+        for answer in [Answer::OK, Answer::NOT_SUPPORT] {
+            mediator.register_pk(super::Sink::Framed(&mut socket, &target)).await.unwrap();
+            assert!(mediator.nd_last_key.waits());
+            assert!(!started().nd_last_key.waits(), "a restarted loop doesn't take over the wait");
+            let sink = super::Sink::Framed(&mut socket, &target);
+            mediator.handle_resp(pk_answer(answer).union, sink, &server, &mut || {}).await.unwrap();
+            assert!(!mediator.nd_last_key.waits(), "a second {answer:?} is to nothing");
+        }
     }
 
     /// A cloned computer gets an ID of its own, and the others keep theirs.
