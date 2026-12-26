@@ -1514,6 +1514,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-mac-prompt-uninstall", "{} reikia jūsų slaptažodžio, kad pašalintų foninę paslaugą."),
         ("nd-mac-prompt-unsigned", "Ši versija nėra pasirašyta „NeoDesk“."),
         ("nd-install-error-msi", "NeoDesk šiame kompiuteryje įdiegtas iš MSI paketo. Atnaujinkite jį MSI paketu"),
+        ("nd-install-error-server-file", "Nepavyksta perskaityti {} – failo su šio kompiuterio serveriu. Paleiskite diegimo failą administratoriaus teisėmis."),
         ("nd-install-error-disabled", "Šioje programoje diegimas išjungtas"),
         ("nd-install-error-not-older", "Įdiegtas NeoDesk nėra senesnis už šį failą"),
         ("nd-update-error-not-installed", "{} neįdiegtas"),

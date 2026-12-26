@@ -760,14 +760,32 @@ pub fn setup_file_install_file() -> Option<install_file::InstallFile> {
 /// ([`install_file::for_install`]): a Companion build's own server with
 /// companion=Y, what Install in its window writes, so `--silent-install`
 /// of an embedded build makes the managed Companion; otherwise a setup
-/// file's join invite ([`setup_file_install_file`]).
+/// file's join invite ([`setup_file_install_file`]). `installed`: the file of
+/// the app that is installed already, Some(None) when it has none. `silent`:
+/// the install doesn't open the app.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn install_time_file() -> Option<install_file::InstallFile> {
+pub fn install_time_file(
+    installed: Option<Option<install_file::InstallFile>>,
+    silent: bool,
+) -> Option<install_file::InstallFile> {
     install_file::for_install(
         is_companion_package(),
-        own_install_file(),
-        setup_file_install_file(),
+        install_file::Sources {
+            built_in: built_in_install_file(),
+            invite: setup_file_install_file(),
+            installed,
+            own: own_install_file(),
+            silent,
+        },
     )
+}
+
+/// The server compiled into an embedded build of the console, as its
+/// install-time file.
+fn built_in_install_file() -> Option<install_file::InstallFile> {
+    crate::common::has_embedded_support_config()
+        .then(own_install_file)
+        .flatten()
 }
 
 /// The install-time file the background service's install on a Mac writes
@@ -834,10 +852,17 @@ pub fn mac_managed_hosts(file: &install_file::InstallFile) -> Option<String> {
 }
 
 /// The install-time file `--update` adds to an install folder that has
-/// none ([`install_file::for_update`]).
+/// none ([`install_file::for_update`]): the server compiled in, or the one in
+/// the service's own settings, which the service's update reads. Another
+/// account's settings don't say which server the computer has.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn update_install_file(msi: bool, has_file: bool) -> Option<install_file::InstallFile> {
-    install_file::for_update(is_companion_package(), msi, has_file, own_install_file())
+    #[cfg(windows)]
+    let service = crate::platform::is_root();
+    #[cfg(not(windows))]
+    let service = false;
+    let own = built_in_install_file().or_else(|| service.then(own_install_file).flatten());
+    install_file::for_update(is_companion_package(), msi, has_file, own)
 }
 
 /// [`setup_file_install_file`] for `invite`: the console's host as the ID

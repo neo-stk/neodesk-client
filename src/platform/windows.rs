@@ -2238,8 +2238,8 @@ pub fn install_me(
     // A Companion build installs as the Companion with its own server, as
     // Install in its window does (neodeskapp/neodesk#805); a setup file with
     // a join invite hands on the invite's server as the MSI's SERVER= does
-    // (neodeskapp/neodesk#437)
-    let files: Vec<(&str, String)> = crate::onboard::install_time_file()
+    // (neodeskapp/neodesk#437). An installed Companion keeps the file it has
+    let files: Vec<(&str, String)> = crate::onboard::install_time_file(installed_companion_file()?, silent)
         .map(|file| (crate::onboard::install_file::FILE_NAME, file.render()))
         .into_iter()
         .collect();
@@ -2571,6 +2571,40 @@ fn remove_renamed_install_commands(path: &str) -> String {
             &kill_filter(&[path, old_path.as_str()], false),
         ),
     }
+}
+
+/// The folder of the app that is installed, under its name or the one it had
+/// before the rename.
+fn installed_folder() -> Option<String> {
+    let (_, path, _, exe) = get_install_info();
+    if Path::new(&exe).exists() {
+        return Some(path);
+    }
+    renamed_install().map(|(_, path, _)| path)
+}
+
+/// The install-time file of the Companion that is installed, Some(None)
+/// without one, and None when no Companion is installed. The install removes
+/// the folder, so a file that is there and can't be read stops it.
+fn installed_companion_file() -> ResultType<Option<Option<crate::onboard::install_file::InstallFile>>> {
+    use crate::onboard::install_file;
+    if !crate::onboard::is_companion_package() {
+        return Ok(None);
+    }
+    let Some(folder) = installed_folder() else {
+        return Ok(None);
+    };
+    let path = Path::new(&folder).join(install_file::FILE_NAME);
+    if let Err(err) = fs::read(&path) {
+        if err.kind() == io::ErrorKind::NotFound {
+            return Ok(Some(None));
+        }
+        log::error!("Can't read {}: {err}", path.display());
+        bail!(crate::lang::translate("nd-install-error-server-file".to_owned())
+            .replace("{}", &path.to_string_lossy()));
+    }
+    let text = install_file_text_in(Path::new(&folder));
+    Ok(Some(text.map(|text| install_file::InstallFile::parse(&text))))
 }
 
 /// The install options of the install under the app's old name: its
@@ -6583,15 +6617,18 @@ pub fn install_companion_from(request: &str) -> ResultType<()> {
     )
 }
 
-/// The Companion's install-time file in this app's folder
-/// (onboard/install_file.rs), when the app may take it: the folder is
-/// below Program Files, neither the folder nor the file is a link, and
-/// only the system, administrators and TrustedInstaller can change either.
+/// The Companion's install-time file in this app's folder.
 pub fn companion_install_file_text() -> Option<String> {
+    install_file_text_in(std::env::current_exe().ok()?.parent()?)
+}
+
+/// The install-time file in the app's folder `dir` (onboard/install_file.rs),
+/// when the app may take it: the folder is below Program Files, neither the
+/// folder nor the file is a link, and only the system, administrators and
+/// TrustedInstaller can change either.
+fn install_file_text_in(dir: &Path) -> Option<String> {
     use crate::onboard::install_file;
     use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86};
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?.to_path_buf();
     let path = dir.join(install_file::FILE_NAME);
     fs::symlink_metadata(&path).ok()?;
     let roots: Vec<String> = [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86]

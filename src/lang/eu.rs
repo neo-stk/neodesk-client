@@ -1514,6 +1514,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-mac-prompt-uninstall", "{} aplikazioak zure pasahitza behar du bere atzeko planoko zerbitzua kentzeko."),
         ("nd-mac-prompt-unsigned", "Bertsio hau ez dago NeoDesk-ek sinatuta."),
         ("nd-install-error-msi", "NeoDesk MSI paketetik instalatu zen ordenagailu honetan. Eguneratu MSI paketearekin"),
+        ("nd-install-error-server-file", "Ezin da {} irakurri, ordenagailu honen zerbitzaria duen fitxategia. Abiarazi instalazio-fitxategia administratzaile gisa."),
         ("nd-install-error-disabled", "Instalazioa desgaituta dago aplikazio honetan"),
         ("nd-install-error-not-older", "Instalatutako NeoDesk ez da fitxategi hau baino zaharragoa"),
         ("nd-update-error-not-installed", "{} ez dago instalatuta"),

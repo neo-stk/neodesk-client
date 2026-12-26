@@ -1578,6 +1578,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-mac-prompt-uninstall", "તેની બેકગ્રાઉન્ડ સેવા દૂર કરવા માટે {} ને તમારા પાસવર્ડની જરૂર છે."),
         ("nd-mac-prompt-unsigned", "આ સંસ્કરણ NeoDesk દ્વારા સહી કરેલું નથી."),
         ("nd-install-error-msi", "આ કમ્પ્યુટર પર NeoDesk MSI પેકેજમાંથી ઇન્સ્ટોલ થયું હતું. તેને MSI પેકેજ વડે અપડેટ કરો"),
+        ("nd-install-error-server-file", "{} વાંચી શકાતી નથી, જેમાં આ કમ્પ્યુટરનું સર્વર છે. સેટઅપ ફાઇલ એડમિનિસ્ટ્રેટર તરીકે શરૂ કરો."),
         ("nd-install-error-disabled", "આ એપ માટે ઇન્સ્ટોલ કરવાનું બંધ છે"),
         ("nd-install-error-not-older", "ઇન્સ્ટોલ કરેલું NeoDesk આ ફાઇલ કરતાં જૂનું નથી"),
         ("nd-update-error-not-installed", "{} ઇન્સ્ટોલ નથી"),

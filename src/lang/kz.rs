@@ -1570,6 +1570,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-mac-prompt-uninstall", "{} фондық қызметін жою үшін құпия сөзіңізді сұрайды."),
         ("nd-mac-prompt-unsigned", "Бұл нұсқаға NeoDesk қол қоймаған."),
         ("nd-install-error-msi", "Бұл компьютерде NeoDesk MSI пакетінен орнатылған. Оны MSI пакетімен жаңартыңыз"),
+        ("nd-install-error-server-file", "Осы компьютердің сервері жазылған {} файлын оқу мүмкін емес. Орнату файлын әкімші ретінде іске қосыңыз."),
         ("nd-install-error-disabled", "Бұл қолданба үшін орнату өшірілген"),
         ("nd-install-error-not-older", "Орнатылған NeoDesk бұл файлдан ескі емес"),
         ("nd-update-error-not-installed", "{} орнатылмаған"),
