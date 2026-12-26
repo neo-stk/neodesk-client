@@ -169,7 +169,13 @@ pub fn proxy_endpoint(address: &str) -> Result<(String, u16), String> {
         let (host, after) = inner
             .split_once(']')
             .ok_or_else(|| format!("\"{address}\" is no proxy address."))?;
-        (host.to_owned(), after.strip_prefix(':').unwrap_or(""))
+        let port = match after {
+            "" => "",
+            _ => after
+                .strip_prefix(':')
+                .ok_or_else(|| format!("\"{address}\" is no proxy address."))?,
+        };
+        (host.to_owned(), port)
     } else {
         match rest.rsplit_once(':') {
             Some((host, port)) if !host.contains(':') => (host.to_owned(), port),
@@ -1571,6 +1577,8 @@ mod tests {
             proxy_endpoint("[fd00::1]:3128").unwrap(),
             ("fd00::1".into(), 3128)
         );
+        assert_eq!(proxy_endpoint("[fd00::1]").unwrap(), ("fd00::1".into(), 8080));
+        assert!(proxy_endpoint("[fd00::1]3128").is_err());
         assert!(proxy_endpoint("fd00::1").is_err());
         assert!(proxy_endpoint("proxy:0").is_err());
         assert!(proxy_endpoint("evil';calc;'").is_err());
