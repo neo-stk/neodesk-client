@@ -27,7 +27,7 @@ use super::{
     artifact::{HeadlessSource, VerifiedRelease},
     companion::joined_api,
     download::Source,
-    release::update_channel,
+    release::{update_channel, NewRelease},
     schedule::Every,
 };
 use hbb_common::{
@@ -50,7 +50,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use trial::{Answer, Answered, Back, Live, Place, State, Trial};
+use trial::{Answer, Answered, Back, Live, NotInstalled, Place, State, Trial};
 
 /// What a caller hears while an update has the service.
 pub(crate) const UPDATING_TEXT: &str =
@@ -65,14 +65,23 @@ const WAIT_AT_MOST: Duration = Duration::from_secs(6 * 60 * 60);
 /// The swap takes seconds. A hold that is older belongs to one that hangs,
 /// and the computer has to stay reachable.
 const HOLD_AT_MOST: Duration = Duration::from_secs(10 * 60);
+/// A new version takes sessions again this long after its watcher is over at
+/// the latest, whatever became of the watcher.
+const HOLD_AFTER_TRIAL: Duration = Duration::from_secs(5 * 60);
+/// A release that can't be put in place is downloaded again after this, in
+/// seconds.
+const NOT_NOW: i64 = 24 * 60 * 60;
 /// The largest file of a package, unpacked.
 const UNPACKED_AT_MOST: u64 = 1024 * 1024 * 1024;
 
 /// Since when an update has the service to itself.
 static HOLD: Mutex<Option<Instant>> = Mutex::new(None);
 /// The trial whose watcher waits for this process to register: as the new
-/// version, or as the old one that is asked whether it can.
-static ON_TRIAL: Mutex<Option<Trial>> = Mutex::new(None);
+/// version, or as the old one that is asked whether it can. With the start of
+/// this process.
+static ON_TRIAL: Mutex<Option<(Trial, Instant)>> = Mutex::new(None);
+/// The release that couldn't be put in place, also when the disk takes no note.
+static NOT_INSTALLED: Mutex<Option<NotInstalled>> = Mutex::new(None);
 static ASKED: AtomicBool = AtomicBool::new(false);
 
 fn unpoisoned<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -81,10 +90,18 @@ fn unpoisoned<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Whether new sessions and tasks are refused: from the last look at the
 /// sessions until the service stops, and in a new version until the server
-/// took it, since that one may have to go again.
+/// took it, since that one may have to go again. Both end by themselves.
 pub(crate) fn sessions_held() -> bool {
     unpoisoned(&HOLD).map_or(false, |since| since.elapsed() < HOLD_AT_MOST)
-        || unpoisoned(&ON_TRIAL).as_ref().map_or(false, |trial| trial.back.is_none())
+        || unpoisoned(&ON_TRIAL).as_ref().map_or(false, |(trial, since)| {
+            trial_holds(trial, trial.age(), since.elapsed(), limits().total)
+        })
+}
+
+/// `age` is the trial's by the clock, `running` how long this process runs: a
+/// clock that was set back doesn't keep the sessions out.
+fn trial_holds(trial: &Trial, age: Duration, running: Duration, total: Duration) -> bool {
+    trial.back.is_none() && age.max(running) < total + HOLD_AFTER_TRIAL
 }
 
 struct Hold;
@@ -245,7 +262,7 @@ fn answer_of(asked: bool, result: Option<register_pk_response::Result>) -> Optio
 /// the watcher waits for.
 pub(crate) fn note_answer(asked: bool, result: Option<register_pk_response::Result>) {
     let mut on_trial = unpoisoned(&ON_TRIAL);
-    let (Some(trial), Some(answer)) = (on_trial.as_ref(), answer_of(asked, result)) else {
+    let (Some((trial, _)), Some(answer)) = (on_trial.as_ref(), answer_of(asked, result)) else {
         return;
     };
     match answer {
@@ -284,7 +301,7 @@ pub(crate) fn start() {
             if let Err(err) = trial::forget_answers(&place) {
                 log::error!("{err}");
             }
-            *unpoisoned(&ON_TRIAL) = Some(trial);
+            *unpoisoned(&ON_TRIAL) = Some((trial, Instant::now()));
         }
         Ok(_) => {}
         Err(err) => log::error!("{err}"),
@@ -305,12 +322,21 @@ fn run(place: &Place) {
     let (first, every) = pace();
     let mut schedule = Every::new(Instant::now(), first, every);
     let mut stuck = false;
+    let mut settled = false;
     loop {
         std::thread::sleep(LOOK_EVERY);
         // One update at a time: the one before is still on trial
         match settle(place) {
+            Ok(true) if !settled => {
+                settled = true;
+                // Where the disk was too full to say how it ended
+                leave(place, &["waiting", "updating"]);
+            }
             Ok(true) => {}
-            Ok(false) => continue,
+            Ok(false) => {
+                settled = false;
+                continue;
+            }
             Err(err) => {
                 log::warn!("The update before isn't settled: {err}");
                 continue;
@@ -367,7 +393,9 @@ fn read_only(place: &Place) -> Option<&'static str> {
 }
 
 /// Whether no update is under way. One that was interrupted before the
-/// watcher was in place is cleaned up; for a later one the watcher runs.
+/// watcher was in place is cleaned up; for a later one the watcher runs. While
+/// the record of one doesn't read nothing goes on: the backup in the stage may
+/// be the only way back.
 fn settle(place: &Place) -> ResultType<bool> {
     let trial = trial::read_trial(place);
     if matches!(trial, Ok(None)) {
@@ -391,11 +419,9 @@ fn settle(place: &Place) -> ResultType<bool> {
     let trial = match trial {
         Ok(Some(trial)) => trial,
         Ok(None) => return Ok(true),
-        // Nobody can go on with it, and the program at BIN is whole
         Err(err) => {
-            log::error!("{err}");
-            abandon(place)?;
-            return Ok(true);
+            trial::note_damaged(place, &err);
+            return Ok(false);
         }
     };
     if trial::live(place, &trial)? == Live::New && place.old_bin().is_file() {
@@ -425,7 +451,7 @@ fn update(place: &Place, asked: bool) -> ResultType<()> {
     if !registered() || !server_answers() {
         bail!("this computer is not registered with a server that answers");
     }
-    let sources = [HeadlessSource::github(), HeadlessSource::server(&joined_api())];
+    let sources = sources(crate::server_rights::granted(), &joined_api());
     let mut release = None;
     for source in &sources {
         match source.newest(update_channel()) {
@@ -445,9 +471,14 @@ fn update(place: &Place, asked: bool) -> ResultType<()> {
         log::info!("{} failed here before, waiting for a newer version", newest.version);
         return Ok(());
     }
+    let note = unpoisoned(&NOT_INSTALLED).clone().or_else(|| trial::not_installed(place));
+    if !asked && not_now(note.as_ref(), &newest.version, hbb_common::get_time() / 1000) {
+        log::info!("{} could not be put in place, trying again a day later", newest.version);
+        return Ok(());
+    }
     // Before the download: a /usr that can't be written ends it here
     trial::fresh_stage(place)?;
-    let result = fetch(place, &sources, &newest.tag)
+    let result = fetch(place, &sources, &newest)
         .and_then(|version| wait_and_swap(place, &version, asked));
     if trial::read_trial(place)?.is_none() {
         if let Err(err) = trial::remove(&place.stage()) {
@@ -457,16 +488,53 @@ fn update(place: &Place, asked: bool) -> ResultType<()> {
     result
 }
 
-/// Downloads and unpacks the package of release `tag` into the stage.
-fn fetch(place: &Place, sources: &[HeadlessSource], tag: &str) -> ResultType<String> {
+/// Where releases come from. The joined server only while an administrator
+/// allows it to manage this computer: the list says which release is the
+/// newest. Without that and without GitHub there is no update.
+fn sources(granted: bool, api: &str) -> Vec<HeadlessSource> {
+    let mut sources = vec![HeadlessSource::github()];
+    if granted {
+        sources.push(HeadlessSource::server(api));
+    }
+    sources
+}
+
+/// Whether `version` could not be put in place within the last day. What is in
+/// the way, a full disk or a program nobody may replace, rarely goes sooner.
+fn not_now(note: Option<&NotInstalled>, version: &str, now: i64) -> bool {
+    note.map_or(false, |note| note.version == version && (now - note.at).abs() < NOT_NOW)
+}
+
+fn cant_install(place: &Place, version: &str, err: &hbb_common::anyhow::Error) {
+    let now = hbb_common::get_time() / 1000;
+    *unpoisoned(&NOT_INSTALLED) = Some(NotInstalled { version: version.to_owned(), at: now });
+    trial::note_not_installed(place, version, now);
+    trial::write_state(place, &State::new("cannot_update", version, &err.root_cause().to_string()));
+}
+
+fn out_of_space(err: &hbb_common::anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        let code = cause.downcast_ref::<std::io::Error>().and_then(|err| err.raw_os_error());
+        matches!(code, Some(hbb_common::libc::ENOSPC | hbb_common::libc::EDQUOT))
+    })
+}
+
+/// Downloads and unpacks the package of `newest` into the stage.
+fn fetch(place: &Place, sources: &[HeadlessSource], newest: &NewRelease) -> ResultType<String> {
+    let tag = &newest.tag;
     let package = place.stage().join("package.tar.gz");
     let mut last = None;
     for source in sources {
         match source.package(tag, &package) {
             Ok(release) => {
-                unpack(place, &package, &release)?;
+                unpack(place, &package, &release)
+                    .inspect_err(|err| cant_install(place, &release.version, err))?;
                 trial::remove(&package)?;
                 return Ok(release.version);
+            }
+            Err(err) if out_of_space(&err) => {
+                cant_install(place, &newest.version, &err);
+                return Err(err);
             }
             Err(err) => {
                 log::warn!("{tag} from {source}: {err:#}");
@@ -519,7 +587,7 @@ fn wait_and_swap(place: &Place, version: &str, asked: bool) -> ResultType<()> {
         }
         if let Some(hold) = Hold::take() {
             trial::write_state(place, &State::new("updating", version, ""));
-            swap(place, version)?;
+            swap(place, version).inspect_err(|err| cant_install(place, version, err))?;
             hold.keep();
             return Ok(());
         }
@@ -666,17 +734,7 @@ mod tests {
 
     #[test]
     fn the_new_version_is_waited_for_and_then_the_old_one_when_it_is_asked() {
-        let of = |back| Trial {
-            number: "7".to_owned(),
-            from: "1.7.1".to_owned(),
-            to: "1.7.2".to_owned(),
-            from_sha256: String::new(),
-            to_sha256: String::new(),
-            units: vec![],
-            started_at: 0,
-            back,
-            reason: String::new(),
-        };
+        let of = |back| trial(0, back);
         for (back, old, new) in [
             (None, false, true),
             (Some(Back::AskOld), true, false),
@@ -686,6 +744,78 @@ mod tests {
             assert_eq!(waited_for(&of(back), "1.7.1"), old, "{back:?}");
             assert_eq!(waited_for(&of(back), "1.7.2"), new, "{back:?}");
         }
+    }
+
+    fn trial(started_at: i64, back: Option<Back>) -> Trial {
+        Trial {
+            number: "7".to_owned(),
+            from: "1.7.1".to_owned(),
+            to: "1.7.2".to_owned(),
+            from_sha256: String::new(),
+            to_sha256: String::new(),
+            units: vec![],
+            started_at,
+            back,
+            reason: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_trial_nobody_ends_doesnt_keep_the_sessions_out_for_ever() {
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        let holds = |age, running| trial_holds(&trial(0, None), minutes(age), minutes(running), minutes(30));
+        assert!(holds(0, 0) && holds(34, 1));
+        assert!(!holds(35, 1));
+        // The clock was set back
+        assert!(!holds(0, 35));
+        // As the service asks: a trial from an hour ago
+        let hour_ago = hbb_common::get_time() / 1000 - 3600;
+        *unpoisoned(&ON_TRIAL) = Some((trial(hour_ago, None), Instant::now()));
+        let held = sessions_held();
+        *unpoisoned(&ON_TRIAL) = None;
+        assert!(!held);
+    }
+
+    #[test]
+    fn a_record_that_doesnt_read_keeps_the_backup() {
+        let root = std::env::temp_dir().join(format!("nd-damaged-{}", uuid::Uuid::new_v4()));
+        let place = Place {
+            bin: root.join("bin/neodesk"),
+            units: root.join("units"),
+            data: root.join("data"),
+        };
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(&place.units).unwrap();
+        fs::write(&place.bin, "new").unwrap();
+        trial::fresh_stage(&place).unwrap();
+        fs::write(place.old_bin(), "old").unwrap();
+        for damaged in ["", "{\"number\":\"7"] {
+            fs::write(place.data.join("trial.json"), damaged).unwrap();
+            // Not settled, so no other update starts and empties the stage
+            assert!(!settle(&place).unwrap());
+            assert_eq!(fs::read_to_string(place.old_bin()).unwrap(), "old");
+            let told = trial::read_state(&place);
+            assert_eq!(told.state, "failed");
+            assert!(told.reason.contains(".neodesk-update/old"), "{told:?}");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_release_that_cant_be_put_in_place_waits_a_day() {
+        let note = NotInstalled { version: "1.7.2".to_owned(), at: 1_000_000 };
+        let wait = |version: &str, after: i64| not_now(Some(&note), version, note.at + after);
+        assert!(wait("1.7.2", 0) && wait("1.7.2", NOT_NOW - 1));
+        assert!(!wait("1.7.2", NOT_NOW) && !wait("1.7.3", 0));
+        assert!(!wait("1.7.2", -NOT_NOW), "the clock was set back");
+        assert!(!not_now(None, "1.7.2", 0));
+    }
+
+    #[test]
+    fn the_server_lists_releases_only_while_it_is_allowed() {
+        let of = |granted| sources(granted, "https://desk").iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(of(true), ["GitHub", "the server https://desk"]);
+        assert_eq!(of(false), ["GitHub"]);
     }
 
     #[test]

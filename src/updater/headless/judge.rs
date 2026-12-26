@@ -17,7 +17,8 @@ pub(crate) struct Limits {
     pub unregistered: Duration,
     /// The old version has this long to register, for the answer
     pub probe: Duration,
-    /// After this long without a verdict the old version comes back
+    /// This long after the trial began the old version comes back, without a
+    /// verdict
     pub total: Duration,
 }
 
@@ -80,7 +81,7 @@ pub(crate) const SERVER_AWAY: &str = "the server could not be reached";
 #[derive(Debug)]
 pub(crate) struct Judge {
     limits: Limits,
-    /// Since the trial began, over restarts of the watcher
+    /// What this watcher has seen itself
     pub waited: Duration,
     good: Duration,
     down: Duration,
@@ -88,18 +89,20 @@ pub(crate) struct Judge {
 }
 
 impl Judge {
-    pub fn new(limits: Limits, waited: Duration) -> Self {
+    pub fn new(limits: Limits) -> Self {
         Judge {
             limits,
-            waited,
+            waited: Duration::ZERO,
             good: Duration::ZERO,
             down: Duration::ZERO,
             unregistered: Duration::ZERO,
         }
     }
 
-    /// Takes the look made `passed` after the one before.
-    pub fn look(&mut self, passed: Duration, look: Look) -> Option<Verdict> {
+    /// Takes the look made `passed` after the one before. `age` is how long
+    /// ago the trial began by the clock: a watcher that was stopped, or can't
+    /// write anything down, still comes to an end.
+    pub fn look(&mut self, passed: Duration, age: Duration, look: Look) -> Option<Verdict> {
         self.waited += passed;
         // An answer, so no clock has to run out. It says nothing about the
         // version: today's servers refuse a device that is blocked, deleted
@@ -133,8 +136,13 @@ impl Judge {
         if self.unregistered >= self.limits.unregistered {
             return Some(Verdict::Back(Back::AskOld, SILENCE));
         }
+        // A clock that was set back must not keep it waiting for ever. After
+        // a start of the computer the service gets a moment to come up, also
+        // when the time ran out while the computer was off
+        let over = age.max(self.waited) >= self.limits.total
+            && self.waited >= self.limits.down.min(self.limits.total);
         // Not in the middle of settling
-        if self.waited >= self.limits.total && self.good.is_zero() {
+        if over && self.good.is_zero() {
             return Some(Verdict::Back(Back::NoVerdict, SERVER_AWAY));
         }
         None
@@ -201,10 +209,10 @@ mod tests {
 
     /// Shows the judge looks until it has a verdict, and after how long.
     fn judge(look: impl Fn(u64) -> Look) -> (Verdict, u64) {
-        let mut judge = Judge::new(Limits::default(), Duration::ZERO);
+        let mut judge = Judge::new(Limits::default());
         for n in 1..10_000 {
             let secs = n * TICK.as_secs();
-            if let Some(verdict) = judge.look(TICK, look(secs)) {
+            if let Some(verdict) = judge.look(TICK, TICK * n as u32, look(secs)) {
                 return (verdict, secs);
             }
         }
@@ -329,9 +337,28 @@ mod tests {
         assert_eq!((verdict, secs), (Verdict::Back(Back::AskOld, SILENCE), 895));
     }
 
+    /// After how many seconds a new watcher ends a trial that began `age` ago.
+    fn ends_after(age: u64) -> u64 {
+        let mut judge = Judge::new(Limits::default());
+        let away = Look { server: false, ..UP };
+        (1..10_000)
+            .map(|n| n * TICK.as_secs())
+            .find(|at| judge.look(TICK, Duration::from_secs(age + at), away).is_some())
+            .expect("an end")
+    }
+
     #[test]
-    fn the_time_goes_on_after_a_restart_of_the_watcher() {
-        let mut judge = Judge::new(Limits::default(), Duration::from_secs(1795));
-        assert!(judge.look(TICK, Look { server: false, ..UP }).is_some());
+    fn the_limit_counts_from_the_start_of_the_trial_whatever_the_watcher_saw() {
+        assert_eq!(ends_after(1200), 600);
+        // Long over, as after a night without power: the service gets a minute
+        assert_eq!(ends_after(100_000), 60);
+    }
+
+    #[test]
+    fn a_clock_that_was_set_back_ends_it_too() {
+        let mut judge = Judge::new(Limits::default());
+        let away = Look { server: false, ..UP };
+        let ends = (1..10_000).find(|_| judge.look(TICK, Duration::ZERO, away).is_some());
+        assert_eq!(ends, Some(1800 / TICK.as_secs()));
     }
 }

@@ -23,18 +23,21 @@ fn watcher_link(place: &Place) -> PathBuf {
     place.units.join("multi-user.target.wants").join(WATCHER)
 }
 
+/// `Restart=always`: whatever ends the watcher, a judge comes back until the
+/// verdict. Once that is there its program is gone, and nothing starts any more.
 fn watcher_text(place: &Place) -> String {
     format!(
         "# Temporary: watches whether the new version of NeoDesk Headless works, and\n\
          # brings the one before back if not. It removes itself.\n\
          [Unit]\n\
          Description=NeoDesk Headless update check\n\
+         ConditionPathExists={0}\n\
          StartLimitIntervalSec=0\n\
          \n\
          [Service]\n\
          Type=simple\n\
-         ExecStart={} {WATCH_ARG}\n\
-         Restart=on-failure\n\
+         ExecStart={0} {WATCH_ARG}\n\
+         Restart=always\n\
          RestartSec=5\n\
          \n\
          [Install]\n\
@@ -58,6 +61,10 @@ pub(crate) fn systemctl(args: &[&str]) -> ResultType<String> {
     Ok(String::from_utf8_lossy(&done.stdout).into_owned())
 }
 
+pub(crate) fn reload() -> ResultType<()> {
+    systemctl(&["daemon-reload"]).map(|_| ())
+}
+
 /// Installs, enables and starts the watcher, all of it on the disk before
 /// this returns.
 pub(crate) fn install_watcher(place: &Place) -> ResultType<()> {
@@ -69,7 +76,7 @@ pub(crate) fn install_watcher(place: &Place) -> ResultType<()> {
     std::os::unix::fs::symlink(watcher_unit(place), &link)?;
     sync_dir(&wants)?;
     sync_dir(&place.units)?;
-    systemctl(&["daemon-reload"])?;
+    reload()?;
     start_watcher()
 }
 
@@ -89,8 +96,8 @@ pub(crate) fn has_leftovers(place: &Place) -> bool {
         .any(|path| fs::symlink_metadata(path).is_ok())
 }
 
-/// Removes the watcher and the stage with its program. A running watcher
-/// may do that to itself. The link goes first: what is left after a power
+/// Removes the watcher and the stage with its program, the backup. A running
+/// watcher may do that to itself. The link goes first: what is left after a power
 /// loss is a unit nothing starts.
 pub(crate) fn remove_watcher(place: &Place) -> ResultType<()> {
     let (link, unit) = (watcher_link(place), watcher_unit(place));
@@ -99,7 +106,7 @@ pub(crate) fn remove_watcher(place: &Place) -> ResultType<()> {
         remove(&link)?;
         remove(&unit)?;
         sync_dir(&place.units)?;
-        if let Err(err) = systemctl(&["daemon-reload"]) {
+        if let Err(err) = reload() {
             log::warn!("{err}");
         }
     }
@@ -170,6 +177,19 @@ fn stands(seen: &Seen, outdated: bool) -> Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_watcher_that_ends_before_the_verdict_comes_back() {
+        let unit = watcher_text(&Place::system());
+        for line in [
+            "Restart=always",
+            "StartLimitIntervalSec=0",
+            "ExecStart=/usr/bin/.neodesk-update/old/neodesk --update-verify",
+            "ConditionPathExists=/usr/bin/.neodesk-update/old/neodesk",
+        ] {
+            assert!(unit.lines().any(|found| found == line), "{line}\n{unit}");
+        }
+    }
 
     #[test]
     fn a_crash_loop_is_down_and_a_queued_start_is_not() {

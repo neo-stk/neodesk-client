@@ -13,7 +13,9 @@
 //! the new one ([`ask_old`]).
 //!
 //! Every step can be repeated: after a power loss systemd starts it again,
-//! and it goes on from what the disk says.
+//! and it goes on from what the disk says. What it only writes down for that
+//! or for the console may fail, as on a full /var: a broken version goes back
+//! all the same.
 
 use super::{
     judge::{Judge, Limits, Look, Probe, Service, Verdict},
@@ -32,15 +34,13 @@ use std::{
 const TICK: Duration = Duration::from_secs(2);
 /// Before the service is told to restart once more.
 const RESTART_EVERY: Duration = Duration::from_secs(60);
+/// How often a record that doesn't read is read again.
+const READ_AGAIN: Duration = Duration::from_secs(30);
 /// How often the server is asked.
 const ASK_EVERY: Duration = Duration::from_secs(15);
 
 fn ready_file(place: &Place) -> PathBuf {
     place.data.join("watching")
-}
-
-fn waited_file(place: &Place) -> PathBuf {
-    place.data.join("waited")
 }
 
 /// Whether the watcher of this trial runs: it says so itself.
@@ -49,25 +49,38 @@ pub(super) fn is_ready(place: &Place, trial: &Trial) -> bool {
 }
 
 pub(super) fn forget(place: &Place) -> ResultType<()> {
-    trial::remove(&ready_file(place))?;
-    trial::remove(&waited_file(place))
+    trial::remove(&ready_file(place))
+}
+
+/// What the watcher can do without.
+fn may_fail(what: &str, done: ResultType<()>) {
+    if let Err(err) = done {
+        log::warn!("{what}: {err:#}");
+    }
+}
+
+/// The record of the trial, None when it is over. While it doesn't read
+/// nobody can say what to do: everything stays as it is, above all the backup,
+/// which a person can put back by hand.
+fn record(place: &Place) -> Option<Trial> {
+    loop {
+        match trial::read_trial(place) {
+            Ok(trial) => return trial,
+            Err(err) => trial::note_damaged(place, &err),
+        }
+        std::thread::sleep(READ_AGAIN);
+    }
 }
 
 pub fn run() -> ResultType<()> {
     let place = Place::system();
     let limits = super::limits();
-    let trial = match trial::read_trial(&place) {
-        Ok(Some(trial)) => trial,
-        Ok(None) => return clean_up(&place),
-        Err(err) => {
-            // Every version at BIN is whole, but which one it is can't be told
-            log::error!("{err}. The installed version stays.");
-            trial::write_state(&place, &State::new("failed", "", "the update's record was damaged"));
-            return finish(&place);
-        }
+    let Some(trial) = record(&place) else {
+        return clean_up(&place);
     };
     if !is_ready(&place, &trial) {
-        trial::write_durable(&ready_file(&place), trial.number.as_bytes(), 0o600)?;
+        let said = trial::write_durable(&ready_file(&place), trial.number.as_bytes(), 0o600);
+        may_fail("The updater doesn't hear of the watcher", said);
     }
     // The updater has the lock until its swap is done, or until it is gone
     let _lock = loop {
@@ -87,17 +100,21 @@ pub fn run() -> ResultType<()> {
     }
     match live {
         Live::Old => {
-            log::info!("The update to {} stopped before the swap, nothing to undo", trial.to);
+            log::info!("{} is installed, there is nothing to undo", trial.from);
+            // Put back by a watcher that could not write that down
+            if systemd::service(&place).map_or(false, |(_, _, outdated)| outdated) {
+                systemd::systemctl(&["restart", SERVICE])?;
+            }
             trial::write_state(&place, &State::new("idle", "", ""));
             return finish(&place);
         }
         Live::New | Live::Other => {}
     }
     // What the updater didn't get to
-    trial::commit_units(&place, &trial)?;
+    may_fail("The new units", trial::commit_units(&place, &trial));
     trial::restore_labels(&place, &trial);
-    systemd::systemctl(&["daemon-reload"])?;
-    match watch(&place, &trial, limits)? {
+    may_fail("The new units", systemd::reload());
+    match watch(&place, &trial, limits) {
         Some(Verdict::Healthy) => {
             log::info!("{} runs and the server took it", trial.to);
             trial::write_state(&place, &State::new("idle", "", ""));
@@ -108,8 +125,9 @@ pub fn run() -> ResultType<()> {
             let mut trial = trial;
             trial.back = Some(back);
             trial.reason = reason.to_owned();
-            // From here on a restart goes on with the way back
-            trial::write_trial(&place, &trial)?;
+            // From here on a restart goes on with the way back. Without the
+            // note it judges once more
+            may_fail("The way back isn't noted", trial::write_trial(&place, &trial));
             go_back(&place, trial, back, limits)
         }
         None => stand_down(&place),
@@ -123,23 +141,18 @@ fn installed(place: &Place) -> Option<(u64, u64)> {
 
 /// Looks until there is a verdict. None when another program was installed
 /// meanwhile, by a person or by a package.
-fn watch(place: &Place, trial: &Trial, limits: Limits) -> ResultType<Option<Verdict>> {
+fn watch(place: &Place, trial: &Trial, limits: Limits) -> Option<Verdict> {
     let judged = installed(place);
-    let waited = fs::read_to_string(waited_file(place))
-        .ok()
-        .and_then(|text| text.trim().parse().ok())
-        .unwrap_or(0);
-    let mut judge = Judge::new(limits, Duration::from_secs(waited));
+    let mut judge = Judge::new(limits);
     let mut last = Instant::now();
     let mut asked: Option<(Instant, bool)> = None;
-    let mut noted = Instant::now();
     let mut told: Option<Instant> = None;
     let mut restarts_before: Option<u32> = None;
     loop {
         if installed(place) != judged || !super::is_portable() {
-            return Ok(None);
+            return None;
         }
-        let (mut service, mut restarts, outdated) = systemd::service(place)?;
+        let (mut service, mut restarts, outdated) = seen(place);
         let tell = match told {
             // It still runs the old program, or it ended before it got here
             None => outdated || service == Service::Down,
@@ -152,11 +165,14 @@ fn watch(place: &Place, trial: &Trial, limits: Limits) -> ResultType<Option<Verd
                 log::warn!("{err}");
             }
             restarts_before = None;
-            (service, restarts, _) = systemd::service(place)?;
+            (service, restarts, _) = seen(place);
         }
         // Counted from the first look: the old version may have had some
-        let before = restarts_before.map_or(restarts, |before| before.min(restarts));
-        restarts_before = Some(before);
+        let restarts = restarts.map_or(0, |now| {
+            let before = restarts_before.map_or(now, |before| before.min(now));
+            restarts_before = Some(before);
+            now - before
+        });
         let said = |answer| service == Service::Up && says(place, trial, &trial.to, answer);
         let (accepted, rejected) = (said(Answer::Accepted), said(Answer::Rejected));
         let server = match asked {
@@ -172,21 +188,28 @@ fn watch(place: &Place, trial: &Trial, limits: Limits) -> ResultType<Option<Verd
         last = Instant::now();
         let look = Look {
             service,
-            restarts: restarts - before,
+            restarts,
             accepted,
             rejected,
             server,
         };
-        if let Some(verdict) = judge.look(passed, look) {
-            log::info!("{look:?} after {:?}", judge.waited);
-            return Ok(Some(verdict));
-        }
-        if noted.elapsed() >= ASK_EVERY {
-            noted = Instant::now();
-            let waited = judge.waited.as_secs().to_string();
-            trial::write_durable(&waited_file(place), waited.as_bytes(), 0o600)?;
+        if let Some(verdict) = judge.look(passed, trial.age(), look) {
+            log::info!("{look:?} after {:?}, the trial began {:?} ago", judge.waited, trial.age());
+            return Some(verdict);
         }
         std::thread::sleep(TICK);
+    }
+}
+
+/// The service, its restarts and whether it runs another program than `BIN`.
+/// When systemd doesn't say, that is no word against the version.
+fn seen(place: &Place) -> (Service, Option<u32>, bool) {
+    match systemd::service(place) {
+        Ok((service, restarts, outdated)) => (service, Some(restarts), outdated),
+        Err(err) => {
+            log::warn!("{err:#}");
+            (Service::Starting, None, false)
+        }
     }
 }
 
@@ -198,21 +221,21 @@ fn says(place: &Place, trial: &Trial, version: &str, answer: Answer) -> bool {
 
 /// The old version runs again and registers on its own. None when another
 /// program was installed meanwhile.
-fn ask_old(place: &Place, trial: &Trial, limits: Limits) -> ResultType<Option<(Back, &'static str)>> {
+fn ask_old(place: &Place, trial: &Trial, limits: Limits) -> Option<(Back, &'static str)> {
     let old = installed(place);
     let mut probe = Probe::new(limits, &trial.reason);
     let mut last = Instant::now();
     loop {
         std::thread::sleep(TICK);
         if installed(place) != old || !super::is_portable() {
-            return Ok(None);
+            return None;
         }
         let said = |answer| says(place, trial, &trial.from, answer);
         let (accepted, rejected) = (said(Answer::Accepted), said(Answer::Rejected));
         let passed = last.elapsed();
         last = Instant::now();
         if let Some(answer) = probe.look(passed, accepted, rejected) {
-            return Ok(Some(answer));
+            return Some(answer);
         }
     }
 }
@@ -220,42 +243,50 @@ fn ask_old(place: &Place, trial: &Trial, limits: Limits) -> ResultType<Option<(B
 /// Also after an interruption: what is done already isn't done again, and an
 /// old version that runs again keeps its sessions.
 fn go_back(place: &Place, mut trial: Trial, mut back: Back, limits: Limits) -> ResultType<()> {
-    if !trial::is_back(place, &trial)? {
-        trial::roll_back(place, &trial)?;
+    if trial::live(place, &trial)? != Live::Old {
+        trial::restore_bin(place, &trial)?;
     }
+    let units = trial::restore_units(place, &trial);
     trial::restore_labels(place, &trial);
-    systemd::systemctl(&["daemon-reload"])?;
+    may_fail("The old units", systemd::reload());
     // Before the old version starts: it tells the console
     if back != Back::AskOld {
-        settle(place, &trial, back)?;
+        settle(place, &trial, back);
     }
     super::test_step("restored");
-    if systemd::service(place)?.0 != Service::Up {
+    if seen(place).0 != Service::Up {
         systemd::systemctl(&["restart", SERVICE])?;
     }
     log::info!("{} is back", trial.from);
+    if units.is_err() {
+        // The program that ended gave its space back
+        may_fail("The old units", trial::restore_units(place, &trial).and_then(|_| systemd::reload()));
+    }
     if back == Back::AskOld {
-        let Some((answer, reason)) = ask_old(place, &trial, limits)? else {
+        let Some((answer, reason)) = ask_old(place, &trial, limits) else {
             return stand_down(place);
         };
         log::info!("Asked {}: {reason}", trial.from);
         (back, trial.back, trial.reason) = (answer, Some(answer), reason.to_owned());
-        trial::write_trial(place, &trial)?;
-        settle(place, &trial, back)?;
+        may_fail("The answer isn't noted", trial::write_trial(place, &trial));
+        settle(place, &trial, back);
     }
-    finish(place)
+    trial::end_trial(place)?;
+    forget(place)?;
+    // Once more: on a full disk only the files that just went made room
+    settle(place, &trial, back);
+    systemd::remove_watcher(place)
 }
 
 /// Keeps how it ended, for the next look and for the console.
-fn settle(place: &Place, trial: &Trial, back: Back) -> ResultType<()> {
+fn settle(place: &Place, trial: &Trial, back: Back) {
     let state = if back == Back::Failed {
-        trial::note_failed(place, &trial.to)?;
+        may_fail("The failed version isn't noted", trial::note_failed(place, &trial.to));
         "failed"
     } else {
         "rolled_back"
     };
     trial::write_state(place, &State::new(state, &trial.to, &trial.reason));
-    Ok(())
 }
 
 /// Somebody else looks after the program now, such as apt after a deb was

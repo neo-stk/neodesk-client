@@ -20,6 +20,7 @@ use std::{
     io::{ErrorKind, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 /// The unit files of a portable install, as this version ships them.
@@ -90,6 +91,10 @@ impl Place {
         self.data.join("failed.json")
     }
 
+    fn not_installed_file(&self) -> PathBuf {
+        self.data.join("not-installed.json")
+    }
+
     fn state_file(&self) -> PathBuf {
         self.data.join("state.json")
     }
@@ -146,6 +151,21 @@ pub(crate) struct Answered {
     pub trial: String,
     pub version: String,
     pub pid: u32,
+    pub at: i64,
+}
+
+impl Trial {
+    /// How long ago it began by the clock, nothing when that was set back.
+    pub fn age(&self) -> Duration {
+        let now = hbb_common::get_time() / 1000;
+        Duration::from_secs(now.saturating_sub(self.started_at).max(0) as u64)
+    }
+}
+
+/// A release that was downloaded and could not be put in place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NotInstalled {
+    pub version: String,
     pub at: i64,
 }
 
@@ -357,31 +377,37 @@ pub(crate) fn live(place: &Place, trial: &Trial) -> ResultType<Live> {
     })
 }
 
-/// Puts the backup back. It copies: the old program in the stage is the
-/// watcher itself, and it has to be there until the way back is done.
-pub(crate) fn roll_back(place: &Place, trial: &Trial) -> ResultType<()> {
+/// Puts the old program back. It copies: the one in the stage is the watcher
+/// itself, and it has to be there until the way back is done. On a disk that
+/// is full the backup gets a second name instead, which takes no space; its
+/// bytes are on the disk since [`back_up`].
+pub(crate) fn restore_bin(place: &Place, trial: &Trial) -> ResultType<()> {
     let again = place.stage().join("restore");
-    copy_durable(&place.old_bin(), &again, 0o755)?;
+    if let Err(err) = copy_durable(&place.old_bin(), &again, 0o755) {
+        log::warn!("The backup can't be copied, it is put back itself: {err:#}");
+        second_name(&place.old_bin(), &again)?;
+    }
     if sha256_of(&again)? != trial.from_sha256 {
         bail!("the backup of {} is damaged", trial.from);
     }
     keep_label(place, &again);
     fs::rename(&again, &place.bin)?;
-    sync_dir(parent(&place.bin)?)?;
+    sync_dir(parent(&place.bin)?)
+}
+
+fn second_name(of: &Path, name: &Path) -> ResultType<()> {
+    // What is left of the copy
+    remove(&unfinished(name)?)?;
+    remove(name)?;
+    fs::hard_link(of, name).with_context(|| format!("can't write {}", name.display()))
+}
+
+/// Puts the old units back.
+pub(crate) fn restore_units(place: &Place, trial: &Trial) -> ResultType<()> {
     for unit in &trial.units {
         copy_durable(&place.old_file(unit), &place.units.join(unit), 0o644)?;
     }
     Ok(())
-}
-
-/// Whether [`roll_back`] is done: the old program and its units are in place.
-pub(crate) fn is_back(place: &Place, trial: &Trial) -> ResultType<bool> {
-    let same = |unit: &String| {
-        let read = |path: PathBuf| fs::read(path).ok();
-        let old = read(place.old_file(unit));
-        old.is_some() && old == read(place.units.join(unit))
-    };
-    Ok(live(place, trial)? == Live::Old && trial.units.iter().all(same))
 }
 
 /// Whether the kernel has SELinux on, enforcing or not.
@@ -430,8 +456,38 @@ pub(crate) fn read_trial(place: &Place) -> ResultType<Option<Trial>> {
     }
 }
 
+/// The record of an update doesn't read. The backup stays, and the console
+/// says where. Says it once in the log.
+pub(crate) fn note_damaged(place: &Place, err: &hbb_common::anyhow::Error) {
+    let kept = place.stage().join("old");
+    let reason = format!("the record of the update is damaged, the version before is kept in {}", kept.display());
+    let state = State::new("failed", "", &reason);
+    if read_state(place) != state {
+        log::error!("{err:#}: {reason}");
+        write_state(place, &state);
+    }
+}
+
 pub(crate) fn write_trial(place: &Place, trial: &Trial) -> ResultType<()> {
     write_durable(&place.trial_file(), &serde_json::to_vec(trial)?, 0o600)
+}
+
+/// Remembers that `version` can't be put in place now ([`not_now`]).
+pub(crate) fn note_not_installed(place: &Place, version: &str, now: i64) {
+    let note = NotInstalled {
+        version: version.to_owned(),
+        at: now,
+    };
+    let written = private_dir(&place.data).and_then(|_| {
+        write_durable(&place.not_installed_file(), &serde_json::to_vec(&note)?, 0o600)
+    });
+    if let Err(err) = written {
+        log::warn!("{version} is downloaded again sooner: {err:#}");
+    }
+}
+
+pub(crate) fn not_installed(place: &Place) -> Option<NotInstalled> {
+    serde_json::from_slice(&fs::read(place.not_installed_file()).ok()?).ok()
 }
 
 /// The trial is over. The stage goes last, it holds the watcher.
@@ -577,16 +633,12 @@ mod tests {
         commit(place, trial).unwrap();
         assert_eq!(live(place, trial).unwrap(), Live::New);
         assert_eq!(text(&place.units.join("neodesk.service")), "new unit");
-        assert!(!is_back(place, trial).unwrap());
-        // The power went between the program and its unit
-        copy_durable(&place.old_bin(), &place.bin, 0o755).unwrap();
-        assert!(!is_back(place, trial).unwrap());
         // Twice: a power loss on the way back starts it over
         for _ in 0..2 {
-            roll_back(place, trial).unwrap();
+            restore_bin(place, trial).unwrap();
+            restore_units(place, trial).unwrap();
             assert_eq!(live(place, trial).unwrap(), Live::Old);
             assert_eq!(text(&place.units.join("neodesk.service")), UNITS[0].1);
-            assert!(is_back(place, trial).unwrap());
             assert!(place.old_bin().exists(), "the watcher's program is gone");
         }
     }
@@ -604,8 +656,25 @@ mod tests {
         back_up(place, trial).unwrap();
         commit(place, trial).unwrap();
         fs::write(place.old_bin(), "ol").unwrap();
-        assert!(roll_back(place, trial).is_err());
+        assert!(restore_bin(place, trial).is_err());
         assert_eq!(live(place, trial).unwrap(), Live::New);
+    }
+
+    #[test]
+    fn a_full_disk_keeps_no_backup_from_coming_back() {
+        let Install { place, trial, .. } = &install();
+        back_up(place, trial).unwrap();
+        commit(place, trial).unwrap();
+        // The copy stopped in the middle
+        let copy = unfinished(&place.stage().join("restore")).unwrap();
+        fs::write(&copy, "half a copy").unwrap();
+        second_name(&place.old_bin(), &place.stage().join("restore")).unwrap();
+        assert!(!copy.exists(), "what is left of the copy stays");
+        fs::rename(place.stage().join("restore"), &place.bin).unwrap();
+        assert_eq!(live(place, trial).unwrap(), Live::Old);
+        // The stage goes, the program stays
+        remove(&place.stage()).unwrap();
+        assert_eq!(live(place, trial).unwrap(), Live::Old);
     }
 
     #[test]
