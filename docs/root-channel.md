@@ -13,7 +13,8 @@ its work without trusting the person's app.
 
 - Fleet tasks that need administrator rights: every `fleet.run` whose type
   isn't `script`. Scripts, compliance scans and resources stay with the
-  app and run as the signed-in person.
+  app and run as the signed-in person, once an administrator allowed the
+  server on that Mac. Until then the app answers `not_elevated`.
 - `response.lock_screen`, and `response_state` for a device that lists a
   lasting capability (docs/device-response.md).
 

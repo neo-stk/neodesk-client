@@ -1076,6 +1076,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-refresh", ""),
         ("nd-tb-keep-open", ""),
         ("nd-cm-request-title", ""),
+        ("nd-cm-switch-title", ""),
         ("nd-cm-request-note", ""),
         ("nd-cm-may", ""),
         ("nd-cm-perm-input", ""),

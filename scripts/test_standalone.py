@@ -25,6 +25,7 @@ MODULES = [
     'src/onboard/companion_policy.rs',
     'src/onboard/scam_guard.rs',
     'src/hbbs_http/pairing_proof.rs',
+    'src/fleet/quote.rs',
     'src/tray_model.rs',
 ]
 

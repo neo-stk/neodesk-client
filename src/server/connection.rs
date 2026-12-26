@@ -97,6 +97,9 @@ const MAX_UNAUTHORIZED_CONNS: usize = 64;
 /// of addresses passes it, and the bound above is what holds. Meaningful only while the
 /// address is the controller's own, which punch and relay messages carry today.
 const MAX_UNAUTHORIZED_CONNS_PER_ADDR: usize = 16;
+/// Of those, how many the callers that take turns (login_turns.rs) hold
+/// together, so that the others keep room.
+const MAX_UNAUTHORIZED_TURN_CONNS: usize = 32;
 /// The largest message a connection may send before it authorizes. Until then a peer sends only
 /// a public key, a login request, a test delay and a close reason, none of which carries an
 /// unbounded field - a server hands the login request's avatar out as a URL, and only a custom
@@ -125,13 +128,26 @@ struct UnauthorizedShared {
 /// place that is still occupied. At most one connection is ever on its way out, so a burst of
 /// refused arrivals clears no more room than a single one. The controller retries on its own.
 pub fn admit_unauthorized(id: i32, ip: IpAddr) -> Option<UnauthorizedID> {
+    admit(id, ip, false)
+}
+
+/// The same for a caller that takes turns (login_turns.rs). At the limit of
+/// these the oldest of them makes room, and no other connection.
+pub fn admit_in_turn(id: i32, ip: IpAddr) -> Option<UnauthorizedID> {
+    admit(id, ip, true)
+}
+
+fn admit(id: i32, ip: IpAddr, in_turn: bool) -> Option<UnauthorizedID> {
     let mut conns = UNAUTHORIZED_CONNS.lock().unwrap();
-    if conns.iter().filter(|(_, held, _)| *held == ip).count() >= MAX_UNAUTHORIZED_CONNS_PER_ADDR
+    let same_address = |held: &(i32, IpAddr, bool, _)| held.1 == ip && held.2 == in_turn;
+    if conns.iter().filter(|held| same_address(held)).count() >= MAX_UNAUTHORIZED_CONNS_PER_ADDR
     {
         return None;
     }
-    if conns.len() >= MAX_UNAUTHORIZED_CONNS {
-        if let Some((_, _, oldest)) = conns.first() {
+    let turns_full =
+        in_turn && conns.iter().filter(|held| held.2).count() >= MAX_UNAUTHORIZED_TURN_CONNS;
+    if turns_full || conns.len() >= MAX_UNAUTHORIZED_CONNS {
+        if let Some((_, _, _, oldest)) = conns.iter().find(|held| held.2 || !turns_full) {
             if !oldest.evicted.swap(true, Ordering::AcqRel) {
                 oldest.notify.notify_one();
             }
@@ -142,7 +158,7 @@ pub fn admit_unauthorized(id: i32, ip: IpAddr) -> Option<UnauthorizedID> {
         evicted: AtomicBool::new(false),
         notify: hbb_common::tokio::sync::Notify::new(),
     });
-    conns.push((id, ip, shared.clone()));
+    conns.push((id, ip, in_turn, shared.clone()));
     Some(UnauthorizedID { id, shared })
 }
 
@@ -166,7 +182,7 @@ impl Drop for UnauthorizedID {
         UNAUTHORIZED_CONNS
             .lock()
             .unwrap()
-            .retain(|(id, _, _)| *id != self.id);
+            .retain(|(id, ..)| *id != self.id);
     }
 }
 
@@ -223,7 +239,7 @@ async fn login_deadline(authorized: bool, started: Instant) {
 
 lazy_static::lazy_static! {
     // Connections between accept and authorization, oldest first; see admit_unauthorized.
-    static ref UNAUTHORIZED_CONNS: Mutex<Vec<(i32, IpAddr, Arc<UnauthorizedShared>)>> = Default::default();
+    static ref UNAUTHORIZED_CONNS: Mutex<Vec<(i32, IpAddr, bool, Arc<UnauthorizedShared>)>> = Default::default();
     // [0] password, [1] 2FA, [2] ID whitelist.
     // Bucket 2 is separate so its rejections do not touch the password / 2FA budgets. It is
     // decayed in `check_id_whitelist` and cleared on auth, never on a bare id match.
@@ -239,11 +255,16 @@ lazy_static::lazy_static! {
 #[cfg(feature = "flutter")]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const SWITCH_SIDES_UUID_TTL: Duration = Duration::from_secs(10);
+/// How long the other computer has to answer: its person is asked first
+/// (switch_sides::ANSWER_TIME), then it connects.
+#[cfg(feature = "flutter")]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const SWITCH_SIDES_ANSWER_TTL: Duration = Duration::from_secs(60);
 
 #[cfg(feature = "flutter")]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 lazy_static::lazy_static! {
-    static ref SWITCH_SIDES_UUID: Arc::<Mutex<HashMap<String, (Instant, uuid::Uuid)>>> = Default::default();
+    static ref SWITCH_SIDES_UUID: Arc::<Mutex<HashMap<String, (Instant, uuid::Uuid, Vec<Permission>)>>> = Default::default();
     static ref PENDING_SWITCH_SIDES_UUID: Arc::<Mutex<HashMap<String, (Instant, uuid::Uuid, bool)>>> = Default::default();
 }
 
@@ -529,6 +550,8 @@ pub struct Connection {
     show_remote_cursor: bool,
     // by peer
     ip: String,
+    // Its login tries take turns (login_turns.rs)
+    nd_takes_turns: bool,
     // by peer
     disable_keyboard: bool,
     // by peer
@@ -568,6 +591,13 @@ pub struct Connection {
     #[cfg(windows)]
     portable: PortableState,
     from_switch: bool,
+    // What the connection window shows of this session, for the question
+    // whether to switch sides, and when the person here asked for the switch
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    nd_shown: Option<ipc::CmLogin>,
+    #[cfg(feature = "flutter")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    nd_switch_asked_here: Option<Instant>,
     voice_call_request_timestamp: Option<NonZeroI64>,
     voice_calling: bool,
     options_in_login: Option<OptionMessage>,
@@ -773,6 +803,17 @@ fn ip_refusal(ip: std::net::IpAddr) -> Option<Refused> {
     ip_lists::refusal(ip, &Config::get_option(OPTION_IP_BLOCKLIST), &Config::get_option("whitelist"))
 }
 
+/// Whether this computer or its organization has rules about addresses.
+pub fn has_address_rules() -> bool {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if crate::onboard::org_policy_has_ip_rules() {
+        return true;
+    }
+    [OPTION_IP_BLOCKLIST, "whitelist"]
+        .iter()
+        .any(|option| Config::get_option(option).split(',').any(|entry| !entry.is_empty()))
+}
+
 /// Whether a caller at `ip` may connect now, as its login was checked.
 fn ip_allowed(ip: std::net::IpAddr) -> bool {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -848,6 +889,7 @@ impl Connection {
             is_kcp,
             nd_signed_id,
             nd_caller_handshake,
+            nd_takes_turns,
         } = meta;
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         let _ = relay_uuid;
@@ -932,6 +974,7 @@ impl Connection {
             follow_remote_window: false,
             multi_ui_session: false,
             ip: "".to_owned(),
+            nd_takes_turns,
             disable_audio: false,
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             enable_file_transfer: false,
@@ -957,6 +1000,11 @@ impl Connection {
             #[cfg(windows)]
             portable: Default::default(),
             from_switch: false,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            nd_shown: None,
+            #[cfg(feature = "flutter")]
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            nd_switch_asked_here: None,
             audio_sender: None,
             voice_call_request_timestamp: None,
             voice_calling: false,
@@ -1371,6 +1419,9 @@ impl Connection {
                         #[cfg(feature = "flutter")]
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         ipc::Data::SwitchSidesBack => {
+                            if super::switch_sides::clicked_here(get_time(), remote_click_time()) {
+                                conn.nd_switch_asked_here = Some(Instant::now());
+                            }
                             let mut misc = Misc::new();
                             misc.set_switch_back(SwitchBack::default());
                             let mut msg = Message::new();
@@ -2027,11 +2078,16 @@ impl Connection {
 
     // What `check_failure` consults: the source address, plus shared IPv6 prefixes.
     fn failure_keys(&self) -> Vec<String> {
-        let mut keys = vec![self.ip.clone()];
+        let mut keys = vec![self.failure_ip()];
         if let Some((p64, p56, p48)) = self.get_ipv6_prefixes() {
             keys.extend([p64, p56, p48]);
         }
         keys
+    }
+
+    // The source address among them.
+    fn failure_ip(&self) -> String {
+        super::login_turns::key(&self.ip, self.nd_takes_turns)
     }
 
     // Only this connection's own keys, so it stays O(1) instead of scanning the map.
@@ -3366,7 +3422,7 @@ impl Connection {
 
     /// Privacy mode and blocking the person's input (onboard/scam_guard.rs):
     /// off by default for a caller the server did not vouch for on a device
-    /// no server manages, unless the device's option turns them on (the
+    /// no allowed server manages, unless the device's option turns them on (the
     /// owner in Settings, or the organization's access rule). Runs once per
     /// connection, before the connection window hears of the session and
     /// before the session starts, so a switch the person turns on in the
@@ -3379,7 +3435,7 @@ impl Connection {
         self.nd_hiding_guarded = true;
         use crate::onboard::scam_guard::{choice_of, hiding_allowed};
         let vouched = self.nd_caller.is_some();
-        let managed = crate::onboard::device_managed();
+        let managed = crate::onboard::server_stands_for_callers();
         #[cfg(feature = "flutter")]
         let access_mode = Config::get_option("access-mode");
         #[cfg(not(feature = "flutter"))]
@@ -3467,7 +3523,7 @@ impl Connection {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let ask_always = false;
         // The scam warning (onboard/scam_guard.rs): before the first
-        // request nobody vouches for on a device no server manages, and as
+        // request nobody vouches for on a device no allowed server manages, and as
         // the first such session with the one-time password starts
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let scam_warning = {
@@ -3482,7 +3538,7 @@ impl Connection {
             eligible(Trigger::Session(Session {
                 quick_support: crate::onboard::is_quick_support(),
                 vouched,
-                managed: crate::onboard::device_managed(),
+                managed: crate::onboard::server_stands_for_callers(),
                 login,
             }))
         };
@@ -3494,7 +3550,7 @@ impl Connection {
         if vouched || authorized {
             crate::onboard::note_request(self.inner.id(), &name, authorized);
         }
-        self.send_to_cm(ipc::Data::Login(Box::new(ipc::CmLogin {
+        let login = ipc::CmLogin {
             id: self.inner.id(),
             is_file_transfer: self.file_transfer.is_some(),
             is_view_camera: self.view_camera,
@@ -3521,7 +3577,13 @@ impl Connection {
             company,
             ask_always,
             scam_warning,
-        })));
+            switch_sides: false,
+        };
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            self.nd_shown = Some(login.clone());
+        }
+        self.send_to_cm(ipc::Data::Login(Box::new(login)));
     }
 
     #[inline]
@@ -4818,7 +4880,7 @@ impl Connection {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if let Some(lr) = _s.lr.clone().take() {
                 if let Ok(uuid) = uuid::Uuid::from_slice(_s.uuid.to_vec().as_ref()) {
-                    if take_switch_sides_uuid(&lr.my_id, &uuid) {
+                    if let Some(off) = take_switch_sides_uuid(&lr.my_id, &uuid) {
                         if lr.union.is_some() {
                             log::warn!(
                                 "Rejected switch sides response for non-remote-desktop session; closing connection"
@@ -4834,7 +4896,18 @@ impl Connection {
                         if !self.check_id_whitelist().await {
                             return false;
                         }
+                        self.nd_keep_off(&off).await;
                         self.from_switch = true;
+                        // Under the organization's ask_always the person
+                        // allows this session too
+                        if crate::onboard::policy_login(false).is_some() {
+                            self.try_start_cm_ipc();
+                            self.nd_ask_person(lr.my_id, lr.my_name, &lr.nd_caller_secret)
+                                .await;
+                            self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
+                                .await;
+                            return true;
+                        }
                         self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::SwitchSides);
                         if !self.send_logon_response_and_keep_alive().await {
                             return false;
@@ -5716,7 +5789,7 @@ impl Connection {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::SwitchSidesRequest(s)) => {
                         if let Ok(uuid) = uuid::Uuid::from_slice(&s.uuid.to_vec()[..]) {
-                            if let Err(why) = self.start_switched_session(&uuid) {
+                            if let Err(why) = self.nd_switch_sides(uuid).await {
                                 // The caller's app closes its window by itself
                                 log::warn!("#{} Not switching sides: {why}", self.inner.id);
                             }
@@ -6204,7 +6277,8 @@ impl Connection {
         let p56 = Ipv6Addr::from(mask_u128(as_u128, 56).to_be_bytes()).to_string() + "/56";
         let p48 = Ipv6Addr::from(mask_u128(as_u128, 48).to_be_bytes()).to_string() + "/48";
 
-        Some((p64, p56, p48))
+        let key = |prefix: String| super::login_turns::key(&prefix, self.nd_takes_turns);
+        Some((key(p64), key(p56), key(p48)))
     }
 
     fn bump_failure_entry(mut cur: (i32, i32, i32), time: i32) -> (i32, i32, i32) {
@@ -6238,6 +6312,10 @@ impl Connection {
             return;
         }
 
+        if self.nd_takes_turns {
+            super::login_turns::note(i, !remove);
+        }
+        let ip = self.failure_ip();
         let map_mutex = &LOGIN_FAILURES[i];
         if remove {
             if failure.0 != 0 {
@@ -6246,9 +6324,9 @@ impl Connection {
                     m.remove(&p64);
                     m.remove(&p56);
                     m.remove(&p48);
-                    m.remove(&self.ip);
+                    m.remove(&ip);
                 } else {
-                    map_mutex.lock().unwrap().remove(&self.ip);
+                    map_mutex.lock().unwrap().remove(&ip);
                 }
             }
             return;
@@ -6260,13 +6338,13 @@ impl Connection {
                 let cur = m.get(&key).copied().unwrap_or((0, 0, 0));
                 m.insert(key, Self::bump_failure_entry(cur, time));
             }
-            let current_ip = m.get(&self.ip).copied().unwrap_or((0, 0, 0));
-            m.insert(self.ip.clone(), Self::bump_failure_entry(current_ip, time));
+            let current_ip = m.get(&ip).copied().unwrap_or((0, 0, 0));
+            m.insert(ip, Self::bump_failure_entry(current_ip, time));
         } else {
             // Re-read the full IP bucket in case another failed attempt updated it.
             let mut m = map_mutex.lock().unwrap();
-            let current_ip = m.get(&self.ip).copied().unwrap_or((0, 0, 0));
-            m.insert(self.ip.clone(), Self::bump_failure_entry(current_ip, time));
+            let current_ip = m.get(&ip).copied().unwrap_or((0, 0, 0));
+            m.insert(ip, Self::bump_failure_entry(current_ip, time));
         }
     }
 
@@ -6367,7 +6445,7 @@ impl Connection {
         let failure = LOGIN_FAILURES[i]
             .lock()
             .unwrap()
-            .get(&self.ip)
+            .get(&self.failure_ip())
             .copied()
             .unwrap_or((0, 0, 0));
 
@@ -6392,6 +6470,9 @@ impl Connection {
                             "name": self.lr.my_name.clone(),
                 }),
             );
+            false
+        } else if self.nd_takes_turns && !super::login_turns::wait_for_turn(i).await {
+            self.send_login_error("Please try 1 minute later").await;
             false
         } else {
             true
@@ -6599,29 +6680,89 @@ impl Connection {
         }
     }
 
-    /// Opens the session back to the caller in a window of the person signed
-    /// in here, with their rights.
+    /// The session's permissions, as the peer hears of them.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+    fn nd_permissions(&mut self) -> [(Permission, &mut bool); 8] {
+        [
+            (Permission::Keyboard, &mut self.keyboard),
+            (Permission::Clipboard, &mut self.clipboard),
+            (Permission::Audio, &mut self.audio),
+            (Permission::File, &mut self.file),
+            (Permission::Restart, &mut self.restart),
+            (Permission::Recording, &mut self.recording),
+            (Permission::BlockInput, &mut self.block_input),
+            (Permission::PrivacyMode, &mut self.privacy_mode),
+        ]
+    }
+
+    /// Turns off what was off before the sides were switched.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+    async fn nd_keep_off(&mut self, off: &[Permission]) {
+        for permission in super::switch_sides::keep_off(&mut self.nd_permissions(), off) {
+            self.send_permission(permission, false).await;
+        }
+    }
+
+    /// The caller asks to switch sides: this computer connects to it once
+    /// the person here agreed, or at once when they asked for it themselves
+    /// in the connection window (switch_sides.rs).
     #[cfg(feature = "flutter")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn start_switched_session(&self, uuid: &uuid::Uuid) -> ResultType<()> {
-        let id = &self.lr.my_id;
-        if !is_id_to_connect_to(id) {
+    async fn nd_switch_sides(&mut self, uuid: uuid::Uuid) -> ResultType<()> {
+        use super::switch_sides::{self, Step};
+        // Neither of them opens a session from here
+        if crate::onboard::is_companion_package() || crate::onboard::is_quick_support() {
+            bail!("this app only takes connections");
+        }
+        let id = self.lr.my_id.clone();
+        if !is_id_to_connect_to(&id) {
             bail!("the caller's ID is none to connect to");
         }
-        if !crate::server::insert_pending_switch_sides_uuid(id.clone(), uuid.clone()) {
-            return Ok(());
+        let off = self
+            .nd_permissions()
+            .iter()
+            .filter(|(_, on)| !**on)
+            .map(|(permission, _)| *permission)
+            .collect();
+        let asked_here = self
+            .nd_switch_asked_here
+            .take()
+            .map_or(false, |at| at.elapsed() < switch_sides::ASKED_HERE_TIME);
+        match switch_sides::step(asked_here, self.peer_keyboard_enabled()) {
+            Step::Refuse => bail!("the caller may not use mouse and keyboard"),
+            Step::Connect => return start_switched_session(&id, uuid, off),
+            Step::AskPerson => {}
         }
-        let uuid_text = uuid.to_string();
-        let args = vec!["--connect", id.as_str(), "--switch_uuid", uuid_text.as_str()];
-        #[cfg(windows)]
-        let started = crate::platform::windows::run_window_as_person(args);
-        #[cfg(not(windows))]
-        let started = crate::run_me(args).map(|_| ()).map_err(Into::into);
-        if started.is_err() {
-            // No window takes this request any more
-            crate::server::claim_pending_switch_sides_uuid(id, uuid);
-        }
-        started
+        let (Some(shown), Some(server)) = (self.nd_shown.clone(), self.server.upgrade()) else {
+            bail!("nobody to ask");
+        };
+        let asking = switch_sides::Asking::start()?;
+        // The question is a request of its own in the window: this session
+        // ends now, as the caller's app closes its window after asking
+        let question = switch_sides::question(shown, server.write().unwrap().get_new_id());
+        let mut window = ipc::connect(1000, "_cm").await?;
+        window.send(&ipc::Data::Login(Box::new(question))).await?;
+        tokio::spawn(async move {
+            let _asking = asking;
+            if !switch_sides::person_agrees(
+                &mut window,
+                switch_sides::answer_time(&uuid),
+                remote_click_time,
+            )
+            .await
+            {
+                log::info!("Not switching sides: the person didn't agree");
+                return;
+            }
+            if let Err(why) = start_switched_session(&id, uuid, off) {
+                log::warn!("Not switching sides: {why}");
+            }
+        });
+        // The window closes with its last session: it has the question first
+        sleep(0.5).await;
+        Ok(())
     }
 
     #[cfg(windows)]
@@ -8296,32 +8437,69 @@ impl Connection {
     }
 }
 
+/// Opens the session back to the caller `id` in a window of the person
+/// signed in here, with their rights, after they agreed to it. `off` is what
+/// was off in the caller's session.
 #[cfg(feature = "flutter")]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn insert_switch_sides_uuid(id: String, uuid: uuid::Uuid) {
+fn start_switched_session(id: &str, uuid: uuid::Uuid, off: Vec<Permission>) -> ResultType<()> {
+    if !insert_pending_switch_sides_uuid(id.to_owned(), uuid) {
+        return Ok(());
+    }
+    let uuid_text = uuid.to_string();
+    let args = vec!["--connect", id, "--switch_uuid", uuid_text.as_str()];
+    #[cfg(windows)]
+    let started = crate::platform::windows::run_window_as_person(args);
+    #[cfg(not(windows))]
+    let started = crate::run_me(args).map(|_| ()).map_err(Into::into);
+    if started.is_err() {
+        // No window takes this request any more
+        claim_pending_switch_sides_uuid(id, &uuid);
+    } else {
+        super::switch_sides::note_agreed(id, uuid, off);
+    }
+    started
+}
+
+/// Lets `id` in once with `uuid`, without what is in `off`.
+#[cfg(feature = "flutter")]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn insert_switch_sides_uuid(id: String, uuid: uuid::Uuid, off: Vec<Permission>) {
     SWITCH_SIDES_UUID
         .lock()
         .unwrap()
-        .insert(id, (tokio::time::Instant::now(), uuid));
+        .insert(id, (tokio::time::Instant::now(), uuid, off));
 }
 
-/// Whether this computer asked `id` to switch sides with this uuid, once. The
+/// The uuid that lets `id` in when it switches back out of the session the
+/// person here agreed to with `switched`. None without such a session.
+#[cfg(feature = "flutter")]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn switch_back_uuid(id: String, switched: &uuid::Uuid) -> Option<uuid::Uuid> {
+    let off = super::switch_sides::take_agreed(&id, switched)?;
+    let uuid = super::switch_sides::new_uuid();
+    insert_switch_sides_uuid(id, uuid, off);
+    Some(uuid)
+}
+
+/// Whether this computer asked `id` to switch sides with this uuid, once,
+/// and what stays off in the session then. The
 /// uuid is what proves it. Of the ID only the part before the server counts:
 /// the caller typed the server as it liked, and the other computer names its
 /// own one, with the port.
 #[cfg(feature = "flutter")]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn take_switch_sides_uuid(id: &str, uuid: &uuid::Uuid) -> bool {
-    let without_server = |id: &str| id.split('@').next().unwrap_or_default().to_owned();
+fn take_switch_sides_uuid(id: &str, uuid: &uuid::Uuid) -> Option<Vec<Permission>> {
+    use super::switch_sides::without_server;
     let mut uuids = SWITCH_SIDES_UUID.lock().unwrap();
-    uuids.retain(|_, (instant, _)| instant.elapsed() < SWITCH_SIDES_UUID_TTL);
+    uuids.retain(|_, (instant, _, _)| instant.elapsed() < SWITCH_SIDES_ANSWER_TTL);
     let asked = uuids
         .iter()
-        .find(|(asked, (_, asked_uuid))| {
+        .find(|(asked, (_, asked_uuid, _))| {
             asked_uuid == uuid && without_server(asked) == without_server(id)
         })
-        .map(|(asked, _)| asked.clone());
-    asked.map_or(false, |asked| uuids.remove(&asked).is_some())
+        .map(|(asked, _)| asked.clone())?;
+    uuids.remove(&asked).map(|(_, _, off)| off)
 }
 
 #[cfg(feature = "flutter")]
@@ -8393,10 +8571,19 @@ async fn start_ipc(
         sleep(1.).await;
     }
     let mut stream = None;
-    if let Ok(s) = crate::ipc::connect(1000, "_cm").await {
-        stream = Some(s);
+    #[cfg(windows)]
+    let mut name = ipc::cm_pipe::name();
+    match crate::ipc::connect(1000, "_cm").await {
+        Ok(s) => stream = Some(s),
+        #[cfg(windows)]
+        Err(err) => name = ipc::cm_pipe::name_after(&name, &err),
+        #[cfg(not(windows))]
+        Err(_) => {}
     }
     if stream.is_none() {
+        #[cfg(windows)]
+        let args = ipc::cm_pipe::window_args(&name);
+        #[cfg(not(windows))]
         let args = vec!["--cm"];
         let run_done;
         if crate::platform::is_root() {
@@ -8437,11 +8624,31 @@ async fn start_ipc(
                 .unwrap()
                 .push(crate::run_me(args)?);
         }
+        #[cfg(windows)]
+        let mut started_again = false;
         for _ in 0..20 {
             sleep(0.3).await;
-            if let Ok(s) = crate::ipc::connect(1000, "_cm").await {
-                stream = Some(s);
-                break;
+            match crate::ipc::connect(1000, "_cm").await {
+                Ok(s) => {
+                    stream = Some(s);
+                    break;
+                }
+                // The window couldn't take its name: once more, under the new
+                // one
+                #[cfg(windows)]
+                Err(err) if !started_again => {
+                    let next = ipc::cm_pipe::name_after(&name, &err);
+                    if next != name {
+                        started_again = true;
+                        let args = ipc::cm_pipe::window_args(&next);
+                        if let Some(task) =
+                            crate::platform::windows::run_as_person(args, person_session)?
+                        {
+                            super::CHILD_PROCESS.lock().unwrap().push(task);
+                        }
+                    }
+                }
+                Err(_) => {}
             }
         }
     }
@@ -10218,6 +10425,20 @@ mod test {
     }
 
     #[test]
+    fn callers_that_take_turns_leave_room_for_the_others() {
+        let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let address = |i: i32| -> IpAddr { format!("203.0.113.{i}").parse().unwrap() };
+        let there = admit_unauthorized(4_000_000, address(1)).unwrap();
+        let in_turn: Vec<_> = (0..MAX_UNAUTHORIZED_TURN_CONNS as i32)
+            .map(|i| admit_in_turn(4_000_001 + i, address(i + 1)).unwrap())
+            .collect();
+        // One more, from yet another address: the oldest of them goes
+        assert!(admit_in_turn(4_000_100, address(200)).is_none());
+        assert!(in_turn[0].is_evicted() && !there.is_evicted());
+        assert!(admit_unauthorized(4_000_101, address(1)).is_some());
+    }
+
+    #[test]
     fn test_unauthorized_full_one_address_turns_out_at_most_its_share() {
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let mut held: Vec<_> = (0..MAX_UNAUTHORIZED_CONNS as i32)
@@ -10676,11 +10897,24 @@ mod test {
     #[test]
     fn a_switch_is_answered_once_by_the_computer_that_was_asked() {
         let uuid = uuid::Uuid::new_v4();
-        insert_switch_sides_uuid("switch-1@desk.example".to_owned(), uuid.clone());
-        assert!(!take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid::Uuid::new_v4()));
-        assert!(!take_switch_sides_uuid("switch-2@desk.example", &uuid));
-        assert!(take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid));
-        assert!(!take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid));
+        insert_switch_sides_uuid("switch-1@desk.example".to_owned(), uuid.clone(), Vec::new());
+        assert!(take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid::Uuid::new_v4()).is_none());
+        assert!(take_switch_sides_uuid("switch-2@desk.example", &uuid).is_none());
+        assert!(take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid).is_some());
+        assert!(take_switch_sides_uuid("switch-1@10.0.0.1:21116", &uuid).is_none());
+    }
+
+    #[cfg(feature = "flutter")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn a_switch_back_keeps_what_was_off_in_the_session_before() {
+        let (id, switched) = ("switch-3".to_owned(), uuid::Uuid::new_v4());
+        assert!(switch_back_uuid(id.clone(), &switched).is_none(), "nobody agreed");
+        let off = vec![Permission::Clipboard, Permission::File];
+        super::switch_sides::note_agreed(&id, switched, off.clone());
+        let uuid = switch_back_uuid(id.clone(), &switched).unwrap();
+        assert_eq!(take_switch_sides_uuid(&id, &uuid), Some(off));
+        assert!(switch_back_uuid(id, &switched).is_none(), "it counts once");
     }
 
     #[cfg(feature = "flutter")]

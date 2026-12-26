@@ -1910,6 +1910,10 @@ pub struct LoginConfigHandler {
     #[cfg(feature = "flutter")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     switch_back_allowed: bool,
+    /// The uuid this session started with, when the sides were switched.
+    #[cfg(feature = "flutter")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub switched_with: Option<Uuid>,
     pub save_ab_password_to_recent: bool, // true: connected with ab password
     pub other_server: Option<(String, String, String)>,
     pub custom_fps: Arc<Mutex<Option<usize>>>,
@@ -2148,6 +2152,7 @@ impl LoginConfigHandler {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             self.switch_back_allowed = false;
+            self.switched_with = None;
         }
         self.switch_uuid = switch_uuid;
         self.adapter_luid = adapter_luid;
@@ -2164,8 +2169,9 @@ impl LoginConfigHandler {
 
     #[cfg(feature = "flutter")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub fn allow_switch_back_once(&mut self) {
+    pub fn allow_switch_back_once(&mut self, switched_with: Uuid) {
         self.switch_back_allowed = true;
+        self.switched_with = Some(switched_with);
     }
 
     #[cfg(feature = "flutter")]
@@ -4000,7 +4006,7 @@ pub async fn handle_hash(
                 {
                     log::warn!("Ignored untrusted switch_uuid");
                 } else {
-                    lc.write().unwrap().allow_switch_back_once();
+                    lc.write().unwrap().allow_switch_back_once(uuid);
                     send_switch_login_request(lc.clone(), peer, uuid).await;
                     lc.write().unwrap().password_source = Default::default();
                     return true;

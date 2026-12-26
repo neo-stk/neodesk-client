@@ -793,6 +793,7 @@ class _CmCardState extends State<_CmCard> with AutomaticKeepAliveClientMixin {
     if (t == ClientType.file ||
         t == ClientType.portForward ||
         t == ClientType.terminal ||
+        client.switchSides ||
         client.disconnected) {
       return [];
     }
@@ -901,6 +902,7 @@ class _CmCardState extends State<_CmCard> with AutomaticKeepAliveClientMixin {
           scamWarning: cmScamWarningShown(
               client, Provider.of<ServerModel>(context).approveMode),
           sessionType: client.type_(),
+          switchSides: client.switchSides,
           name: name,
           organization: caller.organization,
           permissions: permissions,
@@ -1155,6 +1157,14 @@ class _CmControlPanel extends StatelessWidget {
   }
 
   buildUnAuthorized(BuildContext context) {
+    // The yes to a question starts no session here: the card goes away
+    if (client.switchSides) {
+      return CmRequestActions(
+        onDecline: () => checkClickTime(client.id, handleDisconnect),
+        onAllow: () => checkClickTime(
+            client.id, () => bind.cmLoginRes(connId: client.id, res: true)),
+      );
+    }
     final bool canElevate = bind.cmCanElevate();
     final model = Provider.of<ServerModel>(context);
     final showElevation = canElevate &&

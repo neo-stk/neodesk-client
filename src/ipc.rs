@@ -3,6 +3,9 @@ mod ipc_auth;
 #[cfg(windows)]
 #[path = "ipc/portable.rs"]
 pub(crate) mod portable;
+#[cfg(any(windows, test))]
+#[path = "ipc/cm_pipe.rs"]
+pub(crate) mod cm_pipe;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "ipc/fs.rs"]
 mod ipc_fs;
@@ -539,6 +542,10 @@ pub struct CmLogin {
     /// person said they understood it.
     #[serde(default)]
     pub scam_warning: bool,
+    /// Not a session but a question (server/switch_sides.rs): may this
+    /// computer connect to the caller's, to control it?
+    #[serde(default)]
+    pub switch_sides: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -690,6 +697,12 @@ pub enum Data {
     #[cfg(feature = "flutter")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     SwitchSidesRequest(String),
+    /// The same out of a session the sides were switched in: the ID and the
+    /// uuid it started with. Answered with SwitchSidesRequest, or Empty when
+    /// there is no such session (server/switch_sides.rs).
+    #[cfg(feature = "flutter")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    SwitchSidesAgain(String, String),
     #[cfg(feature = "flutter")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     SwitchSidesUuid(String, String, SwitchSidesUuidAction, Option<bool>),
@@ -1070,6 +1083,14 @@ pub(crate) fn launcher_ipc_path(postfix: &str, quick_support: bool) -> String {
 }
 
 pub(crate) fn ipc_path(postfix: &str) -> String {
+    // The connection window can have a name of its own
+    #[cfg(windows)]
+    let cm_name = cm_pipe::name();
+    #[cfg(windows)]
+    let postfix = match postfix {
+        cm_pipe::COMMON_NAME => cm_name.as_str(),
+        _ => postfix,
+    };
     let path = own_ipc_names(Config::ipc_path(postfix));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if crate::onboard::is_quick_support() {
@@ -1750,13 +1771,23 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
         #[cfg(feature = "flutter")]
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         Data::SwitchSidesRequest(id) => {
-            let uuid = uuid::Uuid::new_v4();
-            crate::server::insert_switch_sides_uuid(id, uuid.clone());
+            let uuid = crate::server::switch_sides::new_uuid();
+            crate::server::insert_switch_sides_uuid(id, uuid.clone(), Vec::new());
             allow_err!(
                 stream
                     .send(&Data::SwitchSidesRequest(uuid.to_string()))
                     .await
             );
+        }
+        #[cfg(feature = "flutter")]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        Data::SwitchSidesAgain(id, switched) => {
+            let answer = switched
+                .parse()
+                .ok()
+                .and_then(|switched| crate::server::switch_back_uuid(id, &switched))
+                .map_or(Data::Empty, |uuid| Data::SwitchSidesRequest(uuid.to_string()));
+            allow_err!(stream.send(&answer).await);
         }
         #[cfg(feature = "flutter")]
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2192,6 +2223,10 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
         if refuses_main_ipc_server(postfix, Config::holds_secrets(), conn.server_is_local_system())
         {
             bail!("the main IPC server is not the service");
+        }
+        #[cfg(windows)]
+        if postfix == cm_pipe::COMMON_NAME {
+            cm_pipe::check(&conn)?;
         }
         Ok(conn)
     }
@@ -5289,6 +5324,43 @@ pub(crate) mod device_key_tests {
 
         let answers = ask(postfix, &[request(&Data::SyncServiceConfig(None))]);
         assert!(answers.map_or(true, |answers| answers.is_empty()));
+    }
+
+    /// A server the computer had before the service kept the note about it is
+    /// allowed from the service's first start on, and the person's server
+    /// process gets that with the settings, before it asks the server for work.
+    /// One that is set later is not (server_rights.rs).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_server_from_before_the_note_keeps_its_rights() {
+        use crate::server_rights::{self, OPTION};
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        let _installed = server_rights::test_installed(true);
+        own_key_pair();
+        let postfix = ipc_lock::TEST_SESSION_HOST_POSTFIX;
+        start_test_listener(postfix);
+        // Settings as 1.7.0 left them, and the first start of the service after
+        let start = |key: &str| {
+            let mut options = Config::get_options();
+            options.remove(OPTION);
+            options.insert("key".to_owned(), key.to_owned());
+            Config::set_options(options);
+            server_rights::settle_before_ipc(crate::POSTFIX_SERVICE);
+            let answers = ask(postfix, &[request(&Data::SyncServiceConfig(None))]).expect("the test IPC server answers");
+            match answer_of(answers.first()) {
+                Some(Data::SyncServiceConfig(Some(configs))) => configs.1.options,
+                _ => panic!("the service did not answer with its config"),
+            }
+        };
+        let taken = start("MINE");
+        assert!(server_rights::granted_in(&taken), "the server keeps its rights");
+        assert!(!server_rights::withheld() && !server_rights::undecided());
+
+        let mut taken = start("");
+        assert_eq!(taken.get(OPTION).map(String::as_str), Some(server_rights::OPEN));
+        taken.insert("key".to_owned(), "MINE".to_owned());
+        assert_ne!(taken.get(OPTION), taken.get("key"));
     }
 
     /// A root service without a config of its own: on a Mac that comes from

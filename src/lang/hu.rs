@@ -1017,6 +1017,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-tb-refresh", "Képernyő frissítése"),
         ("nd-tb-keep-open", "Eszköztár nyitva tartása"),
         ("nd-cm-request-title", "{} kapcsolódni szeretne ehhez a számítógéphez"),
+        ("nd-cm-switch-title", "{} szeretné, ha Ön irányítaná a számítógépét"),
         ("nd-cm-request-note", "Az engedélyeket most vagy a munkamenet közben is módosíthatja."),
         ("nd-cm-may", "{} engedélyei"),
         ("nd-cm-perm-input", "Egér és billentyűzet használata"),

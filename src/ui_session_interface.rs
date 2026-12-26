@@ -1495,8 +1495,15 @@ impl<T: InvokeUiSession> Session<T> {
 
         match crate::ipc::connect(1000, "").await {
             Ok(mut conn) => {
+                let switched_with = self.lc.read().unwrap().switched_with;
+                let request = match switched_with {
+                    Some(uuid) => {
+                        crate::ipc::Data::SwitchSidesAgain(self.get_id(), uuid.to_string())
+                    }
+                    None => crate::ipc::Data::SwitchSidesRequest(self.get_id()),
+                };
                 if conn
-                    .send(&crate::ipc::Data::SwitchSidesRequest(self.get_id()))
+                    .send(&request)
                     .await
                     .is_ok()
                 {

@@ -79,35 +79,4 @@ pub(super) fn can_run_admin_tasks() -> bool {
     super::identity::can_run_admin(is_elevated(), std::env::consts::OS) && crate::server_rights::granted()
 }
 
-/// `value` in single quotes for PowerShell
-pub fn ps_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
-
-/// `value` in single quotes for /bin/sh
-pub fn sh_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn quoting_keeps_a_value_in_one_argument() {
-        assert_eq!(ps_quote("a'b"), "'a''b'");
-        assert_eq!(sh_quote("a'b; rm -rf /"), "'a'\\''b; rm -rf /'");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn sh_quote_survives_the_shell() {
-        let tricky = "it's $HOME `id` \"x\" \\n";
-        let out = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!("printf %s {}", sh_quote(tricky)))
-            .output()
-            .unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout), tricky);
-    }
-}
+pub use super::quote::{ps_quote, sh_quote};

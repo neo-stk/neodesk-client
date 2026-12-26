@@ -158,6 +158,27 @@ void main() {
     });
   }
 
+  testWidgets('the question to switch sides says whose computer is controlled',
+      (tester) async {
+    useLanguage('en');
+    await pumpScreen(
+        tester,
+        _cmWindow(
+          const CmRequestBody(
+            header: CmHeader(name: 'Mara Jensen', subtitle: '702 118 446'),
+            name: 'Mara Jensen',
+            permissions: [],
+            switchSides: true,
+          ),
+          CmRequestActions(onDecline: () {}, onAllow: () {}),
+        ),
+        size: cmSize);
+    expect(find.text('Mara Jensen wants you to control their computer'),
+        findsOneWidget);
+    expect(find.text(tr('nd-cm-request-note')), findsNothing);
+    expect(find.text(tr('nd-allow')), findsOneWidget);
+  });
+
   testWidgets('Enter alone accepts nothing; Tab reaches Decline and Allow',
       (tester) async {
     var allowed = 0;

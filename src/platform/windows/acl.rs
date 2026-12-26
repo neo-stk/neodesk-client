@@ -271,12 +271,16 @@ pub(crate) fn token_user_sid_string(token: HANDLE, whose: &str) -> ResultType<St
     if token_user.User.Sid.0.is_null() {
         bail!("Token SID is null");
     }
+    sid_string(token_user.User.Sid, whose)
+}
 
+/// `sid` as a standard SID string; `whose` names it in an error.
+pub(crate) fn sid_string(sid: PSID, whose: &str) -> ResultType<String> {
     let mut sid_string_ptr = PWSTR::null();
     unsafe {
-        ConvertSidToStringSidW(token_user.User.Sid, &mut sid_string_ptr).map_err(|e| {
+        ConvertSidToStringSidW(sid, &mut sid_string_ptr).map_err(|e| {
             anyhow!(
-                "ConvertSidToStringSidW failed for the token SID of {}: {}",
+                "ConvertSidToStringSidW failed for the SID of {}: {}",
                 whose,
                 e
             )
