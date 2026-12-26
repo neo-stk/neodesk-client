@@ -440,7 +440,7 @@ def away(c):
     c.policy("Y")
     c.stopped_at("watched")
     sh("docker", "network", "disconnect", NET, c.name)
-    c.settings(every=600, first=600)
+    c.settings(every=600, first=864000)
     c.wait("the new version is on trial", lambda: c.running() == c.world.new)
     c.wait("the old version is back", lambda: c.running() == c.world.old and c.state()["state"] == "rolled_back")
     assert not c.failed(), "the version was marked as failed"
@@ -526,7 +526,7 @@ def damaged(c):
     assert told["state"] == "failed" and f"{STAGE}/old" in told["reason"], told
     c.say(f"the backup is still there, console: {json.dumps(told)}")
     # What a person does with it. The next look comes later: nothing marked it
-    c.settings(first=600, every=600)
+    c.settings(first=864000, every=600)
     c(f"install -m 755 {STAGE}/old/neodesk /usr/bin/neodesk && rm {DATA}/trial.json && systemctl restart neodesk")
     c.ends(c.world.old, "failed", unit_new=True, within=90, reason="is damaged")
 
@@ -556,7 +556,7 @@ def cut(step, how, version, release="good", state="idle", unit="neodesk"):
         c.policy("Y")
         c.stopped_at(step)
         # No look of its own afterwards: what is left has to settle by itself
-        calm = {"first": 600, "every": 600}
+        calm = {"first": 864000, "every": 600}
         if how == "power":
             c.power_loss(**calm)
         else:
@@ -576,12 +576,12 @@ for way in ("power", "kill9"):
 
 @case("power-in-trial")
 def trial_power(c):
-    c.settings(settle=25, first=600)
+    c.settings(settle=25, first=864000)
     c.settings(settle=25)
     c.policy("Y")
     c.wait("the new version is accepted, not settled", lambda: c(f"cat {DATA}/accepted.json") and c(f"cat {DATA}/trial.json"))
     c.say(f"cut in the trial: version {c.version()}, accepted, no verdict yet")
-    c.power_loss(first=600, every=600)
+    c.power_loss(first=864000, every=600)
     c.ends(c.world.new)
 
 
@@ -591,8 +591,8 @@ def trial_kill(c):
     c.policy("Y")
     c.wait("the new version is accepted, not settled", lambda: c(f"cat {DATA}/accepted.json") and c(f"cat {DATA}/trial.json"))
     c.say(f"cut in the trial: version {c.version()}, accepted, no verdict yet")
-    c.kill_service(first=600, every=600)
-    c.kill_service(WATCHER, first=600, every=600)
+    c.kill_service(first=864000, every=600)
+    c.kill_service(WATCHER, first=864000, every=600)
     c.ends(c.world.new)
 
 

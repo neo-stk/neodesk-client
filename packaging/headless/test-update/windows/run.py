@@ -48,7 +48,9 @@ HOSTS = Path(os.environ["SystemRoot"]) / "System32/drivers/etc/hosts"
 ID_NAME, API = "nd-id.test", "http://nd-api.test:21121"
 RELEASES = "https://localhost:8443"
 FAST = {"first": 1, "every": 6, "settle": 4, "down": 25, "unregistered": 15, "probe": 40, "total": 70}
-CALM = {"first": 600, "every": 600}
+# The first look is at a random moment within `first`, so that is ten days: a
+# case takes minutes
+CALM = {"first": 864000, "every": 600}
 # Owned by Administrators or SYSTEM, which alone have a right, and nothing from
 # the folder above
 PRIVATE = re.compile(r"O:(BA|SY)G:\S+?D:P(AI)?\(A;OICI;FA;;;SY\)\(A;OICI;FA;;;BA\)")
