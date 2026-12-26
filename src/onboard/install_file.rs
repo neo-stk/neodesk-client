@@ -55,7 +55,14 @@ pub struct InstallFile {
     pub shell_user: String,
     /// The same: the server may name root for them.
     pub allow_root_shell: bool,
+    /// The time (Unix, seconds) until which the Companion may join another
+    /// server, because a setup file with an invite was installed over it; 0
+    /// for one whose server is fixed (onboard/companion.rs, `settle_server`).
+    pub changeable_until: i64,
 }
+
+/// How long that is.
+pub const CHANGEABLE_FOR: i64 = 60 * 60;
 
 /// The longest value taken; anything longer is left out.
 const VALUE_MAX: usize = 2048;
@@ -92,6 +99,7 @@ impl InstallFile {
                 "admission" => file.admission = value,
                 "shell-user" => file.shell_user = value,
                 "allow-root-shell" => file.allow_root_shell = yes(&value),
+                "changeable-until" => file.changeable_until = value.parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -125,7 +133,17 @@ impl InstallFile {
         if self.allow_root_shell {
             out.push_str("allow-root-shell=Y\n");
         }
+        if self.changeable_until != 0 {
+            out.push_str(&format!("changeable-until={}\n", self.changeable_until));
+        }
         out
+    }
+
+    /// Whether the Companion may join another server at `now`. Not either when
+    /// the clock is at a time before the install.
+    pub fn changeable_at(&self, now: i64) -> bool {
+        self.changeable_until.checked_sub(CHANGEABLE_FOR).is_some_and(|from| from <= now)
+            && now < self.changeable_until
     }
 
     /// What `before` said about sessions while nobody is signed in stays when
@@ -299,6 +317,8 @@ pub struct Sources {
     /// Nothing opens the installed app with the invite, which a Companion
     /// takes its server from.
     pub silent: bool,
+    /// The time (Unix, seconds).
+    pub now: i64,
 }
 
 /// The install-time file an install of this program writes. A Companion
@@ -308,18 +328,20 @@ pub struct Sources {
 /// MSI with SERVER= makes (neodeskapp/neodesk#805). A Companion that is
 /// installed already keeps its file, and one without a file the server in its
 /// service's settings: only a server that comes with the setup file takes
-/// their place, never one of the account that installs, and an invite only
-/// where the app opens with it (neodeskapp/neodesk-client#519). Otherwise,
-/// and for a Companion build without a server and key, the server of the
-/// invite.
+/// their place, never one of the account that installs
+/// (neodeskapp/neodesk-client#519). With an invite the app opens and joins:
+/// until that went through the Companion keeps its server, which it may
+/// change for a while. Otherwise, and for a Companion build without a server
+/// and key, the server of the invite.
 pub fn for_install(companion_build: bool, sources: Sources) -> Option<InstallFile> {
-    let Sources { built_in, invite, installed, own, silent } = sources;
+    let Sources { built_in, invite, installed, own, silent, now } = sources;
     if !companion_build {
         return invite;
     }
     match installed {
         _ if built_in.is_some() => built_in,
-        Some(file) => invite.filter(|_| !silent).or(file),
+        Some(file) if silent || invite.is_none() => file,
+        Some(file) => file.map(|file| InstallFile { changeable_until: now + CHANGEABLE_FOR, ..file }),
         None => own.or(invite),
     }
 }
@@ -776,7 +798,7 @@ server=desk.example.com").is_none());
             ..own()
         };
         let over = |file: Option<&InstallFile>, own, invite, built_in| {
-            for_install(true, Sources { installed: Some(file.cloned()), own, invite, built_in, silent: false })
+            for_install(true, Sources { installed: Some(file.cloned()), own, invite, built_in, silent: false, now: 10_000 })
         };
         for profile in [None, Some(own())] {
             assert_eq!(over(Some(&installed), profile.clone(), None, None), Some(installed.clone()));
@@ -784,16 +806,22 @@ server=desk.example.com").is_none());
             assert_eq!(over(None, profile, None, None), None);
         }
         assert_eq!(InstallFile::parse(&installed.render()), installed);
-        // The setup file names another one, whatever the profile has
+        // The app opens with the invite, and until that join went through the
+        // server stays, whatever the profile has
         for profile in [None, Some(own())] {
-            assert_eq!(over(Some(&installed), profile.clone(), Some(invite()), None), Some(invite()));
-            assert_eq!(over(None, profile, Some(invite()), None), Some(invite()));
+            let file = over(Some(&installed), profile.clone(), Some(invite()), None).unwrap();
+            assert_eq!(file, InstallFile { changeable_until: 13_600, ..installed.clone() });
+            assert_eq!(InstallFile::parse(&file.render()), file);
+            let times = [9_999, 10_000, 13_599, 13_600].map(|now| file.changeable_at(now));
+            assert_eq!(times, [false, true, true, false]);
+            assert!(!installed.changeable_at(0));
+            assert_eq!(over(None, profile, Some(invite()), None), None);
         }
         assert_eq!(over(Some(&installed), None, None, Some(own())), Some(own()));
-        // A silent install opens nothing, so the invite would leave it without one
+        // A silent install opens nothing
         let silent = |file: Option<&InstallFile>, built_in| {
             let (invite, own) = (Some(invite()), Some(own()));
-            for_install(true, Sources { installed: Some(file.cloned()), own, invite, built_in, silent: true })
+            for_install(true, Sources { installed: Some(file.cloned()), own, invite, built_in, silent: true, now: 10_000 })
         };
         assert_eq!(silent(Some(&installed), None), Some(installed.clone()));
         assert_eq!(silent(None, None), None);

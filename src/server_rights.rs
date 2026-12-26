@@ -211,6 +211,9 @@ pub fn settle_before_ipc(postfix: &str) {
     #[cfg(all(test, not(windows)))]
     let keeps_settings = keeps_settings || postfix == crate::ipc::TEST_LOCKED_POSTFIX;
     if keeps_settings {
+        // A server the installer brings: without it anybody could set the
+        // first one
+        crate::onboard::companion::apply_server_preset();
         settle();
     }
 }

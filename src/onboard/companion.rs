@@ -161,9 +161,88 @@ fn apply_to(
 /// Whether the install-time file's server settings become fixed options:
 /// the Companion's file (companion=Y) and NeoDesk Headless's. Desktop's MSI
 /// with SERVER= writes the file without companion=Y: there the server is a
-/// preset the person can change later ([`apply_server_preset`]).
+/// preset the person can change later ([`apply_server_preset`]), and so is
+/// the Companion's while it may join another one ([`settle_server`]).
 fn fixes_server(file: &InstallFile, headless: bool) -> bool {
-    file.companion || headless
+    (file.companion && !changeable(file)) || headless
+}
+
+/// Whether the Companion of `file` may join another server now. A clock that
+/// is set back ends it.
+fn changeable(file: &InstallFile) -> bool {
+    static SEEN: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let now = hbb_common::get_time() / 1000;
+    SEEN.fetch_max(now, Ordering::SeqCst) <= now && file.changeable_at(now)
+}
+
+/// Whether this computer, whose settings have `server`, still has the one of
+/// `file`: a Companion that may join another one can have another.
+fn has_its_server(file: &InstallFile, server: &str) -> bool {
+    file.changeable_until == 0 || server.trim() == file.server.trim()
+}
+
+/// `file` once the Companion's time to join another server ends: anew for the
+/// one in the settings when somebody `allowed` just set it and it is on
+/// another host, or, when the time is `over`, as it was before. Either way it
+/// fixes the server. None before that.
+fn settled(
+    file: InstallFile,
+    over: bool,
+    allowed: bool,
+    option: impl Fn(&str) -> String,
+) -> Option<InstallFile> {
+    let server = option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER);
+    let host = super::join_rights::server_host(&server);
+    if allowed && !host.is_empty() && host != super::join_rights::server_host(&file.server) {
+        return Some(InstallFile {
+            companion: true,
+            server,
+            key: option(keys::OPTION_KEY),
+            api: option(keys::OPTION_API_SERVER),
+            console: option(OPTION_CONSOLE),
+            ..Default::default()
+        });
+    }
+    over.then(|| InstallFile { changeable_until: 0, ..file })
+}
+
+/// Somebody with the rights of Unlock set the options, as a join does.
+pub fn options_set_with_rights() {
+    settle_server(true);
+}
+
+/// Writes the install-time file as [`settled`] says, in the process that
+/// registers the computer. True when there is nothing to wait for.
+fn settle_server(allowed: bool) -> bool {
+    let Some(file) = install_file().filter(|file| file.changeable_until != 0) else {
+        return true;
+    };
+    let over = !changeable(&file);
+    let Some(settled) = settled(file, over, allowed, Config::get_option) else {
+        return false;
+    };
+    log::info!("The Companion's server is fixed again: {}", settled.server);
+    #[cfg(windows)]
+    if let Err(err) = crate::platform::windows::write_companion_install_file(&settled.render()) {
+        log::error!("The install-time file stays as it is: {err}");
+    }
+    apply_install_file(&settled);
+    *FILE.lock().unwrap() = Some(settled);
+    true
+}
+
+/// Waits beside the registration until the time is over.
+pub fn watch_server() {
+    static WATCH: std::sync::Once = std::sync::Once::new();
+    if !settle_server(false) {
+        WATCH.call_once(|| {
+            std::thread::spawn(|| {
+                while !settle_server(false) {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+            });
+        });
+    }
 }
 
 use crate::server_rights::PRESET_TAKEN;
@@ -200,12 +279,13 @@ pub(super) fn preset_changes(
     ))
 }
 
-/// Desktop installed with SERVER= ([`fixes_server`]): the file's server
+/// Desktop installed with SERVER= and the Companion that may join another
+/// server ([`fixes_server`]): the file's server
 /// becomes the computer's once, even over a server it had before, and the
 /// person can change it later on the Server page. Runs in the process that
 /// keeps the config; true when it changed the server.
 pub fn apply_server_preset() -> bool {
-    if !Config::holds_secrets() || super::is_companion_package() {
+    if !Config::holds_secrets() {
         return false;
     }
     let Some(file) = install_file() else {
@@ -217,14 +297,16 @@ pub fn apply_server_preset() -> bool {
 /// [`apply_server_preset`] with `file` in this process's config: also the
 /// installer's, for the file it writes (platform/windows.rs install_me).
 pub fn apply_server_preset_of(file: &InstallFile) -> bool {
-    if super::is_companion_package() {
+    if super::is_companion_package() && file.changeable_until == 0 {
         return false;
     }
-    let Some((changes, stamp)) = preset_changes(
-        file,
-        crate::headless::ENABLED,
-        &Config::get_option(PRESET_TAKEN),
-    ) else {
+    // A Companion whose server was fixed has none in its settings
+    let taken = if file.changeable_until != 0 && Config::get_option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER).is_empty() {
+        String::new()
+    } else {
+        Config::get_option(PRESET_TAKEN)
+    };
+    let Some((changes, stamp)) = preset_changes(file, crate::headless::ENABLED, &taken) else {
         return false;
     };
     for (key, value) in changes {
@@ -255,9 +337,12 @@ pub fn install_file() -> Option<InstallFile> {
 }
 
 /// The fields the registration carries from the install-time file: the
-/// token with the group, or the admission. Empty once the server answered.
+/// token with the group, or the admission. Empty once the server answered,
+/// and for any other server than the file's.
 pub fn enrollment_fields() -> Vec<(&'static str, String)> {
+    let server = Config::get_option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER);
     install_file()
+        .filter(|file| has_its_server(file, &server))
         .map(|file| file.enrollment_fields())
         .unwrap_or_default()
 }
@@ -333,9 +418,10 @@ pub fn forwards_to_service() -> bool {
 }
 
 /// Whether a support link of the console at `host` belongs to the server
-/// this Companion was installed for.
+/// this Companion was installed for, unless it joined another one since.
 pub fn takes_link_of(host: &str) -> bool {
-    install_file().map_or(false, |file| file.takes_link_of(host))
+    let server = Config::get_option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER);
+    install_file().map_or(false, |file| has_its_server(&file, &server) && file.takes_link_of(host))
 }
 
 /// The support link of `text` when the installed Companion runs its session
@@ -1001,8 +1087,82 @@ token=tok-1
         assert_eq!(preset_changes(&InstallFile::parse("key=a2V5"), false, ""), None);
     }
 
+    /// After a setup file with an invite was installed over it, the Companion
+    /// has its server as a setting. A join puts its own into the file, and
+    /// without one the file fixes the old server again when the time is over.
+    #[test]
+    fn the_companion_keeps_its_server_until_the_join_went_through() {
+        const FILE: &str = "companion=Y\nserver=desk.example.com\nkey=a2V5\ntoken=once\n";
+        let fixed = |file: &InstallFile| {
+            let (mut hard, mut fixed) = (Default::default(), Default::default());
+            apply_to(file, false, &mut hard, &mut fixed);
+            assert!(hard.contains_key(crate::onboard::COMPANION_KEY));
+            fixed.remove(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER)
+        };
+        let has = |server: &'static str| {
+            move |key: &str| match key {
+                keys::OPTION_CUSTOM_RENDEZVOUS_SERVER => server.to_owned(),
+                keys::OPTION_KEY => "b3RoZXI=".to_owned(),
+                _ => String::new(),
+            }
+        };
+        let now = hbb_common::get_time() / 1000;
+        let file = InstallFile { changeable_until: now + 1_800, ..InstallFile::parse(FILE) };
+        assert!(changeable(&file));
+        assert_eq!(fixed(&file), None);
+        let (changes, _) = preset_changes(&file, false, "").unwrap();
+        assert!(changes.contains(&(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER, "desk.example.com".to_owned())));
+
+        // No join: nobody with rights set it, or the host is the same
+        for (server, allowed) in [
+            ("", true),
+            ("desk.example.com", true),
+            ("desk.example.com:1", true),
+            ("desk.example.com:1", false),
+            ("other.example.com", false),
+        ] {
+            assert_eq!(settled(file.clone(), false, allowed, has(server)), None, "{server}");
+            let over = settled(file.clone(), true, allowed, has(server)).unwrap();
+            assert_eq!(over.render(), FILE, "{server}");
+            assert_eq!(fixed(&over).as_deref(), Some("desk.example.com"));
+        }
+        for over in [false, true] {
+            let joined = settled(file.clone(), over, true, has("other.example.com")).unwrap();
+            assert_eq!(joined.render(), "companion=Y\nserver=other.example.com\nkey=b3RoZXI=\n");
+            assert_eq!(fixed(&joined).as_deref(), Some("other.example.com"));
+        }
+        assert!(has_its_server(&file, "desk.example.com"));
+        for other in ["other.example.com", "desk.example.com:1"] {
+            assert!(!has_its_server(&file, other), "the token would go there");
+        }
+        assert!(!changeable(&InstallFile { changeable_until: now, ..file.clone() }));
+        assert_eq!(fixed(&InstallFile { changeable_until: now, ..file }).as_deref(), Some("desk.example.com"));
+    }
+
+    /// Before anybody can ask the service for something, the Companion's
+    /// server is in the settings: setting another one is no first setup.
+    #[test]
+    fn the_companions_server_is_set_before_anybody_asks() {
+        let _lock = crate::ipc::device_key_tests::DEVICE_KEY_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        for key in [keys::OPTION_CUSTOM_RENDEZVOUS_SERVER, PRESET_TAKEN] {
+            Config::set_option(key.to_owned(), String::new());
+        }
+        let until = hbb_common::get_time() / 1000 + 1_800;
+        let file = InstallFile::parse("companion=Y\nserver=desk.example.com\nkey=a2V5");
+        *FILE.lock().unwrap() = Some(InstallFile { changeable_until: until, ..file });
+        crate::server_rights::settle_before_ipc("");
+        *FILE.lock().unwrap() = None;
+        let current = Config::get_options();
+        let mut sent = current.clone();
+        sent.insert(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER.to_owned(), "other.example.com".to_owned());
+        crate::settings_lock::keep_locked_options(&mut sent, &current);
+        assert_eq!(sent[keys::OPTION_CUSTOM_RENDEZVOUS_SERVER], "desk.example.com");
+    }
+
     #[test]
     fn the_registration_carries_the_token_once() {
+        let _lock = crate::ipc::device_key_tests::DEVICE_KEY_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let file = InstallFile::parse(
             "receiver=Y
 server=rcv-test.example.com:21116
