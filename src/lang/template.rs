@@ -1088,6 +1088,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-cm-perm-block", ""),
         ("nd-cm-perm-privacy", ""),
         ("nd-cm-allow-elevated", ""),
+        ("nd-cm-elevate-failed", ""),
         ("nd-cm-connected-for", ""),
         ("nd-cm-tab-access", ""),
         ("nd-cm-tab-files", ""),

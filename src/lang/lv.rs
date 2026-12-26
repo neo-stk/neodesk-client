@@ -1093,6 +1093,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-cm-perm-block", "Bloķēt manu peli un tastatūru"),
         ("nd-cm-perm-privacy", "Aptumšot manu ekrānu"),
         ("nd-cm-allow-elevated", "Atļaut ar administratora tiesībām"),
+        ("nd-cm-elevate-failed", "Administratora tiesības netika iegūtas. Mēģiniet vēlreiz un izvēlieties Jā, kad Windows jautā."),
         ("nd-cm-connected-for", "Savienots {}"),
         ("nd-cm-tab-access", "Piekļuve"),
         ("nd-cm-tab-files", "Faili"),

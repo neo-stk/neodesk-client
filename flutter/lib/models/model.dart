@@ -408,6 +408,8 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'show_elevation') {
         final show = evt['show'].toString() == 'true';
         parent.target?.serverModel.setShowElevation(show);
+      } else if (name == 'elevation_failed') {
+        parent.target?.serverModel.elevationFailed();
       } else if (name == 'cancel_msgbox') {
         cancelMsgBox(evt, sessionId);
       } else if (name == 'switch_back') {

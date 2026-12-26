@@ -65,6 +65,10 @@ impl InvokeUiCM for SciterHandler {
         self.call("showElevation", &make_args!(show));
     }
 
+    fn elevation_failed(&self) {
+        self.call("elevationFailed", &make_args!());
+    }
+
     fn update_voice_call_state(&self, client: &crate::ui_cm_interface::Client) {
         self.call(
             "updateVoiceCallState",

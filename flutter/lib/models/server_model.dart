@@ -34,6 +34,7 @@ class ServerModel with ChangeNotifier {
   bool _fileOk = false;
   bool _clipboardOk = false;
   bool _showElevation = false;
+  int _elevationFailures = 0;
   bool hideCm = false;
   int _connectStatus = 0; // Rendezvous Server status
   String _verificationMethod = "";
@@ -70,6 +71,10 @@ class ServerModel with ChangeNotifier {
   bool get clipboardOk => _clipboardOk;
 
   bool get showElevation => _showElevation;
+
+  /// How often Elevate ended without administrator rights; 0 from the next
+  /// try on, and once the rights are there.
+  int get elevationFailures => _elevationFailures;
 
   int get connectStatus => _connectStatus;
 
@@ -757,11 +762,22 @@ class ServerModel with ChangeNotifier {
     tabController.jumpTo(index);
   }
 
+  /// Without Elevate there is nothing to say about it: the next try runs, or
+  /// a helper reported late and the rights are there.
   void setShowElevation(bool show) {
-    if (_showElevation != show) {
+    final failures = show ? _elevationFailures : 0;
+    if (_showElevation != show || _elevationFailures != failures) {
       _showElevation = show;
+      _elevationFailures = failures;
       notifyListeners();
     }
+  }
+
+  /// Elevate minimized the window: it comes back and says it.
+  void elevationFailed() {
+    _elevationFailures++;
+    notifyListeners();
+    if (desktopType == DesktopType.cm && !hideCm) windowOnTop(null);
   }
 
   void updateVoiceCallState(Map<String, dynamic> evt) {

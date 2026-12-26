@@ -1029,6 +1029,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-cm-perm-block", "Bllokojë mausin dhe tastierën time"),
         ("nd-cm-perm-privacy", "Errësojë ekranin tim"),
         ("nd-cm-allow-elevated", "Lejo me të drejta administratori"),
+        ("nd-cm-elevate-failed", "Nuk u morën të drejtat e administratorit. Provoni përsëri dhe zgjidhni Po kur pyet Windows."),
         ("nd-cm-connected-for", "I lidhur prej {}"),
         ("nd-cm-tab-access", "Qasja"),
         ("nd-cm-tab-files", "Skedarët"),
