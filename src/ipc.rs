@@ -1695,6 +1695,10 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                 if allowed {
                     crate::server_rights::note_allowed();
                 }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                if peer.may_change_locked() {
+                    crate::onboard::companion::options_set_with_rights();
+                }
                 allow_err!(stream.send(&Data::Options(None)).await);
                 // Not from a UI that hosts this IPC itself: its copy of the config can be older
                 // than the service's, and the sync sends all of it.

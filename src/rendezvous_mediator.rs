@@ -512,6 +512,8 @@ impl RendezvousMediator {
             // Desktop installed with SERVER= takes that server once
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             crate::onboard::companion::apply_server_preset();
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            crate::onboard::companion::watch_server();
             if !config::option2bool("stop-service", &Config::get_option("stop-service"))
                 && !crate::platform::installing_service()
             {

@@ -776,6 +776,7 @@ pub fn install_time_file(
             installed,
             own: own_install_file(),
             silent,
+            now: hbb_common::get_time() / 1000,
         },
     )
 }
