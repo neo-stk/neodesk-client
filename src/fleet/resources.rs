@@ -1074,6 +1074,7 @@ mod tests {
         slots: Vec<(dns::Slot, bool)>,
         /// Their servers can't be changed
         broken: Vec<&'static str>,
+        fixed_address: Vec<&'static str>,
         disk: Option<dns::Before>,
         disk_full: bool,
     }
@@ -1090,6 +1091,10 @@ mod tests {
             }
             let broken = slots.iter().any(|slot| self.broken.contains(&slot.id.as_str()));
             if broken { Err("busy".into()) } else { Ok(()) }
+        }
+
+        fn has_dhcp(&mut self, id: &str) -> bool {
+            !self.fixed_address.contains(&id)
         }
 
         fn save(&mut self, before: &dns::Before) -> bool {
@@ -1463,6 +1468,21 @@ mod tests {
         assert_eq!(fake.dns(&mut saved, ""), "ok");
         assert_eq!(fake.machine().slots, machine().machine().slots);
         assert_eq!(saved.dns, None);
+    }
+
+    #[test]
+    fn a_copied_adapter_does_not_keep_our_dns_servers() {
+        const COPY: &str = r"Tcpip\{copy}";
+        const FIXED: &str = r"Tcpip\{fixed}";
+        let (mut fake, mut saved) = (machine(), Saved::default());
+        fake.dns(&mut saved, "1.1.1.1");
+        fake.machine().slots.extend([slot(COPY, &["1.1.1.1"]), slot(FIXED, &["1.1.1.1"])]);
+        fake.machine().fixed_address = vec![FIXED];
+        fake.dns(&mut saved, "8.8.8.8");
+        assert_eq!(fake.dns(&mut saved, ""), "ok");
+        assert_eq!(fake.servers(COPY), "");
+        // Nothing else would give it any
+        assert_eq!(fake.servers(FIXED), "1.1.1.1");
     }
 
     #[test]

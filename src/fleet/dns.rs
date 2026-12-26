@@ -30,6 +30,8 @@ pub trait Adapters {
     fn read(&mut self) -> Result<Vec<(Slot, bool)>, String>;
     /// Fixes these servers, or none. One that fails doesn't stop the others.
     fn write(&mut self, slots: &[Slot]) -> Result<(), String>;
+    /// Whether the adapter gets its address, and so its servers, from DHCP
+    fn has_dhcp(&mut self, id: &str) -> bool;
     /// Whether the disk has it
     fn save(&mut self, before: &Before) -> bool;
 }
@@ -91,7 +93,13 @@ pub fn set(
         if let Some(server) = slot.servers.iter().find(|server| !is_server(server)) {
             return Err(format!("\"{server}\" is set as a DNS server and can't be put back later."));
         }
-        next.slots.push(slot.clone());
+        let mut slot = slot.clone();
+        // New since, with ours: a copy of another adapter. Without DHCP it
+        // would have no servers later, so there they stay.
+        if next.is_ours(&slot) && adapters.has_dhcp(&slot.id) {
+            slot.servers.clear();
+        }
+        next.slots.push(slot);
     }
     for server in servers {
         if !next.ours.contains(server) {
@@ -218,6 +226,15 @@ if ($failed) {{ $failed; exit 1 }}
 "#
             ))
             .map(|_| ())
+        }
+
+        fn has_dhcp(&mut self, id: &str) -> bool {
+            let (_, guid) = id.split_once('\\').unwrap_or_default();
+            // The IPv4 part has it for both
+            RegKey::predef(HKEY_LOCAL_MACHINE)
+                .open_subkey(format!(r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{guid}"))
+                .and_then(|key| key.get_value("EnableDHCP"))
+                .map_or(false, |dhcp: u32| dhcp != 0)
         }
 
         fn save(&mut self, before: &Before) -> bool {
@@ -376,6 +393,12 @@ mod mac_services {
             }
             check(unsafe { SCPreferencesCommitChanges(prefs.0.as_CFTypeRef()) } != 0)?;
             check(unsafe { SCPreferencesApplyChanges(prefs.0.as_CFTypeRef()) } != 0)
+        }
+
+        fn has_dhcp(&mut self, id: &str) -> bool {
+            let ip = Prefs::open().ok().and_then(|prefs| prefs.at(&format!("/NetworkServices/{id}/IPv4")));
+            ip.and_then(|ip| ip.find(&CFString::from_static_string("ConfigMethod"))?.downcast::<CFString>())
+                .map_or(false, |method| method.to_string() == "DHCP")
         }
 
         fn save(&mut self, before: &Before) -> bool {
