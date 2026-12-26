@@ -236,14 +236,16 @@ pub fn capabilities() -> Vec<&'static str> {
 }
 
 /// On Linux, once the service says an install-time file names a server, the
-/// server hands the lock to the root channel (which locks the person's
-/// session as root), so the person's own process stops offering its own lock
-/// and does not leave a dead button. The service's process hears nothing from
-/// itself, so it keeps listing the lock it carries out (root_channel.rs).
+/// server hands the lock to the root channel (which locks the person's session
+/// as root), so the person's own process stops offering its own lock and does
+/// not leave a dead button. Only the person's process drops it: the root
+/// service is the one that carries the lock out, so it must keep listing it —
+/// and it hears a file names a server from itself too, so it must be excluded
+/// by `in_service`, not by assuming its own channel status is empty.
 fn lock_goes_to_channel() -> bool {
     #[cfg(target_os = "linux")]
     {
-        crate::root_channel::listed().names_server
+        !in_service() && crate::root_channel::listed().names_server
     }
     #[cfg(not(target_os = "linux"))]
     {
