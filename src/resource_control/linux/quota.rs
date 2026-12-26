@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, ffi::CString, fs, os::unix::fs::MetadataExt};
 
 use super::sys;
 use crate::resource_control::{
-    disk_quota::{self, Step, User},
+    disk_quota::{self, Saved, Step, User},
     Outcome, COMPLIANT, NONCOMPLIANT, PARTIAL, UNSUPPORTED,
 };
 
@@ -146,8 +146,44 @@ fn get(special: &CString, uid: u32) -> Result<User, String> {
     })
 }
 
+/// The rule's limit as every file system stores it unchanged: ext4 rounds
+/// up to 1 KiB, XFS to its own block of up to 64 KiB.
+fn stored(bytes: u64) -> u64 {
+    const LARGEST_BLOCK: u64 = 64 * 1024;
+    bytes.div_ceil(LARGEST_BLOCK) * LARGEST_BLOCK
+}
+
+/// The changes of earlier runs. Up to 1.7.2 they have the limit as the rule
+/// says it, and may have the same limit as the file system gives it back for
+/// the one before: NeoDesk doesn't know what that user had, so it is none.
+fn parse_saved(text: &str) -> Saved {
+    let mut saved = disk_quota::parse_saved(text);
+    for change in saved.values_mut() {
+        let set = stored(change.set);
+        if set != change.set
+            && change.hard != Some(change.set)
+            && change.hard.map(stored) == Some(set)
+        {
+            change.hard = None;
+        }
+        change.set = set;
+    }
+    saved
+}
+
+/// A limit up to 1.7.2 set reads back rounded to the file system's own
+/// block: it counts as the saved one.
+fn known_again(mut user: User, saved: &Saved) -> User {
+    if let Some(change) = saved.get(&user.id) {
+        if user.hard.map(stored) == Some(change.set) {
+            user.hard = Some(change.set);
+        }
+    }
+    user
+}
+
 fn set(special: &CString, uid: u32, hard: Option<u64>, soft: Option<u64>) -> Result<(), String> {
-    let blocks = |bytes: Option<u64>| bytes.map_or(0, |bytes| (bytes + BLOCK - 1) / BLOCK);
+    let blocks = |bytes: Option<u64>| bytes.map_or(0, |bytes| bytes.div_ceil(BLOCK));
     let mut blk = DqBlk {
         bhardlimit: blocks(hard),
         bsoftlimit: blocks(soft),
@@ -162,7 +198,7 @@ fn saved_path() -> std::path::PathBuf {
 }
 
 pub fn apply(limit: Option<u64>) -> Outcome {
-    let saved = disk_quota::parse_saved(&fs::read_to_string(saved_path()).unwrap_or_default());
+    let saved = parse_saved(&fs::read_to_string(saved_path()).unwrap_or_default());
     let mut ours: Vec<String> = fs::read_to_string(enforced_path())
         .unwrap_or_default()
         .lines()
@@ -208,13 +244,13 @@ pub fn apply(limit: Option<u64>) -> Outcome {
             match get(&special, uid) {
                 Ok(user) => {
                     device_of.insert(user.id.clone(), (special.clone(), uid));
-                    users.push(user);
+                    users.push(known_again(user, &saved));
                 }
                 Err(_) => without_quotas += 1,
             }
         }
     }
-    let (steps, keep, too_full) = disk_quota::plan(&users, limit, &saved, false);
+    let (steps, mut keep, too_full) = disk_quota::plan(&users, limit.map(stored), &saved, false);
     let mut failed = None;
     for step in &steps {
         let (id, hard, soft) = match step {
@@ -224,6 +260,11 @@ pub fn apply(limit: Option<u64>) -> Outcome {
         if let Some((special, uid)) = device_of.get(id) {
             if let Err(err) = set(special, *uid, hard, soft) {
                 failed = Some(err);
+                // Nothing changed for this user, so the record doesn't either
+                match saved.get(id) {
+                    Some(change) => keep.insert(id.clone(), change.clone()),
+                    None => keep.remove(id),
+                };
             }
         }
     }
@@ -297,4 +338,61 @@ pub fn apply(limit: Option<u64>) -> Outcome {
         },
         detail,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_odd_limit_is_known_again_and_the_one_before_comes_back() {
+        let limit = 5_000_000_000;
+        let user = |hard| User {
+            id: "1000".into(),
+            used: 0,
+            hard,
+            soft: None,
+        };
+        let before = Some(50 * BLOCK * BLOCK * BLOCK);
+        let restored = |hard| {
+            vec![Step::Restore {
+                id: "1000".into(),
+                hard,
+                soft: None,
+            }]
+        };
+        let (_, saved, _) =
+            disk_quota::plan(&[user(before)], Some(stored(limit)), &Saved::new(), false);
+        let saved = parse_saved(&disk_quota::saved_text(&saved));
+        // ext4 gives whole KiB back, XFS whole blocks
+        for block in [1024, 4096, 65536] {
+            let now = [user(Some(stored(limit).div_ceil(block) * block))];
+            let (steps, saved, _) = disk_quota::plan(&now, Some(stored(limit)), &saved, false);
+            assert!(steps.is_empty(), "{block}: {steps:?}");
+            assert_eq!(
+                disk_quota::plan(&now, None, &saved, false).0,
+                restored(before)
+            );
+        }
+
+        // Set by an earlier version, on ext4 and on XFS: saved after its
+        // first and its second run
+        for (set, read) in [
+            (limit, 5_000_000_512_u64),
+            (limit, 5_000_003_584),
+            (10_000_000_000, 10_000_003_072),
+        ] {
+            for (hard, back) in [("53687091200".to_owned(), before), (read.to_string(), None)] {
+                let saved = parse_saved(&format!("1000\t{hard}\t-\t{set}\n"));
+                let now = [known_again(user(Some(read)), &saved)];
+                assert_eq!(
+                    disk_quota::plan(&now, None, &saved, false).0,
+                    restored(back)
+                );
+            }
+        }
+        // The same limit as the rule's, there before it
+        let same = parse_saved("1000\t10000000000\t-\t10000000000\n");
+        assert_eq!(same["1000"].hard, Some(10_000_000_000));
+    }
 }

@@ -89,6 +89,14 @@ fn file_systems(
     (hide, unknown)
 }
 
+/// Whether something is mounted at `point`. A mount that waits for its
+/// first use (autofs) is not there yet.
+fn is_mounted(mounts: &[readonly::Mount], point: &str) -> bool {
+    mounts
+        .iter()
+        .any(|m| m.point == point && m.fs_type != "autofs")
+}
+
 fn valid_uuid(uuid: &str) -> bool {
     !uuid.is_empty()
         && uuid
@@ -112,7 +120,7 @@ pub fn apply(entries: &[String]) -> Outcome {
     let plan = hidden::linux(entries, &system);
     let before = fs::read_to_string(RULES_FILE).unwrap_or_default();
     let mounts = readonly::mounts(&fs::read_to_string("/proc/self/mountinfo").unwrap_or_default());
-    let (hide, not_mounted) = file_systems(&plan.hide, &before, |point| {
+    let (hide, unknown) = file_systems(&plan.hide, &before, |point| {
         let mount = mounts.iter().rev().find(|m| m.point == point)?;
         sys::udev_properties(&format!("/sys/dev/block/{}", mount.dev))
             .into_iter()
@@ -120,6 +128,9 @@ pub fn apply(entries: &[String]) -> Outcome {
             .map(|(_, value)| value)
             .filter(|uuid| valid_uuid(uuid))
     });
+    let (without_id, not_mounted): (Vec<String>, Vec<String>) = unknown
+        .into_iter()
+        .partition(|point| is_mounted(&mounts, point));
     let hidden_points: Vec<&str> = hide.iter().map(|h| h.point.as_str()).collect();
     let want = rules_text(&hide);
     if want.as_deref().unwrap_or_default() != before {
@@ -158,6 +169,12 @@ pub fn apply(entries: &[String]) -> Outcome {
             not_mounted.join(", ")
         ));
     }
+    if !without_id.is_empty() {
+        detail.push(format!(
+            "{} can't be hidden, NeoDesk finds no disk ID for it (network and virtual file systems have none)",
+            without_id.join(", ")
+        ));
+    }
     let left_out = hidden::left_out(&plan, "not a mount point");
     if !left_out.is_empty() {
         detail.push(left_out);
@@ -166,7 +183,11 @@ pub fn apply(entries: &[String]) -> Outcome {
         COMPLIANT
     } else if hidden_points.is_empty() && not_mounted.is_empty() {
         UNSUPPORTED
-    } else if plan.refused.is_empty() && plan.ignored.is_empty() && not_mounted.is_empty() {
+    } else if plan.refused.is_empty()
+        && plan.ignored.is_empty()
+        && not_mounted.is_empty()
+        && without_id.is_empty()
+    {
         COMPLIANT
     } else {
         PARTIAL
@@ -222,5 +243,21 @@ mod tests {
         let (hide, unknown) = file_systems(&["/mnt/new".to_owned()], &before, |_| None);
         assert!(hide.is_empty());
         assert_eq!(unknown, ["/mnt/new"]);
+    }
+
+    #[test]
+    fn a_network_drive_counts_as_mounted_and_one_that_waits_does_not() {
+        let mounts = readonly::mounts(
+            "\
+60 22 0:51 / /mnt/nas rw,relatime - nfs4 nas:/export rw
+61 22 0:52 / /mnt/later rw,relatime - autofs systemd-1 rw,fd=60
+62 22 0:53 / /mnt/used rw,relatime - autofs systemd-1 rw,fd=61
+63 62 0:54 / /mnt/used rw,relatime - nfs4 nas:/used rw
+",
+        );
+        assert!(is_mounted(&mounts, "/mnt/nas"));
+        assert!(!is_mounted(&mounts, "/mnt/later"));
+        assert!(is_mounted(&mounts, "/mnt/used"));
+        assert!(!is_mounted(&mounts, "/mnt/other"));
     }
 }

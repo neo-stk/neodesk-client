@@ -85,6 +85,8 @@ pub struct State {
     pub notes: Vec<(String, String)>,
     /// The idle time when NeoDesk last switched the screens off (not kept)
     pub blanked_at_idle: Option<u64>,
+    /// The brightness limit the screens were last set for (not kept)
+    pub capped_at: Option<u8>,
 }
 
 impl State {
@@ -149,6 +151,7 @@ impl State {
                 .filter_map(|e| Some((text(e.get(0)?)?, text(e.get(1)?)?)))
                 .collect(),
             blanked_at_idle: None,
+            capped_at: None,
         }
     }
 }
@@ -234,8 +237,31 @@ fn layout(rule: &Rule, sys: &mut dyn Screens, state: &mut State) -> Result<Vec<O
     if plan.changes_something() {
         let result = sys.apply(&plan, state);
         // What changed is what the screens show now: read them again
-        let now = sys.screens()?;
-        state.changed = took(&plan.changed, &now);
+        let now = match sys.screens() {
+            Ok(now) => now,
+            Err(err) => {
+                if result.is_ok() {
+                    state.changed = plan.changed;
+                }
+                return Err(err);
+            }
+        };
+        let mut changed = took(&plan.changed, &now);
+        if result.is_err() {
+            // What could not be put back is still NeoDesk's to put back
+            let before = took(&state.changed, &now);
+            for id in before.off {
+                if !changed.off.contains(&id) {
+                    changed.off.push(id);
+                }
+            }
+            for size in before.sizes {
+                if !changed.sizes.iter().any(|(id, _, _)| *id == size.0) {
+                    changed.sizes.push(size);
+                }
+            }
+        }
+        state.changed = changed;
         result?;
         let again = plan::plan(rule, &now, &state.changed);
         return Ok(layout_outcomes(rule, &now, &again));
@@ -330,23 +356,40 @@ fn brightness(cap: Option<u8>, sys: &mut dyn Screens, state: &mut State) -> Vec<
             )]
         }
     };
-    let (changes, record) = plan::brightness(cap, &lights, &state.lights);
+    let (mut changes, record) = plan::brightness(cap, &lights, &state.lights);
+    if let Some(cap) = cap.filter(|_| state.capped_at == cap) {
+        // A screen on the step below the limit isn't set again each time
+        changes.retain(|(id, _)| lights.iter().any(|l| &l.id == id && l.percent > cap));
+    }
     let mut failed = None;
+    let mut not_set = Vec::new();
     for (id, percent) in &changes {
         if let Err(err) = sys.set_light(id, *percent) {
             failed = Some(err);
+            not_set.push(id);
         }
     }
-    // Keep what took: read the brightness again after a change
-    let lights = if changes.is_empty() {
-        lights
+    // Only a limit that took: one that failed is set again in the next run
+    state.capped_at = cap.filter(|_| failed.is_none() && !lights.is_empty());
+    // Read again after a change: a screen with few steps takes the nearest
+    let now = if changes.is_empty() {
+        Ok(lights.clone())
     } else {
-        sys.lights().map(|(l, _)| l).unwrap_or_default()
+        sys.lights().map(|(l, _)| l)
     };
-    state.lights = record
-        .into_iter()
-        .filter(|(id, _, set)| lights.iter().any(|l| &l.id == id && l.percent == *set))
-        .collect();
+    let shown = now.as_deref().unwrap_or_default();
+    // No screen answers (a closed lid, a failed call): the record stays
+    if !lights.is_empty() {
+        let (mut kept, before) = (Vec::new(), std::mem::take(&mut state.lights));
+        for (id, base, set) in record.into_iter().filter(|r| !not_set.contains(&&r.0)) {
+            let set = shown.iter().find(|l| l.id == id).map_or(set, |l| l.percent);
+            if set != base {
+                kept.push((id, base, set));
+            }
+        }
+        kept.extend(before.into_iter().filter(|r| not_set.contains(&&r.0)));
+        state.lights = kept;
+    }
     let Some(cap) = cap else {
         return failed
             .map(|err| {
@@ -364,6 +407,15 @@ fn brightness(cap: Option<u8>, sys: &mut dyn Screens, state: &mut State) -> Vec<
             format!("Could not set the brightness: {err}"),
         )];
     }
+    let lights = match now {
+        Ok(lights) => lights,
+        Err(err) => {
+            return vec![Outcome::new(
+                NONCOMPLIANT,
+                format!("Could not read the screens' brightness: {err}"),
+            )]
+        }
+    };
     if lights.is_empty() {
         return vec![Outcome::new(UNSUPPORTED, NO_BRIGHTNESS)];
     }
@@ -694,8 +746,12 @@ mod tests {
         idle: u64,
         minute: u16,
         calls: Vec<String>,
-        /// apply fails with this
+        /// apply and set_light fail with this
         fail: Option<&'static str>,
+        /// So many brightness readings work before one fails
+        reads: Option<usize>,
+        /// The brightness steps of the panels, in percent
+        steps: Vec<u8>,
     }
 
     impl Screens for Fake {
@@ -732,10 +788,23 @@ mod tests {
             Ok(())
         }
         fn lights(&mut self) -> Result<(Vec<Light>, usize), String> {
+            match self.reads.as_mut() {
+                Some(0) => {
+                    self.reads = None;
+                    return Err("busy".to_owned());
+                }
+                Some(left) => *left -= 1,
+                None => {}
+            }
             Ok((self.lights.clone(), self.unset))
         }
         fn set_light(&mut self, id: &str, percent: u8) -> Result<(), String> {
             self.calls.push(format!("light {id} {percent}"));
+            if let Some(err) = self.fail {
+                return Err(err.to_owned());
+            }
+            let below = |step: &&u8| **step <= percent;
+            let percent = self.steps.iter().rfind(below).copied().unwrap_or(percent);
             for light in &mut self.lights {
                 if light.id == id {
                     light.percent = percent;
@@ -860,6 +929,93 @@ mod tests {
         assert!(out.detail.ends_with("SetDisplayConfig 87"), "{out:?}");
         // Nothing changed, so nothing is remembered as changed
         assert!(state.is_empty());
+    }
+
+    #[test]
+    fn screens_that_could_not_be_put_back_are_tried_again() {
+        let mut fake = two_screens();
+        let mut state = State::default();
+        let rule = json!({"max_count": 1, "resolution": "1920x1080"});
+        report(rule, &mut fake, &mut state);
+        fake.fail = Some("SetDisplayConfig 87");
+        let out = outcome(None, true, &mut fake, &mut state).expect("a report");
+        assert!(out.detail.ends_with("SetDisplayConfig 87"), "{out:?}");
+        fake.fail = None;
+        assert_eq!(outcome(None, true, &mut fake, &mut state), None);
+        assert!(fake.screens[1].on);
+        assert_eq!(fake.screens[0].size, (3840, 2160));
+        assert!(state.is_empty(), "{state:?}");
+    }
+
+    #[test]
+    fn the_old_brightness_outlives_a_failed_call() {
+        let panel = |percent| Light {
+            id: "panel".into(),
+            percent,
+        };
+        let mut fake = two_screens();
+        fake.lights = vec![panel(90)];
+        let mut state = State::default();
+        // The reading right after the change fails
+        fake.reads = Some(1);
+        let out = report(json!({"brightness_percent": 50}), &mut fake, &mut state);
+        assert_eq!(
+            (out.state, out.detail.as_str()),
+            (NONCOMPLIANT, "Could not read the screens' brightness: busy")
+        );
+        // Putting it back fails
+        fake.fail = Some("no");
+        assert!(outcome(None, true, &mut fake, &mut state).is_some());
+        fake.fail = None;
+        // No screen answers
+        let lights = std::mem::take(&mut fake.lights);
+        assert_eq!(outcome(None, true, &mut fake, &mut state), None);
+        fake.lights = lights;
+        assert_eq!(outcome(None, true, &mut fake, &mut state), None);
+        assert_eq!(fake.lights, [panel(90)]);
+        assert!(state.is_empty(), "{state:?}");
+    }
+
+    #[test]
+    fn a_panel_with_few_steps_gets_its_old_brightness_back() {
+        let mut fake = two_screens();
+        fake.steps = vec![14, 29, 43, 57, 71, 86, 100];
+        fake.lights = vec![Light {
+            id: "panel".into(),
+            percent: 100,
+        }];
+        let mut state = State::default();
+        for _ in 0..2 {
+            let out = report(json!({"brightness_percent": 50}), &mut fake, &mut state);
+            assert_eq!(out.state, COMPLIANT, "{out:?}");
+            assert_eq!(fake.lights[0].percent, 43);
+        }
+        assert_eq!(fake.calls, ["light panel 50"], "set once");
+        assert_eq!(outcome(None, true, &mut fake, &mut state), None);
+        assert_eq!(fake.lights[0].percent, 100);
+    }
+
+    #[test]
+    fn a_raised_brightness_limit_is_tried_again_after_a_failed_call() {
+        let mut fake = two_screens();
+        let panel = Light {
+            id: "panel".into(),
+            percent: 90,
+        };
+        fake.lights = vec![panel];
+        let mut state = State::default();
+        report(json!({"brightness_percent": 50}), &mut fake, &mut state);
+        fake.fail = Some("no");
+        report(json!({"brightness_percent": 80}), &mut fake, &mut state);
+        fake.fail = None;
+        report(json!({"brightness_percent": 80}), &mut fake, &mut state);
+        assert_eq!(fake.lights[0].percent, 80);
+        // The same when no screen answers
+        let lights = std::mem::take(&mut fake.lights);
+        report(json!({"brightness_percent": 85}), &mut fake, &mut state);
+        fake.lights = lights;
+        report(json!({"brightness_percent": 85}), &mut fake, &mut state);
+        assert_eq!(fake.lights[0].percent, 85);
     }
 
     #[test]

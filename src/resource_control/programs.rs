@@ -197,6 +197,8 @@ pub fn linux_ends(
     let Some(unit) = unit else {
         return false;
     };
+    // The kernel's name of a program that was replaced while it runs
+    let exe = exe.strip_suffix(" (deleted)").unwrap_or(exe);
     if parent_unit == Some(unit) || exe.is_empty() {
         return false;
     }
@@ -357,6 +359,13 @@ mod tests {
             Some("app-gnome-firefox-2.scope"),
             None
         ));
+        // Replaced by an update while it runs
+        assert!(!ends(
+            "/usr/lib/firefox/firefox (deleted)",
+            Some("app-gnome-firefox-2.scope"),
+            None
+        ));
+        assert!(ends("/usr/bin/gimp (deleted)", unit, None));
         // Started by the program itself: left to it
         assert!(!ends("/usr/bin/gimp-helper", unit, unit));
         assert!(!ends("/usr/bin/bash", unit, None), "a shell");
