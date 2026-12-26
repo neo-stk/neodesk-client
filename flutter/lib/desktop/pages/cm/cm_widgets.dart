@@ -753,11 +753,18 @@ class _CmBarOrCardState extends State<CmBarOrCard> {
     final bar = shape != CmShape.card;
     final card = widget.card(
         widget.barAllowed ? () => setState(() => _expanded = false) : null);
+    // The card stays built while the bar shows, so its timers, tabs and
+    // state carry on. It takes no focus, and CmCardOnScreen tells its chat
+    // to leave its text field out while off screen, so the bar's chat owns
+    // the one focus node they share (chatModel) and takes keys (#517).
     return Stack(children: [
       Positioned.fill(
         child: Offstage(
           offstage: bar,
-          child: ExcludeFocus(excluding: bar, child: card),
+          child: ExcludeFocus(
+            excluding: bar,
+            child: CmCardOnScreen(onScreen: !bar, child: card),
+          ),
         ),
       ),
       if (bar)
@@ -765,6 +772,24 @@ class _CmBarOrCardState extends State<CmBarOrCard> {
             child: widget.bar(() => setState(() => _expanded = true))),
     ]);
   }
+}
+
+/// Tells the card's subtree whether the card is the shape on screen. The
+/// card's chat builds its text field only when on screen, so an off-screen
+/// card kept mounted behind the bar doesn't hold the focus node it shares
+/// with the bar's chat (#517). Absent (outside a card), it reads as on screen.
+class CmCardOnScreen extends InheritedWidget {
+  const CmCardOnScreen(
+      {super.key, required this.onScreen, required super.child});
+
+  final bool onScreen;
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<CmCardOnScreen>()?.onScreen ??
+      true;
+
+  @override
+  bool updateShouldNotify(CmCardOnScreen old) => onScreen != old.onScreen;
 }
 
 /// The bar's sentence, with the part to set in bold.
