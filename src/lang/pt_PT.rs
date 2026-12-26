@@ -805,5 +805,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The other computer can't show your pointer.", "O outro computador não consegue mostrar o seu cursor."),
         ("The other computer can't show your pointer. On Linux it needs the library libxkbcommon-x11.", "O outro computador não consegue mostrar o seu cursor. No Linux, precisa da biblioteca libxkbcommon-x11."),
         ("nd-cm-switch-title", "{} quer que controle o computador dele"),
+        ("nd-install-error-server-file", "Não é possível ler {}, o ficheiro com o servidor deste computador. Inicie o ficheiro de instalação como administrador."),
     ].iter().cloned().collect();
 }

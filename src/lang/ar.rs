@@ -1514,6 +1514,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-mac-prompt-uninstall", "يحتاج {} إلى كلمة مرورك لإزالة خدمة الخلفية الخاصة به."),
         ("nd-mac-prompt-unsigned", "هذه النسخة غير موقعة من NeoDesk."),
         ("nd-install-error-msi", "ثُبّت NeoDesk على هذا الكمبيوتر من حزمة MSI. حدّثه باستخدام حزمة MSI"),
+        ("nd-install-error-server-file", "تعذرت قراءة الملف {} الذي يحتوي على خادم هذا الكمبيوتر. ابدأ ملف التثبيت كمسؤول."),
         ("nd-install-error-disabled", "التثبيت متوقف لهذا التطبيق"),
         ("nd-install-error-not-older", "إصدار NeoDesk المثبّت ليس أقدم من هذا الملف"),
         ("nd-update-error-not-installed", "لم يتم تثبيت {}"),

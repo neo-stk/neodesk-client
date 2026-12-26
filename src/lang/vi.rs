@@ -1578,6 +1578,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-mac-prompt-uninstall", "{} cần mật khẩu của bạn để gỡ dịch vụ nền."),
         ("nd-mac-prompt-unsigned", "Phiên bản này không có chữ ký của NeoDesk."),
         ("nd-install-error-msi", "NeoDesk được cài trên máy tính này bằng gói MSI. Hãy cập nhật bằng gói MSI"),
+        ("nd-install-error-server-file", "Không thể đọc {}, tệp chứa máy chủ của máy tính này. Hãy chạy tệp cài đặt với quyền quản trị viên."),
         ("nd-install-error-disabled", "Ứng dụng này đã tắt chức năng cài đặt"),
         ("nd-install-error-not-older", "Bản NeoDesk đã cài không cũ hơn tệp này"),
         ("nd-update-error-not-installed", "{} chưa được cài đặt"),
