@@ -48,7 +48,20 @@ enum OnboardingError {
   /// The server keeps this computer out (a new key for a known ID, a
   /// blocked device). The invite is not used up.
   refused,
-  other,
+
+  /// The service of this computer doesn't run. The invite is not used up.
+  noService,
+
+  /// This computer didn't keep the settings of the join.
+  notSaved,
+  other;
+
+  /// The same invite can be tried again.
+  bool get inviteStillWorks =>
+      this == refused || this == unreachable || this == noService;
+
+  /// The join failed on this computer, not at the server.
+  bool get onThisComputer => this == noService || this == notSaved;
 }
 
 class OnboardingChatMessage {
