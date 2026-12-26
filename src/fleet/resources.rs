@@ -1074,6 +1074,9 @@ mod tests {
         slots: Vec<(dns::Slot, bool)>,
         /// Their servers can't be changed
         broken: Vec<&'static str>,
+        /// Changes are stored and don't take effect
+        stuck: bool,
+        in_use: Vec<(dns::Slot, bool)>,
         fixed_address: Vec<&'static str>,
         disk: Option<dns::Before>,
         disk_full: bool,
@@ -1090,7 +1093,11 @@ mod tests {
                 self.slots.iter_mut().find(|(s, _)| s.id == slot.id).unwrap().0 = slot.clone();
             }
             let broken = slots.iter().any(|slot| self.broken.contains(&slot.id.as_str()));
-            if broken { Err("busy".into()) } else { Ok(()) }
+            if broken || self.stuck {
+                return Err("busy".into());
+            }
+            self.in_use = self.slots.clone();
+            Ok(())
         }
 
         fn has_dhcp(&mut self, id: &str) -> bool {
@@ -1468,6 +1475,18 @@ mod tests {
         assert_eq!(fake.dns(&mut saved, ""), "ok");
         assert_eq!(fake.machine().slots, machine().machine().slots);
         assert_eq!(saved.dns, None);
+    }
+
+    #[test]
+    fn dns_servers_that_are_back_but_not_in_use_are_tried_again() {
+        let (mut fake, mut saved) = (machine(), Saved::default());
+        fake.dns(&mut saved, "1.1.1.1");
+        fake.machine().stuck = true;
+        assert_eq!(fake.dns(&mut saved, ""), "error");
+        assert_eq!(fake.machine().slots, machine().machine().slots);
+        fake.machine().stuck = false;
+        put_dns_back(&mut fake, saved.dns.as_ref().unwrap()).unwrap();
+        assert_eq!(fake.machine().in_use, machine().machine().slots);
     }
 
     #[test]

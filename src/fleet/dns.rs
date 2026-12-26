@@ -29,6 +29,7 @@ pub trait Adapters {
     /// What is fixed now, and whether the adapter is in use
     fn read(&mut self) -> Result<Vec<(Slot, bool)>, String>;
     /// Fixes these servers, or none. One that fails doesn't stop the others.
+    /// Without any, what an earlier call left half done still takes effect.
     fn write(&mut self, slots: &[Slot]) -> Result<(), String>;
     /// Whether the adapter gets its address, and so its servers, from DHCP
     fn has_dhcp(&mut self, id: &str) -> bool;
@@ -135,9 +136,6 @@ pub fn put_back(adapters: &mut dyn Adapters, before: &Before) -> Result<(), Stri
         .filter(|(slot, _)| before.is_ours(slot))
         .filter_map(|(slot, _)| before.slot(&slot.id))
         .collect();
-    if slots.is_empty() {
-        return Ok(());
-    }
     adapters.write(&slots)
 }
 
