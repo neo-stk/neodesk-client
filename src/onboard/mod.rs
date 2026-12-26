@@ -2657,7 +2657,20 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
             // there and show the server fixed at once (not only next time).
             #[cfg(target_os = "linux")]
             if !crate::headless::ENABLED && crate::core_main::is_root() {
-                say(&managed_notice(&answered, &joined.server.id_server));
+                let api = desktop_managed_file(&joined).api;
+                match crate::root_channel::api_reachable(&api) {
+                    Ok(()) => say(&managed_notice(&answered, &joined.server.id_server)),
+                    Err(why) => say_to(
+                        &format!(
+                            "This computer is now managed by its server, but it can't reach that server's \
+                             device API at {api} ({why}). The service presents its key over that address, so \
+                             until it is reachable no approval will appear in the console. Make it reachable \
+                             from this computer, or set the server's device API address there. \
+                             End this with sudo neodesk --leave-server.",
+                        ),
+                        true,
+                    ),
+                }
                 restart_service_detached();
             }
             None
@@ -2692,7 +2705,7 @@ fn managed_notice(answered: &Console, id_server: &str) -> String {
 /// restart runs detached in its own session, and this command returns before
 /// the stop's pkill fires; systemctl itself is no "neodesk --" and survives.
 #[cfg(target_os = "linux")]
-fn restart_service_detached() {
+fn restart_service_detached() -> bool {
     use std::os::unix::process::CommandExt;
     let mut command = std::process::Command::new("systemctl");
     command
@@ -2708,7 +2721,7 @@ fn restart_service_detached() {
             Ok(())
         });
     }
-    let _ = command.spawn();
+    command.spawn().is_ok()
 }
 
 /// `--leave-server` as root ends a managed Desktop on Linux: the install-time
@@ -2799,11 +2812,17 @@ pub fn cli_leave_server() -> ! {
         "This computer is still with its server but no longer managed by it: the service takes no more work, \
          and the server has full rights again only after sudo neodesk --allow-server.",
     );
-    // Last, so the pkill of the old service's processes doesn't end this
-    // command first: the service and the person's --server start again without
-    // a file, dropping the fixed server they loaded, so a task sent next is
-    // refused.
-    restart_service_detached();
+    // The person's --server also drops the fixed server the moment the service
+    // tells it no file names one (root_channel.rs talk), so it stops counting
+    // the server allowed (fixed_by_install) without the restart. Restart it too
+    // so that takes effect at once; print it as the last line, before the pkill
+    // of the old processes can end this command. A failed restart is said and
+    // ends 1, since otherwise the person's --server could still allow it.
+    say("Restarting the service so the change takes effect.");
+    if !restart_service_detached() {
+        say_to("Couldn't restart the service. Run: sudo systemctl restart neodesk", true);
+        std::process::exit(1);
+    }
     std::process::exit(0);
 }
 

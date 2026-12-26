@@ -120,7 +120,7 @@ pub(super) fn apply_install_file(file: &InstallFile) {
 /// A quick support app started from the Companion's folder (a link of
 /// another server) is not the Companion: what the install-time file set
 /// goes again.
-pub(super) fn forget_install_file() {
+pub fn forget_install_file() {
     if FILE.lock().unwrap().take().is_none() {
         return;
     }

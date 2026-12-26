@@ -572,6 +572,27 @@ fn read_answer(text: &str, paired: &Paired, question: &Question) -> Result<Work,
 
 /// Sends a request to the paired server, over https only with a
 /// certificate that checks out.
+/// Whether the managing server's device API answers at `api`. A root `--join`
+/// asks this once (onboard/mod.rs): the service presents its key over this
+/// address, and unlike the person's app it has no fall-back to the signal
+/// port, so a server whose API port isn't reachable would leave `--join`
+/// saying "waits for approval" while nothing ever arrives. `Err` carries why.
+#[cfg(target_os = "linux")]
+pub fn api_reachable(api: &str) -> Result<(), String> {
+    let url = format!("{api}/api/health");
+    let rt = hbb_common::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| err.to_string())?;
+    rt.block_on(async {
+        match send(|client| client.get(&url), &url).await {
+            Ok((status, _)) if (200..300).contains(&status) => Ok(()),
+            Ok((status, _)) => Err(format!("it answered {status}")),
+            Err(err) => Err(err.to_string()),
+        }
+    })
+}
+
 async fn send(request: impl FnOnce(reqwest::Client) -> reqwest::RequestBuilder, url: &str) -> ResultType<(u16, String)> {
     let client = if url.starts_with("https://") {
         crate::hbbs_http::create_http_client_async_with_url_strict(url).await?
@@ -985,6 +1006,15 @@ async fn talk(work: bool) {
         }
     }
     .await;
+    // The person's process drops the managed file's fixed server as soon as
+    // the service says no file names a server any more (--leave-server), so it
+    // stops counting that server allowed (server_rights::fixed_by_install)
+    // without waiting for its own restart. Only on a real answer from the
+    // service, not the default before the first one.
+    #[cfg(target_os = "linux")]
+    if status.as_ref().map_or(false, |s| !s.names_server) {
+        crate::onboard::companion::forget_install_file();
+    }
     HEARD.lock().unwrap().hear(status, Instant::now());
     crate::response::note_from_service(&listed().note);
 }
