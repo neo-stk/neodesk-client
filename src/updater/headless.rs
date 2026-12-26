@@ -573,7 +573,13 @@ fn fetch(place: &Place, sources: &[HeadlessSource], newest: &NewRelease) -> Resu
 #[cfg(windows)]
 fn unpack(place: &Place, package: &Path, release: &VerifiedRelease) -> ResultType<()> {
     use std::io::Read;
-    let wanted = format!("neodesk-headless-{}/{}", release.version, disk::PROGRAM);
+    // The folder is called like the zip (neodesk-headless.yml)
+    let wanted = format!(
+        "neodesk-headless-{}-windows-{}/{}",
+        release.version,
+        std::env::consts::ARCH,
+        disk::PROGRAM
+    );
     let mut zip = zip::ZipArchive::new(fs::File::open(package)?)?;
     // Windows' own PowerShell writes paths with a backslash
     let name = zip
@@ -915,12 +921,15 @@ mod tests {
             zip.finish().unwrap();
         };
         for slash in ["/", "\\"] {
-            let name = |file: &str| format!("neodesk-headless-1.7.2{slash}{file}");
+            let name = |file: &str| format!("neodesk-headless-1.7.2-windows-x86_64{slash}{file}");
             pack(&[(&name("install.ps1"), "script"), (&name("neodesk.exe"), "new")]);
             unpack(&place, &package, &release).unwrap();
             assert_eq!(fs::read_to_string(place.new_bin()).unwrap(), "new");
         }
-        for wrong in [("neodesk-headless-1.7.1/neodesk.exe", "new"), ("neodesk-headless-1.7.2/neodesk.exe", "")] {
+        for wrong in [
+            ("neodesk-headless-1.7.1-windows-x86_64/neodesk.exe", "new"),
+            ("neodesk-headless-1.7.2-windows-x86_64/neodesk.exe", ""),
+        ] {
             pack(&[wrong]);
             assert!(unpack(&place, &package, &release).is_err(), "{wrong:?}");
         }

@@ -221,6 +221,7 @@ class Computer:
         self.settings(**CALM)
         self.install(self.world.old, "-Enroll", "-Server", f"{ID_NAME}:21116", "-Key", world.key, "-Api", API,
                      "-Token", world.token, "-ShellUser", os.environ["USERNAME"], "-FirewallRules", "1")
+        self.neodesk("--option", OPTION, "N")
         self.id = self.neodesk("--get-id").splitlines()[-1]
         self.wait("the server has it", self.server_has_it, 90)
         self.wait("its version is in the registry", lambda: registry("Version") == world.old)
@@ -292,7 +293,10 @@ class Computer:
         self.world.names()
         if self.world.process.poll() is not None:
             self.world.start_server()
-        self.script(self.world.old, "-Uninstall")
+        # The computer keeps its ID, so it needs its key: the server refuses
+        # another one for it
+        self.script(self.world.old, "-Uninstall", "-KeepData")
+        shutil.rmtree(DATA / "log", ignore_errors=True)
         assert not DIR.exists() and not service(SERVICE) and not service(WATCHER), self.standing()
         SETTINGS.unlink(missing_ok=True)
 
@@ -587,8 +591,8 @@ def by_hand(step, *args, name):
 by_hand("", name="install-by-hand-in-the-trial")
 by_hand("watched", name="install-by-hand-before-the-swap")
 by_hand("renamed", name="install-by-hand-after-the-rename")
-by_hand("", "-Uninstall", name="uninstall-in-the-trial")
-by_hand("watched", "-Uninstall", name="uninstall-before-the-swap")
+by_hand("", "-Uninstall", "-KeepData", name="uninstall-in-the-trial")
+by_hand("watched", "-Uninstall", "-KeepData", name="uninstall-before-the-swap")
 
 
 @case("another-installer")
@@ -650,6 +654,8 @@ def main():
             result = "PASS"
         except Exception as err:
             result = "FAIL " + (str(err) if isinstance(err, AssertionError) and str(err) else traceback.format_exc())
+            if c and name == "registration-refused":
+                world.console("POST", f"/api/devices/{c.id}/unban", {})
         passed.append(result == "PASS")
         print(f"{result.splitlines()[0][:200]} {name} ({time.monotonic() - began:.0f} s)", *(c.log if c else []), sep="\n", flush=True)
         if result != "PASS":
