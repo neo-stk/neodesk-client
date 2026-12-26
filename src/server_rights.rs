@@ -377,6 +377,16 @@ pub fn allow_installed(key: &str) {
     Config::set_option(OPTION.to_owned(), settled(key));
 }
 
+/// Takes an administrator's word for the server back: the server stays in the
+/// settings, but may no longer use the service's full rights, as before an
+/// administrator allowed it. A root `--join` on a Linux desktop allows the
+/// server; `--leave-server` withdraws it again (onboard/mod.rs), so the person
+/// is the authority until an administrator runs `--allow-server`.
+#[cfg(target_os = "linux")]
+pub fn withdraw() {
+    Config::set_option(OPTION.to_owned(), OPEN.to_owned());
+}
+
 /// Whether the Server page says that an administrator has to allow the server:
 /// the service of this computer has full rights, and the server that is set
 /// may not use them.
@@ -730,5 +740,23 @@ mod tests {
         assert_eq!(settled(""), OPEN);
         assert!(!is_granted(&settled(""), "MINE"));
         assert!(!is_granted("", ""));
+    }
+
+    /// Leaving a managed desktop takes the administrator's word for the server
+    /// back, but keeps the server itself (onboard/mod.rs --leave-server).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn leaving_withdraws_the_grant_but_keeps_the_server() {
+        let _installed = test_installed(true);
+        let saved = (Config::get_option(OPTION), Config::get_option(OPTION_KEY));
+        Config::set_option(OPTION_KEY.to_owned(), "AKEY".to_owned());
+        Config::set_option(OPTION.to_owned(), "AKEY".to_owned()); // an administrator allowed it
+        assert!(granted(), "allowed before leaving");
+        withdraw();
+        assert!(!granted(), "the grant is gone after leaving");
+        assert!(withheld(), "the person is the authority again");
+        assert_eq!(Config::get_option(OPTION_KEY), "AKEY", "the computer is still with the server");
+        Config::set_option(OPTION.to_owned(), saved.0);
+        Config::set_option(OPTION_KEY.to_owned(), saved.1);
     }
 }

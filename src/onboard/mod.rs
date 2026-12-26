@@ -2705,11 +2705,32 @@ pub fn cli_leave_server() -> ! {
         say("This computer has no managing server of its own, so there is nothing to leave.");
         std::process::exit(0);
     }
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_file("/etc/neodesk/service-key");
+    // Only "not found" means the file is already gone; any other error is told
+    // and ends here, because the server would still name or manage the
+    // computer. Remove the key first and the file (the "this is ours" marker)
+    // last, so a failure leaves something to run against again.
+    let remove = |p: &std::path::Path| match std::fs::remove_file(p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{} could not be removed: {e}", p.display())),
+    };
+    if let Err(why) = remove(std::path::Path::new("/etc/neodesk/service-key")) {
+        say_to(&why, true);
+        say_to("The managing server's file is kept, so you can run it again.", true);
+        std::process::exit(1);
+    }
+    if let Err(why) = remove(&path) {
+        say_to(&why, true);
+        std::process::exit(1);
+    }
+    // Take the administrator's word back too, else the server would keep full
+    // rights as the person though the computer is no longer managed
+    // (server_rights.rs). The server itself stays set.
+    crate::server_rights::withdraw();
     crate::headless::restart_service();
     say(&format!(
-        "This computer no longer has a managing server. Set one in the app, or join another with sudo {} --join.",
+        "This computer is still with its server but no longer managed by it: the service takes no more work, \
+         and the server has full rights again only after sudo {} --allow-server.",
         crate::get_app_name().to_lowercase(),
     ));
     std::process::exit(0);
