@@ -2538,7 +2538,12 @@ fn run_in_terminal() {
             std::thread::sleep(Duration::from_millis(250));
             continue;
         }
-        if let Ok(line) = lines_rx.recv_timeout(Duration::from_millis(250)) {
+        let line = lines_rx.recv_timeout(Duration::from_millis(250));
+        if line == Err(mpsc::RecvTimeoutError::Disconnected) {
+            // The input is closed, and then the line above doesn't wait
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if let Ok(line) = line {
             let line = line.trim().to_ascii_lowercase();
             match state.phase {
                 Phase::SupportConsent => {
