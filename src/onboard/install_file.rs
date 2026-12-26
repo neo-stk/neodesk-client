@@ -29,12 +29,23 @@
 #[allow(dead_code)]
 pub const FILE_NAME: &str = "neodesk-install.txt";
 
+/// `product=` for the Desktop app's managed note.
+pub const PRODUCT_DESKTOP: &str = "desktop";
+/// `product=` for NeoDesk Headless's install-time file.
+pub const PRODUCT_HEADLESS: &str = "headless";
+
 /// What the file says. Empty strings are values the installer was not given.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InstallFile {
     /// `companion=Y` (`receiver=Y` before the rename): the app is the
     /// Companion.
     pub companion: bool,
+    /// `product=desktop` or `product=headless`: which installed app the file
+    /// belongs to, so Desktop and Headless (which share
+    /// /etc/neodesk/neodesk-install.txt but never run together) don't take a
+    /// file the other left behind. Empty on a legacy file, which stays
+    /// Headless's.
+    pub product: String,
     /// The ID server, host[:port] (SERVER).
     pub server: String,
     /// The server's public key (KEY).
@@ -83,6 +94,7 @@ impl InstallFile {
             match key.trim().to_ascii_lowercase().as_str() {
                 // receiver=Y in files written before the rename
                 "companion" | "receiver" => file.companion = yes(&value),
+                "product" => file.product = value.to_ascii_lowercase(),
                 "server" => file.server = value,
                 "key" => file.key = value,
                 "api" => file.api = value,
@@ -103,6 +115,11 @@ impl InstallFile {
         let mut out = String::new();
         if self.companion {
             out.push_str("companion=Y\n");
+        }
+        if !self.product.trim().is_empty() && !self.product.chars().any(char::is_control) {
+            out.push_str("product=");
+            out.push_str(self.product.trim());
+            out.push('\n');
         }
         for (name, value) in [
             ("server", &self.server),
@@ -141,6 +158,19 @@ impl InstallFile {
     /// Whether the file still holds what admits the computer once.
     pub fn has_secrets(&self) -> bool {
         !self.token.is_empty() || !self.admission.is_empty()
+    }
+
+    /// Whether the file is the Desktop app's (`product=desktop`). Desktop
+    /// takes only its own file at /etc/neodesk/neodesk-install.txt, never one
+    /// NeoDesk Headless left behind.
+    pub fn is_desktop(&self) -> bool {
+        self.product == PRODUCT_DESKTOP
+    }
+
+    /// Whether the file is Headless's: its own marker, or a legacy file with
+    /// no marker, which stays Headless's. A Desktop-marked file is not.
+    pub fn is_headless(&self) -> bool {
+        self.product.is_empty() || self.product == PRODUCT_HEADLESS
     }
 
     /// The file once the server has seen the token and the admission: the
@@ -794,5 +824,25 @@ server=desk.example.com").is_none());
         assert_eq!(for_update(true, true, false, Some(own())), None, "an MSI install");
         assert_eq!(for_update(false, false, false, Some(own())), None, "Desktop");
         assert_eq!(for_update(true, false, false, None), None, "no server and key");
+    }
+
+    #[test]
+    fn the_product_marker_says_whose_the_file_is() {
+        // Desktop and Headless share the path but must not take each other's
+        // file, so each reads only its own marker.
+        let desktop = InstallFile::parse("product=desktop\nserver=x\nkey=k");
+        assert!(desktop.is_desktop());
+        assert!(!desktop.is_headless(), "Headless must leave a Desktop file alone");
+        let headless = InstallFile::parse("product=headless\nserver=x\nkey=k");
+        assert!(headless.is_headless());
+        assert!(!headless.is_desktop(), "Desktop must leave a Headless file alone");
+        // A legacy file with no marker stays Headless's
+        let legacy = InstallFile::parse("server=x\nkey=k");
+        assert!(legacy.is_headless());
+        assert!(!legacy.is_desktop());
+        // The marker is case-insensitive and survives a round trip
+        let rendered = InstallFile::parse("product=DESKTOP\nserver=x\nkey=k").render();
+        assert!(rendered.contains("product=desktop\n"), "{rendered}");
+        assert!(InstallFile::parse(&rendered).is_desktop());
     }
 }

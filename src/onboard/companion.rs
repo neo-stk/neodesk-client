@@ -65,6 +65,17 @@ pub fn load_install_file() {
         return;
     };
     let file = InstallFile::parse(&text);
+    // Desktop and Headless share /etc/neodesk/neodesk-install.txt but never
+    // run together, so each reads only a file with its own marker and leaves
+    // one the other left behind alone (install_file.rs product marker). A
+    // legacy file with no marker stays Headless's.
+    #[cfg(target_os = "linux")]
+    {
+        let ours = if crate::headless::ENABLED { file.is_headless() } else { file.is_desktop() };
+        if !ours {
+            return;
+        }
+    }
     apply_install_file(&file);
     *FILE.lock().unwrap() = Some(file);
 }
