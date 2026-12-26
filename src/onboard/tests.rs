@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -444,17 +444,40 @@ fn a_link_without_http_1_never_talks_plain_http() {
 
 /// A quick support app with a password the test sets and a switch for
 /// "the supporter is connected".
-#[derive(Default)]
 struct FakeHost {
     applied: Mutex<Vec<ServerSettings>>,
     grants: Mutex<Option<Grants>>,
     password: Mutex<String>,
+    /// Whether the device is registered at the applied server; true by
+    /// default so a test that doesn't care gets the password handed over at
+    /// once, as a quickly-registering device would.
+    registered: AtomicBool,
+    /// How often registered() was asked, to prove it isn't asked once the
+    /// password is over (an IPC round-trip for the installed Companion).
+    registered_calls: AtomicUsize,
     in_session: AtomicBool,
     shut_down: AtomicBool,
     asking: Mutex<Option<String>>,
     /// The caller channel as the run set it last, and every change
     channel: Mutex<Option<caller::Channel>>,
     channel_changes: Mutex<Vec<bool>>,
+}
+
+impl Default for FakeHost {
+    fn default() -> Self {
+        Self {
+            applied: Default::default(),
+            grants: Default::default(),
+            password: Default::default(),
+            registered: AtomicBool::new(true),
+            registered_calls: AtomicUsize::new(0),
+            in_session: Default::default(),
+            shut_down: Default::default(),
+            asking: Default::default(),
+            channel: Default::default(),
+            channel_changes: Default::default(),
+        }
+    }
 }
 
 impl SupportHost for FakeHost {
@@ -475,6 +498,11 @@ impl SupportHost for FakeHost {
 
     fn password(&self) -> String {
         self.password.lock().unwrap().clone()
+    }
+
+    fn registered(&self) -> bool {
+        self.registered_calls.fetch_add(1, Ordering::SeqCst);
+        self.registered.load(Ordering::SeqCst)
     }
 
     fn in_session(&self) -> bool {
@@ -580,6 +608,21 @@ struct Running {
 }
 
 fn run_support(console: &SupportConsole, code: &str) -> Running {
+    // A long register wait so the cap never fires in tests that don't study
+    // it; FakeHost reports registered by default, so the password still goes
+    // over at once.
+    run_support_with(
+        console,
+        code,
+        Timing {
+            poll: Duration::from_millis(50),
+            tick: Duration::from_millis(10),
+            register_wait: Duration::from_secs(10),
+        },
+    )
+}
+
+fn run_support_with(console: &SupportConsole, code: &str, timing: Timing) -> Running {
     let state = SharedState::default();
     let host = Arc::new(FakeHost::default());
     *host.password.lock().unwrap() = "pw-1".to_owned();
@@ -592,10 +635,6 @@ fn run_support(console: &SupportConsole, code: &str) -> Running {
             code.to_owned(),
         );
         move || {
-            let timing = Timing {
-                poll: Duration::from_millis(50),
-                tick: Duration::from_millis(10),
-            };
             support::run(console, code, &*host, &state, &rx, timing);
         }
     });
@@ -664,6 +703,72 @@ fn quick_support_reports_the_device_waits_for_consent_and_hands_over_the_passwor
     assert_eq!(run.state.get().error, None);
     assert!(run.host.shut_down.load(Ordering::SeqCst));
     assert!(console.fake.requests_to("/api/support/session/end").is_empty());
+}
+
+/// neo-stk/neodesk-client#520: after Allow the password waits until the
+/// device is registered at the applied server, so the console doesn't send
+/// the supporter to connect while the device still shows offline.
+#[test]
+fn quick_support_holds_the_password_until_the_device_is_registered() {
+    let console = support_console((200, json!({"success": true, "session": {"status": "asking"}})));
+    let run = run_support(&console, "ABCDEF23"); // register wait 10s, won't cap here
+    wait_for("consent screen", || run.state.get().phase == Phase::SupportConsent);
+
+    // The device hasn't registered at the applied server yet.
+    run.host.registered.store(false, Ordering::SeqCst);
+    run.commands.send(Command::Consent(true, Grants::default())).unwrap();
+
+    // Allow went to the console, but the password is held back while offline.
+    wait_for("consent sent", || !console.fake.requests_to("/api/support/session/consent").is_empty());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(passwords(&console).is_empty(), "no password before the device registers");
+
+    // Once it registers, the password goes over.
+    run.host.registered.store(true, Ordering::SeqCst);
+    wait_for("password after registration", || passwords(&console) == vec![json!("pw-1")]);
+
+    // Once the password is over, the loop stops asking whether it is
+    // registered (that would be a pipe round-trip every tick for the
+    // installed Companion).
+    std::thread::sleep(Duration::from_millis(50));
+    let calls = run.host.registered_calls.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(
+        run.host.registered_calls.load(Ordering::SeqCst),
+        calls,
+        "registered() must not be asked after the password is handed over"
+    );
+
+    console.ended.store(true, Ordering::SeqCst);
+    run.thread.join().unwrap();
+}
+
+/// If the registration never comes, the password still goes over at the cap,
+/// so a server that doesn't confirm behaves as it did before.
+#[test]
+fn quick_support_hands_over_at_the_cap_when_registration_never_comes() {
+    let console = support_console((200, json!({"success": true, "session": {"status": "asking"}})));
+    let run = run_support_with(
+        &console,
+        "ABCDEF23",
+        Timing {
+            poll: Duration::from_millis(50),
+            tick: Duration::from_millis(10),
+            register_wait: Duration::from_millis(300),
+        },
+    );
+    wait_for("consent screen", || run.state.get().phase == Phase::SupportConsent);
+
+    run.host.registered.store(false, Ordering::SeqCst);
+    run.commands.send(Command::Consent(true, Grants::default())).unwrap();
+    wait_for("consent sent", || !console.fake.requests_to("/api/support/session/consent").is_empty());
+
+    // Still not registered, but the password goes over once the wait caps.
+    wait_for("password at the cap", || passwords(&console) == vec![json!("pw-1")]);
+    assert!(!run.host.registered.load(Ordering::SeqCst), "handed over without registering");
+
+    console.ended.store(true, Ordering::SeqCst);
+    run.thread.join().unwrap();
 }
 
 /// The console's feedback form as the fake console sends it.

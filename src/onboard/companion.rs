@@ -383,6 +383,12 @@ pub fn service_request(request: &str) -> String {
             request.get("link").and_then(Value::as_str).unwrap_or(""),
         )),
         Some("state") => super::local_state_json(),
+        // The window asks whether the service (the process that registers) is
+        // registered at the server: its key is confirmed and it is online.
+        Some("registered") => serde_json::json!({
+            "registered": Config::get_key_confirmed() && hbb_common::config::get_online_state() > 0
+        })
+        .to_string(),
         Some("consent") => {
             super::consent(
                 flag("allow"),
@@ -483,6 +489,14 @@ impl support::SupportHost for ServiceHost {
 
     fn password(&self) -> String {
         password_security::temporary_password()
+    }
+
+    fn registered(&self) -> bool {
+        // The service keeps the Companion's own, already-registered server;
+        // read its registration over the pipe, not this window's copy.
+        ask_service(serde_json::json!({ "do": "registered" }))
+            .and_then(|v| v.get("registered").and_then(Value::as_bool))
+            .unwrap_or(false)
     }
 
     fn in_session(&self) -> bool {
