@@ -145,6 +145,7 @@ pub const NARROWING: &[(&str, Narrowing)] = &[
     ("enable-trusted-devices", Narrowing::Value("N")),
     ("enable-lan-discovery", Narrowing::Value("N")),
     ("approve-mode", Narrowing::Value("click")),
+    ("verification-method", Narrowing::Value("use-permanent-password")),
     ("direct-server", Narrowing::Value("N")),
     ("whitelist", Narrowing::AllowList("0.0.0.0")),
     ("id-whitelist", Narrowing::AllowList("*")),
@@ -163,7 +164,7 @@ fn narrows(name: &str, value: &str) -> bool {
         *option == name
             && match narrowing {
                 Narrowing::Value(narrow) => value == *narrow,
-                Narrowing::AllowList(everybody) => entries.peek().is_some() && entries.all(|entry| entry != *everybody),
+                Narrowing::AllowList(everybody) => entries.peek().is_some() && entries.all(|entry| entry != *everybody && entry.strip_suffix("/0") != Some(*everybody)),
                 Narrowing::BlockList => entries.peek().is_some(),
             }
     })
@@ -398,6 +399,7 @@ mod tests {
             ("enable-trusted-devices", "N", "Y"),
             ("enable-lan-discovery", "N", "Y"),
             ("approve-mode", "click", "password"),
+            ("verification-method", "use-permanent-password", "use-both-passwords"),
             ("direct-server", "N", "Y"),
             ("whitelist", "10.0.0.0/8, 192.0.2.7", "10.0.0.0/8, 0.0.0.0"),
             ("id-whitelist", "123456789,9*", "123456789, *"),
@@ -415,10 +417,13 @@ mod tests {
                 assert!(sent.contains_key("theme"));
             }
         }
-        for (name, value) in [("enable-record-session", "N"), ("bot", "b"), ("verification-method", "use-permanent-password")] {
+        for (name, value) in [("enable-record-session", "N"), ("bot", "b")] {
             let mut sent = options(&[(name, value)]);
             assert!(leave_locked(&mut sent, &HashMap::new()) && sent.is_empty(), "{name} = {value}");
         }
+        // An allow-all whitelist, written as a CIDR, stays behind too
+        let mut all = options(&[("whitelist", "0.0.0.0/0")]);
+        assert!(leave_locked(&mut all, &HashMap::new()) && all.is_empty());
     }
 
     /// The time of the automatic disconnect comes with the switch, unless the
