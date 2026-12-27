@@ -3101,6 +3101,278 @@ fn only_a_yes_in_time_allows_the_joined_server() {
     assert!(!super::said_yes(Duration::from_millis(50), move || never.recv().ok()));
 }
 
+/// `--join <link> --key <key>`: the key is compared before anything is stored,
+/// and a key that is none before the code is used.
+#[test]
+fn a_join_with_a_key_counts_only_at_the_server_that_has_it() {
+    use hbb_common::config::Config;
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const OTHER: &str = "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    Config::set_id("123456789");
+    // All settings, the account of the Headless shell among them, and how the last join came
+    let stored = || (Config::get_options(), [KEY, OTHER].map(crate::server_rights::came_over_http));
+    let console = FakeConsole::start(|_| {
+        let server = json!({"id_server": "127.0.0.1", "api_server": "http://127.0.0.1:21121", "key": KEY});
+        (200, json!({"success": true, "server": server, "device_token": "t0k"}))
+    });
+    let join = |key: &str, api: Option<&str>| {
+        let asked = super::Asked {
+            key: Some(key.to_owned()),
+            api: api.and_then(crate::server_rights::plain_address),
+            shell: Some(crate::headless::JoinShell { user: "ops".to_owned(), root: true }),
+        };
+        super::join_with(Some(console.console()), "ABCDEF23", &|joined, answered| {
+            super::accept_asked(joined, answered, &asked, None)
+        })
+    };
+    const API: &str = "http://10.0.0.5:21121";
+    // Without what a test before this one left there
+    crate::server_rights::note_way(KEY, true);
+    let before = stored();
+    for (key, api, both) in [(OTHER, None, [KEY, OTHER]), (KEY, Some(API), ["http://127.0.0.1:21121", API])] {
+        let why = match join(key, api) {
+            Err(OnboardError::NotSaved(why)) => why,
+            other => panic!("another server was taken: {:?}", other.map(|_| ())),
+        };
+        assert!(both.iter().all(|one| why.contains(one)), "{why}");
+        assert!(why.contains(&console.console().host_port()), "{why}");
+        assert_eq!(stored(), before);
+    }
+    assert_eq!(super::printable("\u{1b}[2J\u{202e}\n"), r"\u{1b}[2J\u{202e}\n");
+    assert!(join(KEY, None).is_ok());
+    assert_eq!(Config::get_option("key"), KEY);
+    // An administrator's join allows the server with its key, and not without it
+    let _administrator = crate::core_main::test_administrator();
+    for (key, allowed) in [(None, crate::server_rights::OPEN), (Some(KEY.to_owned()), KEY)] {
+        let asked = super::Asked { key, ..Default::default() };
+        super::join_with(Some(console.console()), "ABCDEF23", &|joined, answered| {
+            super::accept_asked(joined, answered, &asked, None)
+        }).unwrap();
+        assert_eq!(Config::get_option(crate::server_rights::OPTION), allowed);
+    }
+
+    let with = |args: &[&str], link: bool| {
+        let args: Vec<_> = ["--join", "INVITE"].iter().chain(args).map(|arg| arg.to_string()).collect();
+        super::join_server(&args, link).map(|asked| (asked.key, asked.api))
+    };
+    let of = |args: &[&str]| with(args, true);
+    let key = Some(KEY.to_owned());
+    assert_eq!(of(&[]), Ok((None, None)));
+    assert_eq!(of(&["--key", KEY]), Ok((key.clone(), None)));
+    assert_eq!(of(&["--shell-user", "ops", "--key", KEY]), Ok((key.clone(), None)));
+    assert_eq!(of(&["--key", KEY, "--shell-user", "ops"]), Ok((key.clone(), None)));
+    assert_eq!(of(&["--api", &format!("{API}/"), "--key", KEY]), Ok((key, Some(API.to_owned()))));
+    for wrong in [
+        &["--key"][..],
+        &["--key", "--shell-user", "ops"],
+        &["--key", "abc"],
+        &["--key", &KEY[..43]],
+        &["--key", KEY, "--api"],
+        &["--key", KEY, "--api", "10.0.0.5:21121"],
+        &["--key", KEY, "--api", "http://10.0.0.5:21121/client-api"],
+        &["--api", API],
+        &["--key", KEY, "--key", KEY],
+        &["--key", KEY, "--api", API, "--api", API],
+    ] {
+        assert!(of(wrong).is_err(), "{wrong:?}");
+    }
+    assert!(of(&["--api", API]).unwrap_err().contains("--key"));
+    // A code alone goes to the console of an earlier join, whatever that is
+    assert!(with(&["--key", KEY], false).unwrap_err().contains("join link"));
+    assert_eq!(with(&[], false), Ok((None, None)));
+}
+
+/// A `--join` that may move the installed Companion asks when nothing vouches for
+/// the server, and what the administrator says counts.
+#[test]
+fn a_command_asks_about_a_server_that_nothing_vouches_for() {
+    let joined = super::Joined {
+        server: ServerSettings {
+            id_server: "desk.example".to_owned(),
+            key: "KEY".to_owned(),
+            ..Default::default()
+        },
+        device_token: "t0k".to_owned(),
+        device_name: String::new(),
+        folder_id: None,
+        console: String::new(),
+    };
+    for (link, key, asks) in [
+        ("http://desk.example:3375", None, true),
+        ("http://desk.example:3375", Some("KEY"), false),
+        ("http://10.0.0.5:3375", Some("KEY"), true),
+        ("https://desk.example", None, false),
+        ("http://desk.example:3375", Some("OTHER"), false),
+    ] {
+        let asked = super::Asked { key: key.map(str::to_owned), ..Default::default() };
+        let answered = Console::from_base(link).unwrap();
+        for yes in [true, false] {
+            let count = std::cell::Cell::new(0);
+            let question = |_: &super::Joined, why: &str, _: &str| {
+                assert!(!why.is_empty());
+                count.set(count.get() + 1);
+                if yes { Ok(true) } else { Err(OnboardError::NotAllowed) }
+            };
+            let word = super::accept_asked(&joined, &answered, &asked, Some(&question));
+            assert_eq!(count.get(), usize::from(asks), "{link} {key:?}");
+            assert_eq!(word.is_ok(), key != Some("OTHER") && (yes || !asks), "{link} {key:?} {yes}");
+            assert!(word.map_or(true, |allows| allows));
+        }
+    }
+}
+
+/// The right key over plain HTTP allows the server when its answer stays on the
+/// link's host or names the API address after `--api`. Over HTTPS both are
+/// compared, and the addresses are the server's.
+#[test]
+fn the_key_vouches_for_a_server_on_the_links_host() {
+    let vouched_at = |link: &str, api: &str, console: &str, key: Option<&str>, asked_api: Option<&str>| {
+        let joined = super::Joined {
+            server: ServerSettings {
+                id_server: "desk.example:21116".to_owned(),
+                api_server: api.to_owned(),
+                key: "KEY".to_owned(),
+                ..Default::default()
+            },
+            device_token: "t0k".to_owned(),
+            device_name: String::new(),
+            folder_id: None,
+            console: console.to_owned(),
+        };
+        let asked = super::Asked {
+            key: key.map(str::to_owned),
+            api: asked_api.map(|api| crate::server_rights::plain_address(api).unwrap()),
+            shell: None,
+        };
+        super::vouched(&joined, &Console::from_base(link).unwrap(), &asked)
+    };
+    let vouched = |link: &str, api: &str, console: &str, key: Option<&str>| vouched_at(link, api, console, key, None);
+    const LINK: &str = "http://desk.example:3375";
+    for (api, console, right) in [
+        ("http://desk.example:21121", "http://desk.example:3375", true),
+        // Without an API address the ID server's host has it
+        ("", "", true),
+        ("https://DESK.example", LINK, true),
+        ("https://desk.example/client-api", LINK, false),
+        ("https://other.example", LINK, false),
+        ("http://desk.example:21121", "https://other.example", false),
+        ("http://desk.example.other.example", LINK, false),
+        ("http://desk.example@other.example", LINK, false),
+        (r"http://other.example\@desk.example", LINK, false),
+        ("desk.example:21121", LINK, false),
+    ] {
+        assert_eq!(vouched(LINK, api, console, Some("KEY")), Ok(right), "{api} {console}");
+        assert_eq!(vouched(LINK, api, console, None), Ok(false));
+        assert_eq!(vouched("https://desk.example", api, console, Some("KEY")), Ok(true));
+        assert_eq!(vouched("https://desk.example", api, console, None), Ok(true));
+        for link in [LINK, "https://desk.example"] {
+            assert!(vouched(link, api, console, Some("OTHER")).is_err());
+        }
+    }
+    // The ID server and the relay as well, with and without `--api`
+    const API: &str = "http://10.0.0.5:21121";
+    let answer = |link: &str, id_server: &str, relay: &str, api: &str, given: Option<&str>| {
+        let server = ServerSettings {
+            id_server: id_server.to_owned(),
+            relay_server: relay.to_owned(),
+            api_server: api.to_owned(),
+            key: "KEY".to_owned(),
+        };
+        let joined = super::Joined {
+            server,
+            device_token: "t0k".to_owned(),
+            device_name: String::new(),
+            folder_id: None,
+            console: String::new(),
+        };
+        let asked = super::Asked { key: Some("KEY".to_owned()), api: given.map(str::to_owned), shell: None };
+        super::vouched(&joined, &Console::from_base(link).unwrap(), &asked)
+    };
+    for (id_server, relay, given, right) in [
+        ("desk.example:21116", "desk.example:21117", None, true),
+        ("DESK.example", "", None, true),
+        ("other.example", "", None, false),
+        ("other.example", "", Some(API), false),
+        ("desk.example", "other.example:21117", None, false),
+        ("desk.example", "other.example:21117", Some(API), false),
+        ("10.0.0.5:21116", "10.0.0.5:21117", None, false),
+        ("10.0.0.5:21116", "10.0.0.5:21117", Some(API), true),
+        ("10.0.0.5", "desk.example", Some(API), true),
+        ("other@desk.example", "", None, false),
+        ("desk.example/x", "", None, false),
+        ("", "", None, false),
+    ] {
+        let api = given.unwrap_or("http://desk.example:21121");
+        assert_eq!(answer(LINK, id_server, relay, api, given), Ok(right), "{id_server} {relay} {given:?}");
+        assert_eq!(answer("https://desk.example", id_server, relay, api, given), Ok(true));
+    }
+    // An address in brackets, and another one of the same server
+    for (api, right) in [("http://[fd00::5]:21121", true), (API, false)] {
+        for id_server in ["fd00::5", "[FD00:0::5]:21116"] {
+            assert_eq!(answer("http://[fd00::5]:3375", id_server, "[fd00::5]:21117", api, None), Ok(right), "{id_server} {api}");
+        }
+    }
+
+    let named = |link: &str, api: &str, console: &str| vouched_at(link, api, console, Some("KEY"), Some(API));
+    assert_eq!(named(LINK, API, LINK), Ok(true));
+    assert_eq!(named(LINK, &format!("{API}/"), LINK), Ok(true));
+    assert_eq!(named(LINK, "HTTP://10.0.0.5:21121", LINK), Ok(true));
+    assert!(named(LINK, &format!("{API}/client-api"), LINK).is_err());
+    assert_eq!(named(LINK, API, "http://10.0.0.6:3375"), Ok(false));
+    for link in [LINK, "https://desk.example"] {
+        for api in ["http://10.0.0.5:21122", "https://10.0.0.5:21121", "http://desk.example:21121", ""] {
+            let Err(OnboardError::NotSaved(why)) = named(link, api, LINK) else {
+                panic!("{link} with {api}");
+            };
+            assert!(why.contains("another API address"), "{why}");
+        }
+    }
+}
+
+/// `--join` names the address that kept the server waiting, and `--api` where that
+/// would help, without the address of the answer.
+#[test]
+fn a_join_that_waits_names_the_address() {
+    let because = |key: Option<&str>, given: Option<&str>, [api, id_server, relay, console]: [&str; 4]| {
+        let joined = super::Joined {
+            server: ServerSettings {
+                id_server: id_server.to_owned(),
+                relay_server: relay.to_owned(),
+                api_server: api.to_owned(),
+                key: "KEY".to_owned(),
+            },
+            device_token: String::new(),
+            device_name: String::new(),
+            folder_id: None,
+            console: console.to_owned(),
+        };
+        let asked = super::Asked {
+            key: key.map(str::to_owned),
+            api: given.map(str::to_owned),
+            shell: None,
+        };
+        super::waits_because(&joined, &Console::from_base("http://desk.example:3375").unwrap(), &asked)
+    };
+    const API: &str = "http://10.0.0.5:21121";
+    const HERE: &str = "http://desk.example:21121";
+    const KEY: Option<&str> = Some("KEY");
+    for (key, given, answer, why, api_helps) in [
+        (None, None, [API, "10.0.0.5", "", ""], "The join went over plain HTTP", false),
+        (KEY, None, [API, "10.0.0.5", "", ""], "API address http://10.0.0.5:21121 is on another host than the link", true),
+        (KEY, None, ["http://desk.example/api", "desk.example", "", ""], "API address http://desk.example/api has more", false),
+        (KEY, None, ["http://$(id).example", "desk.example", "", ""], "API address http://$(id).example is on another", false),
+        (KEY, None, [HERE, "other.example", "", ""], "ID server other.example is on another host than the link", false),
+        (KEY, Some(API), [API, "10.0.0.5", "a\u{1b}[2J", ""], r"relay server a\u{1b}[2J is on another host", false),
+        (KEY, Some(API), [API, "10.0.0.5", "", "http://10.0.0.6"], "console http://10.0.0.6 is on another host", false),
+    ] {
+        let (said, helps) = because(key, given, answer);
+        assert!(said.contains(why), "{said}");
+        assert_eq!(helps, api_helps, "{said}");
+    }
+}
+
 /// The Companion that is offered after quick support: the install asks about a
 /// server whose console was reached over plain HTTP.
 #[test]

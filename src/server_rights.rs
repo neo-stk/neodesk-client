@@ -469,7 +469,7 @@ pub(crate) fn real_host(address: &str) -> Option<url::Url> {
 }
 
 /// A server's key: 32 bytes in base64.
-fn is_key(text: &str) -> bool {
+pub(crate) fn is_key(text: &str) -> bool {
     use hbb_common::base64::{engine::general_purpose::STANDARD, Engine as _};
     STANDARD.decode(text).map_or(false, |key| key.len() == 32)
 }

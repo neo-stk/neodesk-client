@@ -1139,6 +1139,54 @@ pub fn redeem_join(text: String) {
     }
 }
 
+/// What the arguments of `--join` say beside the link.
+#[derive(Debug, Default, PartialEq)]
+struct Asked {
+    /// `--key`: the key the server's answer has to have.
+    key: Option<String>,
+    /// `--api`: the API address the answer has to name, for a server that has it
+    /// on another host than the link ([`crate::server_rights::plain_address`]).
+    api: Option<String>,
+    /// NeoDesk Headless: whom its shell runs as (A283).
+    shell: Option<crate::headless::JoinShell>,
+}
+
+/// The value after `flag` in the arguments of a `--join`, "" when none follows. Err
+/// when the flag is there twice.
+fn join_value<'a>(args: &'a [String], flag: &str) -> Result<Option<&'a str>, String> {
+    let mut places = args.iter().enumerate().skip(2).filter(|(_, arg)| arg.as_str() == flag);
+    let Some((at, _)) = places.next() else {
+        return Ok(None);
+    };
+    if places.next().is_some() {
+        return Err(format!("{flag} is there twice. Leave one out."));
+    }
+    Ok(Some(args.get(at + 1).map_or("", |value| value.trim())))
+}
+
+/// The values of `--key` and `--api` in the arguments of a `--join`. Err when
+/// one can't be meant. `link`: the invite names its server. With a code alone the
+/// key would count for the address of an earlier join.
+fn join_server(args: &[String], link: bool) -> Result<Asked, String> {
+    let key = join_value(args, "--key")?.map(str::to_owned);
+    if key.as_deref().is_some_and(|key| !crate::server_rights::is_key(key)) {
+        return Err("--key needs the server's key, 44 characters with a = at the end. The console shows it under Devices, Add devices, Manual setup.".to_owned());
+    }
+    if key.is_some() && !link {
+        return Err("--key goes with a join link. Use the link of the invite in place of its code.".to_owned());
+    }
+    let Some(api) = join_value(args, "--api")? else {
+        return Ok(Asked { key, ..Default::default() });
+    };
+    if key.is_none() {
+        return Err("--api counts only together with --key and the server's key. Add --key, or leave --api out.".to_owned());
+    }
+    let Some(api) = crate::server_rights::plain_address(api) else {
+        return Err("--api needs the server's API address without a path, such as http://192.168.1.5:21121. The console shows it as API server under Devices, Add devices, Manual setup.".to_owned());
+    };
+    Ok(Asked { key, api: Some(api), shell: None })
+}
+
 /// A join of the installed Companion's window to another server, which only an
 /// administrator makes: a process with those rights joins (companion_move.rs).
 #[cfg(windows)]
@@ -1238,7 +1286,8 @@ impl Drop for JoinRun {
 
 /// The last word on the server of a join, with the console that answered:
 /// whether an administrator who joins allows it. True when the answer came over
-/// HTTPS, or after a yes to a question that named the server and its key.
+/// HTTPS or has the key they gave ([`vouched`]), or after a yes to a question that
+/// named the server and its key.
 type Accept<'a> = dyn Fn(&Joined, &Console) -> Result<bool, OnboardError> + 'a;
 
 fn join_with(console: Option<Console>, code: &str, accept: &Accept) -> Result<(Joined, Console), OnboardError> {
@@ -1269,6 +1318,7 @@ fn join_with(console: Option<Console>, code: &str, accept: &Accept) -> Result<(J
         .unwrap_or(Err(OnboardError::Server(0)))
     };
     let (joined, answered) = redeem_at(console, from_invite, redeem)?;
+    // Before anything is stored
     let vouched = accept(&joined, &answered)?;
     STATE.update(|s| s.join_step = 1);
     #[cfg(any(target_os = "linux", windows))]
@@ -1286,6 +1336,110 @@ fn join_with(console: Option<Console>, code: &str, accept: &Accept) -> Result<(J
     });
     log::info!("Joined {} as device {}", joined.console, device.device_id);
     Ok((joined, answered))
+}
+
+/// Whether an administrator allows the server with this join: the console
+/// `answered` over HTTPS, or its answer has the key they gave and names no address
+/// they don't know ([`unknown_address`]). Err names both when the answer has another
+/// key or API address than the ones given.
+fn vouched(joined: &Joined, answered: &Console, asked: &Asked) -> Result<bool, OnboardError> {
+    let Some(key) = &asked.key else {
+        return Ok(answered.https);
+    };
+    let other = |what: &str, flag: &str, theirs: &str, given: &str| {
+        Err(OnboardError::NotSaved(format!(
+            "The server that answered at {} has another {what} than the one after {flag}.\nIts {what}: {}\nAfter {flag}: {given}\nNothing was changed on this computer. An invite for one computer is used up now.",
+            answered.host_port(),
+            printable(theirs)
+        )))
+    };
+    if joined.server.key != *key {
+        return other("key", "--key", &joined.server.key, key);
+    }
+    let api = api_of(joined);
+    if let Some(given) = asked.api.as_ref().filter(|given| crate::server_rights::plain_address(&api).as_ref() != Some(given)) {
+        return other("API address", "--api", &api, given);
+    }
+    Ok(answered.https || unknown_address(joined, answered, asked).is_none())
+}
+
+/// Asks the administrator whether the installed Companion may move to the server
+/// of a join: why it isn't [`vouched`] for, and what a script adds.
+type MoveQuestion<'a> = dyn Fn(&Joined, &str, &str) -> Result<bool, OnboardError> + 'a;
+
+/// The word of a `--join` with the arguments `asked` on the server that answered.
+/// `question`: for an administrator's command that may move the installed
+/// Companion, when the server isn't [`vouched`] for.
+fn accept_asked(
+    joined: &Joined,
+    answered: &Console,
+    asked: &Asked,
+    question: Option<&MoveQuestion>,
+) -> Result<bool, OnboardError> {
+    let mut vouched = vouched(joined, answered, asked)?;
+    if let Some(question) = question.filter(|_| !vouched) {
+        let (why, api_helps) = waits_because(joined, answered, asked);
+        vouched = question(joined, &why, script_hint(asked, api_helps))?;
+    }
+    if let Some(shell) = &asked.shell {
+        crate::headless::store_join_shell(shell);
+    }
+    Ok(vouched)
+}
+
+/// What a script adds to its `--join`, so that the server needs no question.
+/// `api_helps`: see [`waits_because`]. "" when nothing does.
+fn script_hint(asked: &Asked, api_helps: bool) -> &'static str {
+    if asked.key.is_none() {
+        "In a script, add --key and the server's key to the command."
+    } else if api_helps {
+        "In a script, add --api with the API server that the console shows under Devices, Add devices, Manual setup."
+    } else {
+        ""
+    }
+}
+
+/// The API address that comes with a join.
+fn api_of(joined: &Joined) -> String {
+    crate::get_api_server(joined.server.api_server.clone(), joined.server.id_server.clone())
+}
+
+/// The first address in the answer of a join that an administrator who gave the
+/// key doesn't know, as what and which. The server's addresses are on the link's
+/// host or the one after `--api`, the console is on the link's.
+fn unknown_address<'a>(
+    joined: &'a Joined,
+    answered: &Console,
+    asked: &Asked,
+) -> Option<(&'static str, std::borrow::Cow<'a, str>)> {
+    let host = |address: &str| {
+        crate::server_rights::plain_address(address).and_then(|address| Console::from_base(&address)).map(|at| at.host)
+    };
+    let on_link = |address: &str| host(address).is_some_and(|host| host == answered.host);
+    let given = asked.api.as_deref().and_then(host);
+    let known = |address: &str| on_link(address) || given.is_some() && host(address) == given;
+    // The ID server and the relay come without a scheme
+    let known_server = |address: &str| known(&crate::common::api_server_of_id_server(address));
+    let (api, server) = (api_of(joined), &joined.server);
+    if !known(&api) {
+        return Some(("API address", api.into()));
+    }
+    if !known_server(&server.id_server) {
+        return Some(("ID server", server.id_server.as_str().into()));
+    }
+    if !server.relay_server.is_empty() && !known_server(&server.relay_server) {
+        return Some(("relay server", server.relay_server.as_str().into()));
+    }
+    (!joined.console.is_empty() && !on_link(&joined.console)).then(|| ("console", joined.console.as_str().into()))
+}
+
+/// A text of an answer that nobody checked, for a terminal: without control
+/// characters, and not endless.
+fn printable(text: &str) -> String {
+    match text.escape_default().take(200).collect::<String>() {
+        text if text.is_empty() => "none".to_owned(),
+        text => text,
+    }
 }
 
 /// Redeems the code at `console`, and for a code without a console of its
@@ -1330,8 +1484,7 @@ fn joined_line(answered: &Console, device_name: &str, id: &str) -> String {
 
 /// Takes over the server settings of a join that the console `answered`, in
 /// the server process when one runs, and hands it the device token. An
-/// administrator allows the server with it when it is `vouched` for
-/// ([`Accept`]).
+/// administrator allows the server with it when it is [`vouched`] for.
 fn apply_join(joined: &Joined, device_id: &str, answered: &Console, vouched: bool) -> Result<(), OnboardError> {
     crate::server_rights::note_way(&joined.server.key, vouched);
     take_join_options(join_changes(joined, answered), vouched)?;
@@ -1391,7 +1544,7 @@ fn not_saved_without_service() -> OnboardError {
     OnboardError::NotSaved(crate::lang::translate("nd-home-status-no-service".to_owned()))
 }
 
-/// Stores the server of a join. When it is `vouched` for, an administrator who
+/// Stores the server of a join. When it is [`vouched`] for, an administrator who
 /// joins allows it full rights, also at the root service of Linux and macOS
 /// (server_rights.rs). Anyone else can't replace the key or the API address of
 /// a server that is allowed.
@@ -2619,21 +2772,26 @@ pub fn core_main_hook(args: &[String]) -> Option<Option<CoreMainAction>> {
                 say_to(&refusal, true);
                 std::process::exit(1);
             }
-            // NeoDesk Headless: who the shell runs as (A283)
-            if crate::headless::ENABLED {
-                let invoking = crate::headless::invoking_user();
-                match crate::headless::join_shell(args, invoking.as_deref()) {
-                    Ok(shell) => crate::headless::store_join_shell(&shell),
-                    Err(err) => {
-                        say_to(&err, true);
-                        std::process::exit(1);
-                    }
+            match asked_of(args, invite.console.is_some()) {
+                Ok(asked) => Some(cli_join(invite, &asked)),
+                Err(err) => {
+                    say_to(&err, true);
+                    std::process::exit(1);
                 }
             }
-            Some(cli_join(invite))
         }
         _ => None,
     }
+}
+
+/// The arguments of a `--join` beside its link. Err names a bad one, before the
+/// code is used.
+fn asked_of(args: &[String], link: bool) -> Result<Asked, String> {
+    let mut asked = join_server(args, link)?;
+    if crate::headless::ENABLED {
+        asked.shell = Some(crate::headless::join_shell(args, crate::headless::invoking_user().as_deref())?);
+    }
+    Ok(asked)
 }
 
 /// A support link of its own server opened in the installed Companion (a
@@ -2697,7 +2855,7 @@ fn cli_join_refusal(invite: &Invite) -> Option<String> {
 }
 
 /// `--join` with a join link or code: joins, prints the result and exits.
-fn cli_join(invite: Invite) -> Option<CoreMainAction> {
+fn cli_join(invite: Invite, asked: &Asked) -> Option<CoreMainAction> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let _user_main_ipc_scope = crate::core_main::by_administrator().then(crate::ipc::UserMainIpcScope::new);
     let server = invite
@@ -2712,10 +2870,12 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
     // An administrator, who names the server in the command
     #[cfg(windows)]
     let link = invite.deep_link().filter(|_| companion::installed() && crate::core_main::is_root());
+    // The key says in the answer whether it counts
     #[cfg(windows)]
     let agreed = match &invite.console {
-        Some(console) if link.is_some() && !console.https => {
-            companion_move::ask_before_command(console).unwrap_or_else(|err| exit_with(&err, &server))
+        Some(console) if link.is_some() && !console.https && asked.key.is_none() => {
+            companion_move::ask_before_command(console, script_hint(asked, false))
+                .unwrap_or_else(|err| exit_with(&err, &server))
         }
         _ => None,
     };
@@ -2723,19 +2883,22 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
     if let Some(link) = &link {
         companion_move::offer(link);
     }
-    let accept = |_joined: &Joined, answered: &Console| {
-        #[cfg(windows)]
-        if !answered.https && link.is_some() {
-            return companion_move::allow_for_command(_joined, agreed.as_ref());
-        }
-        Ok(answered.https)
+    #[cfg(windows)]
+    let ask = |joined: &Joined, why: &str, script: &str| {
+        companion_move::allow_for_command(joined, agreed.as_ref(), (why, script))
     };
-    match join_if(invite.console, &invite.code, &accept) {
+    #[cfg(windows)]
+    let question = link.is_some().then_some(&ask as &MoveQuestion);
+    #[cfg(not(windows))]
+    let question = None;
+    match join_if(invite.console, &invite.code, &|joined, answered| accept_asked(joined, answered, asked, question)) {
         Ok((joined, answered)) => {
             let mut text = joined_line(&answered, &joined.device_name, &Config::get_id());
             let waiting = (administrator && !answered.https).then(kept).filter(crate::server_rights::needs_word);
             if let Some(options) = waiting {
-                text += &waiting_notice(!crate::server_rights::keeps_allowed(&options, &before));
+                let different = !crate::server_rights::keeps_allowed(&options, &before);
+                let (why, api_helps) = waits_because(&joined, &answered, asked);
+                text += &waiting_notice(&why, different, asked.key.is_some());
                 if at_terminal() {
                     say(&text);
                     if allow_joined(&options) {
@@ -2746,6 +2909,9 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
                     text += &server_to_compare(&options);
                 }
                 text += &format!("To allow it, run: {}", crate::server_rights::command());
+                if api_helps {
+                    text += &format!("\n{}", script_hint(asked, true));
+                }
             }
             say(&text);
             None
@@ -2760,15 +2926,38 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
     }
 }
 
+/// Why the server of a join waits for the administrator's word, and whether
+/// `--api` would make it count ([`vouched`]).
+fn waits_because(joined: &Joined, answered: &Console, asked: &Asked) -> (String, bool) {
+    let unknown = asked.key.as_ref().and_then(|_| unknown_address(joined, answered, asked));
+    let Some((what, address)) = unknown else {
+        return ("The join went over plain HTTP".to_owned(), false);
+    };
+    let plain = crate::server_rights::plain_address(&address).is_some();
+    let where_it_is = if Console::from_base(&address).is_some_and(|at| at.host == answered.host) {
+        "has more in it than a host and a port"
+    } else {
+        "is on another host than the link"
+    };
+    let why = format!("The key is right, but the server's {what} {} {where_it_is}", printable(&address));
+    (why, what == "API address" && plain)
+}
+
 /// What `--join` adds when the server waits for the administrator's word.
-/// `different`: another one was allowed here before.
-fn waiting_notice(different: bool) -> String {
+/// `different`: another one was allowed here before. `right_key`: it has the key
+/// after `--key`.
+fn waiting_notice(why: &str, different: bool, right_key: bool) -> String {
     let before = if different {
         "This is a different server than the one that was allowed here before.\n"
     } else {
         ""
     };
-    format!("\n{before}The join went over plain HTTP, so the server can't manage this computer until an administrator allows it.\n")
+    let script = if right_key {
+        ""
+    } else {
+        " In a script, add --key and the server's key to the command."
+    };
+    format!("\n{before}{why}, so the server can't manage this computer until an administrator allows it.{script}\n")
 }
 
 fn at_terminal() -> bool {

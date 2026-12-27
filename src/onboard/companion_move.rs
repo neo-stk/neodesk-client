@@ -288,15 +288,17 @@ fn options_of(joined: &Joined) -> HashMap<String, String> {
     join::option_changes(&joined.server).into_iter().map(|(name, value)| (name.to_owned(), value)).collect()
 }
 
-/// For an administrator's `--join` whose answer came over plain HTTP. The
-/// install-time file allows its server, so the Companion with that `file` moves
-/// only after a yes of `ask`, which has None where nobody can answer. The server
-/// `agreed` to before ([`ask_before`]) isn't asked about again. False when the
-/// server isn't another one: the join allows none then.
+/// For an administrator's `--join` that nothing vouches for: `why` says it, and
+/// `script` what a script adds. The install-time file allows its server, so the
+/// Companion with that `file` moves only after a yes of `ask`, which has None
+/// where nobody can answer. The server `agreed` to before ([`ask_before`]) isn't
+/// asked about again. False when the server isn't another one: the join allows
+/// none then.
 fn allow_move(
     file: Option<InstallFile>,
     joined: &Joined,
     agreed: Option<&Shown>,
+    (why, script): (&str, &str),
     ask: impl FnOnce(&Shown) -> Option<bool>,
 ) -> Result<bool, OnboardError> {
     let options = options_of(joined);
@@ -310,7 +312,7 @@ fn allow_move(
         _ => {}
     }
     let invite = "An invite for one computer is used up now.";
-    said_yes(ask(&shown), &shown, "The join went over plain HTTP", invite).map(|_| true)
+    said_yes(ask(&shown), &shown, why, script, invite).map(|_| true)
 }
 
 /// The question of [`allow_move`] before the invite is used, for a link of
@@ -319,6 +321,7 @@ fn allow_move(
 fn ask_before(
     file: Option<InstallFile>,
     console: &Console,
+    script: &str,
     ask: impl FnOnce(&Shown) -> Option<bool>,
 ) -> Result<Option<Shown>, OnboardError> {
     let Some(file) = file.filter(|file| file.companion && server_host(&file.server) != console.host) else {
@@ -327,19 +330,19 @@ fn ask_before(
     let Some(shown) = server_at(console).ok().filter(|shown| shown.key != file.key.trim()) else {
         return Ok(None);
     };
-    said_yes(ask(&shown), &shown, "The link starts with http://", "The invite still works.")?;
+    said_yes(ask(&shown), &shown, "The link starts with http://", script, "The invite still works.")?;
     Ok(Some(shown))
 }
 
 /// Err with what to do when the `answer` about the server `shown` isn't a yes.
 /// `invite`: what became of it.
-fn said_yes(answer: Option<bool>, shown: &Shown, why: &str, invite: &str) -> Result<(), OnboardError> {
+fn said_yes(answer: Option<bool>, shown: &Shown, why: &str, script: &str, invite: &str) -> Result<(), OnboardError> {
     let unchanged = format!("Nothing was changed on this computer. {invite}");
     match answer {
         Some(true) => Ok(()),
         Some(false) => Err(OnboardError::NotSaved(unchanged)),
         None => Err(OnboardError::NotSaved(format!(
-            "{why}, so an administrator has to allow the server before this computer moves to it.\nServer: {}\nKey: {}\n{unchanged}\nTo be asked, run the command as an administrator on this computer's desktop.",
+            "{why}, so an administrator has to allow the server before this computer moves to it.\nServer: {}\nKey: {}\n{unchanged}\nTo be asked, run the command as an administrator on this computer's desktop. {script}",
             shown.hosts().unwrap_or_default(),
             shown.key
         ))),
@@ -357,13 +360,13 @@ fn ask_for_command(file: &Option<InstallFile>, server: &Shown) -> Option<bool> {
 
 /// [`ask_before`] for `--join`.
 #[cfg(windows)]
-pub(super) fn ask_before_command(console: &Console) -> Result<Option<Shown>, OnboardError> {
+pub(super) fn ask_before_command(console: &Console, script: &str) -> Result<Option<Shown>, OnboardError> {
     // Before anybody is asked, as the join would fail
     if !crate::ipc::command::wait_for_server() {
         return Err(OnboardError::NoService);
     }
     let file = companion::install_file();
-    ask_before(file.clone(), console, |server| ask_for_command(&file, server))
+    ask_before(file.clone(), console, script, |server| ask_for_command(&file, server))
 }
 
 /// [`allow_move`] for `--join`.
@@ -371,9 +374,10 @@ pub(super) fn ask_before_command(console: &Console) -> Result<Option<Shown>, Onb
 pub(super) fn allow_for_command(
     joined: &Joined,
     agreed: Option<&Shown>,
+    reason: (&str, &str),
 ) -> Result<bool, OnboardError> {
     let file = companion::install_file();
-    allow_move(file.clone(), joined, agreed, |server| ask_for_command(&file, server))
+    allow_move(file.clone(), joined, agreed, reason, |server| ask_for_command(&file, server))
 }
 
 /// The server address `text` for the question, None when it is anything else:
@@ -611,26 +615,27 @@ mod tests {
             console: String::new(),
         };
         let never = |_: &Shown| -> Option<bool> { panic!("asked") };
-        assert_eq!(allow_move(file("10.0.0.5:21116"), &joined, None, never), Ok(false));
-        assert_eq!(allow_move(None, &joined, None, never), Ok(false));
+        const WHY: (&str, &str) = ("The join went over plain HTTP", "Add --key.");
+        assert_eq!(allow_move(file("10.0.0.5:21116"), &joined, None, WHY, never), Ok(false));
+        assert_eq!(allow_move(None, &joined, None, WHY, never), Ok(false));
         let other = || file("desk.example.com");
-        assert_eq!(allow_move(other(), &joined, None, |shown| Some(shown.key == KEY)), Ok(true));
+        assert_eq!(allow_move(other(), &joined, None, WHY, |shown| Some(shown.key == KEY)), Ok(true));
         for answer in [Some(false), None] {
-            let Err(OnboardError::NotSaved(why)) = allow_move(other(), &joined, None, |_| answer) else {
+            let Err(OnboardError::NotSaved(why)) = allow_move(other(), &joined, None, WHY, |_| answer) else {
                 panic!("moved without a yes");
             };
             assert!(why.contains("Nothing was changed") && why.contains("used up"), "{why}");
-            let tells = why.contains("http://10.0.0.5:21121") && why.contains(KEY);
+            let tells = why.contains("http://10.0.0.5:21121") && why.contains(KEY) && why.ends_with(WHY.1);
             assert_eq!(tells, answer.is_none(), "{why}");
         }
         // Agreed to before: the same server alone isn't asked about again
         let agreed = |host: &str, key: &str| Shown::named(host, &format!("http://{host}"), key).unwrap();
-        assert_eq!(allow_move(other(), &joined, Some(&agreed("10.0.0.5", KEY)), never), Ok(true));
+        assert_eq!(allow_move(other(), &joined, Some(&agreed("10.0.0.5", KEY)), WHY, never), Ok(true));
         let another = agreed("10.0.0.5", OTHER_KEY);
-        assert_eq!(allow_move(other(), &joined, Some(&another), never), Err(OnboardError::OtherServer));
+        assert_eq!(allow_move(other(), &joined, Some(&another), WHY, never), Err(OnboardError::OtherServer));
         let elsewhere = agreed("desk.lan", KEY);
-        assert_eq!(allow_move(other(), &joined, Some(&elsewhere), |_| Some(true)), Ok(true));
-        assert!(allow_move(other(), &joined, Some(&elsewhere), |_| Some(false)).is_err());
+        assert_eq!(allow_move(other(), &joined, Some(&elsewhere), WHY, |_| Some(true)), Ok(true));
+        assert!(allow_move(other(), &joined, Some(&elsewhere), WHY, |_| Some(false)).is_err());
     }
 
     /// `--join` with a link over plain HTTP asks before the invite is used, and
@@ -646,21 +651,21 @@ mod tests {
         let other = || file("desk.example.com", OTHER_KEY);
         let never = |_: &Shown| -> Option<bool> { panic!("asked") };
         for same in [file("127.0.0.1:21116", OTHER_KEY), file("desk.example.com", KEY), None] {
-            assert_eq!(ask_before(same, &link, never), Ok(None));
+            assert_eq!(ask_before(same, &link, "", never), Ok(None));
         }
-        let agreed = ask_before(other(), &link, |shown| Some(shown.key == KEY)).unwrap().unwrap();
+        let agreed = ask_before(other(), &link, "", |shown| Some(shown.key == KEY)).unwrap().unwrap();
         assert_eq!(agreed.key, KEY);
         for answer in [Some(false), None] {
-            let Err(OnboardError::NotSaved(why)) = ask_before(other(), &link, |_| answer) else {
+            let Err(OnboardError::NotSaved(why)) = ask_before(other(), &link, "Add --key.", |_| answer) else {
                 panic!("went on without a yes");
             };
             assert!(why.contains("Nothing was changed") && why.contains("invite still works"), "{why}");
-            assert_eq!(why.contains(KEY), answer.is_none(), "{why}");
+            assert_eq!(why.contains("Add --key."), answer.is_none(), "{why}");
         }
         assert!(console.requests_to("/api/onboard/join").is_empty());
         // Without a key there, the answer of the join says which server it is
         let silent = FakeConsole::start(|_| (404, serde_json::Value::Null));
-        assert_eq!(ask_before(other(), &silent.console(), never), Ok(None));
+        assert_eq!(ask_before(other(), &silent.console(), "", never), Ok(None));
     }
 
     #[test]
