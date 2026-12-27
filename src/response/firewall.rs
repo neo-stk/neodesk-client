@@ -94,22 +94,6 @@ fn nftables_works() -> bool {
     works
 }
 
-/// Isolation on a Linux DESKTOP ships off until the isolation pull request
-/// turns it on: the root channel and the lock land first (a), the firewall
-/// rules, the package scripts that lift them and the restart behaviour come
-/// with (b). NeoDesk Headless, which has isolated as root since 1.6, is not
-/// touched. Until then an approved desktop neither lists nor takes isolation.
-#[cfg(target_os = "linux")]
-pub(crate) const LINUX_ISOLATION: bool = true;
-
-/// Whether Linux isolation is allowed for a process: Headless keeps it, a
-/// Desktop waits for [`LINUX_ISOLATION`]. Takes `headless` so a test covers
-/// both sides in one build.
-#[cfg(target_os = "linux")]
-pub(crate) fn isolation_allowed_for(headless: bool) -> bool {
-    headless || LINUX_ISOLATION
-}
-
 /// Whether this platform and these rights can isolate: the Windows
 /// service, and root on Linux with working nftables. iptables isn't used:
 /// a rule another product inserts above NeoDesk's jump would pass it.
@@ -118,11 +102,11 @@ pub fn available() -> bool {
 }
 
 /// This platform's isolation tool is present and allowed, without the rights
-/// check, so a test can read it as any user. On Linux a Desktop waits for
-/// [`LINUX_ISOLATION`]; Headless is unchanged.
+/// check, so a test can read it as any user. Linux needs working nftables, a
+/// Desktop as much as Headless.
 pub(crate) fn can_isolate_here() -> bool {
     #[cfg(target_os = "linux")]
-    let tool = isolation_allowed_for(crate::headless::ENABLED) && nftables_works();
+    let tool = nftables_works();
     #[cfg(windows)]
     let tool = true;
     // Only the background service of a Mac isolates; it owns the state
@@ -962,16 +946,6 @@ mod tests {
         assert_eq!(find(&entries, "192.0.2.31"), Some(vec![Port { port: 1514, tcp: true }]));
         assert_eq!(find(&entries, "wazuh-2.example.com"), Some(vec![Port { port: 1515, tcp: false }]));
         assert_eq!(find(&own_entries_with(&allow, &[]), "192.0.2.31"), None);
-    }
-
-    /// With part (b)'s switch on, a Linux Desktop isolates like NeoDesk
-    /// Headless, which has isolated since 1.6.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_desktop_isolates_with_the_switch_on() {
-        assert!(LINUX_ISOLATION, "a Desktop isolates from part (b) on");
-        assert!(isolation_allowed_for(true), "Headless isolation is unchanged");
-        assert!(isolation_allowed_for(false), "a Desktop isolates too now");
     }
 
     #[cfg(unix)]
