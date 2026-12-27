@@ -66,8 +66,21 @@ pub fn core_main() -> Option<CoreMainAction> {
     // borrowed home is the right one, so leave it and say nothing.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
+        let root = crate::platform::is_root();
         let cmd: Vec<String> = std::env::args().skip(1).collect();
-        if uses_root_service_home(crate::platform::is_root(), &cmd, has_service())
+        // has_service() looks for this app's own installed service, and the
+        // home it points at is named after the app, so the app's signed name (a
+        // Companion config) must be set first, or the Companion's own service
+        // and folder are missed. Set it and ask only for a root settings
+        // command, so no other start pays for it; the config load reads no
+        // settings.
+        let service = if root && needs_root_service_home(&cmd) {
+            crate::common::load_signed_client_config();
+            has_service()
+        } else {
+            false
+        };
+        if uses_root_service_home(root, &cmd, service)
             && !crate::platform::use_root_service_config_home()
         {
             eprintln!(
