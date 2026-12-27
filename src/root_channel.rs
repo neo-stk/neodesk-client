@@ -339,6 +339,33 @@ fn service_key_is_private(path: &std::path::Path) -> bool {
     }
 }
 
+/// The fingerprint of the service's key as the console shows it next to the
+/// approval: the first eight bytes of the Ed25519 public key in upper-case hex
+/// groups (the server's `keyFingerprint`). Read from the key the service
+/// writes after its restart; waits a short while and gives None if it does not
+/// appear. Reads only; it never makes a key, which is the service's to do. For
+/// `--join` to print, so the approver can compare it.
+#[cfg(target_os = "linux")]
+pub fn service_key_fingerprint_soon() -> Option<String> {
+    let path = service_key_path();
+    for _ in 0..10 {
+        if service_key_is_private(&path) {
+            if let Some(public) = std::fs::read(&path)
+                .ok()
+                .and_then(|text| STANDARD.decode(text.trim_ascii()).ok())
+                .and_then(|bytes| sign::SecretKey::from_slice(&bytes))
+                .map(|secret| secret.public_key())
+            {
+                let shown: Vec<String> =
+                    public.0.iter().take(8).map(|b| format!("{b:02X}")).collect();
+                return Some(shown.join(":"));
+            }
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    None
+}
+
 /// The service's signature of `text`, for a process that runs as root. None
 /// without a key: this one makes none, which is the service's to do. Only the
 /// Mac's signed-out shell signs this way; Linux reaches it from nowhere.
@@ -826,7 +853,9 @@ fn wait_for_server() -> Paired {
         // Mac away from its server, and nobody could end its isolation
         if paired.is_none() && without < GONE_FOR {
             without += LOOK;
-            if without >= GONE_FOR {
+            // Only a service that once worked for a server has anything to let
+            // go of; one that never did leaves its state and its log alone.
+            if without >= GONE_FOR && !Config::get_option(SERVER_OPTION).is_empty() {
                 crate::response::forget_former_server();
             }
         }

@@ -862,8 +862,23 @@ fn write_desktop_managed_file(joined: &join::Joined) -> Result<(), OnboardError>
     let path = crate::headless::install_file_path();
     let dir = path.parent().unwrap_or(std::path::Path::new("/etc/neodesk")).to_owned();
     let text = desktop_managed_file(joined).render();
+    // The folder has to be root's own, or the service never reads the file we
+    // write (it takes the file only while root alone can change every folder
+    // above it). Say so and stop here, rather than leave a file that never
+    // counts.
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| OnboardError::NotSaved(format!("could not make {}: {err}", dir.display())))?;
+    {
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::metadata(&dir).map(|m| m.uid()).unwrap_or(1) != 0 {
+            return Err(OnboardError::NotSaved(format!(
+                "{} is not root's, so the service would never read the managed file. \
+                 Make the folder root's, then join again.",
+                dir.display(),
+            )));
+        }
+    }
     let write = || -> std::io::Result<()> {
-        std::fs::create_dir_all(&dir)?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))?;
         let tmp = dir.join(".neodesk-install.txt.new");
         let mut file =
@@ -1315,10 +1330,6 @@ fn join_with(console: Option<Console>, code: &str, accept: &Accept) -> Result<(J
     if crate::headless::ENABLED {
         crate::headless::after_join_settings();
     }
-    // A Desktop --join as root makes this a managed computer: the file names
-    // the server for the root service and over a restart (root_channel.rs).
-    #[cfg(target_os = "linux")]
-    write_desktop_managed_file(&joined)?;
     STATE.update(|s| {
         s.join_step = 2;
         s.device_id = Some(device.device_id.clone());
@@ -2632,6 +2643,31 @@ fn cli_join_refusal(invite: &Invite) -> Option<String> {
     join_rights::join_refusal(installed, admin, &current, host.as_deref())
 }
 
+/// What a command-line `--join` does with this computer's management on Linux.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+enum ManagedJoin {
+    /// Just joins; the root service does no work for the server.
+    Ordinary,
+    /// A Desktop --join as root with a join link: the computer becomes managed.
+    Manage,
+    /// A Desktop --join as root with a bare code: turned away, use the link.
+    UseLink,
+}
+
+/// Whether a command-line `--join` makes the computer managed. Only a Desktop
+/// (not NeoDesk Headless) as root, and only from a link that names its own
+/// console: a bare code would take the server from this process's settings, so
+/// it is turned away. Everything else is an ordinary join.
+#[cfg(target_os = "linux")]
+fn managed_join(headless: bool, root: bool, invite_names_console: bool) -> ManagedJoin {
+    match (!headless && root, invite_names_console) {
+        (false, _) => ManagedJoin::Ordinary,
+        (true, true) => ManagedJoin::Manage,
+        (true, false) => ManagedJoin::UseLink,
+    }
+}
+
 /// `--join` with a join link or code: joins, prints the result and exits.
 fn cli_join(invite: Invite) -> Option<CoreMainAction> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2647,16 +2683,30 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
     if let Some(link) = invite.deep_link().filter(|_| companion::installed() && crate::core_main::is_root()) {
         companion_move::offer(&link);
     }
+    // A Desktop --join as root manages this computer from the server the link
+    // names. A code on its own names no server of its own, so it is turned
+    // away here and the person uses the link instead.
+    #[cfg(target_os = "linux")]
+    let managed = managed_join(crate::headless::ENABLED, crate::core_main::is_root(), invite.console.is_some());
+    #[cfg(target_os = "linux")]
+    if managed == ManagedJoin::UseLink {
+        say_to("Use the join link to manage this computer from its server; a code on its own won't.", true);
+        std::process::exit(1);
+    }
     match join_now(invite.console, &invite.code) {
         Ok((joined, answered)) => {
             say(&joined_line(&answered, &joined.device_name, &Config::get_id()));
-            // A root --join on a Linux desktop made this a managed computer,
-            // not just a join: say so, so nobody learns it from a task that
-            // runs as root later, and restart the service so it and the
-            // person's --server reload the file they started before it was
-            // there and show the server fixed at once (not only next time).
+            // A root --join on a Linux desktop with a join link makes this a
+            // managed computer: write the file here, behind the notice, so a
+            // join in a window or at start stays an ordinary join. Say so, so
+            // nobody learns it from a task that runs as root later, and restart
+            // the service so it and the person's --server reload the file and
+            // show the server fixed at once (not only next time).
             #[cfg(target_os = "linux")]
-            if !crate::headless::ENABLED && crate::core_main::is_root() {
+            if managed == ManagedJoin::Manage {
+                if let Err(err) = write_desktop_managed_file(&joined) {
+                    exit_with(&err, &server);
+                }
                 let api = desktop_managed_file(&joined).api;
                 match crate::root_channel::api_reachable(&api) {
                     Ok(()) => say(&managed_notice(&answered, &joined.server.id_server)),
@@ -2672,6 +2722,12 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
                     ),
                 }
                 restart_service_detached();
+                if let Some(fp) = crate::root_channel::service_key_fingerprint_soon() {
+                    say(&format!(
+                        "The service's key fingerprint is {fp}. The console shows the same next to this \
+                         computer's approval; approve it only if they match.",
+                    ));
+                }
             }
             None
         }
@@ -2707,7 +2763,9 @@ fn managed_notice(answered: &Console, id_server: &str) -> String {
 #[cfg(target_os = "linux")]
 fn restart_service_detached() -> bool {
     use std::os::unix::process::CommandExt;
-    let mut command = std::process::Command::new("systemctl");
+    // By its path: under a sudo without secure_path, a bare "systemctl" would
+    // run the first one in the administrator's PATH.
+    let mut command = std::process::Command::new("/usr/bin/systemctl");
     command
         .args(["restart", "neodesk"])
         .stdin(std::process::Stdio::null())

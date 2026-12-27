@@ -3077,6 +3077,24 @@ fn the_clear_of_the_servers_decision_is_in_the_device_audit_file() {
     Config::set_option(OPTION.to_owned(), before);
 }
 
+/// Only a Desktop --join as root from a join link makes the computer managed.
+/// A bare code as root is turned away (use the link), and a join that is not a
+/// root Desktop on the command line just joins.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_a_root_desktop_join_from_a_link_manages_the_computer() {
+    use super::{managed_join, ManagedJoin::*};
+    // Desktop (not Headless) as root: a link manages, a bare code is refused.
+    assert_eq!(managed_join(false, true, true), Manage);
+    assert_eq!(managed_join(false, true, false), UseLink);
+    // Not root (a person's join), whatever the invite: an ordinary join, so a
+    // join in a window writes no managed file.
+    assert_eq!(managed_join(false, false, true), Ordinary);
+    assert_eq!(managed_join(false, false, false), Ordinary);
+    // NeoDesk Headless never manages a desktop this way; it enrolls.
+    assert_eq!(managed_join(true, true, true), Ordinary);
+}
+
 /// A Desktop --join run as root marks its install-time file product=desktop
 /// and keeps no token in it, so Headless leaves it alone and every app
 /// process may read the fixed server (root_channel.rs).
