@@ -8,7 +8,7 @@ if [ "$1" = configure ]; then
 	ln -f -s /usr/share/neodesk/neodesk /usr/bin/neodesk
 	# $2 is the version that was configured before: none on a new install
 	if [ -z "$2" ]; then
-		/usr/bin/neodesk --new-install || :
+		/usr/bin/neodesk --new-install || { failed="neodesk: the new install was not noted, it counts as an update"; echo "$failed" >&2; logger -t neodesk "$failed" >/dev/null 2>&1 || :; }
 	fi
 
 	if [ "systemd" == "$INITSYS" ]; then
