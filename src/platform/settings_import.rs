@@ -109,12 +109,11 @@ fn root_files() -> ResultType<[PathBuf; 2]> {
     if !nix::unistd::geteuid().is_root() {
         bail!("only root can run this command");
     }
-    // Root's own home, set before anything looks at $HOME
-    let Some(home) = hbb_common::platform::linux::get_home_dir_trusted() else {
+    // Root's own home, set before anything looks at $HOME (shared with the
+    // settings commands in core_main).
+    if !crate::platform::use_root_service_config_home() {
         bail!("root has no home folder");
-    };
-    std::env::set_var("HOME", home);
-    std::env::remove_var("XDG_CONFIG_HOME");
+    }
     crate::load_custom_client();
     let root = [config::Config::file(), config::Config2::file()];
     if let Some(folder) = root[0].parent() {

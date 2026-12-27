@@ -55,6 +55,26 @@ pub fn core_main() -> Option<CoreMainAction> {
     #[cfg(all(target_os = "linux", feature = "drm"))]
     crate::platform::linux::dispatch_wayland_display_probe();
     crate::common::init_crypto();
+    // A settings command run as root reads and writes the service's own config,
+    // not a borrowed home's (a sudo that keeps the person's HOME), so point this
+    // process at root's own home before anything reads the config. The checks
+    // the commands run before they write (a missing value, the server shown)
+    // read the file too, so it has to be first. If root's home can't be found,
+    // stop rather than fall back to the borrowed one.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let cmd: Vec<String> = std::env::args().skip(1).collect();
+        if crate::platform::is_root()
+            && needs_root_service_home(&cmd)
+            && !crate::platform::use_root_service_config_home()
+        {
+            eprintln!(
+                "NeoDesk can't find root's own home folder, so it can't save the service's settings. \
+                 Check root's account."
+            );
+            std::process::exit(1);
+        }
+    }
     #[cfg(target_os = "linux")]
     if let Some(taken) = crate::platform::settings_import::command() {
         return taken.err().map(CoreMainAction::ExitFailure);
@@ -1247,6 +1267,22 @@ fn is_service_settings_command(args: &[String]) -> bool {
             | Some("--clear-unattended-access")
             | Some("--allow-server")
     )
+}
+
+/// The commands that write the service's own config from the command line, so
+/// a root one must read and write root's own home, not a borrowed one. It is
+/// the settings commands plus `--join` and `--import-config`, which also reach
+/// the config through hand_over and fall to the file. It is its own list, not
+/// `is_service_settings_command`, which also drives the IPC scope and the
+/// installed-and-root check that these two do not take.
+/// (`--leave-server` joins this list with the managed-desktop branch.)
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn needs_root_service_home(args: &[String]) -> bool {
+    is_service_settings_command(args)
+        || matches!(
+            args.first().map(String::as_str),
+            Some("--join") | Some("--import-config")
+        )
 }
 
 /// The warning `--password` prints for a password shorter than the Set
