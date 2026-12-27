@@ -850,7 +850,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "Instalace nepřevzala trvalé heslo a další uzamčená nastavení, protože je smí nastavit jen správce. Nastavte je znovu v nastavení."),
         ("nd-install-locks-2fa-left", "Instalace nepřevzala trvalé heslo, dvoufaktorové ověřování a další uzamčená nastavení, protože je smí nastavit jen správce. Nastavte je znovu v nastavení."),
         ("nd-install-proxy-stays", "Instalace nepřevezme proxy, správce ji potom nastaví v nastavení."),
-        ("nd-install-proxy-left", "Patří k nim i proxy."),
+        ("nd-install-proxy-left", "Vaše proxy nebyla převzata. Správce ji může zadat v Nastavení > Server."),
         ("nd-install-proxy-taken", "Připojení tohoto počítače jdou přes proxy {}."),
         ("nd-join", "Připojit"),
         ("nd-join-a-server", "Připojit k serveru"),

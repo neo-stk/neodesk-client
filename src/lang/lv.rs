@@ -914,7 +914,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "Instalācija nepārņēma pastāvīgo paroli un citus bloķētos iestatījumus, jo tos drīkst iestatīt tikai administrators. Iestatiet tos vēlreiz iestatījumos."),
         ("nd-install-locks-2fa-left", "Instalācija nepārņēma pastāvīgo paroli, divu faktoru autentifikāciju un citus bloķētos iestatījumus, jo tos drīkst iestatīt tikai administrators. Iestatiet tos vēlreiz iestatījumos."),
         ("nd-install-proxy-stays", "Instalācija nepārņem starpniekserveri, administrators to pēc tam iestata iestatījumos."),
-        ("nd-install-proxy-left", "Tas attiecas arī uz starpniekserveri."),
+        ("nd-install-proxy-left", "Jūsu starpniekserveris netika pārņemts. Administrators to var ievadīt sadaļā Iestatījumi > Serveris."),
         ("nd-install-proxy-taken", "Šī datora savienojumi iet caur starpniekserveri {}."),
         ("nd-join", "Pievienoties"),
         ("nd-join-a-server", "Pievienoties serverim"),

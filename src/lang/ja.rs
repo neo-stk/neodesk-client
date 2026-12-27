@@ -914,7 +914,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "固定パスワードとその他のロックされた設定は、管理者だけが設定できるため、インストール時に引き継がれませんでした。設定でもう一度設定してください。"),
         ("nd-install-locks-2fa-left", "固定パスワード、二要素認証、その他のロックされた設定は、管理者だけが設定できるため、インストール時に引き継がれませんでした。設定でもう一度設定してください。"),
         ("nd-install-proxy-stays", "インストール時にプロキシは引き継がれません。後で管理者が設定で指定します。"),
-        ("nd-install-proxy-left", "プロキシもこれに含まれます。"),
+        ("nd-install-proxy-left", "プロキシは引き継がれませんでした。管理者は 設定 > サーバー で入力できます。"),
         ("nd-install-proxy-taken", "このコンピューターの接続はプロキシ {} を経由します。"),
         ("nd-join", "参加"),
         ("nd-join-a-server", "サーバーに参加"),

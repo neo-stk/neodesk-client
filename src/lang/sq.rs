@@ -850,7 +850,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "Instalimi nuk e mori fjalëkalimin e përhershëm dhe cilësimet e tjera të kyçura, sepse vetëm një administrator mund t'i vendosë. Vendosini përsëri te cilësimet."),
         ("nd-install-locks-2fa-left", "Instalimi nuk e mori fjalëkalimin e përhershëm, vërtetimin me dy faktorë dhe cilësimet e tjera të kyçura, sepse vetëm një administrator mund t'i vendosë. Vendosini përsëri te cilësimet."),
         ("nd-install-proxy-stays", "Instalimi nuk e merr proxy-n, një administrator e vendos më pas te cilësimet."),
-        ("nd-install-proxy-left", "Kjo përfshin edhe proxy-n."),
+        ("nd-install-proxy-left", "Proxy-ja juaj nuk u mor. Një administrator mund ta vendosë te Cilësimet > Serveri."),
         ("nd-install-proxy-taken", "Lidhjet e këtij kompjuteri kalojnë përmes proxy-t {}."),
         ("nd-join", "Bashkohu"),
         ("nd-join-a-server", "Bashkohu me një server"),

@@ -850,7 +850,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "L’installation n’a pas repris le mot de passe permanent ni d’autres paramètres verrouillés, car seul un administrateur peut les définir. Définissez-les à nouveau dans les paramètres."),
         ("nd-install-locks-2fa-left", "L’installation n’a pas repris le mot de passe permanent, l’authentification à deux facteurs ni d’autres paramètres verrouillés, car seul un administrateur peut les définir. Définissez-les à nouveau dans les paramètres."),
         ("nd-install-proxy-stays", "L’installation ne reprend pas le proxy, un administrateur le définit ensuite dans les paramètres."),
-        ("nd-install-proxy-left", "Cela comprend le proxy."),
+        ("nd-install-proxy-left", "Votre proxy n’a pas été repris. Un administrateur peut le saisir dans Paramètres > Serveur."),
         ("nd-install-proxy-taken", "Les connexions de cet ordinateur passent par le proxy {}."),
         ("nd-join", "Rejoindre"),
         ("nd-join-a-server", "Rejoindre un serveur"),

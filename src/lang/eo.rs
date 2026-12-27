@@ -850,7 +850,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "La instalado ne transprenis la permanentan pasvorton kaj aliajn ŝlositajn agordojn, ĉar nur administranto rajtas agordi ilin. Agordu ilin denove en la agordoj."),
         ("nd-install-locks-2fa-left", "La instalado ne transprenis la permanentan pasvorton, la dufaktoran aŭtentikigon kaj aliajn ŝlositajn agordojn, ĉar nur administranto rajtas agordi ilin. Agordu ilin denove en la agordoj."),
         ("nd-install-proxy-stays", "La instalado ne transprenas la prokurilon, administranto agordas ĝin poste en la agordoj."),
-        ("nd-install-proxy-left", "Tio inkluzivas la prokurilon."),
+        ("nd-install-proxy-left", "Via prokurilo ne estis transprenita. Administranto povas enigi ĝin en Agordoj > Servilo."),
         ("nd-install-proxy-taken", "La konektoj de ĉi tiu komputilo iras tra la prokurilo {}."),
         ("nd-join", "Aliĝi"),
         ("nd-join-a-server", "Aliĝi al servilo"),

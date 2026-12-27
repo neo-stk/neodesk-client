@@ -850,7 +850,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "S'installatzione no at mantesu sa crae permanente e àteras impostatziones blocadas, ca las podet impostare petzi un'amministradore. Imposta·las torra in sas impostatziones."),
         ("nd-install-locks-2fa-left", "S'installatzione no at mantesu sa crae permanente, s'autenticatzione a duas fases e àteras impostatziones blocadas, ca las podet impostare petzi un'amministradore. Imposta·las torra in sas impostatziones."),
         ("nd-install-proxy-stays", "S'installatzione no mantenet su serbidore intermediàriu, un'amministradore l'impostat a pustis in sas impostatziones."),
-        ("nd-install-proxy-left", "Custu includet su serbidore intermediàriu."),
+        ("nd-install-proxy-left", "Su serbidore intermediàriu tuo no est istadu mantesu. Un'amministradore lu podet insertare in Impostatziones > Serbidore."),
         ("nd-install-proxy-taken", "Sas connessiones de custu elaboradore passant in su serbidore intermediàriu {}."),
         ("nd-join", "Aderi"),
         ("nd-join-a-server", "Aderi a unu serbidore"),

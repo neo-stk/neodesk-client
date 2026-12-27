@@ -850,7 +850,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "A telepítés nem vette át az állandó jelszót és a többi zárolt beállítást, mert ezeket csak rendszergazda állíthatja be. Állítsa be őket újra a beállításokban."),
         ("nd-install-locks-2fa-left", "A telepítés nem vette át az állandó jelszót, a kétfaktoros hitelesítést és a többi zárolt beállítást, mert ezeket csak rendszergazda állíthatja be. Állítsa be őket újra a beállításokban."),
         ("nd-install-proxy-stays", "A telepítés nem veszi át a proxyt, azt utána egy rendszergazda állítja be a beállításokban."),
-        ("nd-install-proxy-left", "Ez a proxyra is vonatkozik."),
+        ("nd-install-proxy-left", "A proxyja nem lett átvéve. Egy rendszergazda itt adhatja meg: Beállítások > Kiszolgáló."),
         ("nd-install-proxy-taken", "A számítógép kapcsolatai a(z) {} proxyn keresztül mennek."),
         ("nd-join", "Csatlakozás"),
         ("nd-join-a-server", "Csatlakozás kiszolgálóhoz"),

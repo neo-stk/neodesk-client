@@ -850,7 +850,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "Installationen tog inte över det permanenta lösenordet och andra låsta inställningar, eftersom bara en administratör får ställa in dem. Ställ in dem igen i inställningarna."),
         ("nd-install-locks-2fa-left", "Installationen tog inte över det permanenta lösenordet, tvåstegsverifieringen och andra låsta inställningar, eftersom bara en administratör får ställa in dem. Ställ in dem igen i inställningarna."),
         ("nd-install-proxy-stays", "Installationen tar inte över proxyn, en administratör ställer in den efteråt i inställningarna."),
-        ("nd-install-proxy-left", "Det gäller även proxyn."),
+        ("nd-install-proxy-left", "Din proxy togs inte över. En administratör kan ange den under Inställningar > Server."),
         ("nd-install-proxy-taken", "Den här datorns anslutningar går genom proxyn {}."),
         ("nd-join", "Gå med"),
         ("nd-join-a-server", "Gå med i en server"),

@@ -850,7 +850,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "Paigaldus ei võtnud üle püsiparooli ega muid lukustatud seadeid, sest neid tohib määrata ainult administraator. Määra need seadetes uuesti."),
         ("nd-install-locks-2fa-left", "Paigaldus ei võtnud üle püsiparooli, kaheastmelist autentimist ega muid lukustatud seadeid, sest neid tohib määrata ainult administraator. Määra need seadetes uuesti."),
         ("nd-install-proxy-stays", "Paigaldus ei võta puhverserverit üle, administraator määrab selle pärast seadetes."),
-        ("nd-install-proxy-left", "See kehtib ka puhverserveri kohta."),
+        ("nd-install-proxy-left", "Sinu puhverserverit ei võetud üle. Administraator saab selle sisestada jaotises Seaded > Server."),
         ("nd-install-proxy-taken", "Selle arvuti ühendused käivad läbi puhverserveri {}."),
         ("nd-join", "Liitu"),
         ("nd-join-a-server", "Liitu serveriga"),

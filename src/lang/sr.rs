@@ -914,7 +914,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "Instalacija nije preuzela trajnu lozinku i druge zaključane postavke jer ih sme postaviti samo administrator. Ponovo ih postavite u postavkama."),
         ("nd-install-locks-2fa-left", "Instalacija nije preuzela trajnu lozinku, dvofaktorsku autentifikaciju i druge zaključane postavke jer ih sme postaviti samo administrator. Ponovo ih postavite u postavkama."),
         ("nd-install-proxy-stays", "Instalacija ne preuzima proksi, administrator ga posle toga postavlja u postavkama."),
-        ("nd-install-proxy-left", "To uključuje i proksi."),
+        ("nd-install-proxy-left", "Vaš proksi nije preuzet. Administrator ga može uneti u Postavke > Server."),
         ("nd-install-proxy-taken", "Veze ovog računara idu kroz proksi {}."),
         ("nd-join", "Pridruži se"),
         ("nd-join-a-server", "Pridruži se serveru"),

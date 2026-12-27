@@ -23,7 +23,19 @@ String? locksLeftKey(String value) => switch (value) {
       _ => 'nd-install-locks-left',
     };
 
+/// Whether [value] reads as a host and a port from 1 to 65535. The host has
+/// letters, digits, dots, hyphens, colons and square brackets, and the whole at
+/// most 260 characters.
+bool isHostAndPort(String value) {
+  if (value.length > 260) return false;
+  final port = RegExp(r'^[A-Za-z0-9.\-:\[\]]+:([0-9]{1,5})$').firstMatch(value);
+  if (port == null) return false;
+  final number = int.parse(port[1]!);
+  return number >= 1 && number <= 65535;
+}
+
 /// The text of the notice for the values of the two options; null without one.
+/// A proxy that came over is named when its value is one ([isHostAndPort]).
 String? locksLeftText(
     String locks, String proxy, String Function(String) translate) {
   final key = locksLeftKey(locks);
@@ -31,7 +43,7 @@ String? locksLeftText(
     if (key != null) translate(key),
     if (proxy == 'left')
       translate('nd-install-proxy-left')
-    else if (proxy.isNotEmpty)
+    else if (isHostAndPort(proxy))
       translate('nd-install-proxy-taken').replaceFirst('{}', proxy),
   ];
   return said.isEmpty ? null : said.join(' ');

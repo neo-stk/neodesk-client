@@ -850,7 +850,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "Namestitev ni prevzela stalnega gesla in drugih zaklenjenih nastavitev, ker jih sme nastaviti samo skrbnik. Znova jih nastavite v nastavitvah."),
         ("nd-install-locks-2fa-left", "Namestitev ni prevzela stalnega gesla, dvostopenjskega preverjanja in drugih zaklenjenih nastavitev, ker jih sme nastaviti samo skrbnik. Znova jih nastavite v nastavitvah."),
         ("nd-install-proxy-stays", "Namestitev ne prevzame posredniškega strežnika, skrbnik ga nato nastavi v nastavitvah."),
-        ("nd-install-proxy-left", "To velja tudi za posredniški strežnik."),
+        ("nd-install-proxy-left", "Vaš posredniški strežnik ni bil prevzet. Skrbnik ga lahko vnese v Nastavitve > Strežnik."),
         ("nd-install-proxy-taken", "Povezave tega računalnika gredo skozi posredniški strežnik {}."),
         ("nd-join", "Pridruži se"),
         ("nd-join-a-server", "Pridruži se strežniku"),

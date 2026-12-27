@@ -850,7 +850,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "安装时未保留固定密码和其他已锁定的设置，因为只有管理员可以设置它们。请在设置中重新设置。"),
         ("nd-install-locks-2fa-left", "安装时未保留固定密码、双重认证和其他已锁定的设置，因为只有管理员可以设置它们。请在设置中重新设置。"),
         ("nd-install-proxy-stays", "安装时不会保留代理，之后由管理员在设置中设置。"),
-        ("nd-install-proxy-left", "其中也包括代理。"),
+        ("nd-install-proxy-left", "您的代理未保留。管理员可以在 设置 > 服务器 中输入。"),
         ("nd-install-proxy-taken", "此电脑的连接通过代理 {}。"),
         ("nd-join", "加入"),
         ("nd-join-a-server", "加入服务器"),

@@ -914,7 +914,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "Kurulum, kalıcı parolayı ve diğer kilitli ayarları devralmadı, çünkü bunları yalnızca bir yönetici belirleyebilir. Bunları ayarlarda yeniden belirleyin."),
         ("nd-install-locks-2fa-left", "Kurulum, kalıcı parolayı, iki faktörlü kimlik doğrulamasını ve diğer kilitli ayarları devralmadı, çünkü bunları yalnızca bir yönetici belirleyebilir. Bunları ayarlarda yeniden belirleyin."),
         ("nd-install-proxy-stays", "Kurulum proxy'yi devralmaz, bir yönetici onu sonra ayarlarda belirler."),
-        ("nd-install-proxy-left", "Buna proxy de dahildir."),
+        ("nd-install-proxy-left", "Proxy'niz devralınmadı. Bir yönetici onu Ayarlar > Sunucu altında girebilir."),
         ("nd-install-proxy-taken", "Bu bilgisayarın bağlantıları {} proxy'si üzerinden geçer."),
         ("nd-join", "Katıl"),
         ("nd-join-a-server", "Bir sunucuya katıl"),

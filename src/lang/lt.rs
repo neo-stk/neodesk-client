@@ -850,7 +850,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "Diegiant nebuvo perimtas nuolatinis slaptažodis ir kiti užrakinti nustatymai, nes juos gali nustatyti tik administratorius. Nustatykite juos iš naujo nustatymuose."),
         ("nd-install-locks-2fa-left", "Diegiant nebuvo perimtas nuolatinis slaptažodis, dviejų veiksnių autentifikavimas ir kiti užrakinti nustatymai, nes juos gali nustatyti tik administratorius. Nustatykite juos iš naujo nustatymuose."),
         ("nd-install-proxy-stays", "Diegiant įgaliotasis serveris neperimamas, administratorius jį vėliau nustato nustatymuose."),
-        ("nd-install-proxy-left", "Tai taikoma ir įgaliotajam serveriui."),
+        ("nd-install-proxy-left", "Jūsų įgaliotasis serveris nebuvo perimtas. Administratorius gali jį įvesti skiltyje Nustatymai > Serveris."),
         ("nd-install-proxy-taken", "Šio kompiuterio ryšiai eina per įgaliotąjį serverį {}."),
         ("nd-join", "Prijungti"),
         ("nd-join-a-server", "Prijungti prie serverio"),

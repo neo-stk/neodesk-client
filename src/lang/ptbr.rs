@@ -850,7 +850,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "A instalação não manteve a senha permanente e outras configurações bloqueadas, porque só um administrador pode defini-las. Defina-as novamente nas configurações."),
         ("nd-install-locks-2fa-left", "A instalação não manteve a senha permanente, a autenticação em duas etapas e outras configurações bloqueadas, porque só um administrador pode defini-las. Defina-as novamente nas configurações."),
         ("nd-install-proxy-stays", "A instalação não mantém o proxy, um administrador o define depois nas configurações."),
-        ("nd-install-proxy-left", "Isso inclui o proxy."),
+        ("nd-install-proxy-left", "Seu proxy não foi mantido. Um administrador pode inseri-lo em Configurações > Servidor."),
         ("nd-install-proxy-taken", "As conexões deste computador passam pelo proxy {}."),
         ("nd-join", "Ingressar"),
         ("nd-join-a-server", "Ingressar em um servidor"),

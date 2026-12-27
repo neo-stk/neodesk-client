@@ -914,7 +914,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "Installasjonen overtok ikke det permanente passordet og andre låste innstillinger, fordi bare en administrator kan sette dem. Sett dem på nytt i innstillingene."),
         ("nd-install-locks-2fa-left", "Installasjonen overtok ikke det permanente passordet, tofaktorautentiseringen og andre låste innstillinger, fordi bare en administrator kan sette dem. Sett dem på nytt i innstillingene."),
         ("nd-install-proxy-stays", "Installasjonen overtar ikke proxyen, en administrator setter den etterpå i innstillingene."),
-        ("nd-install-proxy-left", "Det gjelder også proxyen."),
+        ("nd-install-proxy-left", "Proxyen din ble ikke overtatt. En administrator kan skrive den inn under Innstillinger > Server."),
         ("nd-install-proxy-taken", "Tilkoblingene til denne datamaskinen går gjennom proxyen {}."),
         ("nd-join", "Bli med"),
         ("nd-join-a-server", "Bli med i en server"),

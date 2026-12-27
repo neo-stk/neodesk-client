@@ -852,7 +852,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "Die Installation hat das permanente Passwort und andere gesperrte Einstellungen nicht übernommen, weil nur ein Administrator sie festlegen darf. Lege sie in den Einstellungen noch einmal fest."),
         ("nd-install-locks-2fa-left", "Die Installation hat das permanente Passwort, die Zwei-Faktor-Authentifizierung und andere gesperrte Einstellungen nicht übernommen, weil nur ein Administrator sie festlegen darf. Lege sie in den Einstellungen noch einmal fest."),
         ("nd-install-proxy-stays", "Die Installation übernimmt den Proxy nicht, ein Administrator legt ihn danach in den Einstellungen fest."),
-        ("nd-install-proxy-left", "Dazu gehört auch der Proxy."),
+        ("nd-install-proxy-left", "Dein Proxy wurde nicht übernommen. Ein Administrator kann ihn unter Einstellungen > Server eintragen."),
         ("nd-install-proxy-taken", "Die Verbindungen dieses Computers laufen über den Proxy {}."),
         ("nd-join", "Beitreten"),
         ("nd-join-a-server", "Server beitreten"),

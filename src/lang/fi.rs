@@ -850,7 +850,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "Asennus ei siirtänyt pysyvää salasanaa eikä muita lukittuja asetuksia, koska vain järjestelmänvalvoja voi määrittää ne. Määritä ne uudelleen asetuksissa."),
         ("nd-install-locks-2fa-left", "Asennus ei siirtänyt pysyvää salasanaa, kaksivaiheista todennusta eikä muita lukittuja asetuksia, koska vain järjestelmänvalvoja voi määrittää ne. Määritä ne uudelleen asetuksissa."),
         ("nd-install-proxy-stays", "Asennus ei siirrä välityspalvelinta, järjestelmänvalvoja määrittää sen sen jälkeen asetuksissa."),
-        ("nd-install-proxy-left", "Tämä koskee myös välityspalvelinta."),
+        ("nd-install-proxy-left", "Välityspalvelintasi ei siirretty. Järjestelmänvalvoja voi lisätä sen kohdassa Asetukset > Palvelin."),
         ("nd-install-proxy-taken", "Tämän tietokoneen yhteydet kulkevat välityspalvelimen {} kautta."),
         ("nd-join", "Liity"),
         ("nd-join-a-server", "Liity palvelimeen"),

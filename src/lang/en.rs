@@ -347,7 +347,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "The install didn't take over the permanent password and other locked settings, because only an administrator may set them. Set them again in the settings."),
         ("nd-install-locks-2fa-left", "The install didn't take over the permanent password, two-factor authentication and other locked settings, because only an administrator may set them. Set them again in the settings."),
         ("nd-install-proxy-stays", "The install doesn't take over the proxy, an administrator sets it in the settings afterwards."),
-        ("nd-install-proxy-left", "That includes the proxy."),
+        ("nd-install-proxy-left", "Your proxy wasn't taken over. An administrator can enter it under Settings > Server."),
         ("nd-install-proxy-taken", "This computer's connections go through the proxy {}."),
         ("nd-join", "Join"),
         ("nd-join-a-server", "Join a server"),

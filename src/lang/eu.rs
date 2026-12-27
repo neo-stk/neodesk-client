@@ -850,7 +850,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-locks-left", "Instalazioak ez ditu betirako pasahitza eta blokeatutako beste ezarpenak hartu, administratzaile batek bakarrik ezar ditzakeelako. Ezarri berriro ezarpenetan."),
         ("nd-install-locks-2fa-left", "Instalazioak ez ditu betirako pasahitza, bi faktoreko autentifikazioa eta blokeatutako beste ezarpenak hartu, administratzaile batek bakarrik ezar ditzakeelako. Ezarri berriro ezarpenetan."),
         ("nd-install-proxy-stays", "Instalazioak ez du proxya hartzen, administratzaile batek ezartzen du gero ezarpenetan."),
-        ("nd-install-proxy-left", "Horrek proxya ere barne hartzen du."),
+        ("nd-install-proxy-left", "Zure proxya ez da hartu. Administratzaile batek hemen sar dezake: Ezarpenak > Zerbitzaria."),
         ("nd-install-proxy-taken", "Ordenagailu honen konexioak {} proxytik igarotzen dira."),
         ("nd-join", "Batu"),
         ("nd-join-a-server", "Batu zerbitzari batera"),
