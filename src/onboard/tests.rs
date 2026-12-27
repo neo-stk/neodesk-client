@@ -3101,6 +3101,27 @@ fn only_a_root_desktop_join_from_an_https_link_manages_the_computer() {
     assert_eq!(managed_join(true, false, true, true, true), Ordinary);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn the_needs_https_hint_shows_only_for_a_desktop_as_root_that_did_not_manage() {
+    use super::{managed_join, managing_desktop_as_root, ManagedJoin::*};
+    // The hint prints when the join did not manage and this is a Desktop as
+    // root. Args: headless, companion, root, has_console, console_https.
+    let hint = |h, c, r, hc, s| managed_join(h, c, r, hc, s) == Ordinary && managing_desktop_as_root(h, c, r);
+    // Desktop as root from an http link or a bare code: the hint.
+    assert!(hint(false, false, true, true, false));
+    assert!(hint(false, false, true, false, false));
+    // Desktop as root from an https link: manages, so the managed notice, not the hint.
+    assert_eq!(managed_join(false, false, true, true, true), Manage);
+    assert!(!hint(false, false, true, true, true));
+    // A Companion as root, https or http: nothing (its one-line install joins this way everywhere).
+    assert!(!hint(false, true, true, true, true));
+    assert!(!hint(false, true, true, true, false));
+    // Not root, and Headless: no hint.
+    assert!(!hint(false, false, false, true, false));
+    assert!(!hint(true, false, true, true, false));
+}
+
 /// A join that moves a managed desktop to another server counts as a change,
 /// so --join points to --service-key instead of showing a key that may still
 /// be the former server's. A fresh join or the same server does not.

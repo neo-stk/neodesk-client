@@ -2667,6 +2667,15 @@ fn managed_join(headless: bool, companion: bool, root: bool, has_console: bool, 
     }
 }
 
+/// The context a managing join needs: a Desktop (not Headless, not a
+/// Companion) as root. The pre-join refusal and the "needs https to manage"
+/// hint both use it, so a Companion — whose one-line install joins as root on
+/// every server — gets neither.
+#[cfg(target_os = "linux")]
+fn managing_desktop_as_root(headless: bool, companion: bool, root: bool) -> bool {
+    !headless && !companion && root
+}
+
 /// Whether this Desktop is already managed: a Desktop install file names a
 /// server of its own.
 #[cfg(target_os = "linux")]
@@ -2722,20 +2731,20 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
     // computer from the server the link names. An http link or a bare code
     // joins as before.
     #[cfg(target_os = "linux")]
+    let (headless, companion, root) =
+        (crate::headless::ENABLED, is_companion_package(), crate::core_main::is_root());
+    #[cfg(target_os = "linux")]
     let managed = managed_join(
-        crate::headless::ENABLED,
-        is_companion_package(),
-        crate::core_main::is_root(),
+        headless,
+        companion,
+        root,
         invite.console.is_some(),
         invite.console.as_ref().map_or(false, |c| c.https),
     );
     // This computer is managed already and this join would not manage it:
     // refuse before the code is spent, and leave the managing file as it is.
     #[cfg(target_os = "linux")]
-    if managed == ManagedJoin::Ordinary
-        && !crate::headless::ENABLED
-        && crate::core_main::is_root()
-        && is_already_managed()
+    if managed == ManagedJoin::Ordinary && managing_desktop_as_root(headless, companion, root) && is_already_managed()
     {
         say_to(
             "This computer is managed by its server. Leave that first: sudo neodesk --leave-server.",
@@ -2803,13 +2812,11 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
                     );
                 }
             }
-            // A root Desktop join that did not manage: say what a managing join
-            // needs.
+            // A Desktop-as-root join that did not manage: say what a managing
+            // join needs. Not for a Companion, whose one-line install joins
+            // this way on every server.
             #[cfg(target_os = "linux")]
-            if managed == ManagedJoin::Ordinary
-                && !crate::headless::ENABLED
-                && crate::core_main::is_root()
-            {
+            if managed == ManagedJoin::Ordinary && managing_desktop_as_root(headless, companion, root) {
                 say("This computer isn't managed by the server: that needs a join link that starts with https://.");
             }
             None
