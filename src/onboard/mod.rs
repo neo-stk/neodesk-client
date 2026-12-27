@@ -1486,8 +1486,10 @@ fn joined_line(answered: &Console, device_name: &str, id: &str) -> String {
 /// the server process when one runs, and hands it the device token. An
 /// administrator allows the server with it when it is [`vouched`] for.
 fn apply_join(joined: &Joined, device_id: &str, answered: &Console, vouched: bool) -> Result<(), OnboardError> {
-    crate::server_rights::note_way(&joined.server.key, vouched);
-    take_join_options(join_changes(joined, answered), vouched)?;
+    let mut changes = join_changes(joined, answered);
+    let (name, value) = crate::server_rights::way(&joined.server.key, vouched);
+    changes.push((name.to_owned(), value));
+    take_join_options(changes, vouched)?;
     #[cfg(windows)]
     companion::follow_move();
     let api = crate::get_api_server(

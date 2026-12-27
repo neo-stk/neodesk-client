@@ -3129,7 +3129,7 @@ fn a_join_with_a_key_counts_only_at_the_server_that_has_it() {
     };
     const API: &str = "http://10.0.0.5:21121";
     // Without what a test before this one left there
-    crate::server_rights::note_way(KEY, true);
+    Config::set_option(crate::server_rights::OVER_HTTP.to_owned(), String::new());
     let before = stored();
     for (key, api, both) in [(OTHER, None, [KEY, OTHER]), (KEY, Some(API), ["http://127.0.0.1:21121", API])] {
         let why = match join(key, api) {
@@ -3151,6 +3151,8 @@ fn a_join_with_a_key_counts_only_at_the_server_that_has_it() {
             super::accept_asked(joined, answered, &asked, None)
         }).unwrap();
         assert_eq!(Config::get_option(crate::server_rights::OPTION), allowed);
+        // Kept with the server's settings: whoever allows it later is told
+        assert_eq!(crate::server_rights::came_over_http(KEY), allowed != KEY);
     }
 
     let with = |args: &[&str], link: bool| {
@@ -3407,13 +3409,17 @@ fn the_offer_after_quick_support_knows_how_its_server_was_reached() {
 /// another way, or the one of a Companion that is installed.
 #[test]
 fn the_companions_package_asks_about_a_server_joined_over_plain_http() {
-    use crate::server_rights::note_way;
     let _turn = crate::ipc::device_key_tests::lock();
-    note_way("MINE", false);
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    let joined = |https: bool| {
+        let (name, value) = crate::server_rights::way("MINE", https);
+        hbb_common::config::Config::set_option(name.to_owned(), value);
+    };
+    joined(false);
     assert!(super::install_asks_about_server("MINE", false));
     assert!(!super::install_asks_about_server("MINE", true));
     assert!(!super::install_asks_about_server("GIVEN", false));
-    note_way("MINE", true);
+    joined(true);
     assert!(!super::install_asks_about_server("MINE", false));
 }
 
@@ -3430,7 +3436,8 @@ fn the_offer_on_a_mac_leaves_out_a_server_joined_over_plain_http() {
         Config::set_option(name.to_owned(), value.to_owned());
     }
     for https in [false, true] {
-        crate::server_rights::note_way(KEY, https);
+        let (name, value) = crate::server_rights::way(KEY, https);
+        Config::set_option(name.to_owned(), value);
         assert_eq!(super::mac_managed_file(false).is_some(), https);
     }
 }

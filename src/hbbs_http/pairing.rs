@@ -302,13 +302,14 @@ async fn pair_with_code_blocking(server: String, code: String, device_id: String
     pair_with_code(&server, &code, device_id).await
 }
 
-/// Remembers how the server in the `options` of a pairing came: by its key, and
-/// without one by the key that stays, whose addresses are now from plain HTTP.
-fn note_way(options: &[(&'static str, String)], vouched: bool) {
+/// The option that says how the server in the `options` of a pairing came: by its
+/// key, and without one by the key that stays, whose addresses are now from plain
+/// HTTP.
+fn way(options: &[(&'static str, String)], vouched: bool) -> Option<(&'static str, String)> {
     match options.iter().find(|(name, _)| *name == keys::OPTION_KEY) {
-        Some((_, key)) => crate::server_rights::note_way(key, vouched),
-        None if vouched => {}
-        None => crate::server_rights::note_way(&hbb_common::config::Config::get_option(keys::OPTION_KEY), false),
+        Some((_, key)) => Some(crate::server_rights::way(key, vouched)),
+        None if vouched => None,
+        None => Some(crate::server_rights::way(&hbb_common::config::Config::get_option(keys::OPTION_KEY), false)),
     }
 }
 
@@ -321,9 +322,9 @@ pub fn pair_and_apply(server: String, code: String) -> PairResult {
     let device_id = crate::ipc::get_id();
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let device_id = hbb_common::config::Config::get_id();
-    let pairing = pair_with_code_blocking(server, code, device_id);
+    let mut pairing = pair_with_code_blocking(server, code, device_id);
     if pairing.result.ok {
-        note_way(&pairing.options, pairing.vouched);
+        pairing.options.extend(way(&pairing.options, pairing.vouched));
         crate::ui_interface::set_paired_server(pairing.options, pairing.vouched);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let send = |payload: String| {
@@ -619,7 +620,7 @@ mod tests {
         Config::set_option(keys::OPTION_KEY.to_owned(), "MINE".to_owned());
         let relay = [(keys::OPTION_RELAY_SERVER, "desk.example".to_owned())];
         let named = [(keys::OPTION_KEY, "NEW".to_owned())];
-        crate::server_rights::note_way("MINE", true);
+        Config::set_option(crate::server_rights::OVER_HTTP.to_owned(), String::new());
         for (options, vouched, over_http) in [
             (&relay, true, ""),
             (&relay, false, "MINE"),
@@ -627,7 +628,9 @@ mod tests {
             (&named, false, "NEW"),
             (&named, true, ""),
         ] {
-            note_way(options, vouched);
+            if let Some((name, value)) = way(options, vouched) {
+                Config::set_option(name.to_owned(), value);
+            }
             assert_eq!(["MINE", "NEW"].map(came_over_http), ["MINE", "NEW"].map(|key| key == over_http), "{options:?} {vouched}");
         }
     }

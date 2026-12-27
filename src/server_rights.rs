@@ -257,23 +257,43 @@ pub fn import_allows(by_administrator: bool, noted: &str, key: &str) -> bool {
     by_administrator && (noted.trim().is_empty() || is_granted(noted, key))
 }
 
-/// The local option with the key of the server this person last joined or paired
-/// with over plain HTTP.
-const OVER_HTTP: &str = "nd-server-over-http";
+/// The option with the key of the server that was last joined or paired with over
+/// plain HTTP. It is kept with the server's other settings, so the window and an
+/// administrator's command read the same, whichever of them joined.
+pub const OVER_HTTP: &str = "nd-server-over-http";
 
-/// Remembers how the `key` of a joined server came.
-pub fn note_way(key: &str, https: bool) {
-    let noted = if https { "" } else { key.trim() };
-    if LocalConfig::get_option(OVER_HTTP) != noted {
-        LocalConfig::set_option(OVER_HTTP.to_owned(), noted.to_owned());
-    }
+/// The option a join or a pairing sets beside the server's: how its `key` came.
+pub fn way(key: &str, https: bool) -> (&'static str, String) {
+    (OVER_HTTP, if https { String::new() } else { key.trim().to_owned() })
 }
 
 /// Whether the server with `key` was joined over plain HTTP: whoever installs
 /// the Companion for it is asked.
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 pub fn came_over_http(key: &str) -> bool {
-    !key.trim().is_empty() && LocalConfig::get_option(OVER_HTTP) == key.trim()
+    over_http_in(&Config::get_options(), key)
+}
+
+/// [`came_over_http`] by the `options` of what keeps the settings.
+fn over_http_in(options: &HashMap<String, String>, key: &str) -> bool {
+    !key.trim().is_empty() && options.get(OVER_HTTP).is_some_and(|noted| noted == key.trim())
+}
+
+/// Puts the note of how the server came ([`OVER_HTTP`]) back in `sent` as the
+/// service has it in `current`, for a process that may not change locked options, as
+/// long as the server's key stays. It may add the note along with a new address.
+pub fn keep_way(sent: &mut HashMap<String, String>, current: &HashMap<String, String>) {
+    let get = |options: &HashMap<String, String>, name: &str| options.get(name).map_or("", |v| v.trim()).to_owned();
+    let same = |name: &str| get(sent, name) == get(current, name);
+    let moved = !crate::settings_lock::SERVER_OPTIONS.iter().all(|name| same(name));
+    let adds = moved && over_http_in(sent, &get(current, OPTION_KEY));
+    if !same(OPTION_KEY) || adds {
+        return;
+    }
+    match current.get(OVER_HTTP) {
+        Some(noted) => sent.insert(OVER_HTTP.to_owned(), noted.clone()),
+        None => sent.remove(OVER_HTTP),
+    };
 }
 
 /// The server an administrator is shown, as the settings name it. It is handed
@@ -343,12 +363,12 @@ impl Shown {
 
     /// Whether the server at the shown address proves over HTTPS that it has
     /// the shown key. Without it anybody on the way can answer for the
-    /// address, and nothing says whose key it is. That goes for a key this person
-    /// last got over plain HTTP too: its address came with it.
+    /// address, and nothing says whose key it is. That goes for a key that last
+    /// came over plain HTTP too: its address came with it.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[tokio::main(flavor = "current_thread")]
     pub async fn confirmed(&self) -> bool {
-        if came_over_http(&self.key) {
+        if over_http_in(&crate::ipc::get_options_async().await, &self.key) {
             return false;
         }
         match crate::hbbs_http::neodesk::check_server_key(&self.api, &self.key).await {
@@ -666,16 +686,12 @@ mod tests {
 
     #[test]
     fn the_way_of_the_last_join_is_known_by_its_key() {
-        let _turn = crate::ipc::device_key_tests::lock();
-        let before = LocalConfig::get_option(OVER_HTTP);
-        note_way("MINE", false);
-        assert!(came_over_http("MINE") && !came_over_http("OTHER"));
+        let after = |key: &str, https: bool| HashMap::from([way(key, https)].map(|(name, value)| (name.to_owned(), value)));
+        let joined = after("MINE", false);
+        assert!(over_http_in(&joined, "MINE") && !over_http_in(&joined, "OTHER"));
         // The same server over HTTPS, and one without a key
-        note_way("MINE", true);
-        assert!(!came_over_http("MINE"));
-        note_way("", false);
-        assert!(!came_over_http(""));
-        LocalConfig::set_option(OVER_HTTP.to_owned(), before);
+        assert!(!over_http_in(&after("MINE", true), "MINE"));
+        assert!(!over_http_in(&after("", false), ""));
     }
 
     /// The server of a person changes between the moment an administrator's
