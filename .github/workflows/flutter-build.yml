@@ -1563,6 +1563,10 @@ jobs:
           dockerRunArgs: |
             --volume "${PWD}:/workspace"
             --volume "/opt/artifacts:/opt/artifacts"
+            --env NEODESK_RELEASE_VERSION
+            --env NEODESK_GENERIC_SUPPORT
+            --env NEODESK_SUPPORT_CONFIG_B64
+            --env NEODESK_COMPANION_VERSION
           shell: /bin/bash
           install: |
             apt-get -o Acquire::Retries=3 update -y
@@ -1631,8 +1635,11 @@ jobs:
               export JOBS=""
             fi
             echo $JOBS
-            # The container doesn't see the job's environment.
-            export NEODESK_RELEASE_VERSION="${{ inputs.version }}"
+            # The build variables the code, build.py and Flutter read come in
+            # through dockerRunArgs --env (above), from the job's environment,
+            # not pasted here, so the Companion's config and version reach cargo
+            # on Linux too (NEODESK_GENERIC_SUPPORT, NEODESK_SUPPORT_CONFIG_B64,
+            # NEODESK_COMPANION_VERSION, NEODESK_RELEASE_VERSION).
             # The .so built on the runner; build.py checks it comes from the pinned checkout.
             export DRMTAP_PREBUILT_DIR=/workspace/third_party/libdrmtap/build-pkg
             if [[ "${{ inputs.quick }}" == true ]]; then

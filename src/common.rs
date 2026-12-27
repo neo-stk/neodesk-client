@@ -3217,6 +3217,19 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
 const EMBEDDED_SUPPORT_CONFIG_B64: Option<&str> = option_env!("NEODESK_SUPPORT_CONFIG_B64");
 const GENERIC_SUPPORT_BUILD: Option<&str> = option_env!("NEODESK_GENERIC_SUPPORT");
 
+/// A marker kept in the compiled library so a build check can read what kind of
+/// build this is (build.rs sets `companion_build` from the same two variables
+/// as [`is_generic_support_client`] and [`has_embedded_support_config`]). It
+/// catches a Companion build that came out as Desktop because its variables
+/// never reached cargo (e.g. the Linux container not seeing the job's
+/// environment). Only the chosen branch is compiled, so the library carries one.
+#[cfg(companion_build)]
+#[used]
+pub(crate) static BUILD_KIND_MARKER: &[u8] = b"NEODESK_BUILD_KIND=companion";
+#[cfg(not(companion_build))]
+#[used]
+pub(crate) static BUILD_KIND_MARKER: &[u8] = b"NEODESK_BUILD_KIND=desktop";
+
 /// Returns true for the GitHub-built generic Companion. It is permanently
 /// incoming-only, but receives its server endpoints during first-run pairing.
 pub fn is_generic_support_client() -> bool {
