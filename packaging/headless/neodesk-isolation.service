@@ -1,10 +1,11 @@
 # A change to this unit must also work with the version before it: an update
 # that fails goes back to the previous program, which then runs under this unit.
 #
-# NeoDesk's isolation at boot: while the device's IT isolates this
-# computer, the service saves its nftables rules to the script below on
-# every change and removes it on the release. This unit loads them before
-# any network interface comes up; the service takes over once it runs.
+# NeoDesk's isolation at boot: while the device's IT isolates this computer,
+# the service saves its nftables rules to the script below on every change and
+# removes it on the release. This unit loads them before any network interface
+# comes up; the service takes over once it runs. It is shared by NeoDesk
+# Headless and by a managed NeoDesk Desktop, which isolate the same way.
 #
 # The folder and the script are root's alone (another account on the host,
 # such as the NeoDesk server's, can't put a script there); the unit loads
@@ -12,7 +13,7 @@
 # else. It runs after nftables.service and firewalld.service, whose start
 # flushes the ruleset.
 [Unit]
-Description=NeoDesk Headless isolation before the network
+Description=NeoDesk isolation before the network
 Documentation=https://neode.sk/docs/console/servers-without-a-desktop
 DefaultDependencies=no
 Before=network-pre.target

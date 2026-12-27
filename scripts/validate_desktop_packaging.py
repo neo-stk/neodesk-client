@@ -98,6 +98,15 @@ for relative in PACKAGE_SCRIPTS:
         if re.search(r"(^|[\s;&|(])(systemctl|update-desktop-database|fc-cache)(\s|$)", code) and not GUARDED.search(code):
             failures.append(f"{relative}:{number}: add >/dev/null 2>&1 || : to {code!r}")
 
+# The boot-isolation unit ships with both products, each build from its own
+# copy; they must stay byte-identical so a switch between the products keeps
+# the same unit.
+if exists("res/neodesk-isolation.service") and exists("packaging/headless/neodesk-isolation.service"):
+    if read("res/neodesk-isolation.service") != read("packaging/headless/neodesk-isolation.service"):
+        failures.append(
+            "res/neodesk-isolation.service and packaging/headless/neodesk-isolation.service differ"
+        )
+
 service = read("res/neodesk.service") if exists("res/neodesk.service") else ""
 require("res/neodesk.service", service, "ExecStart=/usr/bin/neodesk --service")
 # The service's processes in the person's session leave its control group
