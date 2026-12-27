@@ -9469,6 +9469,27 @@ fn id_whitelist_allows(id_whitelist: &[String], my_id: &str) -> bool {
         .any(|x| wildcard_match(x, my_id) || wildcard_match(x, bare_id))
 }
 
+/// The ID in an entry of the allowed IDs, without the server it can name.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn id_of_rule(entry: &str) -> &str {
+    entry.split('@').next().unwrap_or(entry)
+}
+
+/// Whether an entry of the allowed IDs is an ID, or a pattern of one: with a
+/// character in place of each wildcard it is an ID ([`is_id_to_connect_to`]).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn is_id_rule(entry: &str) -> bool {
+    is_id_to_connect_to(&id_of_rule(entry).replace(['*', '?'], "0"))
+}
+
+/// Whether an entry of the allowed IDs lets everybody in: its ID has nothing but
+/// wildcards.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn is_id_rule_for_everybody(entry: &str) -> bool {
+    let id = id_of_rule(entry);
+    !id.is_empty() && id.chars().all(|c| matches!(c, '*' | '?'))
+}
+
 // Drop `keys` whose last failure (`.0`, in minutes) is at least `window` old. A backwards
 // clock gives a negative age and keeps the entry, so it never widens access.
 fn decay_stale_failures(
