@@ -3102,12 +3102,17 @@ fn only_a_root_desktop_join_from_a_link_manages_the_computer() {
 #[test]
 fn a_join_to_another_server_is_a_change() {
     use super::{install_file::InstallFile, join_changes_server};
-    let desktop = |server: &str| InstallFile::parse(&format!("product=desktop\nserver={server}\nkey=k"));
-    assert!(join_changes_server(&desktop("a.example.com:21116"), "b.example.com:21116"), "A to B");
-    assert!(!join_changes_server(&desktop("a.example.com:21116"), "a.example.com:21116"), "same server");
-    assert!(!join_changes_server(&desktop(""), "b.example.com:21116"), "no former server");
+    let desktop =
+        |server: &str, key: &str| InstallFile::parse(&format!("product=desktop\nserver={server}\nkey={key}"));
+    let a = desktop("a.example.com:21116", "key-a");
+    assert!(join_changes_server(&a, "b.example.com:21116", "key-b"), "A to B");
+    assert!(!join_changes_server(&a, "a.example.com:21116", "key-a"), "the very same server");
+    // Same address but a new key (a server set up anew): the service makes a
+    // new key, so it is a change.
+    assert!(join_changes_server(&a, "a.example.com:21116", "key-new"), "same address, new key");
+    assert!(!join_changes_server(&desktop("", ""), "b.example.com:21116", "key-b"), "no former server");
     // A Headless or legacy file (no product=desktop) is not this Desktop's.
-    assert!(!join_changes_server(&InstallFile::parse("server=a.example.com:21116\nkey=k"), "b.example.com:21116"));
+    assert!(!join_changes_server(&InstallFile::parse("server=a.example.com:21116\nkey=key-a"), "b.example.com:21116", "key-b"));
 }
 
 /// A Desktop --join run as root marks its install-time file product=desktop

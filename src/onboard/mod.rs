@@ -2676,19 +2676,23 @@ fn managed_join(headless: bool, root: bool, invite_names_console: bool) -> Manag
 fn managed_server_changing(joined: &join::Joined) -> bool {
     crate::headless::install_file_text()
         .map(|text| install_file::InstallFile::parse(&text))
-        .map_or(false, |prior| join_changes_server(&prior, &joined.server.id_server))
+        .map_or(false, |prior| {
+            join_changes_server(&prior, &joined.server.id_server, &joined.server.key)
+        })
 }
 
-/// Whether a managed join to `new_id_server` moves the computer off the server
-/// a prior install file named: the former server's key is then still on disk
-/// until the service replaces it, so its fingerprint must not be shown. A
-/// fresh join (no prior Desktop file) or a re-join of the same server is not a
-/// change.
+/// Whether a managed join moves the computer off the server a prior install
+/// file named: the former server's key is then still on disk until the service
+/// replaces it, so its fingerprint must not be shown. The service decides by
+/// the key (settle_server), so a server set up anew under the same address but
+/// with another key counts as a change too; a different address does as well.
+/// A fresh join (no prior Desktop file) or a re-join of the very same server is
+/// not a change.
 #[cfg(target_os = "linux")]
-fn join_changes_server(prior: &install_file::InstallFile, new_id_server: &str) -> bool {
+fn join_changes_server(prior: &install_file::InstallFile, new_id_server: &str, new_key: &str) -> bool {
     prior.is_desktop()
         && !prior.server.trim().is_empty()
-        && prior.server.trim() != new_id_server.trim()
+        && (prior.key.trim() != new_key.trim() || prior.server.trim() != new_id_server.trim())
 }
 
 /// `--join` with a join link or code: joins, prints the result and exits.
