@@ -32,7 +32,7 @@ use hbb_common::{
 
 use crate::{
     check_port,
-    id_server_udp::{has_new_id, may_confirm, LastKey, NewId, Replies},
+    id_server_udp::{has_new_id, may_confirm, LastKey, NewId, Next, Replies},
     server::{check_zombie, new as new_server, ConnectionMeta, ServerPtr},
 };
 
@@ -686,11 +686,20 @@ impl RendezvousMediator {
                     match n {
                         Some(Ok((bytes, from))) => {
                             if let Ok(msg) = Message::parse_from_bytes(&bytes) {
-                                // Also finds the server's other address
-                                if !replies.count(&from, &msg) {
-                                    continue;
+                                // Also finds the server's further addresses
+                                match replies.take(&from, msg, Instant::now()) {
+                                    Next::Handle(msgs) => {
+                                        for msg in msgs {
+                                            rz.handle_resp(msg.union, Sink::Framed(&mut socket, &addr), &server, &mut update_latency).await?;
+                                        }
+                                    }
+                                    Next::Ask(checks) => {
+                                        // A network that is gone shows at the next registration
+                                        for check in &checks {
+                                            Sink::Framed(&mut socket, &addr).send(check).await.ok();
+                                        }
+                                    }
                                 }
-                                rz.handle_resp(msg.union, Sink::Framed(&mut socket, &addr), &server, &mut update_latency).await?;
                             } else {
                                 log::debug!("Non-protobuf message bytes received: {:?}", bytes);
                             }
@@ -747,8 +756,8 @@ impl RendezvousMediator {
                                 Config::update_latency(&host, 0);
                                 old_latency = 0;
                             }
-                            if let Some(question) = replies.question() {
-                                Sink::Framed(&mut socket, &addr).send(&question).await?;
+                            for check in &replies.unanswered(Instant::now()) {
+                                Sink::Framed(&mut socket, &addr).send(check).await?;
                             }
                         }
                         rz.register_peer(Sink::Framed(&mut socket, &addr)).await?;
@@ -2197,7 +2206,17 @@ mod tests {
     /// A device that registers at `host` over UDP. Tests beside this one
     /// restart the loop; it starts anew then, as in start_all.
     fn device_at(host: String) -> tokio::task::JoinHandle<()> {
-        hbb_common::config::Config::set_key_confirmed(false);
+        use hbb_common::config::Config;
+        // A key made just now is stored by a thread, which takes back the
+        // confirmation of an answer that came sooner
+        let pk = serde_json::json!(Config::get_key_pair().1);
+        for _ in 0..100 {
+            if serde_json::json!(Config::get())["key_pair"][1] == pk {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Config::set_key_confirmed(false);
         super::NEEDS_DEPLOY.store(false, Ordering::SeqCst);
         tokio::spawn(async move {
             loop {
