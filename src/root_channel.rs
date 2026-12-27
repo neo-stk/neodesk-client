@@ -186,6 +186,21 @@ impl Heard {
 /// Whether this system's service takes work over the channel.
 const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
+/// Whether the root channel runs in this build. It serves a managed Desktop,
+/// whose person process can't hold the service key, and the Mac. NeoDesk
+/// Headless runs as root and keeps its own server from its install-time file
+/// over the regular response path, so the channel leaves it alone: it never
+/// pairs a Headless file (Paired::from_file wants a `product=desktop` marker),
+/// and left running its wait_for_server/forget would drop that server and the
+/// isolation in force.
+fn runs_here() -> bool {
+    runs_for(SUPPORTED, crate::headless::ENABLED)
+}
+
+fn runs_for(supported: bool, headless: bool) -> bool {
+    supported && !headless
+}
+
 /// The server the service works for.
 #[derive(Clone, Debug, PartialEq)]
 struct Paired {
@@ -757,7 +772,7 @@ fn unfit() -> Option<String> {
 /// In the background service: asks the paired server for work, for as long
 /// as the service runs.
 pub(crate) fn start_root_service() {
-    if !SUPPORTED {
+    if !runs_here() {
         return;
     }
     let started = std::thread::Builder::new().name("root-channel".to_owned()).spawn(|| {
@@ -965,7 +980,7 @@ fn capabilities_of_service() -> Vec<String> {
 
 /// In the app, before a heartbeat: asks the service how it is.
 pub(crate) async fn refresh() {
-    if !SUPPORTED {
+    if !runs_here() {
         return;
     }
     // On a Mac the person's process asks the service only when it is the
@@ -991,7 +1006,7 @@ pub(crate) async fn refresh() {
 
 /// In the app: the server has work for the service.
 pub(crate) async fn ask_now() {
-    if SUPPORTED {
+    if runs_here() {
         talk(true).await;
     }
 }
@@ -1034,6 +1049,15 @@ pub(crate) fn listed() -> Status {
 mod tests {
     use super::*;
     use hbb_common::sodiumoxide::crypto::secretbox;
+
+    #[test]
+    fn the_root_channel_stays_out_of_headless() {
+        // A managed Desktop and the Mac run it; NeoDesk Headless never does,
+        // so its wait_for_server/forget can't drop its server or isolation.
+        assert!(runs_for(true, false), "a managed Desktop or the Mac runs it");
+        assert!(!runs_for(true, true), "NeoDesk Headless must not run it");
+        assert!(!runs_for(false, false), "an unsupported system does not run it");
+    }
 
     struct Server {
         public: sign::PublicKey,
