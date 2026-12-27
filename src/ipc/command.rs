@@ -26,8 +26,9 @@ const PAUSE: Duration = Duration::from_millis(200);
 pub enum Change {
     /// Options by name; an empty value clears one.
     Options(Vec<(String, String)>),
-    /// The options of a join ([`has_server`]).
-    Join(Vec<(String, String)>),
+    /// The options of a join ([`has_server`]), and whether it allows the
+    /// server: its answer came over HTTPS, or the administrator was asked.
+    Join(Vec<(String, String)>, bool),
     Password(String),
     Id(String),
     UnlockPin(String),
@@ -70,6 +71,10 @@ fn way(service_keeps: bool, service_runs: bool, server_runs: bool) -> Way {
 /// running service or server process doesn't have it.
 #[tokio::main(flavor = "current_thread")]
 pub async fn hand_over(change: Change) -> ResultType<Taken> {
+    // A test changes its own settings, not those of a NeoDesk that runs here
+    #[cfg(test)]
+    return write(&change).map(|_| Taken::File);
+    #[cfg(not(test))]
     hand_over_async(&change).await
 }
 
@@ -104,6 +109,30 @@ pub(crate) async fn hand_over_async(change: &Change) -> ResultType<Taken> {
         return Ok(Taken::Running);
     }
     Ok(Taken::File)
+}
+
+/// The options as what keeps them has them, None when nothing runs. After a
+/// join the service may just start again.
+#[tokio::main(flavor = "current_thread")]
+pub async fn options() -> Option<HashMap<String, String>> {
+    let until = Instant::now() + PATIENCE;
+    while service_runs() || server_runs() {
+        let conn = if service_keeps() && service_runs() {
+            connect_service(1000).await
+        } else {
+            connect(1000, "").await
+        };
+        if let Ok(mut conn) = conn {
+            if let Ok(options) = ask_options(&mut conn).await {
+                return Some(options);
+            }
+        }
+        if Instant::now() >= until {
+            break;
+        }
+        sleep(PAUSE).await;
+    }
+    None
 }
 
 /// Whether the server process answers. On Windows it waits for the one of a
@@ -187,10 +216,9 @@ where
     T: AsyncRead + AsyncWrite + std::marker::Unpin,
 {
     match change {
-        Change::Options(changes) | Change::Join(changes) => {
-            let mut options = ask_options(conn).await?;
-            put(&mut options, changes);
-            say_set(&mut options, changes);
+        Change::Options(changes) | Change::Join(changes, _) => {
+            let current = ask_options(conn).await?;
+            let options = with(change, changes, &current);
             conn.send(&Data::Options(Some(options))).await?;
             match conn.next_timeout(3000).await? {
                 Some(Data::Options(None)) => {}
@@ -270,12 +298,20 @@ fn put(options: &mut HashMap<String, String>, changes: &[(String, String)]) {
     }
 }
 
-/// Says so in `options` when `changes` set the server
-/// (server_rights::SET_KEY).
-fn say_set(options: &mut HashMap<String, String>, changes: &[(String, String)]) {
-    if let Some((_, key)) = changes.iter().find(|(name, _)| name == config::keys::OPTION_KEY) {
-        options.insert(crate::server_rights::SET_KEY.to_owned(), key.clone());
+/// `current` with the `changes` of `change`, and the administrator's word for
+/// the server when they set one (server_rights::say_set).
+fn with(
+    change: &Change,
+    changes: &[(String, String)],
+    current: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut options = current.clone();
+    put(&mut options, changes);
+    if changes.iter().any(|(name, _)| name == config::keys::OPTION_KEY) {
+        let vouched = !matches!(change, Change::Join(_, false));
+        crate::server_rights::say_set(&mut options, current, vouched);
     }
+    options
 }
 
 /// Whether `options` have `changes`: the service keeps what the server or
@@ -314,21 +350,20 @@ pub(crate) fn has_server(options: &HashMap<String, String>, changes: &[(String, 
 
 fn has_change(options: &HashMap<String, String>, change: &Change, changes: &[(String, String)]) -> ResultType<()> {
     match change {
-        Change::Join(_) => has_server(options, changes),
+        Change::Join(..) => has_server(options, changes),
         _ => has(options, changes),
     }
 }
 
 /// Writes `change` to the settings file the service reads at its start. Only
 /// root and LocalSystem have that one as their own.
-fn write(change: &Change) -> ResultType<()> {
+pub(crate) fn write(change: &Change) -> ResultType<()> {
     super::note_held_secrets();
     let taken = match change {
-        Change::Options(changes) | Change::Join(changes) => {
-            let mut options = Config::get_options();
-            put(&mut options, changes);
-            say_set(&mut options, changes);
-            take_options(options);
+        Change::Options(changes) | Change::Join(changes, _) => {
+            // As the service does at its start, while the server is still the one from before
+            crate::server_rights::settle_before_join();
+            take_options(with(change, changes, &Config::get_options()));
             return has_change(&Config::get_options(), change, changes);
         }
         Change::Password(password) => Config::set_permanent_password(password),

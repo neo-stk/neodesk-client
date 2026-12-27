@@ -558,6 +558,51 @@ pub fn set_option(key: String, value: String) {
     }
 }
 
+/// Sets the server of a pairing. A window with administrator rights allows it
+/// when its key came over HTTPS (`vouched`, server_rights::say_set).
+pub fn set_paired_server(changes: Vec<(&'static str, String)>, vouched: bool) {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = vouched;
+        for (key, value) in changes {
+            set_option(key.to_owned(), value);
+        }
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let mut options = OPTIONS.lock().unwrap();
+        let sent = with_paired_server(&options, changes, vouched);
+        *options = sent.clone();
+        crate::server_rights::take_set_key(&mut options);
+        ipc::set_options(sent).ok();
+    }
+}
+
+/// `current` with the `changes` of a pairing, as the window sends them.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn with_paired_server(
+    current: &HashMap<String, String>,
+    changes: Vec<(&'static str, String)>,
+    vouched: bool,
+) -> HashMap<String, String> {
+    let with_key = changes.iter().any(|(key, _)| *key == config::keys::OPTION_KEY);
+    let mut options = current.clone();
+    for (key, value) in changes {
+        // The server's strategy manages it: the service keeps its value (A267)
+        if crate::hbbs_http::sync::is_server_managed(current, key) {
+            log::info!("{key} is managed by the server, not changed");
+        } else if value.is_empty() {
+            options.remove(key);
+        } else {
+            options.insert(key.to_owned(), value);
+        }
+    }
+    if with_key || !vouched {
+        crate::server_rights::say_set(&mut options, current, vouched);
+    }
+    options
+}
+
 #[inline]
 pub fn install_path() -> String {
     #[cfg(windows)]
@@ -1954,6 +1999,30 @@ mod tests {
         online_status_reason_for, trim_video_save_directory,
         validate_windows_service_video_save_directory,
     };
+
+    /// A window with administrator rights says that the server is allowed when
+    /// its key came over HTTPS (server_rights.rs).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn a_pairing_allows_its_server_over_https() {
+        use crate::server_rights::{OPEN, OPTION, SET_KEY};
+        let map = |pairs: &[(&str, &str)]| {
+            pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect()
+        };
+        let paired = |current: &[(&str, &str)], vouched| {
+            let changes = vec![("api-server", "http://desk.example".to_owned()), ("key", "KEY".to_owned())];
+            let sent = super::with_paired_server(&map(current), changes, vouched);
+            assert_eq!(sent["key"], "KEY");
+            sent.get(SET_KEY).cloned()
+        };
+        let allowed = [("api-server", "http://desk.example"), ("key", "KEY"), (OPTION, "KEY")];
+        assert_eq!(paired(&[(OPTION, OPEN)], true).as_deref(), Some("KEY"));
+        assert_eq!(paired(&[(OPTION, OPEN)], false), None);
+        assert_eq!(paired(&allowed, false), None);
+        // The same server at another address
+        let moved = [("api-server", "http://other.example"), ("key", "KEY"), (OPTION, "KEY")];
+        assert_eq!(paired(&moved, false).as_deref(), Some(OPEN));
+    }
 
     #[test]
     fn status_reason_requires_confirmed_registration() {

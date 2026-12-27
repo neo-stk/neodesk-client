@@ -1845,7 +1845,7 @@ fn a_join_without_the_service_fails_before_its_code_is_used() {
     let _files = ConfigFilesGuard::new();
     let _not_holder = NotSecretsHolder::new();
     let console = FakeConsole::start(|_| (500, Value::Null));
-    let result = super::join_with(Some(console.console()), "ABCDEF23", &|_| Ok(()));
+    let result = super::join_with(Some(console.console()), "ABCDEF23", &|_, _| Ok(true));
     assert_eq!(result.err(), Some(OnboardError::NoService));
     assert!(console.requests_to("/api/onboard/join").is_empty(), "the code was sent");
 }
@@ -2991,12 +2991,112 @@ fn a_join_allows_no_server_and_keeps_the_one_from_before() {
         options.remove(OPTION);
         options.insert("key".to_owned(), had.to_owned());
         Config::set_options(options);
-        super::take_join_options(vec![("key".to_owned(), joined.to_owned())]).unwrap();
+        super::take_join_options(vec![("key".to_owned(), joined.to_owned())], true).unwrap();
         assert_eq!(Config::get_option("key"), joined);
         assert_eq!(Config::get_option(OPTION), noted, "{had:?} {joined}");
         // What an administrator's install makes of these settings
         assert_eq!(import_allows(true, &Config::get_option(OPTION), joined), allowed, "{had:?} {joined}");
     }
+}
+
+/// An administrator's join: the console's answer over plain HTTP sets the
+/// server, and `--allow-server` allows it. A server that is allowed already
+/// stays so with its key and API address.
+#[test]
+fn a_join_over_plain_http_leaves_the_server_to_the_administrators_word() {
+    use crate::server_rights::{allow, granted, test_installed, Shown, OPEN, OPTION};
+    use hbb_common::config::Config;
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const OTHER: &str = "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
+    const API: &str = "http://desk.example:21121";
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    let _installed = test_installed(true);
+    let _administrator = crate::core_main::test_administrator();
+    let console = FakeConsole::start(|_| {
+        let server = json!({"id_server": "desk.example", "api_server": API, "key": KEY});
+        (200, json!({"success": true, "server": server, "device_token": "t0k"}))
+    });
+    let joined = block_on(async {
+        let http = Http::new(console.console()).await?;
+        redeem_join(&http, "ABCDEF23", &device(), &[]).await
+    })
+    .unwrap();
+    for (noted, key, api, https, allowed) in [
+        (OPEN, "", "", false, false),
+        (OPEN, "", "", true, true),
+        (KEY, KEY, API, false, true),
+        (OTHER, OTHER, API, false, false),
+        (KEY, KEY, "http://other.example:21121", false, false),
+        (OTHER, OTHER, API, true, true),
+        // Before the service started for the first time
+        ("", "", "", false, false),
+        ("", KEY, API, false, true),
+    ] {
+        let mut options = Config::get_options();
+        for (name, value) in [
+            ("custom-rendezvous-server", "desk.example"),
+            ("key", key),
+            ("api-server", api),
+            (OPTION, noted),
+        ] {
+            options.insert(name.to_owned(), value.to_owned());
+        }
+        Config::set_options(options);
+        let answered = Console { https, ..console.console() };
+        super::apply_join(&joined, "123456789", &answered, https).unwrap();
+        assert_eq!(Config::get_option("key"), KEY);
+        crate::server_rights::settle_before_ipc(crate::POSTFIX_SERVICE);
+        assert_eq!(granted(), allowed, "{noted:?} {key:?} {api} {https}");
+        assert_eq!(Config::get_option(OPTION), if allowed { KEY } else { OPEN });
+        assert!(super::server_to_compare(&Config::get_options()).starts_with(&format!("Server: {API}\nKey: {KEY}\n")));
+        assert!(allow(&Shown::of(&Config::get_options()).unwrap().to_text()));
+        assert!(granted());
+    }
+    assert_eq!(super::server_to_compare(&HashMap::new()), "");
+}
+
+/// Where a code without a link goes after a join: to the console the answer
+/// named, but over plain HTTP to none that says https.
+#[test]
+fn a_later_code_goes_to_the_console_as_it_answered() {
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    const LINK: &str = "http://10.0.0.5:3375";
+    for (link, named, known) in [
+        (LINK, "https://desk.example", Some(LINK)),
+        (LINK, "https://10.0.0.5:5443", Some(LINK)),
+        (LINK, "http://desk.example:3375", Some("http://desk.example:3375")),
+        (LINK, "HTTPS://desk.example", Some(LINK)),
+        (LINK, "desk.example", Some(LINK)),
+        (LINK, "", None),
+        ("https://desk.example", "https://desk.example:8443", Some("https://desk.example:8443")),
+        ("https://desk.example", "http://desk.example", Some("http://desk.example")),
+        ("https://desk.example", "", None),
+    ] {
+        let joined = super::Joined {
+            server: ServerSettings { id_server: "desk.example".to_owned(), ..Default::default() },
+            device_token: "t0k".to_owned(),
+            device_name: String::new(),
+            folder_id: None,
+            console: named.to_owned(),
+        };
+        hbb_common::config::Config::set_options(HashMap::new());
+        let answered = Console::from_base(link).unwrap();
+        super::apply_join(&joined, "123456789", &answered, answered.https).unwrap();
+        assert_eq!(super::known_console().map(|console| console.base()).as_deref(), known, "{link} {named}");
+    }
+}
+
+/// The question after a join over plain HTTP ends by itself.
+#[test]
+fn only_a_yes_in_time_allows_the_joined_server() {
+    let soon = Duration::from_secs(20);
+    let says = |line: Option<&'static str>| super::said_yes(soon, move || line.map(str::to_owned));
+    assert!(says(Some("y\n")) && says(Some(" Yes\r\n")));
+    assert!(!says(Some("n\n")) && !says(Some("\n")) && !says(Some("")) && !says(None));
+    let (_open, never) = std::sync::mpsc::channel::<String>();
+    assert!(!super::said_yes(Duration::from_millis(50), move || never.recv().ok()));
 }
 
 /// neodeskapp/neodesk#1017: the server's decision about unattended access

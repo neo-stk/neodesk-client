@@ -46,6 +46,7 @@ pub use unattended::{Outcome as UnattendedOutcome, Unattended};
 pub use named_caller::NamedCaller;
 
 use std::{
+    collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicI64, Ordering},
         mpsc, Arc, Mutex,
@@ -1180,7 +1181,8 @@ fn show_join_end(end: &JoinEnd) {
 /// Joins the console with `code` and takes over its settings. Blocks; runs
 /// outside any async runtime. With the join, the console that answered.
 fn join_now(console: Option<Console>, code: &str) -> Result<(Joined, Console), OnboardError> {
-    join_if(console, code, &|_| Ok(()))
+    // The scheme of the console counts, also when it sent the join on
+    join_if(console, code, &|_, answered| Ok(answered.https))
 }
 
 /// [`join_now`], which takes over nothing of a server that `accept` refuses.
@@ -1220,8 +1222,10 @@ impl Drop for JoinRun {
     }
 }
 
-/// The last word on the server that answered a join.
-type Accept<'a> = dyn Fn(&Joined) -> Result<(), OnboardError> + 'a;
+/// The last word on the server of a join, with the console that answered:
+/// whether an administrator who joins allows it. True when the answer came over
+/// HTTPS, or after a yes to a question that named the server and its key.
+type Accept<'a> = dyn Fn(&Joined, &Console) -> Result<bool, OnboardError> + 'a;
 
 fn join_with(console: Option<Console>, code: &str, accept: &Accept) -> Result<(Joined, Console), OnboardError> {
     let from_invite = console.is_some();
@@ -1251,13 +1255,13 @@ fn join_with(console: Option<Console>, code: &str, accept: &Accept) -> Result<(J
         .unwrap_or(Err(OnboardError::Server(0)))
     };
     let (joined, answered) = redeem_at(console, from_invite, redeem)?;
-    accept(&joined)?;
+    let vouched = accept(&joined, &answered)?;
     STATE.update(|s| s.join_step = 1);
     #[cfg(any(target_os = "linux", windows))]
     if crate::headless::ENABLED {
         crate::headless::before_join_settings();
     }
-    apply_join(&joined, &device.device_id)?;
+    apply_join(&joined, &device.device_id, &answered, vouched)?;
     #[cfg(any(target_os = "linux", windows))]
     if crate::headless::ENABLED {
         crate::headless::after_join_settings();
@@ -1310,17 +1314,12 @@ fn joined_line(answered: &Console, device_name: &str, id: &str) -> String {
     format!("This computer joined {}{name}. ID: {id}", answered.host_port())
 }
 
-/// Takes over the server settings of a join, in the server process when one
-/// runs, and hands it the device token.
-fn apply_join(joined: &Joined, device_id: &str) -> Result<(), OnboardError> {
-    let mut changes: Vec<(String, String)> = join::option_changes(&joined.server)
-        .into_iter()
-        .map(|(key, value)| (key.to_owned(), value))
-        .collect();
-    if !joined.console.is_empty() {
-        changes.push((OPTION_CONSOLE.to_owned(), joined.console.clone()));
-    }
-    take_join_options(changes)?;
+/// Takes over the server settings of a join that the console `answered`, in
+/// the server process when one runs, and hands it the device token. An
+/// administrator allows the server with it when it is `vouched` for
+/// ([`Accept`]).
+fn apply_join(joined: &Joined, device_id: &str, answered: &Console, vouched: bool) -> Result<(), OnboardError> {
+    take_join_options(join_changes(joined, answered), vouched)?;
     #[cfg(windows)]
     companion::follow_move();
     let api = crate::get_api_server(
@@ -1346,18 +1345,44 @@ fn apply_join(joined: &Joined, device_id: &str) -> Result<(), OnboardError> {
     Ok(())
 }
 
+/// The console to keep from an answer that names one: a code without a link goes
+/// there later. When the answer came over plain HTTP, an https address in it
+/// doesn't count, and the console that `answered` stays.
+fn console_to_keep(named: &str, answered: &Console) -> String {
+    let named = named.trim();
+    let plain = Console::from_base(named).is_some_and(|console| !console.https);
+    if named.is_empty() || answered.https || plain {
+        named.to_owned()
+    } else {
+        answered.base()
+    }
+}
+
+/// The options a join sets that the console `answered`.
+fn join_changes(joined: &Joined, answered: &Console) -> Vec<(String, String)> {
+    let mut changes: Vec<(String, String)> = join::option_changes(&joined.server)
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect();
+    let console = console_to_keep(&joined.console, answered);
+    if !console.is_empty() {
+        changes.push((OPTION_CONSOLE.to_owned(), console));
+    }
+    changes
+}
+
 /// The service was there before the code was used, and no longer answers.
 fn not_saved_without_service() -> OnboardError {
     OnboardError::NotSaved(crate::lang::translate("nd-home-status-no-service".to_owned()))
 }
 
-/// Stores the server of a join. An administrator who joins allows the server
-/// full rights with it, also at the root service of Linux and macOS
+/// Stores the server of a join. When it is `vouched` for, an administrator who
+/// joins allows it full rights, also at the root service of Linux and macOS
 /// (server_rights.rs). Anyone else can't replace the key or the API address of
 /// a server that is allowed.
-fn take_join_options(changes: Vec<(String, String)>) -> Result<(), OnboardError> {
+fn take_join_options(changes: Vec<(String, String)>, vouched: bool) -> Result<(), OnboardError> {
     if crate::core_main::by_administrator() {
-        if let Err(err) = crate::ipc::command::hand_over(crate::ipc::command::Change::Join(changes)) {
+        if let Err(err) = crate::ipc::command::hand_over(crate::ipc::command::Change::Join(changes, vouched)) {
             log::warn!("Join settings not saved: {err}");
             return Err(OnboardError::NotSaved(err.to_string()));
         }
@@ -2585,14 +2610,48 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
         .or_else(known_console)
         .map(|c| c.host_port())
         .unwrap_or_default();
+    let administrator = crate::core_main::by_administrator();
+    let kept = || crate::ipc::command::options().unwrap_or_else(Config::get_options);
+    let before = if administrator { kept() } else { HashMap::new() };
     // An administrator, who names the server in the command
     #[cfg(windows)]
-    if let Some(link) = invite.deep_link().filter(|_| companion::installed() && crate::core_main::is_root()) {
-        companion_move::offer(&link);
+    let link = invite.deep_link().filter(|_| companion::installed() && crate::core_main::is_root());
+    #[cfg(windows)]
+    let agreed = match &invite.console {
+        Some(console) if link.is_some() && !console.https => {
+            companion_move::ask_before_command(console).unwrap_or_else(|err| exit_with(&err, &server))
+        }
+        _ => None,
+    };
+    #[cfg(windows)]
+    if let Some(link) = &link {
+        companion_move::offer(link);
     }
-    match join_now(invite.console, &invite.code) {
+    let accept = |_joined: &Joined, answered: &Console| {
+        #[cfg(windows)]
+        if !answered.https && link.is_some() {
+            return companion_move::allow_for_command(_joined, agreed.as_ref());
+        }
+        Ok(answered.https)
+    };
+    match join_if(invite.console, &invite.code, &accept) {
         Ok((joined, answered)) => {
-            say(&joined_line(&answered, &joined.device_name, &Config::get_id()));
+            let mut text = joined_line(&answered, &joined.device_name, &Config::get_id());
+            let waiting = (administrator && !answered.https).then(kept).filter(crate::server_rights::needs_word);
+            if let Some(options) = waiting {
+                text += &waiting_notice(!crate::server_rights::keeps_allowed(&options, &before));
+                if at_terminal() {
+                    say(&text);
+                    if allow_joined(&options) {
+                        return None;
+                    }
+                    text.clear();
+                } else {
+                    text += &server_to_compare(&options);
+                }
+                text += &format!("To allow it, run: {}", crate::server_rights::command());
+            }
+            say(&text);
             None
         }
         // Its service has a socket that only root reaches
@@ -2603,6 +2662,65 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
         }
         Err(err) => exit_with(&err, &server),
     }
+}
+
+/// What `--join` adds when the server waits for the administrator's word.
+/// `different`: another one was allowed here before.
+fn waiting_notice(different: bool) -> String {
+    let before = if different {
+        "This is a different server than the one that was allowed here before.\n"
+    } else {
+        ""
+    };
+    format!("\n{before}The join went over plain HTTP, so the server can't manage this computer until an administrator allows it.\n")
+}
+
+fn at_terminal() -> bool {
+    use std::io::{stdin, stdout, IsTerminal};
+    stdin().is_terminal() && stdout().is_terminal()
+}
+
+/// What an administrator does with the key they are shown after a join.
+const COMPARE_KEY: &str = "The console shows the server's key under Devices, Add devices, Manual setup. Compare the two.";
+
+/// The server and its key for the output of a join that asks nothing, as
+/// `--allow-server` shows them. "" for one that can't be shown plainly.
+fn server_to_compare(options: &HashMap<String, String>) -> String {
+    crate::server_rights::Shown::of(options)
+        .and_then(|shown| shown.hosts().map(|hosts| format!("Server: {hosts}\nKey: {}\n{COMPARE_KEY}\n", shown.key)))
+        .unwrap_or_default()
+}
+
+/// How long `--join` waits for the answer to its question.
+const ANSWER_WAIT: Duration = Duration::from_secs(120);
+
+/// Shows the administrator the server they joined, as `--allow-server` does,
+/// and asks once. False without a yes.
+fn allow_joined(options: &HashMap<String, String>) -> bool {
+    let shown = crate::server_rights::Shown::of(options);
+    let allowed = crate::core_main::allow_server(shown, |hosts, _, _| {
+        println!("{COMPARE_KEY}");
+        println!("Allow {hosts} to manage this computer and install software on it? Type y and press Enter. Anything else declines, and so does no answer in two minutes.");
+        said_yes(ANSWER_WAIT, || {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).ok().map(|_| line)
+        })
+    });
+    allowed.unwrap_or_else(|err| {
+        println!("{err}");
+        false
+    })
+}
+
+/// Whether the line that `read` waits for is a yes and comes in time. A program
+/// that runs in a hidden console has a terminal, and nobody who answers there.
+fn said_yes(wait: Duration, read: impl FnOnce() -> Option<String> + Send + 'static) -> bool {
+    let (tell, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tell.send(read());
+    });
+    let line = answer.recv_timeout(wait).ok().flatten().unwrap_or_default();
+    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
 /// A support link: runs this process as the quick support app, with the

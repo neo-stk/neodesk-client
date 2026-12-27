@@ -46,6 +46,9 @@ pub const USAGE: &str = "NeoDesk Headless runs as a service and has no window.
   sudo neodesk --enroll --server <host[:port]> --key <key> --token <token> [--api <url>] [--group <folder>]
       Join with an enrollment or rollout token from Devices, Add computers, Device tokens.
       Takes --shell-user and --allow-root-shell too.
+  sudo neodesk --allow-server
+                            Allow the joined server to open the shell and files. A join
+                            over HTTPS and --enroll do that already
   neodesk --get-id          Show this computer's NeoDesk ID
   sudo neodesk --password <password>
                             Set the device password, for servers whose policy asks for it
@@ -64,6 +67,9 @@ elevated PowerShell, in the folder of neodesk.exe.
   .\\neodesk.exe --enroll --server <host[:port]> --key <key> --token <token> [--api <url>] [--group <folder>]
       Join with an enrollment or rollout token from Devices, Add computers, Device tokens.
       Takes --shell-user and --allow-root-shell too.
+  .\\neodesk.exe --allow-server
+                            Allow the joined server to open the shell and files. A join
+                            over HTTPS and --enroll do that already
   .\\neodesk.exe --get-id     Show this computer's NeoDesk ID
   .\\neodesk.exe --password <password>
                             Set the device password, for servers whose policy asks for it
