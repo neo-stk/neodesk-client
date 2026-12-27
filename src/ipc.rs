@@ -2598,11 +2598,13 @@ fn keep_proxy(sent: &mut Config2) {
     }
 }
 
-/// Whether `config` has a proxy.
+/// The address of the proxy in `config`, empty without one.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn has_proxy(config: &Config2) -> bool {
+pub(crate) fn proxy_in(config: &Config2) -> String {
     serde_json::to_value(config)
-        .is_ok_and(|config| config["socks"]["proxy"].as_str().is_some_and(|proxy| !proxy.is_empty()))
+        .ok()
+        .and_then(|config| config["socks"]["proxy"].as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2750,6 +2752,23 @@ pub fn locks_left(two_factor: bool) -> &'static str {
     }
 }
 
+/// Set by a root service that was newly installed for a person with a proxy, see
+/// [`proxy_note`]. The same notice says it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub const OPTION_PROXY_NOTE: &str = "nd-install-proxy";
+
+/// The value of [`OPTION_PROXY_NOTE`]: "left" for a proxy that stayed behind, the
+/// host and port of one that came over.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn proxy_note(proxy: &crate::settings_lock::ProfileProxy) -> Option<&str> {
+    use crate::settings_lock::ProfileProxy;
+    match proxy {
+        ProfileProxy::Unset => None,
+        ProfileProxy::Stays => Some("left"),
+        ProfileProxy::Comes(place) => Some(place),
+    }
+}
+
 /// Sets [`OPTION_LOCKS_LEFT`]. A value that names two-factor authentication
 /// stays.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2784,9 +2803,10 @@ fn takes_a_profile() -> bool {
 /// options, proxy, unlock PIN and stored password. No secret comes this
 /// way; the key pair, the stored password and the secret options are
 /// handed over as [`HandOver::Secrets`]. Unless the profile comes `whole`
-/// ([`comes_whole`]), its proxy and its locked options, the Telegram bot among
-/// them, stay behind, apart from what only narrows (settings_lock.rs
-/// leave_locked). The trusted devices never come this way.
+/// ([`comes_whole`]), its locked options, the Telegram bot among them, stay
+/// behind, apart from what only narrows (settings_lock.rs leave_locked), and its
+/// proxy by the rule of settings_lock.rs profile_proxy. The trusted devices never
+/// come this way.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn take_profile_settings(config: Config, mut config2: Config2, whole: bool) -> bool {
     if !takes_a_profile() {
@@ -2798,10 +2818,26 @@ fn take_profile_settings(config: Config, mut config2: Config2, whole: bool) -> b
     let own_socks = Config::get_socks();
     let own_options = Config2::get().options;
     if !whole {
-        let mut left = own_socks.is_none() && has_proxy(&config2);
-        keep_proxy(&mut config2);
-        left |= crate::settings_lock::leave_locked(&mut config2.options, &own_options);
+        use crate::settings_lock::{leave_locked, profile_proxy, ProfileProxy};
+        let mut left = leave_locked(&mut config2.options, &own_options);
         config2.options.remove(OPTION_LOCKS_LEFT);
+        config2.options.remove(OPTION_PROXY_NOTE);
+        let mut proxy = ProfileProxy::Unset;
+        if own_socks.is_none() {
+            let mut options = config2.options.clone();
+            options.extend(own_options);
+            proxy = profile_proxy(&proxy_in(&config2), &options);
+        }
+        if !matches!(proxy, ProfileProxy::Comes(_)) {
+            keep_proxy(&mut config2);
+        }
+        if let Some(note) = proxy_note(&proxy) {
+            Config::set_option(OPTION_PROXY_NOTE.to_owned(), note.to_owned());
+        }
+        if proxy == ProfileProxy::Stays {
+            left = true;
+            crate::platform::settings_import::say_proxy_stays();
+        }
         if left {
             log::info!("Left the proxy or locked settings of the profile: only an administrator sets them");
             note_locks_left(false);
@@ -5610,6 +5646,7 @@ pub(crate) mod device_key_tests {
             // A note in the profile doesn't come from a person
             let mut config2 = without("");
             config2.options.insert(OPTION_LOCKS_LEFT.to_owned(), "x".to_owned());
+            config2.options.insert(OPTION_PROXY_NOTE.to_owned(), "x".to_owned());
             let answers = ask(
                 postfix,
                 &[
@@ -5639,6 +5676,7 @@ pub(crate) mod device_key_tests {
             assert_eq!(Config::get_option("approve-mode"), if administrator { "password" } else { "" }, "{postfix}");
             assert_eq!(Config::get_socks().is_some(), administrator, "{postfix}: the proxy");
             assert_eq!(Config::get_option(OPTION_LOCKS_LEFT), if administrator { "x" } else { "2fa" }, "{postfix}");
+            assert_eq!(Config::get_option(OPTION_PROXY_NOTE), if administrator { "x" } else { "left" }, "{postfix}");
         }
 
         // The note is there only when something stayed behind
@@ -5657,6 +5695,60 @@ pub(crate) mod device_key_tests {
             assert!(take_profile_settings(Config::default(), config2, false));
             assert_eq!(Config::get_option(OPTION_LOCKS_LEFT), left);
         }
+    }
+
+    /// On a new install the proxy of a person comes with an https API address or
+    /// without a server, and the note has its host and port. The service's own
+    /// address and proxy count first. A whole profile brings it with any address.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_first_install_takes_the_proxy_with_an_https_api() {
+        let _lock = lock();
+        const ID_SERVER: &str = "custom-rendezvous-server";
+        const API: &str = "api-server";
+        let own_api = |address: &str| Config::set_option(API.to_owned(), address.to_owned());
+        for (own, sent, whole, comes) in [
+            ("", vec![(API, "https://desk.example.com"), (ID_SERVER, "desk.example.com")], false, true),
+            ("", vec![(API, "http://desk.example.com"), (ID_SERVER, "desk.example.com")], false, false),
+            ("", vec![(ID_SERVER, "desk.example.com")], false, false),
+            ("", vec![], false, true),
+            ("http://own.example.com", vec![(API, "https://desk.example.com")], false, false),
+            ("https://own.example.com", vec![(API, "http://desk.example.com")], false, true),
+            ("", vec![(API, "http://desk.example.com")], true, true),
+        ] {
+            let _files = ConfigFilesGuard::new();
+            own_key_pair();
+            Config2::set(Config2::default());
+            write_key_pair_to_file(&(Vec::new(), Vec::new()));
+            Config::set_holds_secrets(true);
+            if !own.is_empty() {
+                own_api(own);
+            }
+            let mut config2: Config2 = serde_json::from_value(serde_json::json!({
+                "socks": { "proxy": "socks5://anna:hidden@192.0.2.7:1080", "username": "anna", "password": "hidden" },
+                "options": { "allow-insecure-tls-fallback": "Y" },
+            }))
+            .unwrap();
+            config2.options.extend(sent.iter().map(|(name, value)| (name.to_string(), value.to_string())));
+            assert!(take_profile_settings(Config::default(), config2, whole));
+            let case = format!("{own:?}, {sent:?}, whole {whole}");
+            let socks = Config::get_socks().map(|socks| (socks.username, socks.password));
+            assert_eq!(socks, comes.then(|| ("anna".to_owned(), "hidden".to_owned())), "{case}");
+            let note = if whole { "" } else if comes { "192.0.2.7:1080" } else { "left" };
+            assert_eq!(Config::get_option(OPTION_PROXY_NOTE), note, "{case}");
+            assert_eq!(Config::get_option("allow-insecure-tls-fallback"), if whole { "Y" } else { "" }, "{case}");
+        }
+
+        let _files = ConfigFilesGuard::new();
+        own_key_pair();
+        Config2::set(Config2::default());
+        write_key_pair_to_file(&(Vec::new(), Vec::new()));
+        Config::set_holds_secrets(true);
+        let with = |proxy: &str| -> Config2 { serde_json::from_value(serde_json::json!({ "socks": { "proxy": proxy } })).unwrap() };
+        Config2::set(with("own.example.com:1080"));
+        assert!(take_profile_settings(Config::default(), with("192.0.2.7:1080"), false));
+        assert_eq!(Config::get_socks().unwrap().proxy, "own.example.com:1080");
+        assert_eq!(Config::get_option(OPTION_PROXY_NOTE), "");
     }
 
     /// The settings a person's profile brings don't say whom an administrator

@@ -201,6 +201,72 @@ pub fn leave_locked(options: &mut HashMap<String, String>, own: &HashMap<String,
     left
 }
 
+/// What an install does with the proxy of a person's profile.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileProxy {
+    /// There is none.
+    Unset,
+    /// It comes over. Its host and port.
+    Comes(String),
+    /// It stays behind.
+    Stays,
+}
+
+/// What a new install does with `proxy`, from the profile of a person who is no
+/// administrator, for a service that has the options `options` then. It comes
+/// over when the API address in effect is https, or there is no server.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn profile_proxy(proxy: &str, options: &HashMap<String, String>) -> ProfileProxy {
+    if proxy.trim().is_empty() {
+        return ProfileProxy::Unset;
+    }
+    match proxy_host_and_port(proxy) {
+        Some(place) if api_takes_proxy(options) => ProfileProxy::Comes(place),
+        _ => ProfileProxy::Stays,
+    }
+}
+
+/// Whether the API address in effect with `options` is https, or there is no
+/// server at all. The address is the one the app uses ([`crate::get_api_server`]).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn api_takes_proxy(options: &HashMap<String, String>) -> bool {
+    use hbb_common::config::{DEFAULT_SETTINGS, OVERWRITE_SETTINGS};
+    // As Config::get_option reads them
+    let get = |name: &str| {
+        let fixed = OVERWRITE_SETTINGS.read().unwrap().get(name).cloned();
+        fixed
+            .or_else(|| options.get(name).cloned())
+            .or_else(|| DEFAULT_SETTINGS.read().unwrap().get(name).cloned())
+            .unwrap_or_default()
+    };
+    let (api, id_server) = (get("api-server"), get("custom-rendezvous-server"));
+    if api.is_empty() && crate::get_custom_rendezvous_server(id_server.clone()).is_empty() {
+        return true;
+    }
+    url::Url::parse(&crate::get_api_server(api, id_server))
+        .is_ok_and(|address| address.scheme() == "https" && address.has_host())
+}
+
+/// The host and the port of a proxy as the settings hold it: a URL, or
+/// `host:port` for SOCKS5. None for one that can't be read so.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn proxy_host_and_port(proxy: &str) -> Option<String> {
+    let proxy = proxy.trim();
+    let url = if proxy.contains("://") { proxy.to_owned() } else { format!("socks5://{proxy}") };
+    let url = url::Url::parse(&url).ok()?;
+    let port = match url.scheme() {
+        "http" => 80,
+        "https" => 443,
+        "socks5" => 1080,
+        _ => return None,
+    };
+    let host = url.host_str().filter(|host| !host.is_empty())?;
+    // Nothing but the user and the password has an @ before the host
+    let rest = &url[url::Position::BeforePath..];
+    (!rest.contains('@')).then(|| format!("{host}:{}", url.port().unwrap_or(port)))
+}
+
 /// The names of [`crate::ipc::Data::Config`] writes that change a locked
 /// setting: Change ID, the permanent password and its salt, the unlock PIN
 /// and 2FA.
@@ -455,6 +521,66 @@ mod tests {
                 assert_eq!(leave_locked(&mut sent, &HashMap::new()), !comes, "{name} = {list}: the notice");
                 assert_eq!(sent.contains_key(name), comes, "{name} = {list}");
             }
+        }
+    }
+
+    /// The proxy comes with an https API address in effect, or without a server.
+    /// An address that is made from the ID server is http.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_proxy_comes_with_an_https_api_or_no_server() {
+        let comes = ProfileProxy::Comes("192.0.2.7:1080".to_owned());
+        for (api, id_server, takes) in [
+            ("https://desk.example.com", "desk.example.com", true),
+            ("HTTPS://desk.example.com:21114/", "", true),
+            ("http://desk.example.com", "desk.example.com", false),
+            ("http://desk.example.com:443", "", false),
+            ("desk.example.com", "", false),
+            ("https://", "desk.example.com", false),
+            ("httpsx://desk.example.com", "", false),
+            (" ", "", false),
+            ("", "desk.example.com", false),
+            ("", "desk.example.com:443", false),
+            ("", "https://desk.example.com", false),
+            ("", "", true),
+        ] {
+            let options = options(&[("api-server", api), ("custom-rendezvous-server", id_server)]);
+            let expected = if takes { &comes } else { &ProfileProxy::Stays };
+            assert_eq!(&profile_proxy("192.0.2.7:1080", &options), expected, "{api:?}, {id_server:?}");
+        }
+        assert_eq!(profile_proxy("192.0.2.7:1080", &HashMap::new()), comes);
+        assert_eq!(profile_proxy(" ", &HashMap::new()), ProfileProxy::Unset);
+    }
+
+    /// Host and port, and nothing of the user and the password.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_proxy_is_named_by_its_host_and_port() {
+        for (proxy, place) in [
+            ("192.0.2.7:1080", "192.0.2.7:1080"),
+            ("proxy.example.com", "proxy.example.com:1080"),
+            ("proxy.example.com:3128", "proxy.example.com:3128"),
+            ("anna:hidden@proxy.example.com:3128", "proxy.example.com:3128"),
+            ("socks5://anna:hidden@192.0.2.7", "192.0.2.7:1080"),
+            ("http://anna:hidden@proxy.example.com/hidden?hidden", "proxy.example.com:80"),
+            ("https://anna:hid@den@proxy.example.com:443", "proxy.example.com:443"),
+            ("socks5://[2001:db8::1]:1080", "[2001:db8::1]:1080"),
+        ] {
+            assert_eq!(profile_proxy(proxy, &HashMap::new()), ProfileProxy::Comes(place.to_owned()), "{proxy}");
+        }
+        for proxy in ["socks5://anna:12/hidden@proxy.example.com", "anna:12#hidden@proxy.example.com", "ftp://proxy.example.com", "socks5://", "a b"] {
+            assert_eq!(profile_proxy(proxy, &HashMap::new()), ProfileProxy::Stays, "{proxy}");
+        }
+    }
+
+    /// Accepting any certificate is a locked setting, whatever its value.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_insecure_tls_fallback_stays_behind() {
+        for value in ["Y", "N"] {
+            let mut sent = options(&[("allow-insecure-tls-fallback", value), ("api-server", "https://desk.example.com")]);
+            assert!(leave_locked(&mut sent, &HashMap::new()), "{value}: the notice");
+            assert_eq!(sent, options(&[("api-server", "https://desk.example.com")]), "{value}");
         }
     }
 

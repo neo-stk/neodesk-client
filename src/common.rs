@@ -3275,7 +3275,7 @@ pub fn load_custom_client() {
     }
 }
 
-fn load_signed_client_config() {
+pub(crate) fn load_signed_client_config() {
     if load_embedded_support_client() {
         return;
     }

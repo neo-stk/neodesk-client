@@ -3,8 +3,10 @@
 //! the permanent password, and the one with the settings. The ID, the key, the
 //! server, the open settings and what only narrows access (settings_lock.rs
 //! NARROWING) come from everybody. The permanent password, the unlock PIN, the
-//! trusted devices, the proxy and the other locked settings, with the 2FA secret
-//! and the Telegram bot, come only from the profile of an administrator. The
+//! trusted devices and the other locked settings, with the 2FA secret and the
+//! Telegram bot, come only from the profile of an administrator. The proxy comes
+//! from everybody when the API address in effect is https or there is no server
+//! (settings_lock.rs profile_proxy), and else from an administrator. The
 //! owner of the files counts, not who approved the install. What the app in the
 //! person's session hands over later is under the same rule (ipc.rs, HandOver).
 //!
@@ -23,7 +25,10 @@
 
 #[cfg(target_os = "linux")]
 use super::linux::is_administrator;
-use crate::{ipc::OPTION_LOCKS_LEFT, settings_lock::leave_locked};
+use crate::{
+    ipc::{OPTION_LOCKS_LEFT, OPTION_PROXY_NOTE},
+    settings_lock::{leave_locked, profile_proxy, ProfileProxy},
+};
 use hbb_common::{
     anyhow::anyhow,
     bail,
@@ -195,6 +200,8 @@ fn staged(target: &Path) -> PathBuf {
 /// file root had before.
 #[cfg(target_os = "macos")]
 pub fn take(key: &Path, settings: &Path, new_install: bool) -> ResultType<()> {
+    // The settings a build of the app fixes
+    crate::common::load_signed_client_config();
     if new_install {
         note_new_install(key)?;
     }
@@ -257,12 +264,40 @@ fn take_over(
     let key = key.map(|found| key_file(&found.text, whole)).transpose()?;
     let password_left = key.as_ref().is_some_and(|(_, left)| *left);
     let settings = settings.map(|found| settled(&found.text, by_administrator, whole, password_left)).transpose()?;
+    let proxy_stays = settings.as_ref().is_some_and(|(_, stays)| *stays);
+    let settings = settings.map(|(text, _)| text);
     for (text, to) in [key.map(|(text, _)| text), settings].into_iter().zip(to) {
         if let Some(text) = text {
             crate::response::write_private(to, text.as_bytes())?;
         }
     }
+    if proxy_stays {
+        say_proxy_stays();
+    }
     Ok(())
+}
+
+/// Says in this process's output that the proxy of the person stays behind.
+pub(crate) fn say_proxy_stays() {
+    use std::io::Write;
+    writeln!(std::io::stdout(), "{}", crate::lang::translate(PROXY_STAYS.to_owned())).ok();
+}
+
+const PROXY_STAYS: &str = "nd-install-proxy-stays";
+
+/// What the app says where it asks for the password to install its service, as
+/// the person signed in: that their proxy stays behind. None for an
+/// administrator, for a profile without a proxy or with one that comes over, and
+/// for one whose key a service has taken already.
+pub fn before_install() -> Option<String> {
+    before_install_for(unsafe { libc::getuid() })
+}
+
+fn before_install_for(uid: u32) -> Option<String> {
+    let has_key = config::Config::secrets_in_files().is_some_and(|secrets| secrets.key_pair.is_some());
+    let settings = config::load_path::<config::Config2>(config::Config2::file());
+    let stays = has_key && profile_proxy(&crate::ipc::proxy_in(&settings), &settings.options) == ProfileProxy::Stays;
+    (stays && !is_administrator(uid)).then(|| crate::lang::translate(PROXY_STAYS.to_owned()))
 }
 
 /// An open folder with the files of a person.
@@ -353,11 +388,14 @@ fn key_file(text: &str, whole: bool) -> ResultType<(String, bool)> {
 
 /// The file with the settings as root takes it over. When locked settings stay
 /// behind, or the password did (`left`), it has the note for the home page.
-fn settled(text: &str, by_administrator: bool, whole: bool, mut left: bool) -> ResultType<String> {
+/// Whether the proxy stays behind.
+fn settled(text: &str, by_administrator: bool, whole: bool, mut left: bool) -> ResultType<(String, bool)> {
     let mut settings = table(text)?;
+    let mut socks = None;
+    let mut proxy = ProfileProxy::Unset;
     if !whole {
         left |= is_set(settings.remove("unlock_pin").as_ref());
-        left |= settings.remove("socks").is_some_and(|socks| is_set(socks.get("proxy")));
+        socks = settings.remove("socks");
         settings.remove("trusted_devices");
     }
     let options = settings.entry("options").or_insert_with(|| toml::Table::new().into());
@@ -374,6 +412,13 @@ fn settled(text: &str, by_administrator: bool, whole: bool, mut left: bool) -> R
             left |= leave_locked(&mut taken, &HashMap::new());
             options.retain(|name, _| taken.contains_key(name));
             options.remove(OPTION_LOCKS_LEFT);
+            options.remove(OPTION_PROXY_NOTE);
+            let address = socks.as_ref().and_then(|socks| socks.get("proxy")?.as_str()).unwrap_or_default();
+            proxy = profile_proxy(address, &taken);
+            left |= proxy == ProfileProxy::Stays;
+            if let Some(note) = crate::ipc::proxy_note(&proxy) {
+                options.insert(OPTION_PROXY_NOTE.to_owned(), note.into());
+            }
             if left {
                 options.insert(OPTION_LOCKS_LEFT.to_owned(), crate::ipc::locks_left(two_factor).into());
             }
@@ -386,7 +431,10 @@ fn settled(text: &str, by_administrator: bool, whole: bool, mut left: bool) -> R
             options.insert(crate::server_rights::OPTION.to_owned(), crate::server_rights::OPEN.into());
         }
     }
-    Ok(toml::to_string(&settings)?)
+    if let (ProfileProxy::Comes(_), Some(socks)) = (&proxy, socks) {
+        settings.insert("socks".to_owned(), socks);
+    }
+    Ok((toml::to_string(&settings)?, proxy == ProfileProxy::Stays))
 }
 
 /// Whether the account `uid` is root or in the Mac's group of administrators.
@@ -428,18 +476,18 @@ mod tests {
             "options = { key = \"abc\", nd-allowed-server = \"abc\" }\n",
             "options.nd-allowed-server = \"abc\"\noptions.key = \"abc\"\n",
         ] {
-            let taken = settled(text, false, false, false).unwrap();
+            let taken = settled(text, false, false, false).unwrap().0;
             assert_eq!(allowed(&taken).as_deref(), Some("none"), "{text}");
             assert!(taken.contains("key = \"abc\""), "{taken}");
             // Nor does one that comes whole
-            assert_eq!(allowed(&settled(text, false, true, false).unwrap()).as_deref(), Some("none"), "{text}");
+            assert_eq!(allowed(&settled(text, false, true, false).unwrap().0).as_deref(), Some("none"), "{text}");
             // The service looks at an administrator's server itself
-            assert_eq!(allowed(&settled(text, true, true, false).unwrap()), None, "{text}");
+            assert_eq!(allowed(&settled(text, true, true, false).unwrap().0), None, "{text}");
         }
         let joined = "[options]\nkey = \"abc\"\nnd-allowed-server = \"none\"\n";
-        assert_eq!(allowed(&settled(joined, true, true, false).unwrap()).as_deref(), Some("none"));
+        assert_eq!(allowed(&settled(joined, true, true, false).unwrap().0).as_deref(), Some("none"));
         for text in ["", "options = 5\n"] {
-            assert_eq!(allowed(&settled(text, false, false, false).unwrap()).as_deref(), Some("none"), "{text}");
+            assert_eq!(allowed(&settled(text, false, false, false).unwrap().0).as_deref(), Some("none"), "{text}");
         }
         // The error has nothing of the text
         let err = settled("[options]\nkey = \"hidden", false, false, false).unwrap_err();
@@ -511,11 +559,79 @@ mod tests {
         assert_eq!(key.keys().collect::<Vec<_>>(), ["enc_id", "key_pair"]);
         assert_eq!(settings.keys().collect::<Vec<_>>(), ["options"]);
         let options = settings["options"].as_table().unwrap();
-        let open = ["custom-rendezvous-server", "enable-terminal", "key", crate::server_rights::OPTION, OPTION_LOCKS_LEFT, "theme", "whitelist"];
+        let open = [
+            "custom-rendezvous-server",
+            "enable-terminal",
+            "key",
+            crate::server_rights::OPTION,
+            OPTION_PROXY_NOTE,
+            OPTION_LOCKS_LEFT,
+            "theme",
+            "whitelist",
+        ];
         assert_eq!(options.keys().collect::<Vec<_>>(), open);
         assert_eq!((options["enable-terminal"].as_str(), options["whitelist"].as_str()), (Some("N"), Some("10.0.0.1")));
         assert_eq!(options[crate::server_rights::OPTION].as_str(), Some("none"));
         assert_eq!(options[OPTION_LOCKS_LEFT].as_str(), Some("2fa"));
+        assert_eq!(options[OPTION_PROXY_NOTE].as_str(), Some("left"));
+    }
+
+    /// The whole proxy comes with an https API address, and the note has its host
+    /// and port. With http it comes with a whole profile only.
+    #[test]
+    fn the_proxy_of_a_person_comes_with_an_https_api() {
+        const SOCKS: &str = "proxy = \"anna:hidden@192.0.2.7:1080\"\nusername = \"anna\"\npassword = \"hidden\"\n";
+        for (options, administrator, update, comes) in [
+            ("api-server = \"https://desk.example\"\ncustom-rendezvous-server = \"desk.example\"\n", false, false, true),
+            ("api-server = \"http://desk.example\"\n", false, false, false),
+            ("custom-rendezvous-server = \"desk.example\"\n", false, false, false),
+            ("theme = \"dark\"\n", false, false, true),
+            ("api-server = \"http://desk.example\"\n", true, false, true),
+            ("api-server = \"http://desk.example\"\n", false, true, true),
+        ] {
+            let profile = Profile::new("proxy");
+            if update {
+                std::fs::remove_file(mark_of(&profile.of_root("NeoDesk.toml"))).unwrap();
+            }
+            let text = format!("[socks]\n{SOCKS}\n[options]\nallow-insecure-tls-fallback = \"Y\"\nnd-install-proxy = \"x\"\n{options}");
+            std::fs::write(profile.of_person("NeoDesk2.toml"), text).unwrap();
+            profile.take(administrator).unwrap();
+            let settings = profile.table("NeoDesk2.toml");
+            let case = format!("{options}, administrator {administrator}, update {update}");
+            assert_eq!(settings.get("socks").and_then(|socks| socks.as_table()), comes.then(|| SOCKS.parse().unwrap()).as_ref(), "{case}");
+            let whole = administrator || update;
+            let note = if whole { "x" } else if comes { "192.0.2.7:1080" } else { "left" };
+            assert_eq!(settings["options"][OPTION_PROXY_NOTE].as_str(), Some(note), "{case}");
+            assert_eq!(settings["options"].get("allow-insecure-tls-fallback").is_some(), whole, "{case}");
+        }
+    }
+
+    /// Before the install a person hears that their proxy stays behind, once it
+    /// does and while no service has their key.
+    #[test]
+    fn a_person_hears_before_the_install_that_the_proxy_stays() {
+        use crate::ipc::device_key_tests::{lock, write_key_pair_to_file, ConfigFilesGuard};
+        const PERSON: u32 = 65534;
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        let (public, secret) = hbb_common::sodiumoxide::crypto::sign::gen_keypair();
+        let key = (secret.0.to_vec(), public.0.to_vec());
+        let (none, http) = ((Vec::new(), Vec::new()), "http://desk.example");
+        for (uid, has_key, proxy, api, says) in [
+            (PERSON, true, "192.0.2.7:1080", http, true),
+            (PERSON, true, "192.0.2.7:1080", "https://desk.example", false),
+            (PERSON, true, "", http, false),
+            (PERSON, false, "192.0.2.7:1080", http, false),
+            (0, true, "192.0.2.7:1080", http, false),
+        ] {
+            write_key_pair_to_file(if has_key { &key } else { &none });
+            let settings: config::Config2 =
+                toml::from_str(&format!("socks = {{ proxy = \"{proxy}\" }}\noptions = {{ api-server = \"{api}\" }}")).unwrap();
+            config::store_path(config::Config2::file(), settings).unwrap();
+            let said = before_install_for(uid);
+            assert_eq!(said.is_some(), says, "{uid}, key {has_key}, {proxy:?}, {api}");
+            assert!(said.map_or(true, |said| !said.is_empty() && !said.contains("nd-") && !said.contains("192.0.2.7")));
+        }
     }
 
     #[test]
@@ -544,13 +660,13 @@ mod tests {
     #[test]
     fn the_note_says_what_stayed_behind() {
         let note = |text: &str, password: bool| {
-            let settings: toml::Table = settled(text, false, false, password).unwrap().parse().unwrap();
+            let settings: toml::Table = settled(text, false, false, password).unwrap().0.parse().unwrap();
             settings["options"].get(OPTION_LOCKS_LEFT).and_then(|note| note.as_str()).map(str::to_owned)
         };
         let open = "unlock_pin = \"\"\n\n[options]\ntheme = \"dark\"\nenable-terminal = \"N\"\nwhitelist = \"192.0.2.7\"\napprove-mode = \"\"\nnd-locks-left = \"Y\"\n";
         assert_eq!(note(open, false), None);
         assert_eq!(note(open, true).as_deref(), Some("Y"));
-        for locked in ["unlock_pin = \"1\"", "socks = { proxy = \"p\" }", "options.bot = \"b\"", "options.enable-terminal = \"Y\"", "options.whitelist = \"w\""] {
+        for locked in ["unlock_pin = \"1\"", "socks = { proxy = \"p\" }\noptions.key = \"k\"\noptions.api-server = \"http://a\"", "options.bot = \"b\"", "options.enable-terminal = \"Y\"", "options.whitelist = \"w\""] {
             assert_eq!(note(locked, false).as_deref(), Some("Y"), "{locked}");
         }
         assert_eq!(note("options.2fa = \"t\"", false).as_deref(), Some("2fa"));
