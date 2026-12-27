@@ -76,12 +76,40 @@ fn take_folder(person: &Path) -> ResultType<()> {
     let [Some(key), Some(settings)] = names else {
         bail!("root has no settings folder");
     };
-    let Some(person) = Folder::open(person)? else {
+    let Some((folder, folder_owner)) = persons_folder(person)? else {
         return Ok(());
     };
-    // The folder is the person's own: its owner counts too
-    let owner = Some(person.0.metadata()?.uid());
-    take_over(&person, owner, [key, settings], [&root[0], &root[1]], &is_administrator)
+    take_over(&folder, Some(folder_owner), [key, settings], [&root[0], &root[1]], &is_administrator)
+}
+
+/// The person's settings folder, opened, with its owner. None when it isn't the
+/// installing person's own: its owner must match the owner of the home it sits
+/// under, so a folder in another account's home brings nothing, while a folder
+/// someone links inside their own home still counts.
+#[cfg(target_os = "linux")]
+fn persons_folder(path: &Path) -> ResultType<Option<(Folder, u32)>> {
+    let Some(folder) = Folder::open(path)? else {
+        return Ok(None);
+    };
+    let folder_owner = folder.0.metadata()?.uid();
+    if home_owner(path) != Some(folder_owner) {
+        return Ok(None);
+    }
+    Ok(Some((folder, folder_owner)))
+}
+
+/// The owner of the home the settings folder sits under, its grandparent. None
+/// when it can't be read. The home is reached through its own links; only the
+/// settings folder itself is opened without following one.
+#[cfg(target_os = "linux")]
+fn home_owner(folder: &Path) -> Option<u32> {
+    let home = folder.parent()?.parent()?;
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(home)
+        .ok()?;
+    opened.metadata().ok().map(|m| m.uid())
 }
 
 /// The settings folder of the person whose home is `home`, for [`TAKE_ARG`].
@@ -480,6 +508,46 @@ mod tests {
             assert!(profile.take(true).is_err(), "{linked:?}");
             assert!(profile.is_left());
         }
+    }
+
+    /// A settings folder reached through a link inside the person's own home is
+    /// the person's: the home and the folder belong to one account.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_link_inside_ones_own_home_is_the_persons_folder() {
+        let base = std::env::temp_dir().join(format!("nd-home-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let real = base.join("dotfiles").join("config");
+        std::fs::create_dir_all(real.join("NeoDesk")).unwrap();
+        std::os::unix::fs::symlink(&real, base.join(".config")).unwrap();
+        let folder = base.join(".config").join("NeoDesk");
+        assert!(persons_folder(&folder).unwrap().is_some());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A settings folder reached through a link into another account's home
+    /// brings nothing, whoever that account is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_link_into_another_account_is_not_the_persons_folder() {
+        if !crate::platform::is_elevated(None).unwrap_or(false) {
+            assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "a runner is elevated");
+            eprintln!("skipped: needs root to make another account's folder");
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("nd-home-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let other = base.join("elsewhere").join("config");
+        std::fs::create_dir_all(other.join("NeoDesk")).unwrap();
+        std::os::unix::fs::symlink(&other, base.join(".config")).unwrap();
+        let status = std::process::Command::new("chown")
+            .args(["-R", "65534", other.to_str().unwrap()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let folder = base.join(".config").join("NeoDesk");
+        assert!(persons_folder(&folder).unwrap().is_none());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
