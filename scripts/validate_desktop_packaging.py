@@ -45,6 +45,7 @@ LINUX_PACKAGING = (
     "res/PKGBUILD",
     "res/pacman_install",
     "res/neodesk.service",
+    "res/neodesk-isolation.service",
     "res/neodesk.desktop",
     "res/neodesk-link.desktop",
     "flatpak/rustdesk.json",
