@@ -235,6 +235,13 @@ for relative in (
         if removes and not guarded:
             failures.append(f"{relative}: deletes neodesk-install.txt without a 'grep product=desktop' guard")
 
+# The deb takes the managed file and the service key off on an uninstall, not
+# only a purge, so it matches the rpm; otherwise an apt remove and reinstall
+# would bring the old server back as manager (neodeskapp/neodesk-client#977).
+postrm = read("res/DEBIAN/postrm")
+if re.search(r"rm\b[^\n]*service-key", postrm) and not re.search(r"remove\s*\|\s*purge|remove\s*\)", postrm):
+    failures.append("res/DEBIAN/postrm: takes the managed files off only on purge, not on an uninstall (remove)")
+
 # Every package puts the service's unit where packages keep theirs, and
 # tells systemd once it took the unit away again, so systemctl no longer
 # lists a unit whose file is gone.
