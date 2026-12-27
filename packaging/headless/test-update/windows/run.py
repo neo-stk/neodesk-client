@@ -200,11 +200,15 @@ class World:
         self.names()
         self.serve_releases()
         self.start_server()
-        self.console = Console(f"http://{self.ip}:3375", self.password)
+        self.console = Console(self.page(), self.password)
         key = self.work / "server/id_ed25519.pub"
         self.key = sh(*self.wsl, "cat", "/srv/nd/id_ed25519.pub") if self.wsl else key.read_text().strip()
         made = self.console("POST", "/api/panel/tokens", {"name": f"update test {secrets.token_hex(3)}", "max_uses": 100, "kind": "rollout", "expires_in_seconds": 86400})
         self.token = made["data"]["token"]
+
+    def page(self):
+        """The console's address."""
+        return f"https://{self.ip}:5443" if self.wsl else f"http://{self.ip}:3375"
 
     def start_server(self):
         folder = self.work / "server"
@@ -217,7 +221,7 @@ class World:
         command = [str(self.binary)]
         if self.wsl:
             # The server vouches for a browser's shell only over HTTPS
-            env |= {"DATA_DIR": "/srv/nd/data", "HTTPS_ENABLED": "true", "HTTP_REDIRECT_HTTPS": "false",
+            env |= {"DATA_DIR": "/srv/nd/data", "HTTPS_ENABLED": "true", "HTTP_REDIRECT_HTTPS": "false", "RUSTDESK_API_TLS": "false",
                     "SSL_CERT_PATH": "/srv/nd/front.pem", "SSL_KEY_PATH": "/srv/nd/front.key"}
             inside = [sh(*self.wsl, "wslpath", str(f).replace("\\", "/")) for f in (self.binary, self.work / "front.pem", self.work / "front.key")]
             sh(*self.wsl, "sh", "-c", f"mkdir -p /srv/nd/data && cp '{inside[0]}' /srv/nd/server && cp '{inside[1]}' '{inside[2]}' /srv/nd/ && chmod 755 /srv/nd/server", timeout=120)
@@ -227,8 +231,8 @@ class World:
         end = time.monotonic() + 90
         while True:
             try:
-                for url in (f"http://{self.ip}:21121/api/health", f"http://{self.ip}:3375/api/auth/login-page"):
-                    urllib.request.urlopen(url, timeout=3).read()
+                for url in (f"http://{self.ip}:21121/api/health", f"{self.page()}/api/auth/login-page"):
+                    urllib.request.urlopen(url, timeout=3, context=ssl._create_unverified_context()).read()
                 return
             except OSError:
                 assert self.process.poll() is None and time.monotonic() < end, (folder / "server.log").read_text(errors="replace")[-3000:]
@@ -776,7 +780,7 @@ def terminal(c):
     tick, password = Path(os.environ["PUBLIC"]) / "nd-tick.txt", c.world.work / "admin"
     tick.unlink(missing_ok=True)
     password.write_text(c.world.password)
-    person = subprocess.Popen(["node", str(HERE.parent / "terminal.mjs"), c.world.playwright, f"https://{c.world.ip}:5443", str(password), c.id, "50", str(tick)],
+    person = subprocess.Popen(["node", str(HERE.parent / "terminal.mjs"), c.world.playwright, c.world.page(), str(password), c.id, "50", str(tick)],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, "BROWSER_CHANNEL": "chrome"})
     try:
         c.wait("the shell counts", lambda: person.poll() is not None or tick.exists(), 60)
