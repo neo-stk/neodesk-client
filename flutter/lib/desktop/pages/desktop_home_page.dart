@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/common/widgets/nd/isolation_notice.dart';
+import 'package:flutter_hbb/common/widgets/nd/locks_left_notice.dart';
 import 'package:flutter_hbb/common/widgets/custom_password.dart';
 import 'package:flutter_hbb/common/widgets/login.dart' show loginDialog;
 import 'package:flutter_hbb/common/widgets/scam_warning.dart';
@@ -17,10 +18,8 @@ import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart'
     show
         consolePasswordEndedLine,
         kOptionNdConsolePassword,
-        kOptionNdPasswordNotice,
         kOptionNdUnattendedAccess,
         kOptionNdWazuhNotice,
-        passwordAgainLine,
         unattendedOffLine,
         wazuhNoticeLine;
 import 'package:flutter_hbb/desktop/pages/home/home_widgets.dart';
@@ -87,11 +86,6 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   /// this computer as an added device (serverHasComputer).
   final _standing = ''.obs;
 
-  /// The local option [kOptionNdPasswordNotice]. The person's server process
-  /// writes it, so it is read from the file, at the start and whenever the
-  /// window comes to the front.
-  final _passwordNotice = ''.obs;
-
   /// The code to add this computer shows on purpose although the server has
   /// the computer already.
   final _pairingShown = false.obs;
@@ -151,8 +145,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
             bind.mainGetOptionSync(key: kOptionNdUnattendedAccess));
         final endedPasswordLine = consolePasswordEndedLine(
             bind.mainGetOptionSync(key: kOptionNdConsolePassword),
-            permanentSet: _permanentPasswordSet());
-        final passwordLine = _passwordLine();
+            permanentSet:
+                bind.mainGetCommonSync(key: 'permanent-password-set') ==
+                    'true');
         final wazuhLine =
             wazuhNoticeLine(bind.mainGetOptionSync(key: kOptionNdWazuhNotice));
         final notices = <Widget>[
@@ -175,16 +170,6 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                     setState(() {});
                   }),
             ),
-          if (passwordLine != null)
-            NdNotice(
-              key: const ValueKey('nd-home-password-again'),
-              tone: NdTone.warning,
-              text: passwordLine,
-              action: NdIconButton(
-                  icon: NdIcons.close,
-                  tooltip: translate('Close'),
-                  onPressed: _closePasswordNotice),
-            ),
           if (wazuhLine != null)
             NdNotice(
               key: const ValueKey('nd-home-wazuh-notice'),
@@ -205,6 +190,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
             read: () => bind.mainGetOptionSync(key: kOptionNdIsolationNote),
             translate: translate,
             padding: EdgeInsets.zero,
+          ),
+          LocksLeftNotice(
+            read: () => bind.mainGetOptionSync(key: kOptionNdLocksLeft),
+            onClose: () => bind.mainSetOption(key: kOptionNdLocksLeft, value: ''),
+            translate: translate,
           ),
           buildUpdateNotice(updateUrl),
           buildPresetPasswordWarning(),
@@ -290,28 +280,6 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         );
       });
     });
-  }
-
-  bool _permanentPasswordSet() =>
-      bind.mainGetCommonSync(key: 'permanent-password-set') == 'true';
-
-  /// Asks the service only while there may be something to say.
-  String? _passwordLine() {
-    final notice = _passwordNotice.value;
-    return notice.startsWith('show')
-        ? passwordAgainLine(notice,
-            permanentSet: _permanentPasswordSet(),
-            twoFactorSet: bind.mainHasValid2FaSync())
-        : null;
-  }
-
-  void _readPasswordNotice() => _passwordNotice.value =
-      bind.mainGetLocalOptionFromFile(key: kOptionNdPasswordNotice);
-
-  Future<void> _closePasswordNotice() async {
-    _passwordNotice.value = 'closed';
-    await bind.mainSetLocalOption(
-        key: kOptionNdPasswordNotice, value: 'closed');
   }
 
   /// The notice that a newer release is out, until it is closed for that
@@ -605,14 +573,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   void initState() {
     super.initState();
-    _readPasswordNotice();
     _updateTimer = periodic_immediate(const Duration(seconds: 1), () async {
       await gFFI.serverModel.fetchID();
       final standing = bind.mainGetOptionSync(key: 'neodesk-device-standing');
       if (_standing.value != standing) _standing.value = standing;
-      if (_passwordNotice.value.startsWith('show') && _passwordLine() == null) {
-        await _closePasswordNotice();
-      }
       final error = await bind.mainGetError();
       if (systemError != error) {
         systemError = error;
@@ -840,7 +804,6 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     if (state == AppLifecycleState.resumed) {
-      _readPasswordNotice();
       shouldBeBlocked(_block, canBeBlocked);
     }
   }

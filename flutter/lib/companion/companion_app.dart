@@ -14,6 +14,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/branding_logo.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/common/widgets/nd/isolation_notice.dart';
+import 'package:flutter_hbb/common/widgets/nd/locks_left_notice.dart';
 import 'package:flutter_hbb/models/branding_model.dart';
 import 'package:flutter_hbb/common/widgets/powered_by_badge.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart'
@@ -268,6 +269,13 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
                 read: () =>
                     bind.mainGetOptionSync(key: kOptionNdIsolationNote),
                 translate: translate,
+              ),
+              LocksLeftNotice(
+                read: () => bind.mainGetOptionSync(key: kOptionNdLocksLeft),
+                onClose: () =>
+                    bind.mainSetOption(key: kOptionNdLocksLeft, value: ''),
+                translate: translate,
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
               ),
               if (isMacOS)
                 CompanionPermissionNotice<MacPermission>(

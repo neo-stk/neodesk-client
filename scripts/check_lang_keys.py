@@ -108,7 +108,6 @@ NOT_TEXT = {
     "nd-fleet-resources": "src/fleet/resources.rs STATE_OPTION",
     "nd-fleet-runs": "src/fleet/mod.rs LEDGER_OPTION",
     "nd-update-notice-closed": "desktop_home_page.dart local option",
-    "nd-password-notice": "local option, whether the home page asks for the password again",
     "nd-org-managed": "onboard/mod.rs OPTION_ORG_MANAGED",
     "nd-org-session-rules": "onboard/companion.rs SESSION_RULES_OPTION",
     "nd-org-shell": "headless.rs OPTION_ORG_SHELL, the shell rules of the organization's policy",
@@ -130,6 +129,7 @@ NOT_TEXT = {
     # The isolation note the server process writes for the windows
     # (src/response/mod.rs NOTE_OPTION, isolation_notice.dart).
     "nd-isolation-note": "response/mod.rs NOTE_OPTION, option",
+    "nd-locks-left": "ipc.rs OPTION_LOCKS_LEFT, option",
     # ICMPv6 type names of nftables in the isolation's rules
     # (src/response/rules.rs).
     "nd-router-solicit": "nftables ICMPv6 type",

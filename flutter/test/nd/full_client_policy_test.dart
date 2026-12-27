@@ -7,7 +7,6 @@ import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart'
     show
         consolePasswordEndedLine,
         orgApprovalLine,
-        passwordAgainLine,
         unattendedOffLine,
         wazuhNoticeLine;
 import 'package:flutter_test/flutter_test.dart';
@@ -57,29 +56,6 @@ void main() {
     expect(consolePasswordEndedLine('ended', permanentSet: true), isNull);
     expect(consolePasswordEndedLine('active', permanentSet: true), isNull);
     expect(consolePasswordEndedLine('', permanentSet: false), isNull);
-  });
-
-  test('the home page asks for what a first install left until it is set', () {
-    String? line(String option, {bool password = false, bool twoFactor = false}) =>
-        passwordAgainLine(option,
-            permanentSet: password, twoFactorSet: twoFactor);
-    useLanguage('de');
-    expect(line('show'),
-        'Lege das permanente Passwort für diesen Computer unter Einstellungen, Sicherheit noch einmal fest.');
-    expect(line('show-2fa'),
-        'Lege das permanente Passwort und die Zwei-Faktor-Authentifizierung für diesen Computer unter Einstellungen, Sicherheit noch einmal fest.');
-    useLanguage('en');
-    expect(line('show', twoFactor: true),
-        'Set the permanent password for this computer again under Settings, Security.');
-    expect(line('show', password: true), isNull);
-    const both =
-        'Set the permanent password and two-factor authentication for this computer again under Settings, Security.';
-    expect(line('show-2fa'), both);
-    expect(line('show-2fa', password: true), both);
-    expect(line('show-2fa', twoFactor: true), both);
-    expect(line('show-2fa', password: true, twoFactor: true), isNull);
-    expect(line('closed'), isNull);
-    expect(line(''), isNull);
   });
 
   test('the home page says what became of a former server\'s Wazuh agent', () {

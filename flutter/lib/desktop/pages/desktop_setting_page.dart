@@ -3293,24 +3293,6 @@ String? consolePasswordEndedLine(String option, {required bool permanentSet}) =>
     option.trim() == 'ended' && !permanentSet
         ? tr('nd-console-password-ended')
         : null;
-
-/// The person's local option for [passwordAgainLine], from a first install that
-/// left secrets of their profile (src/server.rs PASSWORD_NOTICE): "show" for
-/// the permanent password, "show-2fa" for the password and two-factor
-/// authentication, "closed" for good after the notice was closed or what it
-/// names was set.
-const kOptionNdPasswordNotice = 'nd-password-notice';
-
-/// What has to be set again, until the computer has all of it; null otherwise.
-String? passwordAgainLine(String option,
-        {required bool permanentSet, required bool twoFactorSet}) =>
-    switch (option) {
-      'show' when !permanentSet => tr('nd-home-password-again'),
-      'show-2fa' when !permanentSet || !twoFactorSet =>
-        tr('nd-home-password-2fa-again'),
-      _ => null,
-    };
-
 /// What became of the Wazuh agent a former server managed on this computer:
 /// "taken-over" or "removed" until the notice is closed
 /// (src/fleet/wazuh/mod.rs NOTICE_OPTION).
