@@ -276,18 +276,18 @@ class World:
 
 
 class Computer:
-    def __init__(self, world, release):
+    def __init__(self, world, release, rules="1"):
         self.world, self.release, self.log = world, release, []
         self.clean()
         self.settings(**CALM)
         self.install(self.world.old, "-Enroll", "-Server", f"{ID_NAME}:21116", "-Key", world.key, "-Api", world.api,
-                     "-Token", world.token, "-ShellUser", os.environ["USERNAME"], "-FirewallRules", "1")
+                     "-Token", world.token, "-ShellUser", os.environ["USERNAME"], "-FirewallRules", rules)
         self.neodesk("--option", OPTION, "N")
         self.id = self.neodesk("--get-id").splitlines()[-1]
         self.wait("the server has it", self.server_has_it, 90)
         self.wait("its version is in the registry", lambda: registry("Version") == world.old)
         self.before = {"recovery": self.recovery(), "rights": rights(BIN), "firewall": firewall(), "config": sc("qc", SERVICE)}
-        assert "RESTART" in self.before["recovery"] and self.before["firewall"].count(str(BIN)) == 2, self.before
+        assert "RESTART" in self.before["recovery"] and self.before["firewall"].count(str(BIN)) == 2 * int(rules), self.before
 
     def say(self, text):
         self.log.append(f"    {time.strftime('%H:%M:%S')} {text}")

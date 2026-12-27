@@ -125,7 +125,7 @@ jobs:
           if-no-files-found: error
 
   prove:
-    name: Updates ${{ matrix.wsl && 'with a firewall' || format('{0} of 4', matrix.part) }} on ${{ matrix.os }}
+    name: Updates ${{ matrix.wsl && 'with a firewall' || matrix.rehearse && 'with a rehearsed power cut' || format('{0} of 4', matrix.part) }} on ${{ matrix.os }}
     needs: build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -139,6 +139,8 @@ jobs:
           - { part: 4, os: windows-2025 }
           # WSL 2 is on this image
           - { wsl: u, os: windows-2025 }
+          # power_off.py, for a virtual machine its host switches off
+          - { rehearse: true, os: windows-2022 }
     steps:
       - name: Checkout source code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -171,7 +173,17 @@ jobs:
           wsl -d u -u root -- sh -c 'printf "[boot]\nsystemd=false\n" > /etc/wsl.conf'
           wsl --terminate u
 
+      - name: Rehearse the power cut
+        if: matrix.rehearse
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          work="$(cygpath -m "$RUNNER_TEMP")"
+          python packaging/headless/test-update/windows/power_off.py rehearse --work "$work/work" --server "$work/neodesk-server-windows-amd64.exe"
+
       - name: Update, kill, go back
+        if: ${{ !matrix.rehearse }}
         shell: bash
         env:
           CASES: ${{ inputs.cases }}
