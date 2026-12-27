@@ -253,9 +253,14 @@ class World:
     def serve_releases(self):
         """Over HTTPS the computer trusts, as GitHub's."""
         key, cert = self.work / "front.key", self.work / "front.pem"
-        sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3", "-subj", "/CN=NeoDesk update test",
+        # An authority the computer trusts and a certificate of its own from it:
+        # NeoDesk takes no authority for a server
+        ca, ca_key = self.work / "ca.pem", self.work / "ca.key"
+        new = ("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3")
+        sh(*new, "-subj", "/CN=NeoDesk update test", "-keyout", ca_key, "-out", ca)
+        sh(*new, "-subj", "/CN=localhost", "-CA", ca, "-CAkey", ca_key, "-addext", "basicConstraints=critical,CA:FALSE",
            "-addext", f"subjectAltName=DNS:localhost,DNS:{API_NAME},DNS:{ID_NAME}", "-keyout", key, "-out", cert)
-        sh("certutil", "-addstore", "-f", "Root", cert)
+        sh("certutil", "-addstore", "-f", "Root", ca)
         root, asked = (self.work / "releases").resolve(), self.asked
 
         class Files(http.server.BaseHTTPRequestHandler):
