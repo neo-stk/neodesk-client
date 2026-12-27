@@ -1,17 +1,162 @@
 use hbb_common::{
+    anyhow::anyhow,
     async_recursion::async_recursion,
     bail,
     config::{Config, Socks5Server},
     log::{self, info},
-    proxy::{Proxy, ProxyScheme},
     tls::{
         get_cached_tls_accept_invalid_cert, get_cached_tls_type, install_crypto_provider, is_plain,
         upsert_tls_cache, TlsType,
     },
-    ResultType,
+    tokio, ResultType,
 };
-use reqwest::{blocking::Client as SyncClient, Client as AsyncClient};
+use reqwest::{
+    blocking::Client as SyncClient,
+    dns::{Addrs, Name, Resolve, Resolving},
+    Client as AsyncClient,
+};
+use std::sync::Arc;
+use url::{Position, Url};
 
+const PROXY_UNREADABLE: &str =
+    "The proxy address can't be read. It has to look like socks5://host:1080 or http://host:3128";
+
+#[cfg(not(test))]
+fn configured_proxy() -> Option<Socks5Server> {
+    Config::get_socks()
+}
+
+/// The tests share one configuration, and some only store a proxy while others
+/// make requests. So a proxy counts only in a test with a process of its own.
+#[cfg(test)]
+fn configured_proxy() -> Option<Socks5Server> {
+    std::env::var_os(tests::OWN_PROCESS)?;
+    Config::get_socks()
+}
+
+/// The configured proxy for reqwest, which looks its name up for every
+/// connection. No error or log text here holds the configured value: a user
+/// name and a password can be anywhere in it.
+struct HttpProxy {
+    proxy: reqwest::Proxy,
+    names: Arc<ProxyNames>,
+}
+
+impl HttpProxy {
+    /// Reads the value as `hbb_common::proxy` does: without a scheme it is
+    /// socks5, and the user name and password beside it go before its own.
+    ///
+    /// reqwest connects directly, without an error, when it can't parse the
+    /// proxy's address. So nothing goes to it but a plain host and port.
+    fn from_conf(conf: &Socks5Server) -> ResultType<Self> {
+        let url = match Url::parse(&conf.proxy) {
+            Ok(url) if url.has_host() => url,
+            _ if conf.proxy.contains("://") => bail!(PROXY_UNREADABLE),
+            _ => Url::parse(&format!("socks5://{}", conf.proxy))
+                .map_err(|_| anyhow!(PROXY_UNREADABLE))?,
+        };
+        // The "host" is the user name when the password holds a "/", "?" or "#"
+        if url[Position::AfterPort..].contains('@') {
+            bail!(PROXY_UNREADABLE);
+        }
+        let default_port = match url.scheme() {
+            "http" => 80,
+            "https" => 443,
+            "socks5" => 1080,
+            _ => bail!("The proxy can't be used: only http, https and socks5 proxies work"),
+        };
+        // Only the host of an http address comes out of the parser as a name
+        // DNS knows, also for a name like bücher.example
+        let host = Url::parse(&format!("http://{}", url.host_str().unwrap_or_default()))
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .filter(|host| {
+                host.len() <= 255
+                    && host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-._:[]".contains(c))
+            })
+            .ok_or_else(|| anyhow!(PROXY_UNREADABLE))?;
+        let address = format!("{host}:{}", url.port().unwrap_or(default_port));
+
+        let mut proxy = reqwest::Proxy::all(format!("{}://{address}", url.scheme()))
+            .map_err(|_| anyhow!("The proxy {address} can't be used"))?;
+        // reqwest decodes both. The ones in the address are encoded already
+        let (username, password) = if !conf.username.is_empty() && !conf.password.is_empty() {
+            (
+                conf.username.replace('%', "%25"),
+                conf.password.replace('%', "%25"),
+            )
+        } else {
+            (
+                url.username().to_owned(),
+                url.password().unwrap_or_default().to_owned(),
+            )
+        };
+        if !username.is_empty() && !password.is_empty() {
+            // An address over 64 KB is one reqwest can't parse
+            if username.len().max(password.len()) > 8192 {
+                bail!("The proxy {address} can't be used: its user name or password is too long");
+            }
+            proxy = proxy.basic_auth(&username, &password);
+        }
+        Ok(Self {
+            proxy,
+            names: Arc::new(ProxyNames { host, address }),
+        })
+    }
+}
+
+/// The system's name lookup, which names the proxy when it is the proxy's
+/// name that doesn't resolve.
+struct ProxyNames {
+    host: String,
+    address: String,
+}
+
+impl Resolve for ProxyNames {
+    fn resolve(&self, name: Name) -> Resolving {
+        let proxy = (name.as_str() == self.host).then(|| self.address.clone());
+        Box::pin(async move {
+            match (tokio::net::lookup_host((name.as_str(), 0)).await, proxy) {
+                (Ok(addrs), _) => Ok(Box::new(addrs.collect::<Vec<_>>().into_iter()) as Addrs),
+                (Err(e), Some(proxy)) => {
+                    Err(format!("The proxy {proxy} can't be used: {e}").into())
+                }
+                (Err(e), None) => Err(e.into()),
+            }
+        })
+    }
+}
+
+/// Resolves nothing and gives the reason.
+struct NoNames(String);
+
+impl Resolve for NoNames {
+    fn resolve(&self, _: Name) -> Resolving {
+        let reason = self.0.clone();
+        Box::pin(async move { Err(reason.into()) })
+    }
+}
+
+/// A client whose every request fails with `$reason`: it sends all of them to
+/// a proxy whose name never resolves.
+macro_rules! refusing_client {
+    ($Client: ty, $reason: expr) => {{
+        install_crypto_provider();
+        <$Client>::builder()
+            .no_proxy()
+            .use_rustls_tls()
+            .tls_built_in_root_certs(false)
+            .proxy(reqwest::Proxy::all("http://proxy.invalid").expect("a valid address"))
+            .dns_resolver(Arc::new(NoNames($reason)))
+            .build()
+            .expect("a client that loads no certificates")
+    }};
+}
+
+/// With a proxy configured the client never connects without it: when the
+/// proxy can't be set up, every request of the client fails and says why.
 macro_rules! configure_http_client {
     ($builder:expr, $tls_type:expr, $danger_accept_invalid_cert:expr, $Client: ty) => {{
         // https://github.com/rustdesk/rustdesk/issues/11569
@@ -47,47 +192,19 @@ macro_rules! configure_http_client {
             }
         }
 
-        let client = if let Some(conf) = Config::get_socks() {
-            let proxy_result = Proxy::from_conf(&conf, None);
-
-            match proxy_result {
-                Ok(proxy) => {
-                    let proxy_setup = match &proxy.intercept {
-                        ProxyScheme::Http { host, .. } => {
-                            reqwest::Proxy::all(format!("http://{}", host))
-                        }
-                        ProxyScheme::Https { host, .. } => {
-                            reqwest::Proxy::all(format!("https://{}", host))
-                        }
-                        ProxyScheme::Socks5 { addr, .. } => {
-                            reqwest::Proxy::all(&format!("socks5://{}", addr))
-                        }
-                    };
-
-                    match proxy_setup {
-                        Ok(mut p) => {
-                            if let Some(auth) = proxy.intercept.maybe_auth() {
-                                if !auth.username().is_empty() && !auth.password().is_empty() {
-                                    p = p.basic_auth(auth.username(), auth.password());
-                                }
-                            }
-                            builder = builder.proxy(p);
-                            builder.build().unwrap_or_else(|e| {
-                                info!("Failed to create a proxied client: {}", e);
-                                <$Client>::new()
-                            })
-                        }
-                        Err(e) => {
-                            info!("Failed to set up proxy: {}", e);
-                            <$Client>::new()
-                        }
-                    }
-                }
-                Err(e) => {
-                    info!("Failed to configure proxy: {}", e);
-                    <$Client>::new()
-                }
-            }
+        let client = if let Some(conf) = configured_proxy() {
+            let proxied = HttpProxy::from_conf(&conf).and_then(|p| {
+                let address = p.names.address.clone();
+                builder
+                    .proxy(p.proxy)
+                    .dns_resolver(p.names)
+                    .build()
+                    .map_err(|e| anyhow!("The proxy {address} can't be used: {e:?}"))
+            });
+            proxied.unwrap_or_else(|e| {
+                log::error!("{e}");
+                refusing_client!($Client, e.to_string())
+            })
         } else {
             builder.build().unwrap_or_else(|e| {
                 info!("Failed to create a client: {}", e);
@@ -112,11 +229,16 @@ pub fn create_http_client_async(
     configure_http_client!(builder, tls_type, danger_accept_invalid_cert, AsyncClient)
 }
 
+/// Whose TLS settings a request to `url` uses. The result goes to the log, so
+/// of an https proxy only the host and port come back.
 pub fn get_url_for_tls<'a>(url: &'a str, proxy_conf: &'a Option<Socks5Server>) -> &'a str {
     if is_plain(url) {
         if let Some(conf) = proxy_conf {
-            if conf.proxy.starts_with("https://") {
-                return &conf.proxy;
+            if let Some(proxy) = conf.proxy.strip_prefix("https://") {
+                if HttpProxy::from_conf(conf).is_ok() {
+                    let proxy = proxy.rsplit_once('@').map_or(proxy, |(_, host)| host);
+                    return proxy.split(['/', '\\', '?', '#']).next().unwrap_or(proxy);
+                }
             }
         }
     }
@@ -176,8 +298,9 @@ pub fn create_pinned_https_client(url: &str) -> ResultType<SyncClient> {
         .https_only(true)
         .redirect(policy)
         .use_rustls_tls();
-    if let Some(proxy) = configured_http_proxy()? {
-        builder = builder.proxy(proxy);
+    if let Some(conf) = configured_proxy() {
+        let p = HttpProxy::from_conf(&conf)?;
+        builder = builder.proxy(p.proxy).dns_resolver(p.names);
     }
     Ok(builder.build()?)
 }
@@ -189,28 +312,11 @@ pub(crate) fn create_https_client_without_redirects() -> ResultType<AsyncClient>
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .use_rustls_tls();
-    if let Some(proxy) = configured_http_proxy()? {
-        builder = builder.proxy(proxy);
+    if let Some(conf) = configured_proxy() {
+        let p = HttpProxy::from_conf(&conf)?;
+        builder = builder.proxy(p.proxy).dns_resolver(p.names);
     }
     Ok(builder.build()?)
-}
-
-fn configured_http_proxy() -> ResultType<Option<reqwest::Proxy>> {
-    let Some(conf) = Config::get_socks() else {
-        return Ok(None);
-    };
-    let proxy = Proxy::from_conf(&conf, None)?;
-    let mut http_proxy = match &proxy.intercept {
-        ProxyScheme::Http { host, .. } => reqwest::Proxy::all(format!("http://{}", host)),
-        ProxyScheme::Https { host, .. } => reqwest::Proxy::all(format!("https://{}", host)),
-        ProxyScheme::Socks5 { addr, .. } => reqwest::Proxy::all(format!("socks5://{}", addr)),
-    }?;
-    if let Some(auth) = proxy.intercept.maybe_auth() {
-        if !auth.username().is_empty() && !auth.password().is_empty() {
-            http_proxy = http_proxy.basic_auth(auth.username(), auth.password());
-        }
-    }
-    Ok(Some(http_proxy))
 }
 
 pub fn create_http_client_with_url_strict(url: &str) -> ResultType<SyncClient> {
@@ -511,6 +617,247 @@ mod tests {
             let _ = stream.write_all(b"");
         }
         assert!(got.is_empty(), "a plain http request went out");
+    }
+
+    pub(super) const OWN_PROCESS: &str = "NEODESK_TEST_OWN_PROCESS";
+
+    /// For a test that uses a proxy: runs `test`, the caller, again in a
+    /// process and a home of its own and returns true when it passed. In that
+    /// process it returns false and the test goes on.
+    fn ran_in_own_process(test: &str) -> bool {
+        if std::env::var_os(OWN_PROCESS).is_some() {
+            return false;
+        }
+        let home = std::env::temp_dir().join(format!("neodesk-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&home).unwrap();
+        let test = format!("hbbs_http::http_client::tests::{test}");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&test, "--exact", "--nocapture"])
+            .env(OWN_PROCESS, "1")
+            .env("HOME", &home)
+            .env_remove("XDG_CONFIG_HOME")
+            .output();
+        std::fs::remove_dir_all(&home).ok();
+        let output = output.unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout);
+        // A wrong name runs no test and succeeds
+        assert!(
+            output.status.success() && printed.contains("1 passed"),
+            "{test} in its own process: {}\n{printed}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        true
+    }
+
+    fn set_proxy(proxy: &str, username: &str, password: &str) {
+        Config::set_socks(Some(Socks5Server {
+            proxy: proxy.to_owned(),
+            username: username.to_owned(),
+            password: password.to_owned(),
+        }));
+    }
+
+    /// A proxy that can't be used stops every request, and the error names
+    /// the proxy without its user name and password.
+    #[test]
+    fn no_request_goes_out_without_the_configured_proxy() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        if ran_in_own_process("no_request_goes_out_without_the_configured_proxy") {
+            return;
+        }
+        // Counts the connections and closes each one
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let arrived = Arc::new(AtomicUsize::new(0));
+        let counter = arrived.clone();
+        std::thread::spawn(move || {
+            for _stream in server.incoming() {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let plain = format!("http://{address}/");
+        let https = format!("https://{address}/");
+        let limit = std::time::Duration::from_secs(5);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // Without a proxy the request arrives, so the check below can fail
+        Config::set_socks(None);
+        let client = create_http_client(TlsType::Plain, false);
+        assert!(client.get(&plain).timeout(limit).send().is_err());
+        assert!(
+            arrived.swap(0, Ordering::SeqCst) > 0,
+            "the direct request did not arrive"
+        );
+
+        const GONE: &str = "doesnotresolve.invalid:1080";
+        const UNREADABLE: &str = "can't be read";
+        for (proxy, username, password, told) in [
+            ("socks5://doesnotresolve.invalid:1080", "", "", GONE),
+            ("doesnotresolve.invalid:1080", "anna", "hidden", GONE),
+            ("http://doesnotresolve.invalid:1080", "anna", "hidden", GONE),
+            ("https://doesnotresolve.invalid:1080", "", "", GONE),
+            ("socks5://anna:hidden@doesnotresolve.invalid", "", "", GONE),
+            ("anna:hidden@doesnotresolve.invalid:1080", "", "", GONE),
+            // reqwest drops a proxy with a user name alone, or with a host
+            // it can't parse
+            ("http://anna@doesnotresolve.invalid:1080", "", "", GONE),
+            (
+                "socks5://b\u{fc}cher.invalid:1080",
+                "",
+                "",
+                "xn--bcher-kva.invalid:1080",
+            ),
+            ("socks5://not\"a{host.invalid:1080", "", "", UNREADABLE),
+            (
+                "socks5://anna:12/hidden@doesnotresolve.invalid",
+                "",
+                "",
+                UNREADABLE,
+            ),
+            ("socks5://anna:hidden", "", "", UNREADABLE),
+            ("", "anna", "hidden", UNREADABLE),
+            (
+                "socks4://anna:hidden@doesnotresolve.invalid",
+                "",
+                "",
+                "only http, https and socks5",
+            ),
+        ] {
+            set_proxy(proxy, username, password);
+            let check = |error: String| {
+                assert_eq!(
+                    arrived.load(Ordering::SeqCst),
+                    0,
+                    "{proxy:?}: a request went out without the proxy"
+                );
+                assert!(
+                    !error.contains("anna") && !error.contains("hidden"),
+                    "{proxy:?}: the error holds the user name or password: {error}"
+                );
+                assert!(error.contains(told), "{proxy:?}: {error}");
+            };
+            for (url, client) in [
+                (&plain, Ok(create_http_client(TlsType::Plain, false))),
+                (&https, Ok(create_http_client_with_url(&https))),
+                (&https, create_pinned_https_client(&https)),
+            ] {
+                check(match client {
+                    Ok(client) => format!("{:?}", client.get(url).timeout(limit).send()),
+                    Err(e) => format!("{e:?}"),
+                });
+            }
+            runtime.block_on(async {
+                for (url, client) in [
+                    (&plain, Ok(create_http_client_async(TlsType::Plain, false))),
+                    (&https, Ok(create_http_client_async_with_url(&https).await)),
+                    (&https, create_https_client_without_redirects()),
+                ] {
+                    check(match client {
+                        Ok(client) => format!("{:?}", client.get(url).timeout(limit).send().await),
+                        Err(e) => format!("{e:?}"),
+                    });
+                }
+            });
+        }
+        // The address whose TLS settings count goes to the log
+        for (proxy, whose) in [
+            ("https://anna:hidden@proxy.example:8443", "proxy.example:8443"),
+            ("https://proxy.example:8443/hidden", "proxy.example:8443"),
+            ("https://anna:hidden", plain.as_str()),
+            ("https://anna:12/hidden@proxy.example", plain.as_str()),
+        ] {
+            let conf = Some(Socks5Server {
+                proxy: proxy.to_owned(),
+                ..Default::default()
+            });
+            assert_eq!(get_url_for_tls(&plain, &conf), whose);
+        }
+    }
+
+    /// Requests go to the proxy as soon as it works again, with the user name
+    /// and password of the fields before the ones in the address.
+    #[test]
+    fn requests_go_through_the_configured_proxy() {
+        use hbb_common::base64::{engine::general_purpose::STANDARD, Engine};
+        use std::io::{Read, Write};
+        if ran_in_own_process("requests_go_through_the_configured_proxy") {
+            return;
+        }
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = proxy.local_addr().unwrap().port();
+        let get = || {
+            create_http_client(TlsType::Plain, false)
+                .get("http://192.0.2.1/path")
+                .timeout(std::time::Duration::from_secs(5))
+                .send()
+        };
+        for (address, username, password, sent) in [
+            ("http://localhost", "", "", None),
+            (
+                "http://a%40b:in%25url@localhost",
+                "",
+                "",
+                Some("a@b:in%url"),
+            ),
+            ("http://a:url@localhost", "anna", "", Some("a:url")),
+            (
+                "http://a:url@localhost",
+                "anna",
+                "50%41:/@",
+                Some("anna:50%41:/@"),
+            ),
+        ] {
+            set_proxy("http://doesnotresolve.invalid:3128", "", "");
+            assert!(get().is_err());
+            set_proxy(&format!("{address}:{port}"), username, password);
+            let request = std::thread::scope(|scope| {
+                let answered = scope.spawn(|| {
+                    let (mut stream, _) = proxy.accept().unwrap();
+                    let mut request = Vec::new();
+                    let mut buf = [0; 1024];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        let n = stream.read(&mut buf).unwrap();
+                        assert!(n > 0, "the request ended early");
+                        request.extend_from_slice(&buf[..n]);
+                    }
+                    stream
+                        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                        .unwrap();
+                    String::from_utf8(request).unwrap()
+                });
+                assert_eq!(get().unwrap().status(), 204);
+                answered.join().unwrap()
+            });
+            assert!(
+                request.starts_with("GET http://192.0.2.1/path "),
+                "{request}"
+            );
+            let authorization = request
+                .lines()
+                .find_map(|line| line.strip_prefix("proxy-authorization: Basic "))
+                .map(str::to_owned);
+            assert_eq!(
+                authorization,
+                sent.map(|sent| STANDARD.encode(sent)),
+                "{address}"
+            );
+        }
+
+        // Without a scheme it is a socks5 proxy
+        set_proxy(&format!("localhost:{port}"), "", "");
+        std::thread::scope(|scope| {
+            let greeting = scope.spawn(|| {
+                let mut greeting = [0; 3];
+                proxy.accept().unwrap().0.read_exact(&mut greeting).unwrap();
+                greeting
+            });
+            assert!(get().is_err());
+            assert_eq!(greeting.join().unwrap(), [5, 1, 0]);
+        });
     }
 
     /// Both TLS stacks reach a Go server that takes nothing but
