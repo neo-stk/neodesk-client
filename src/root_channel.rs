@@ -348,7 +348,9 @@ fn service_key_is_private(path: &std::path::Path) -> bool {
 #[cfg(target_os = "linux")]
 pub fn service_key_fingerprint_soon() -> Option<String> {
     let path = service_key_path();
-    for _ in 0..10 {
+    // The service makes the key after its restart, so give it up to about half
+    // a minute, checked often so the line comes as soon as the key does.
+    for _ in 0..60 {
         if service_key_is_private(&path) {
             if let Some(public) = std::fs::read(&path)
                 .ok()
@@ -361,7 +363,7 @@ pub fn service_key_fingerprint_soon() -> Option<String> {
                 return Some(shown.join(":"));
             }
         }
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(500));
     }
     None
 }
