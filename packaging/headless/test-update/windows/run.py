@@ -49,7 +49,7 @@ DATA = Path(os.environ["ProgramData"]) / SERVICE
 SETTINGS, STEP = (Path(os.environ["ProgramData"]) / f"neodesk-update-test{end}" for end in (".json", "-step"))
 HOSTS = Path(os.environ["SystemRoot"]) / "System32/drivers/etc/hosts"
 # The ID server and the API have names of their own, so one can go alone
-ID_NAME, API = "nd-id.test", "http://nd-api.test:21121"
+ID_NAME, API_NAME = "nd-id.test", "nd-api.test"
 RELEASES = "https://localhost:8443"
 FAST = {"first": 1, "every": 6, "settle": 4, "down": 25, "unregistered": 15, "probe": 40, "total": 70}
 # The first look is at a random moment within `first`, so that is ten days: a
@@ -143,7 +143,16 @@ class BlockedOut:
 
     GROUP = "NeoDesk update test"
 
+    def __init__(self, world):
+        # A program nobody made a rule for
+        self.other, self.url = world.work / "blocked-curl.exe", f"{world.api}/api/health"
+        shutil.copy(Path(os.environ["SystemRoot"]) / "System32/curl.exe", self.other)
+
+    def gets_out(self):
+        return subprocess.run([str(self.other), "-s", "-f", "--ssl-no-revoke", "-m", "8", "-o", "NUL", self.url], capture_output=True, timeout=30).returncode == 0
+
     def __enter__(self):
+        assert self.gets_out(), "the server doesn't answer before the firewall closes"
         self.was = ps("(Get-NetFirewallProfile | ForEach-Object { \"Set-NetFirewallProfile -Name $($_.Name) -Enabled $($_.Enabled) -DefaultOutboundAction $($_.DefaultOutboundAction)\" }) -join '; '")
         # Should this process end before it opens the firewall again
         self.guard = subprocess.Popen(["powershell.exe", "-NoProfile", "-Command", f"Start-Sleep 900; {self.was}"],
@@ -152,17 +161,14 @@ class BlockedOut:
            f"@('{sys.executable}', \"$env:SystemRoot\\System32\\svchost.exe\") | Sort-Object -Unique; "
            f"$p | ForEach-Object {{ New-NetFirewallRule -Group '{self.GROUP}' -DisplayName $_ -Program $_ -Direction Outbound -Action Allow | Out-Null }}; "
            "Set-NetFirewallProfile -All -Enabled True -DefaultOutboundAction Block", timeout=180)
+        if self.gets_out():
+            self.__exit__()
+            raise AssertionError("the firewall lets a program without a rule out")
         return self
 
     def __exit__(self, *args):
         ps(f"{self.was}; Remove-NetFirewallRule -Group '{self.GROUP}'", timeout=180)
         self.guard.kill()
-
-    @staticmethod
-    def stops(program, url):
-        """Whether `program`, a curl somewhere, doesn't get to `url`."""
-        done = subprocess.run([str(program), "-s", "-m", "6", "-o", "NUL", url], capture_output=True, timeout=30)
-        return done.returncode != 0
 
 
 class World:
@@ -172,6 +178,8 @@ class World:
         self.work, self.binary, self.process = work, server, None
         self.wsl = ["wsl.exe", "-d", distribution, "-u", "root", "--exec"] if distribution else []
         self.playwright, self.ip = playwright, "127.0.0.1"
+        # Headless opens a shell only when it reaches its server over HTTPS
+        self.api = f"{'https' if self.wsl else 'http'}://{API_NAME}:21121"
         if self.wsl:
             self.ip = sh(*self.wsl, "sh", "-c", "ip -4 -o addr show eth0 scope global | grep -oE 'inet [0-9.]+' | cut -d' ' -f2", timeout=120).split()[0]
         versions = sorted(p.name.removeprefix("neodesk-headless-").split("-windows-")[0] for p in (work / "packages").glob("*.zip"))
@@ -192,7 +200,7 @@ class World:
     def names(self, **other):
         """Where the two names of the server lead to."""
         kept = [line for line in HOSTS.read_text().splitlines() if ".test" not in line]
-        at = {ID_NAME: self.ip, "nd-api.test": self.ip, **{k.replace("_", "-") + ".test": v for k, v in other.items()}}
+        at = {ID_NAME: self.ip, API_NAME: self.ip, **{k.replace("_", "-") + ".test": v for k, v in other.items()}}
         HOSTS.write_text("\n".join(kept + [f"{ip} {name}" for name, ip in at.items()]) + "\n")
         sh("ipconfig", "/flushdns")
 
@@ -221,7 +229,7 @@ class World:
         command = [str(self.binary)]
         if self.wsl:
             # The server vouches for a browser's shell only over HTTPS
-            env |= {"DATA_DIR": "/srv/nd/data", "HTTPS_ENABLED": "true", "HTTP_REDIRECT_HTTPS": "false", "RUSTDESK_API_TLS": "false", "HOST": "0.0.0.0",
+            env |= {"DATA_DIR": "/srv/nd/data", "HTTPS_ENABLED": "true", "HTTP_REDIRECT_HTTPS": "false", "RUSTDESK_API_TLS": "true", "HOST": "0.0.0.0",
                     "SSL_CERT_PATH": "/srv/nd/front.pem", "SSL_KEY_PATH": "/srv/nd/front.key"}
             inside = [sh(*self.wsl, "wslpath", str(f).replace("\\", "/")) for f in (self.binary, self.work / "front.pem", self.work / "front.key")]
             sh(*self.wsl, "sh", "-c", f"mkdir -p /srv/nd/data && cp '{inside[0]}' /srv/nd/server && cp '{inside[1]}' '{inside[2]}' /srv/nd/ && chmod 755 /srv/nd/server", timeout=120)
@@ -231,7 +239,7 @@ class World:
         end = time.monotonic() + 90
         while True:
             try:
-                for url in (f"http://{self.ip}:21121/api/health", f"{self.page()}/api/auth/login-page"):
+                for url in (f"{self.api}/api/health", f"{self.page()}/api/auth/login-page"):
                     urllib.request.urlopen(url, timeout=3, context=ssl._create_unverified_context()).read()
                 return
             except OSError:
@@ -246,7 +254,7 @@ class World:
         """Over HTTPS the computer trusts, as GitHub's."""
         key, cert = self.work / "front.key", self.work / "front.pem"
         sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3", "-subj", "/CN=NeoDesk update test",
-           "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert)
+           "-addext", f"subjectAltName=DNS:localhost,DNS:{API_NAME},DNS:{ID_NAME}", "-keyout", key, "-out", cert)
         sh("certutil", "-addstore", "-f", "Root", cert)
         root, asked = (self.work / "releases").resolve(), self.asked
 
@@ -280,7 +288,7 @@ class Computer:
         self.world, self.release, self.log = world, release, []
         self.clean()
         self.settings(**CALM)
-        self.install(self.world.old, "-Enroll", "-Server", f"{ID_NAME}:21116", "-Key", world.key, "-Api", API,
+        self.install(self.world.old, "-Enroll", "-Server", f"{ID_NAME}:21116", "-Key", world.key, "-Api", world.api,
                      "-Token", world.token, "-ShellUser", os.environ["USERNAME"], "-FirewallRules", "1")
         self.neodesk("--option", OPTION, "N")
         self.id = self.neodesk("--get-id").splitlines()[-1]
@@ -707,13 +715,6 @@ def called_off():
     return sum(file.read_text(errors="replace").count("is called off") for file in (DATA / "log/server").glob("*.log"))
 
 
-def closed(c):
-    """The firewall works: a program without a rule doesn't get to the server."""
-    other = c.world.work / "blocked-curl.exe"
-    shutil.copy(Path(os.environ["SystemRoot"]) / "System32/curl.exe", other)
-    assert BlockedOut.stops(other, f"{API}/api/health"), "the firewall lets an unknown program out"
-
-
 @case("firewall-without-the-updaters-rule", wsl=True)
 def firewall_without(c):
     """Only the installed neodesk.exe may go out, as with the rules of an older
@@ -722,8 +723,7 @@ def firewall_without(c):
     ps(f"Remove-NetFirewallRule -Name '{WATCHER} Outbound'")
     c.before["firewall"] = firewall()
     assert str(STAGE) not in c.before["firewall"]
-    with BlockedOut():
-        closed(c)
+    with BlockedOut(c.world):
         c.updates()
         c.wait("the update is called off", lambda: c.state()["state"] == "cannot_update", 150)
         pid, stamp, told = service(SERVICE)["pid"], time.time(), c.state()
@@ -751,8 +751,7 @@ def firewall_without(c):
 @case("firewall-with-the-updaters-rule", wsl=True)
 def firewall_with(c):
     assert f"{STAGE}\\old\\neodesk.exe" in c.before["firewall"], c.before["firewall"]
-    with BlockedOut():
-        closed(c)
+    with BlockedOut(c.world):
         c.updates()
         c.ends(c.world.new, within=150)
     assert not called_off()
@@ -765,8 +764,7 @@ def firewall_with(c):
 def firewall_silent(c):
     """The updater reaches the server, so a version that never registers is
     marked as failed and not taken for a server that is away."""
-    with BlockedOut():
-        closed(c)
+    with BlockedOut(c.world):
         c.updates()
         c.wait("the new version failed", c.failed, 200)
         c.ends(c.world.old, "failed", reason="could not register, the one before could")
