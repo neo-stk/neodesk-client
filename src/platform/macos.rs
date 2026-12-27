@@ -467,15 +467,17 @@ fn install_daemon(wait: bool, given: Option<crate::onboard::install_file::Instal
     };
     // Whether a service of this app is there already, under its own jobs or the
     // ones the Companion shared with Desktop, also of the app's old name
+    let plists = [
+        daemon_plist_file.clone(),
+        job_names::daemon_plist(&job_names::stem(hbb_common::config::EXE_NAME, own)),
+        job_names::daemon_plist(&job_names::stem(hbb_common::config::EXE_NAME, false)),
+    ];
     let own_bundle = std::iter::once(renamed_bundle::bundle_of(&crate::get_app_name()));
-    let look_for_service = job_names::new_install_commands(
-        &[
-            daemon_plist_file.clone(),
-            job_names::daemon_plist(&job_names::stem(hbb_common::config::EXE_NAME, own)),
-            job_names::daemon_plist(&job_names::stem(hbb_common::config::EXE_NAME, false)),
-        ],
-        &own_bundle.chain(old_bundles.iter().cloned()).collect::<Vec<_>>(),
-    );
+    let bundles = own_bundle.chain(old_bundles.iter().cloned()).collect::<Vec<_>>();
+    let look_for_service = job_names::new_install_commands(&plists, &bundles);
+    let note = job_names::is_new_install(&plists, &bundles)
+        .then(super::settings_import::before_install)
+        .flatten();
     // The person's settings folder, which the script copies to root's
     let prefs_dir = hbb_common::config::Config::file()
         .parent()
@@ -496,8 +498,14 @@ fn install_daemon(wait: bool, given: Option<crate::onboard::install_file::Instal
                     crate::get_app_name().as_str(),
                     crate::onboard::mac_managed_hosts(file).unwrap_or_default().as_str(),
                 ],
+                note.as_deref(),
             ),
-            None => with_admin_prompt(&s, "nd-mac-prompt-install"),
+            None => with_admin_prompt_of(
+                &s,
+                "nd-mac-prompt-install",
+                &[crate::get_app_name().as_str()],
+                note.as_deref(),
+            ),
         })
     else {
         return false;
@@ -699,11 +707,15 @@ const ADMIN_PROMPT_PLACEHOLDER: &str = "\"ND_ADMIN_PROMPT\"";
 /// `script` with the text macOS shows above its password field, in the
 /// app's language, in place of the placeholder.
 fn with_admin_prompt(script: &str, key: &str) -> String {
-    with_admin_prompt_of(script, key, &[crate::get_app_name().as_str()])
+    with_admin_prompt_of(script, key, &[crate::get_app_name().as_str()], None)
 }
 
-fn with_admin_prompt_of(script: &str, key: &str, values: &[&str]) -> String {
+/// [`with_admin_prompt`] with `values` in the text, and `note` after it.
+fn with_admin_prompt_of(script: &str, key: &str, values: &[&str], note: Option<&str>) -> String {
     let mut text = crate::lang::translate_with(key, values);
+    if let Some(note) = note {
+        text = format!("{text} {note}");
+    }
     // An administrator who makes root run this app has to know when it is
     // somebody else's build, or a changed one
     if key != "nd-mac-prompt-uninstall" && !run_copy::signed_by_neodesk() {

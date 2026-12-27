@@ -3787,11 +3787,11 @@ pub fn install_service() -> bool {
         return false;
     }
     log::info!("Installing service...");
+    let note = super::settings_import::before_install();
     let cp = switch_service(false);
     let app_name = crate::get_exe_name();
-    if !run_cmds_privileged(&format!(
-        "{cp} systemctl enable {app_name}; systemctl start {app_name};"
-    )) {
+    let cmds = format!("{cp} systemctl enable {app_name}; systemctl start {app_name};");
+    if crate::platform::gtk_sudo::run_with_note(vec![&cmds], note.as_deref()).is_err() {
         Config::set_option("stop-service".into(), "Y".into());
     }
     true

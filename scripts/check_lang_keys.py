@@ -130,6 +130,7 @@ NOT_TEXT = {
     # (src/response/mod.rs NOTE_OPTION, isolation_notice.dart).
     "nd-isolation-note": "response/mod.rs NOTE_OPTION, option",
     "nd-locks-left": "ipc.rs OPTION_LOCKS_LEFT, option",
+    "nd-install-proxy": "ipc.rs OPTION_PROXY_NOTE, option",
     # ICMPv6 type names of nftables in the isolation's rules
     # (src/response/rules.rs).
     "nd-router-solicit": "nftables ICMPv6 type",
