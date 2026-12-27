@@ -16,6 +16,7 @@ heartbeat and opens the sealed answer:
 | Windows Desktop, the installed Companion, Windows Headless | the service's, as LocalSystem | all six |
 | Linux Headless | root | nudge, end sessions, block, lock, isolate (with working nftables) |
 | Linux Desktop | the signed-in person's (root at the sign-in screen) | nudge, end sessions; message with zenity or kdialog installed; lock (the person's own session, or every session as root at the sign-in screen) |
+| a Linux Desktop its server manages | the signed-in person's, and the background service as root | nudge, end sessions and message with zenity or kdialog (the person's session); lock and isolate (the service, with working nftables) |
 | macOS Desktop | the signed-in person's | nudge, end sessions, message |
 | the Companion on a Mac its server manages | the signed-in person's, and the background service as root | nudge, end sessions and message (the app); lock and isolate (the service) |
 | Linux Companion, and any other incoming-only app that isn't an installed Companion | the person's | nudge only |
@@ -25,11 +26,13 @@ MSI with `SERVER` on Windows, the background service's install on a Mac
 (`docs/root-channel.md`). Nothing writes it on Linux.
 
 A lasting state (block, isolation) is taken only where the privileged
-process owns it. On Linux and macOS desktops the server process runs as the
-signed-in person, who could edit the state file, the servers and the
-ledger, and it changes between root and the person when someone signs in:
-they list neither the block nor the isolation, and the server blocks on its
-side alone and says so.
+process owns it. On an unmanaged Linux or macOS desktop the server process
+runs as the signed-in person, who could edit the state file, the servers
+and the ledger, and it changes between root and the person when someone
+signs in: they list neither the block nor the isolation, and the server
+blocks on its side alone and says so. The exception is a desktop its server
+manages, a Linux desktop (`docs/root-channel.md`) or a Mac: there the
+background service as root owns the isolation and lists it.
 
 On a Mac its server manages, the background service owns the isolation: it
 asks the server itself (`docs/root-channel.md`), keeps the state file and
