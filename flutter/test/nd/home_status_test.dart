@@ -66,6 +66,30 @@ void main() {
     expect(of(SvcStatus.ready).text, 'Ready. Connected to 10.10.10.74');
   });
 
+  test("a proxy that can't be used is named instead of the server", () {
+    HomeStatus of(SvcStatus status, String reason,
+            {VoidCallback? onProxySettings}) =>
+        homeStatusOf(
+            HomeStatusFacts(
+                server: _server,
+                status: status,
+                reason: reason,
+                proxy: homeProxyName('me:s3cret')),
+            onProxySettings: onProxySettings);
+    void open() {}
+    final s =
+        of(SvcStatus.notReady, 'proxy_unusable', onProxySettings: open);
+    expect(s.kind, NdStatusKind.bad);
+    expect(s.text, "Can't reach the proxy. Check it under Settings > Server.");
+    expect(s.linkLabel, 'Proxy settings');
+    expect(s.onLink, open);
+    // Where the person can't change it, there is nothing to press
+    expect(of(SvcStatus.notReady, 'proxy_unusable').linkLabel, isNull);
+    // It works again
+    expect(of(SvcStatus.ready, 'ready').text,
+        'Ready. Connected to 10.10.10.74');
+  });
+
   test('a proxy is named by host and port alone', () {
     for (final (typed, shown) in [
       ('10.0.0.1:1080', '10.0.0.1:1080'),

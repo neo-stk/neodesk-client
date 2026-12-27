@@ -923,6 +923,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "Łączenie z {}"),
         ("nd-home-status-offline", "Nie można połączyć się z {}."),
         ("nd-home-status-offline-proxy", "Nie można połączyć się z {} przez serwer proxy {}."),
+        ("nd-home-status-proxy-unusable", "Nie można połączyć się z serwerem proxy. Sprawdź go w Ustawienia > Serwer."),
         ("nd-home-proxy-settings", "Ustawienia proxy"),
         ("nd-home-try-now", "Spróbuj teraz"),
         ("nd-home-status-approval", "Oczekiwanie na zatwierdzenie tego komputera przez administratora."),

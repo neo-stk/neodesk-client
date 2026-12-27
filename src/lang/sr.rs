@@ -923,6 +923,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "Povezivanje sa {}"),
         ("nd-home-status-offline", "Nije moguće povezati se sa {}."),
         ("nd-home-status-offline-proxy", "Nije moguće povezati se sa {} preko proksija {}."),
+        ("nd-home-status-proxy-unusable", "Nije moguće povezati se sa proksijem. Proverite ga u Postavke > Server."),
         ("nd-home-proxy-settings", "Postavke proksija"),
         ("nd-home-try-now", "Pokušaj sada"),
         ("nd-home-status-approval", "Čeka se da administrator odobri ovaj računar."),

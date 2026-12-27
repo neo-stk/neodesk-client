@@ -915,6 +915,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "Menghubungkan ke {}"),
         ("nd-home-status-offline", "Tidak dapat menghubungi {}."),
         ("nd-home-status-offline-proxy", "Tidak dapat menghubungi {} melalui proksi {}."),
+        ("nd-home-status-proxy-unusable", "Tidak dapat menghubungi proksi. Periksa di Pengaturan > Server."),
         ("nd-home-proxy-settings", "Pengaturan proksi"),
         ("nd-home-try-now", "Coba sekarang"),
         ("nd-home-status-approval", "Menunggu admin menyetujui komputer ini."),

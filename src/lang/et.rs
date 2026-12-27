@@ -859,6 +859,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "Ühendumine serveriga {}"),
         ("nd-home-status-offline", "Serveriga {} ei saa ühendust."),
         ("nd-home-status-offline-proxy", "Serveriga {} ei saa puhverserveri {} kaudu ühendust."),
+        ("nd-home-status-proxy-unusable", "Puhverserveriga ei saa ühendust. Kontrolli seda jaotises Seaded > Server."),
         ("nd-home-proxy-settings", "Puhverserveri seaded"),
         ("nd-home-try-now", "Proovi kohe"),
         ("nd-home-status-approval", "Ootab, kuni administraator selle arvuti kinnitab."),

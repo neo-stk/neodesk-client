@@ -923,6 +923,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "{} ile bağlantı kuruluyor"),
         ("nd-home-status-offline", "{} ile bağlantı kurulamıyor."),
         ("nd-home-status-offline-proxy", "{} ile {} proxy sunucusu üzerinden bağlantı kurulamıyor."),
+        ("nd-home-status-proxy-unusable", "Proxy sunucusuna bağlanılamıyor. Ayarlar > Sunucu altında kontrol edin."),
         ("nd-home-proxy-settings", "Proxy ayarları"),
         ("nd-home-try-now", "Şimdi dene"),
         ("nd-home-status-approval", "Bu bilgisayarın bir yönetici tarafından onaylanması bekleniyor."),

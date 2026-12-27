@@ -859,6 +859,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "უკავშირდება {}-ს"),
         ("nd-home-status-offline", "{} მიუწვდომელია."),
         ("nd-home-status-offline-proxy", "{} მიუწვდომელია პროქსით {}."),
+        ("nd-home-status-proxy-unusable", "პროქსი მიუწვდომელია. შეამოწმეთ ის განყოფილებაში პარამეტრები > სერვერი."),
         ("nd-home-proxy-settings", "პროქსის პარამეტრები"),
         ("nd-home-try-now", "ახლავე ცდა"),
         ("nd-home-status-approval", "ელოდება, სანამ ადმინისტრატორი ამ კომპიუტერს დაადასტურებს."),

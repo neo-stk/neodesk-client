@@ -859,6 +859,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "正在連線到 {}"),
         ("nd-home-status-offline", "無法連線到 {}。"),
         ("nd-home-status-offline-proxy", "無法連線到 {}（透過代理伺服器 {}）。"),
+        ("nd-home-status-proxy-unusable", "無法連線到代理伺服器。請在 設定 > 伺服器 中檢查。"),
         ("nd-home-proxy-settings", "代理伺服器設定"),
         ("nd-home-try-now", "立即重試"),
         ("nd-home-status-approval", "正在等候管理員核准這台電腦。"),

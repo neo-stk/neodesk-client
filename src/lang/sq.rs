@@ -859,6 +859,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "Po lidhet me {}"),
         ("nd-home-status-offline", "Nuk arrihet {}."),
         ("nd-home-status-offline-proxy", "Nuk arrihet {} përmes proxy-t {}."),
+        ("nd-home-status-proxy-unusable", "Proxy-ja nuk arrihet. Kontrollojeni te Cilësimet > Serveri."),
         ("nd-home-proxy-settings", "Cilësimet e proxy-t"),
         ("nd-home-try-now", "Provo tani"),
         ("nd-home-status-approval", "Në pritje që një administrator ta miratojë këtë kompjuter."),

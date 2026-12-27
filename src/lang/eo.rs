@@ -859,6 +859,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "Konektante al {}"),
         ("nd-home-status-offline", "{} ne estas atingebla."),
         ("nd-home-status-offline-proxy", "{} ne estas atingebla per la prokura servilo {}."),
+        ("nd-home-status-proxy-unusable", "La prokura servilo ne estas atingebla. Kontrolu ĝin en Agordoj > Servilo."),
         ("nd-home-proxy-settings", "Agordoj de prokura servilo"),
         ("nd-home-try-now", "Provi nun"),
         ("nd-home-status-approval", "Atendante, ke administranto aprobu ĉi tiun komputilon."),

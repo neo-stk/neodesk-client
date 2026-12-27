@@ -859,6 +859,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "Kapcsolódás: {}"),
         ("nd-home-status-offline", "Nem érhető el: {}."),
         ("nd-home-status-offline-proxy", "Nem érhető el: {}, ezen a proxyn keresztül: {}."),
+        ("nd-home-status-proxy-unusable", "A proxy nem érhető el. Ellenőrizze itt: Beállítások > Kiszolgáló."),
         ("nd-home-proxy-settings", "Proxybeállítások"),
         ("nd-home-try-now", "Újra"),
         ("nd-home-status-approval", "Várakozás arra, hogy egy rendszergazda jóváhagyja ezt a számítógépet."),

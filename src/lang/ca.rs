@@ -923,6 +923,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "S'està connectant amb {}"),
         ("nd-home-status-offline", "No es pot connectar amb {}."),
         ("nd-home-status-offline-proxy", "No es pot connectar amb {} a través del servidor intermediari {}."),
+        ("nd-home-status-proxy-unusable", "No es pot connectar amb el servidor intermediari. Comproveu-lo a Configuració > Servidor."),
         ("nd-home-proxy-settings", "Configuració del servidor intermediari"),
         ("nd-home-try-now", "Prova-ho ara"),
         ("nd-home-status-approval", "S'està esperant que un administrador aprovi aquest ordinador."),

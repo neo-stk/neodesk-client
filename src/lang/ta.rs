@@ -859,6 +859,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "{} உடன் இணைக்கிறது"),
         ("nd-home-status-offline", "{} உடன் இணைய முடியவில்லை."),
         ("nd-home-status-offline-proxy", "{} உடன் ப்ராக்ஸி {} வழியாக இணைய முடியவில்லை."),
+        ("nd-home-status-proxy-unusable", "ப்ராக்ஸியுடன் இணைய முடியவில்லை. அதை அமைப்புகள் > சர்வர் பகுதியில் சரிபார்க்கவும்."),
         ("nd-home-proxy-settings", "ப்ராக்ஸி அமைப்புகள்"),
         ("nd-home-try-now", "இப்போது முயல்"),
         ("nd-home-status-approval", "இந்தக் கணினிக்கு ஒரு நிர்வாகி ஒப்புதல் அளிக்கக் காத்திருக்கிறது."),

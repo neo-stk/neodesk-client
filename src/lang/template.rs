@@ -916,6 +916,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", ""),
         ("nd-home-status-offline", ""),
         ("nd-home-status-offline-proxy", ""),
+        ("nd-home-status-proxy-unusable", ""),
         ("nd-home-proxy-settings", ""),
         ("nd-home-try-now", ""),
         ("nd-home-status-approval", ""),
