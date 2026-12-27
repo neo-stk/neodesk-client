@@ -55,17 +55,19 @@ pub fn core_main() -> Option<CoreMainAction> {
     #[cfg(all(target_os = "linux", feature = "drm"))]
     crate::platform::linux::dispatch_wayland_display_probe();
     crate::common::init_crypto();
-    // A settings command run as root reads and writes the service's own config,
-    // not a borrowed home's (a sudo that keeps the person's HOME), so point this
-    // process at root's own home before anything reads the config. The checks
-    // the commands run before they write (a missing value, the server shown)
-    // read the file too, so it has to be first. If root's home can't be found,
-    // stop rather than fall back to the borrowed one.
+    // A settings command run as root, with the service installed to keep the
+    // settings, reads and writes the service's own config, not a borrowed
+    // home's (a sudo that keeps the person's HOME), so point this process at
+    // root's own home before anything reads the config. The checks the commands
+    // run before they write (a missing value, the server shown) read the file
+    // too, so it has to be first. If root's home can't be found then, stop
+    // rather than fall back to the borrowed one. Without a service (a fresh
+    // Mac's `curl ... | sudo sh` join, before the background service) the
+    // borrowed home is the right one, so leave it and say nothing.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let cmd: Vec<String> = std::env::args().skip(1).collect();
-        if crate::platform::is_root()
-            && needs_root_service_home(&cmd)
+        if uses_root_service_home(crate::platform::is_root(), &cmd, has_service())
             && !crate::platform::use_root_service_config_home()
         {
             eprintln!(
@@ -1285,6 +1287,16 @@ fn needs_root_service_home(args: &[String]) -> bool {
         )
 }
 
+/// Whether this process reads and writes the service's own root home instead of
+/// a borrowed one (a sudo that kept the person's HOME): only root, only a
+/// command that saves the service's settings, and only with the service
+/// installed to keep them. A fresh Mac runs the console's `sudo sh` join before
+/// any service, and there the person's own file is the right one.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn uses_root_service_home(root: bool, args: &[String], service_installed: bool) -> bool {
+    root && service_installed && needs_root_service_home(args)
+}
+
 /// The warning `--password` prints for a password shorter than the Set
 /// Password dialog takes. The command line still sets it: deployment
 /// scripts written before the minimum keep working.
@@ -1495,6 +1507,21 @@ mod tests {
         ] {
             assert!(!is_service_settings_command(&args(&[command])));
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn root_uses_the_service_home_only_with_a_service_installed() {
+        let settings = args(&["--option"]); // saves the service's settings
+        let other = args(&["--connect"]); // not a settings command
+        // Root, a settings command, service installed: root's own home.
+        assert!(uses_root_service_home(true, &settings, true));
+        // No service yet (a fresh Mac's `sudo sh` join): the borrowed home stays.
+        assert!(!uses_root_service_home(true, &settings, false));
+        // A command that doesn't save the service's settings never does.
+        assert!(!uses_root_service_home(true, &other, true));
+        // Not root never does.
+        assert!(!uses_root_service_home(false, &settings, true));
     }
 
     #[cfg(target_os = "macos")]
