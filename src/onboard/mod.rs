@@ -2654,11 +2654,13 @@ enum ManagedJoin {
 }
 
 /// Whether a command-line `--join` makes the computer managed. Only a Desktop
-/// as root from a join link that names its console over https; the others join
-/// as before.
+/// (not Headless, not a Companion) as root from a join link that names its
+/// console over https; the others join as before. A Companion is left out: it
+/// is unpacked without a package manager, so nothing would clean up when it is
+/// removed, and a Linux Companion stays nudge-only as before.
 #[cfg(target_os = "linux")]
-fn managed_join(headless: bool, root: bool, has_console: bool, console_https: bool) -> ManagedJoin {
-    if !headless && root && has_console && console_https {
+fn managed_join(headless: bool, companion: bool, root: bool, has_console: bool, console_https: bool) -> ManagedJoin {
+    if !headless && !companion && root && has_console && console_https {
         ManagedJoin::Manage
     } else {
         ManagedJoin::Ordinary
@@ -2722,6 +2724,7 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
     #[cfg(target_os = "linux")]
     let managed = managed_join(
         crate::headless::ENABLED,
+        is_companion_package(),
         crate::core_main::is_root(),
         invite.console.is_some(),
         invite.console.as_ref().map_or(false, |c| c.https),

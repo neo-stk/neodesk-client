@@ -3084,19 +3084,21 @@ fn the_clear_of_the_servers_decision_is_in_the_device_audit_file() {
 #[test]
 fn only_a_root_desktop_join_from_an_https_link_manages_the_computer() {
     use super::{managed_join, ManagedJoin::*};
-    // managed_join(headless, root, has_console, console_https)
-    // Desktop (not Headless) as root: only an https link manages; an http link
-    // and a bare code join as before.
-    assert_eq!(managed_join(false, true, true, true), Manage);
-    assert_eq!(managed_join(false, true, true, false), Ordinary);
-    assert_eq!(managed_join(false, true, false, false), Ordinary);
+    // managed_join(headless, companion, root, has_console, console_https)
+    // Desktop (not Headless, not a Companion) as root: only an https link
+    // manages; an http link and a bare code join as before.
+    assert_eq!(managed_join(false, false, true, true, true), Manage);
+    assert_eq!(managed_join(false, false, true, true, false), Ordinary);
+    assert_eq!(managed_join(false, false, true, false, false), Ordinary);
+    // A Companion stays an ordinary join even from an https link as root.
+    assert_eq!(managed_join(false, true, true, true, true), Ordinary);
     // Not root (a person's join), whatever the invite: an ordinary join, so a
     // join in a window writes no managed file. Nothing changes for it.
-    assert_eq!(managed_join(false, false, true, true), Ordinary);
-    assert_eq!(managed_join(false, false, true, false), Ordinary);
-    assert_eq!(managed_join(false, false, false, false), Ordinary);
+    assert_eq!(managed_join(false, false, false, true, true), Ordinary);
+    assert_eq!(managed_join(false, false, false, true, false), Ordinary);
+    assert_eq!(managed_join(false, false, false, false, false), Ordinary);
     // NeoDesk Headless never manages a desktop this way; it enrolls.
-    assert_eq!(managed_join(true, true, true, true), Ordinary);
+    assert_eq!(managed_join(true, false, true, true, true), Ordinary);
 }
 
 /// A join that moves a managed desktop to another server counts as a change,
