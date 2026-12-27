@@ -98,6 +98,15 @@ static FULL_APP_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 const INSTALL_COMPANION_ARG: &str = "--install-companion";
 /// The same argument of a version before the rename.
 const INSTALL_COMPANION_ARG_OLD: &str = "--install-receiver";
+/// After its request: the install asks the administrator about the server.
+#[cfg_attr(not(windows), allow(dead_code))]
+const ASK_ARG: &str = "--ask";
+/// The exit code of [`INSTALL_COMPANION_ARG`] after a No to Windows' prompt.
+#[cfg_attr(not(windows), allow(dead_code))]
+const INSTALL_DECLINED: i32 = 2;
+/// The one after a No to the question about the server.
+#[cfg(windows)]
+const INSTALL_SERVER_DECLINED: i32 = 3;
 
 /// Where onboarding stands, as the UI shows it. The names are the ones of
 /// the UI's `OnboardingPhase`.
@@ -274,7 +283,9 @@ lazy_static::lazy_static! {
     static ref GRANTS: Mutex<Grants> = Mutex::new(Grants::default());
     /// What the app installs when the person keeps it after quick support:
     /// the Companion of the session's server with the session's admission.
-    static ref OFFER: Mutex<Option<install_file::InstallFile>> = Mutex::new(None);
+    static ref OFFER: Mutex<Option<Offer>> = Mutex::new(None);
+    /// Why the last Install didn't, in the person's language; empty otherwise.
+    static ref COMPANION_NOT_INSTALLED: Mutex<String> = Mutex::new(String::new());
 }
 
 /// True in a quick support process.
@@ -795,9 +806,10 @@ fn built_in_install_file() -> Option<install_file::InstallFile> {
 /// The server compiled into an embedded build counts always. Any other
 /// comes from the person's settings, so it takes an administrator who reads
 /// its name in the password prompt, and https, which proves that the server
-/// of that name holds the key. Run as root (`as_root`), as a device
-/// management system's script does, nobody reads a prompt: the script names
-/// the server itself (`--install-service server=... key=...`).
+/// of that name holds the key. Not one that was joined over plain HTTP. Run
+/// as root (`as_root`), as a device management system's script does, nobody
+/// reads a prompt: the script names the server itself
+/// (`--install-service server=... key=...`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn mac_managed_file(as_root: bool) -> Option<install_file::InstallFile> {
     if !is_companion_package() {
@@ -822,7 +834,8 @@ pub fn mac_managed_file(as_root: bool) -> Option<install_file::InstallFile> {
         (!as_root)
             .then(|| of(&|key| Config::get_option(key)))
             .flatten()
-            .filter(|file| file.api.starts_with("https://"))
+            // An answer over plain HTTP can name any https address
+            .filter(|file| file.api.starts_with("https://") && !crate::server_rights::came_over_http(&file.key))
     })
     .and_then(|file| mac_managed_plain(file).ok())
 }
@@ -1011,6 +1024,7 @@ fn local_state_json() -> String {
     value["offerCompanion"] = Value::Bool(can_offer_companion());
     value["companionInstalling"] = Value::Bool(COMPANION_INSTALLING.load(Ordering::Relaxed));
     value["companionInstall"] = Value::from(install_offer_now().as_str());
+    value["companionNotInstalled"] = Value::from(COMPANION_NOT_INSTALLED.lock().unwrap().as_str());
     value["hasServer"] = Value::Bool(has_server());
     value["unattended"] = unattended_line();
     value.to_string()
@@ -1319,6 +1333,7 @@ fn joined_line(answered: &Console, device_name: &str, id: &str) -> String {
 /// administrator allows the server with it when it is `vouched` for
 /// ([`Accept`]).
 fn apply_join(joined: &Joined, device_id: &str, answered: &Console, vouched: bool) -> Result<(), OnboardError> {
+    crate::server_rights::note_way(&joined.server.key, vouched);
     take_join_options(join_changes(joined, answered), vouched)?;
     #[cfg(windows)]
     companion::follow_move();
@@ -1651,6 +1666,25 @@ fn send_feedback_now(channel: &feedback::Channel, body: &Value) -> &'static str 
     })
 }
 
+/// The Companion that Install installs.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone)]
+struct Offer {
+    file: install_file::InstallFile,
+    /// Its server was reached over plain HTTP, so the administrator is asked
+    /// about it.
+    over_http: bool,
+}
+
+impl Offer {
+    fn of(console: &Console, redeemed: &support::Redeemed) -> Option<Self> {
+        (!redeemed.offer_admission.is_empty()).then(|| Self {
+            file: offer_install_file(console, redeemed),
+            over_http: !console.https,
+        })
+    }
+}
+
 /// The install-time file the offer after quick support installs: the
 /// Companion of the session's server, its key and API, the console, and the
 /// one-time admission that lets the server take the computer (A277).
@@ -1661,9 +1695,8 @@ fn offer_install_file(console: &Console, redeemed: &support::Redeemed) -> instal
         server: server.id_server.trim().to_owned(),
         key: server.key.trim().to_owned(),
         api: server.api_server.trim().to_owned(),
-        console: Some(redeemed.console.trim())
+        console: Some(console_to_keep(&redeemed.console, console))
             .filter(|c| !c.is_empty())
-            .map(str::to_owned)
             .unwrap_or_else(|| console.base()),
         admission: redeemed.offer_admission.clone(),
         ..Default::default()
@@ -1787,6 +1820,30 @@ fn installed_facts() -> (bool, bool) {
     (false, false)
 }
 
+/// Whether an install of this program asks the administrator about the server
+/// with the `key` in its install-time file first: one that this person joined
+/// over plain HTTP. Not about a server that is compiled in or, with a Companion
+/// `installed` already, that one's.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn install_asks_about_server(key: &str, installed: bool) -> bool {
+    !installed && built_in_install_file().is_none() && crate::server_rights::came_over_http(key)
+}
+
+/// `--ask-about-server <file>`, which the elevated install script starts: the
+/// administrator's word for the server in that install-time file. No without
+/// one that can be shown plainly.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ask_about_server(text: &str, ask: impl FnOnce(&str, &str, bool) -> bool) -> bool {
+    let file = install_file::InstallFile::parse(text);
+    let shown = crate::server_rights::Shown::named(&file.server, &file.api_or_default(), &file.key);
+    let Some((shown, hosts)) = shown.and_then(|shown| shown.hosts().map(|hosts| (shown, hosts))) else {
+        log::warn!("The server of the install can't be shown to the administrator");
+        return false;
+    };
+    // Its server came over plain HTTP, and so did the address that would confirm the key
+    ask(&hosts, &shown.key, false)
+}
+
 /// The install-time file Install writes for the Companion's package that
 /// runs without installing: the server, key, API and console it joined,
 /// with companion=Y. None without a server and key.
@@ -1846,27 +1903,33 @@ fn can_offer_companion() -> bool {
 /// Windows' prompt. After quick support it takes the session's server and
 /// admission; the package its own server, and the install keeps its ID and
 /// keys, with which the installed service registers again. Once it is
-/// installed its window opens and this app quits; otherwise the offer stays.
+/// installed its window opens and this app quits; otherwise the offer stays
+/// and says why.
 pub fn install_companion() {
-    let file = if can_offer_companion() {
+    let offer = if can_offer_companion() {
         OFFER.lock().unwrap().clone()
     } else if install_offer_now() == InstallOffer::Install {
-        own_install_file()
+        own_install_file().map(|file| Offer { over_http: install_asks_about_server(&file.key, false), file })
     } else {
         None
     };
-    let Some(file) = file else {
+    let Some(offer) = offer else {
         return;
     };
     if COMPANION_INSTALLING.swap(true, Ordering::Relaxed) {
         return;
     }
+    COMPANION_NOT_INSTALLED.lock().unwrap().clear();
     std::thread::spawn(move || {
         #[cfg(windows)]
         {
             let full = FULL_APP_NAME.get().cloned().unwrap_or_else(crate::get_app_name);
-            match run_companion_install(&file, &full) {
-                Ok(exe) => {
+            match run_companion_install(&offer, &full) {
+                Ok(Err(why)) => {
+                    log::info!("The Companion was not installed: {why}");
+                    *COMPANION_NOT_INSTALLED.lock().unwrap() = crate::lang::translate(why.to_owned());
+                }
+                Ok(Ok(exe)) => {
                     // The install ends this app's processes, this one too
                     // as a rule; `--install-companion` opens the installed
                     // window (open_installed_window). When this one is still
@@ -1883,23 +1946,29 @@ pub fn install_companion() {
                     std::thread::sleep(Duration::from_secs(1));
                     std::process::exit(0);
                 }
-                Err(err) => log::error!("The Companion was not installed: {err}"),
+                Err(err) => {
+                    log::error!("The Companion was not installed: {err}");
+                    let text = |key: &str| crate::lang::translate(key.to_owned());
+                    *COMPANION_NOT_INSTALLED.lock().unwrap() =
+                        format!("{}. {}", text("nd-install-error-setup"), text("nd-install-error-antivirus"));
+                }
             }
         }
         #[cfg(not(windows))]
-        let _ = file;
+        let _ = offer;
         COMPANION_INSTALLING.store(false, Ordering::Relaxed);
     });
 }
 
 /// Runs `--install-Companion` with the install-time file of the offer: this
 /// program as the client (not quick support), which installs itself and
-/// asks Windows for administrator rights for it. The installed program.
+/// asks Windows for administrator rights for it. The installed program, or the
+/// text for the No that kept it from being installed.
 #[cfg(windows)]
 fn run_companion_install(
-    file: &install_file::InstallFile,
+    offer: &Offer,
     app_name: &str,
-) -> hbb_common::ResultType<std::path::PathBuf> {
+) -> hbb_common::ResultType<Result<std::path::PathBuf, &'static str>> {
     use hbb_common::rand::Rng;
     let dir = std::env::temp_dir().join(format!(
         "neodesk-companion-{:016x}",
@@ -1907,16 +1976,20 @@ fn run_companion_install(
     ));
     std::fs::create_dir(&dir)?;
     let request = dir.join("request.txt");
-    let ran = std::fs::write(&request, file.render()).and_then(|_| {
+    let ran = std::fs::write(&request, offer.file.render()).and_then(|_| {
         std::process::Command::new(std::env::current_exe()?)
-            .arg(INSTALL_COMPANION_ARG)
-            .arg(&request)
+            .args(install_companion_arguments(&request, offer.over_http))
             .env_remove(QUICK_SUPPORT_ENV)
             .env_remove(crate::common::PORTABLE_APPNAME_RUNTIME_ENV_KEY)
             .status()
     });
     std::fs::remove_dir_all(&dir).ok();
     let status = ran?;
+    match status.code() {
+        Some(INSTALL_DECLINED) => return Ok(Err("nd-install-cancelled")),
+        Some(INSTALL_SERVER_DECLINED) => return Ok(Err("nd-install-server-declined")),
+        _ => {}
+    }
     if !status.success() {
         hbb_common::bail!("the install ended with {status}");
     }
@@ -1924,12 +1997,30 @@ fn run_companion_install(
     if !exe.exists() {
         hbb_common::bail!("{} is not there", exe.display());
     }
-    Ok(exe)
+    Ok(Ok(exe))
+}
+
+/// The arguments [`install_companion_command`] takes: the file `request`, and to
+/// ask about its server when that was reached `over_http`.
+#[cfg(any(windows, test))]
+fn install_companion_arguments(request: &std::path::Path, over_http: bool) -> Vec<std::ffi::OsString> {
+    let mut arguments = vec![INSTALL_COMPANION_ARG.into(), request.into()];
+    arguments.extend(over_http.then(|| ASK_ARG.into()));
+    arguments
 }
 
 /// `--install-Companion <file>`: installs this program as the Companion with
-/// the offer's install-time file. Windows only.
+/// the offer's install-time file, and `--ask-about-server`, which its script
+/// starts. Windows only.
 pub fn install_companion_command(args: &[String]) -> Option<Option<CoreMainAction>> {
+    #[cfg(windows)]
+    if args.first().map(String::as_str) == Some("--ask-about-server") {
+        let text = args.get(1).and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+        let agreed = ask_about_server(&text, |hosts, key, confirmed| {
+            crate::platform::windows::ask_to_allow_server(hosts, key, confirmed, None)
+        });
+        std::process::exit(if agreed { 0 } else { 1 });
+    }
     if !matches!(
         args.first().map(String::as_str),
         Some(INSTALL_COMPANION_ARG | INSTALL_COMPANION_ARG_OLD)
@@ -1938,13 +2029,19 @@ pub fn install_companion_command(args: &[String]) -> Option<Option<CoreMainActio
     }
     #[cfg(windows)]
     {
+        let asks = args.get(2).map(String::as_str) == Some(ASK_ARG);
         let done = args
             .get(1)
             .ok_or_else(|| hbb_common::anyhow::anyhow!("no request"))
-            .and_then(|request| crate::platform::windows::install_companion_from(request));
+            .and_then(|request| crate::platform::windows::install_companion_from(request, asks));
         if let Err(err) = done {
             log::error!("The Companion was not installed: {err}");
-            std::process::exit(1);
+            use crate::platform::windows::install_progress::{is_cancelled, is_server_declined};
+            std::process::exit(match err.to_string() {
+                err if is_server_declined(&err) => INSTALL_SERVER_DECLINED,
+                err if is_cancelled(&err) => INSTALL_DECLINED,
+                _ => 1,
+            });
         }
         open_installed_window();
     }
@@ -2419,8 +2516,7 @@ impl support::SupportHost for AppHost {
     }
 
     fn redeemed(&self, console: &Console, redeemed: &support::Redeemed) {
-        *OFFER.lock().unwrap() = (!redeemed.offer_admission.is_empty())
-            .then(|| offer_install_file(console, redeemed));
+        *OFFER.lock().unwrap() = Offer::of(console, redeemed);
     }
 
     fn apply_server(&self, server: &ServerSettings) {

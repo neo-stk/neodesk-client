@@ -316,6 +316,7 @@ class OnboardingState {
     this.offerCompanion = false,
     this.companionInstalling = false,
     this.companionInstall = CompanionInstall.none,
+    this.companionNotInstalled = '',
     this.unattended,
   });
 
@@ -398,6 +399,10 @@ class OnboardingState {
   /// runs without being installed.
   final CompanionInstall companionInstall;
 
+  /// Why the last Install installed nothing, in the person's language; empty
+  /// otherwise.
+  final String companionNotInstalled;
+
   /// The installed Companion: staff may connect without asking (A279), at
   /// any time or on [UnattendedAccess.schedule]; null when they can't.
   final UnattendedAccess? unattended;
@@ -438,6 +443,7 @@ class OnboardingState {
     bool? offerCompanion,
     bool? companionInstalling,
     CompanionInstall? companionInstall,
+    String? companionNotInstalled,
     UnattendedAccess? unattended,
   }) =>
       OnboardingState(
@@ -469,6 +475,8 @@ class OnboardingState {
         offerCompanion: offerCompanion ?? this.offerCompanion,
         companionInstalling: companionInstalling ?? this.companionInstalling,
         companionInstall: companionInstall ?? this.companionInstall,
+        companionNotInstalled:
+            companionNotInstalled ?? this.companionNotInstalled,
         unattended: unattended ?? this.unattended,
       );
 

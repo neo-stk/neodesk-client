@@ -1293,6 +1293,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-step-service", "Impostende su servìtziu chi s'aviat cun Windows"),
         ("nd-install-step-starting", "Aviende NeoDesk"),
         ("nd-install-cancelled", "Windows no at retzidu su permissu, duncas no est istadu installadu nudda. Incarca Installa e issèbera Sì cando Windows ti lu pedit."),
+        ("nd-install-server-declined", "No est istadu installadu nudda, ca su serbidore no est istadu permìtidu."),
         ("nd-install-lead-join-server", "A pustis de s'installatzione, custu elaboradore aderit a {}. Tando NeoDesk s'aviat cun Windows."),
         ("nd-update-title", "Atualiza NeoDesk"),
         ("nd-update-lead", "NeoDesk {} est installadu in custu elaboradore. Custu documentu l'atualizat a {}. S'elaboradore mantenet s'ID, sas craes e sas impostatziones."),

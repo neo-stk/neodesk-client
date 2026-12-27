@@ -23,11 +23,15 @@ class CompanionInstallNotice extends StatelessWidget {
     super.key,
     required this.offer,
     this.installing = false,
+    this.notInstalled = '',
     this.onInstall,
     this.onOpen,
   });
 
   final CompanionInstall offer;
+
+  /// Why the last Install installed nothing, in place of the offer's text.
+  final String notInstalled;
 
   /// Install runs: the button waits.
   final bool installing;
@@ -47,7 +51,9 @@ class CompanionInstallNotice extends StatelessWidget {
       case CompanionInstall.install:
         notice = NdNotice(
           tone: NdTone.warning,
-          text: tr('nd-rcv-install-offer'),
+          text: notInstalled.isEmpty
+              ? tr('nd-rcv-install-offer')
+              : notInstalled,
           action: NdButton(
             key: const ValueKey('rcv-install'),
             label: tr('Install'),
@@ -167,6 +173,7 @@ class _CompanionNoticesState extends State<CompanionNotices> {
             CompanionInstallNotice(
               offer: s.companionInstall,
               installing: s.companionInstalling,
+              notInstalled: s.companionNotInstalled,
               onInstall: widget.onboarding.installCompanion,
               onOpen: widget.onOpen,
             ),

@@ -302,6 +302,16 @@ async fn pair_with_code_blocking(server: String, code: String, device_id: String
     pair_with_code(&server, &code, device_id).await
 }
 
+/// Remembers how the server in the `options` of a pairing came: by its key, and
+/// without one by the key that stays, whose addresses are now from plain HTTP.
+fn note_way(options: &[(&'static str, String)], vouched: bool) {
+    match options.iter().find(|(name, _)| *name == keys::OPTION_KEY) {
+        Some((_, key)) => crate::server_rights::note_way(key, vouched),
+        None if vouched => {}
+        None => crate::server_rights::note_way(&hbb_common::config::Config::get_option(keys::OPTION_KEY), false),
+    }
+}
+
 /// Pairs with `code` and, when the server admitted the device, takes over its
 /// settings and keeps the enrollment status and device token. Runs outside
 /// any async runtime, because setting options goes to the service over IPC.
@@ -313,6 +323,7 @@ pub fn pair_and_apply(server: String, code: String) -> PairResult {
     let device_id = hbb_common::config::Config::get_id();
     let pairing = pair_with_code_blocking(server, code, device_id);
     if pairing.result.ok {
+        note_way(&pairing.options, pairing.vouched);
         crate::ui_interface::set_paired_server(pairing.options, pairing.vouched);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let send = |payload: String| {
@@ -595,5 +606,29 @@ mod tests {
             value,
             json!({"ok": true, "status": "approved", "message": ""})
         );
+    }
+
+    /// A pairing whose answer names no key keeps the one that is set, and over
+    /// plain HTTP that one's addresses came the same way.
+    #[test]
+    fn a_pairing_notes_how_the_key_that_counts_came() {
+        use crate::server_rights::came_over_http;
+        use hbb_common::config::Config;
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        Config::set_option(keys::OPTION_KEY.to_owned(), "MINE".to_owned());
+        let relay = [(keys::OPTION_RELAY_SERVER, "desk.example".to_owned())];
+        let named = [(keys::OPTION_KEY, "NEW".to_owned())];
+        crate::server_rights::note_way("MINE", true);
+        for (options, vouched, over_http) in [
+            (&relay, true, ""),
+            (&relay, false, "MINE"),
+            (&relay, true, "MINE"),
+            (&named, false, "NEW"),
+            (&named, true, ""),
+        ] {
+            note_way(options, vouched);
+            assert_eq!(["MINE", "NEW"].map(came_over_http), ["MINE", "NEW"].map(|key| key == over_http), "{options:?} {vouched}");
+        }
     }
 }

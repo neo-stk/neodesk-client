@@ -257,6 +257,25 @@ pub fn import_allows(by_administrator: bool, noted: &str, key: &str) -> bool {
     by_administrator && (noted.trim().is_empty() || is_granted(noted, key))
 }
 
+/// The local option with the key of the server this person last joined or paired
+/// with over plain HTTP.
+const OVER_HTTP: &str = "nd-server-over-http";
+
+/// Remembers how the `key` of a joined server came.
+pub fn note_way(key: &str, https: bool) {
+    let noted = if https { "" } else { key.trim() };
+    if LocalConfig::get_option(OVER_HTTP) != noted {
+        LocalConfig::set_option(OVER_HTTP.to_owned(), noted.to_owned());
+    }
+}
+
+/// Whether the server with `key` was joined over plain HTTP: whoever installs
+/// the Companion for it is asked.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+pub fn came_over_http(key: &str) -> bool {
+    !key.trim().is_empty() && LocalConfig::get_option(OVER_HTTP) == key.trim()
+}
+
 /// The server an administrator is shown, as the settings name it. It is handed
 /// to the service as a whole, so what they saw is what they allow.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,10 +343,14 @@ impl Shown {
 
     /// Whether the server at the shown address proves over HTTPS that it has
     /// the shown key. Without it anybody on the way can answer for the
-    /// address, and nothing says whose key it is.
+    /// address, and nothing says whose key it is. That goes for a key this person
+    /// last got over plain HTTP too: its address came with it.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[tokio::main(flavor = "current_thread")]
     pub async fn confirmed(&self) -> bool {
+        if came_over_http(&self.key) {
+            return false;
+        }
         match crate::hbbs_http::neodesk::check_server_key(&self.api, &self.key).await {
             Ok(()) => true,
             Err(err) => {
@@ -639,6 +662,20 @@ mod tests {
         kept.insert("api-server".to_owned(), "http://other.example".to_owned());
         assert!(!allow_set(&mut kept, Some(OPEN.to_owned())));
         assert!(!noted_in(&kept));
+    }
+
+    #[test]
+    fn the_way_of_the_last_join_is_known_by_its_key() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let before = LocalConfig::get_option(OVER_HTTP);
+        note_way("MINE", false);
+        assert!(came_over_http("MINE") && !came_over_http("OTHER"));
+        // The same server over HTTPS, and one without a key
+        note_way("MINE", true);
+        assert!(!came_over_http("MINE"));
+        note_way("", false);
+        assert!(!came_over_http(""));
+        LocalConfig::set_option(OVER_HTTP.to_owned(), before);
     }
 
     /// The server of a person changes between the moment an administrator's

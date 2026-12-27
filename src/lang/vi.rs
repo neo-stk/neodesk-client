@@ -1357,6 +1357,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-step-service", "Đang thiết lập dịch vụ khởi động cùng Windows"),
         ("nd-install-step-starting", "Đang khởi động NeoDesk"),
         ("nd-install-cancelled", "Windows chưa được cấp quyền nên không có gì được cài đặt. Nhấn Cài đặt và chọn Có khi Windows hỏi."),
+        ("nd-install-server-declined", "Không có gì được cài đặt vì máy chủ không được cho phép."),
         ("nd-install-lead-join-server", "Sau khi cài đặt, máy tính này sẽ tham gia {}. Sau đó NeoDesk khởi động cùng Windows."),
         ("nd-update-title", "Cập nhật NeoDesk"),
         ("nd-update-lead", "NeoDesk {} đang được cài trên máy tính này. Tệp này sẽ cập nhật nó lên {}. Máy tính vẫn giữ nguyên ID, khóa, mật khẩu và cài đặt."),

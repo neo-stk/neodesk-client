@@ -97,6 +97,7 @@ NOT_TEXT = {
     "nd-server-managed-own": "sync.rs OPTION_SERVER_MANAGED_OWN",
     "nd-set-server-key": "server_rights.rs SET_KEY, an administrator sets the server with this key",
     "nd-allowed-server": "server_rights.rs OPTION, the server an administrator allowed full rights",
+    "nd-server-over-http": "server_rights.rs OVER_HTTP, the key of the server last joined over plain HTTP",
     "nd-org-approval": "kOptionNdOrgApproval / onboard/companion.rs ORG_APPROVAL_OPTION",
     "nd-min-kx-version": "kx_minimum.rs OPTION, the server's minimum key exchange version",
     "nd-sealed-server": "kx_minimum.rs SERVER_OPTION, the server whose sealed answer the device keeps",

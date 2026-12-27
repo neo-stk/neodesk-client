@@ -1293,6 +1293,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-step-service", "A Windowsszal induló szolgáltatás beállítása"),
         ("nd-install-step-starting", "A NeoDesk indítása"),
         ("nd-install-cancelled", "A Windows nem kapott engedélyt, ezért semmi sem települt. Kattintson a Telepítés gombra, és válassza az Igen lehetőséget, amikor a Windows rákérdez."),
+        ("nd-install-server-declined", "Semmi sem települt, mert a kiszolgálót nem engedélyezték."),
         ("nd-install-lead-join-server", "Telepítés után ez a számítógép csatlakozik ide: {}. A NeoDesk ezután a Windowsszal együtt indul."),
         ("nd-update-title", "A NeoDesk frissítése"),
         ("nd-update-lead", "Ezen a számítógépen a NeoDesk {} van telepítve. Ez a fájl a(z) {} verzióra frissíti. A számítógép megtartja az azonosítóját, a kulcsát, a jelszavát és a beállításait."),

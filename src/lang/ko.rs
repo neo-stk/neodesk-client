@@ -1357,6 +1357,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-step-service", "Windows와 함께 시작되는 서비스 설정 중"),
         ("nd-install-step-starting", "NeoDesk 시작 중"),
         ("nd-install-cancelled", "Windows에서 권한을 받지 못해 아무것도 설치되지 않았습니다. 설치를 클릭하고 Windows가 물으면 예를 선택하세요."),
+        ("nd-install-server-declined", "서버가 허용되지 않아 아무것도 설치되지 않았습니다."),
         ("nd-install-lead-join-server", "설치하면 이 컴퓨터가 {}에 가입합니다. 이후 NeoDesk가 Windows와 함께 시작됩니다."),
         ("nd-update-title", "NeoDesk 업데이트"),
         ("nd-update-lead", "이 컴퓨터에는 NeoDesk {} 버전이 설치되어 있습니다. 이 파일은 {} 버전으로 업데이트합니다. ID, 키, 비밀번호, 설정은 그대로 유지됩니다."),

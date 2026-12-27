@@ -1293,6 +1293,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-step-service", "Nastavuje sa služba, ktorá sa spúšťa s Windows"),
         ("nd-install-step-starting", "Spúšťa sa NeoDesk"),
         ("nd-install-cancelled", "Windows nedostal povolenie, takže sa nič nenainštalovalo. Kliknite na Inštalovať a keď sa Windows opýta, vyberte Áno."),
+        ("nd-install-server-declined", "Nič sa nenainštalovalo, pretože server nebol povolený."),
         ("nd-install-lead-join-server", "Po inštalácii sa tento počítač pridá k {}. NeoDesk sa potom spúšťa spolu s Windows."),
         ("nd-update-title", "Aktualizovať NeoDesk"),
         ("nd-update-lead", "Na tomto počítači je nainštalovaný NeoDesk {}. Tento súbor ho aktualizuje na {}. Počítač si ponechá svoje ID, kľúč, heslo a nastavenia."),

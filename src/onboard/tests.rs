@@ -2133,7 +2133,9 @@ fn the_offer_installs_the_companion_with_the_sessions_admission() {
     ))
     .unwrap();
     super::AppHost.redeemed(&console, &redeemed);
-    let file = super::OFFER.lock().unwrap().clone().expect("an offer");
+    let offer = super::OFFER.lock().unwrap().clone().expect("an offer");
+    assert!(!offer.over_http);
+    let file = offer.file;
     assert!(file.companion);
     assert_eq!(file.server, "desk.example.com");
     assert_eq!(file.key, "a2V5");
@@ -3097,6 +3099,107 @@ fn only_a_yes_in_time_allows_the_joined_server() {
     assert!(!says(Some("n\n")) && !says(Some("\n")) && !says(Some("")) && !says(None));
     let (_open, never) = std::sync::mpsc::channel::<String>();
     assert!(!super::said_yes(Duration::from_millis(50), move || never.recv().ok()));
+}
+
+/// The Companion that is offered after quick support: the install asks about a
+/// server whose console was reached over plain HTTP.
+#[test]
+fn the_offer_after_quick_support_knows_how_its_server_was_reached() {
+    let answer = |admission: &str| support::Redeemed {
+        token: "t0k".to_owned(),
+        session_id: "7".to_owned(),
+        supporter: "Mara".to_owned(),
+        company: String::new(),
+        server: ServerSettings {
+            id_server: "desk.example".to_owned(),
+            // Whatever the answer names doesn't count
+            api_server: "https://desk.example".to_owned(),
+            key: "a2V5PQ==".to_owned(),
+            ..Default::default()
+        },
+        console: "https://desk.example".to_owned(),
+        offer_admission: admission.to_owned(),
+    };
+    for https in [true, false] {
+        let console = Console { https, host: "desk.example".to_owned(), port: None };
+        let offer = super::Offer::of(&console, &answer("adm1t")).unwrap();
+        assert_eq!(offer.over_http, !https);
+        assert_eq!(offer.file.console, console.base());
+        assert_eq!((offer.file.key.as_str(), offer.file.admission.as_str()), ("a2V5PQ==", "adm1t"));
+        assert!(super::Offer::of(&console, &answer("")).is_none());
+    }
+}
+
+/// The Companion's own package asks about a server this person joined over
+/// plain HTTP, and about no other: not about one over HTTPS, one whose key came
+/// another way, or the one of a Companion that is installed.
+#[test]
+fn the_companions_package_asks_about_a_server_joined_over_plain_http() {
+    use crate::server_rights::note_way;
+    let _turn = crate::ipc::device_key_tests::lock();
+    note_way("MINE", false);
+    assert!(super::install_asks_about_server("MINE", false));
+    assert!(!super::install_asks_about_server("MINE", true));
+    assert!(!super::install_asks_about_server("GIVEN", false));
+    note_way("MINE", true);
+    assert!(!super::install_asks_about_server("MINE", false));
+}
+
+/// The Companion on a Mac offers to let its server manage the computer when the
+/// server came over HTTPS, whatever API address it names.
+#[test]
+fn the_offer_on_a_mac_leaves_out_a_server_joined_over_plain_http() {
+    use hbb_common::config::Config;
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    let _companion = GenericBuild::set(true);
+    for (name, value) in [("custom-rendezvous-server", "desk.example"), ("key", KEY), ("api-server", "https://desk.example")] {
+        Config::set_option(name.to_owned(), value.to_owned());
+    }
+    for https in [false, true] {
+        crate::server_rights::note_way(KEY, https);
+        assert_eq!(super::mac_managed_file(false).is_some(), https);
+    }
+}
+
+/// The offer's install asks about its server when that was reached over plain HTTP.
+#[test]
+fn the_install_after_quick_support_is_told_to_ask() {
+    let request = std::path::Path::new("request.txt");
+    let told = |over_http: bool| {
+        let arguments = super::install_companion_arguments(request, over_http);
+        assert_eq!(arguments[..2], [super::INSTALL_COMPANION_ARG, "request.txt"]);
+        arguments.get(2).cloned()
+    };
+    assert_eq!(told(true), Some(super::ASK_ARG.into()));
+    assert_eq!(told(false), None);
+}
+
+/// The question of the elevated install, from the file it installs.
+#[test]
+fn the_install_asks_about_the_server_in_its_file() {
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    let ask = |text: String, answer: bool| {
+        let mut asked = None;
+        let agreed = super::ask_about_server(&text, |hosts, key, confirmed| {
+            asked = Some((hosts.to_owned(), key.to_owned(), confirmed));
+            answer
+        });
+        (agreed, asked)
+    };
+    let file = format!("companion=Y\nserver=desk.example\nkey={KEY}\napi=http://desk.example:21121\n");
+    let question = Some(("http://desk.example:21121".to_owned(), KEY.to_owned(), false));
+    assert_eq!(ask(file.clone(), true), (true, question.clone()));
+    assert_eq!(ask(file.clone(), false), (false, question));
+    // The same with an address on https, which came the same way
+    let secure = file.replace("http://", "https://");
+    let question = Some(("desk.example:21121".to_owned(), KEY.to_owned(), false));
+    assert_eq!(ask(secure, true), (true, question));
+    // Nothing the administrator could read, so nothing is installed
+    for unclear in [String::new(), file.replace(KEY, "a2V5"), file.replace("http://", "http://desk@")] {
+        assert_eq!(ask(unclear, true), (false, None));
+    }
 }
 
 /// neodeskapp/neodesk#1017: the server's decision about unattended access

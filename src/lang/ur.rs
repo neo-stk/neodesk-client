@@ -1377,6 +1377,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-step-service", "Windows کے ساتھ شروع ہونے والی سروس سیٹ اپ ہو رہی ہے"),
         ("nd-install-step-starting", "NeoDesk شروع ہو رہا ہے"),
         ("nd-install-cancelled", "Windows کو اجازت نہیں ملی، اس لیے کچھ انسٹال نہیں ہوا۔ \"انسٹال کریں\" پر کلک کریں اور جب Windows پوچھے تو \"ہاں\" منتخب کریں۔"),
+        ("nd-install-server-declined", "کچھ انسٹال نہیں ہوا، کیونکہ سرور کو اجازت نہیں دی گئی۔"),
         ("nd-install-lead-join-server", "انسٹال ہونے کے بعد یہ کمپیوٹر {} میں شامل ہو جائے گا۔ پھر NeoDesk، Windows کے ساتھ شروع ہوگا۔"),
         ("nd-update-title", "NeoDesk اپ ڈیٹ کریں"),
         ("nd-update-lead", "اس کمپیوٹر پر NeoDesk {} انسٹال ہے۔ یہ فائل اسے {} پر اپ ڈیٹ کرتی ہے۔ کمپیوٹر کی ID، کلید، پاس ورڈ اور ترتیبات وہی رہتی ہیں۔"),

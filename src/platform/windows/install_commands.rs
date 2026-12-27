@@ -704,6 +704,21 @@ pub fn launcher_to_spare(
     Some(pid)
 }
 
+/// The exit code of a script whose administrator didn't allow the server.
+pub const SERVER_DECLINED: u32 = 0x5253_0009;
+
+/// The first step of an install that would allow the server in the install-time
+/// `file`: this version's program `exe` asks the administrator about it
+/// (onboard::ask_about_server). Without a yes the script ends here, before it
+/// changes anything.
+pub fn ask_about_server(exe: &str, file: &str) -> String {
+    format!(
+        "{} --ask-about-server {}\nif not \"%ERRORLEVEL%\"==\"0\" exit /b {SERVER_DECLINED}\n",
+        quoted(exe),
+        quoted(file)
+    )
+}
+
 /// The milliseconds an elevated command is waited for: `limit`, or
 /// INFINITE without one. A limit never turns into INFINITE.
 pub fn wait_millis(limit: Option<std::time::Duration>) -> u32 {

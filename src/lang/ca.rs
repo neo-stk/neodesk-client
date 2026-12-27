@@ -1357,6 +1357,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-step-service", "S'està configurant el servei que s'inicia amb Windows"),
         ("nd-install-step-starting", "S'està iniciant NeoDesk"),
         ("nd-install-cancelled", "Windows no ha obtingut permís, per això no s'ha instal·lat res. Feu clic a Instal·la i trieu Sí quan Windows ho demani."),
+        ("nd-install-server-declined", "No s'ha instal·lat res perquè el servidor no s'ha permès."),
         ("nd-install-lead-join-server", "Després d'instal·lar-lo, aquest ordinador s'unirà a {}. NeoDesk s'iniciarà amb Windows."),
         ("nd-update-title", "Actualitza NeoDesk"),
         ("nd-update-lead", "NeoDesk {} està instal·lat en aquest ordinador. Aquest fitxer l'actualitza a la versió {}. L'ordinador conserva la ID, la clau, la contrasenya i la configuració."),
