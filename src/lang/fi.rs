@@ -859,6 +859,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "Yhdistetään palvelimeen {}"),
         ("nd-home-status-offline", "Palvelimeen {} ei saada yhteyttä."),
         ("nd-home-status-offline-proxy", "Palvelimeen {} ei saada yhteyttä välityspalvelimen {} kautta."),
+        ("nd-home-status-proxy-unusable", "Välityspalvelimeen ei saada yhteyttä. Tarkista se kohdassa Asetukset > Palvelin."),
         ("nd-home-proxy-settings", "Välityspalvelimen asetukset"),
         ("nd-home-try-now", "Yritä nyt"),
         ("nd-home-status-approval", "Odotetaan, että ylläpitäjä hyväksyy tämän tietokoneen."),

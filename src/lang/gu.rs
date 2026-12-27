@@ -923,6 +923,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "{} સાથે કનેક્ટ થઈ રહ્યું છે"),
         ("nd-home-status-offline", "{} સુધી પહોંચી શકાતું નથી."),
         ("nd-home-status-offline-proxy", "{} સુધી પ્રોક્સી {} દ્વારા પહોંચી શકાતું નથી."),
+        ("nd-home-status-proxy-unusable", "પ્રોક્સી સુધી પહોંચી શકાતું નથી. તેને સેટિંગ્સ > સર્વર માં તપાસો."),
         ("nd-home-proxy-settings", "પ્રોક્સી સેટિંગ્સ"),
         ("nd-home-try-now", "હમણાં પ્રયાસ કરો"),
         ("nd-home-status-approval", "એડમિન આ કમ્પ્યુટરને મંજૂરી આપે તેની રાહ જોવાય છે."),

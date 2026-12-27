@@ -859,6 +859,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "Подключение к {}"),
         ("nd-home-status-offline", "Нет связи с {}."),
         ("nd-home-status-offline-proxy", "Нет связи с {} через прокси {}."),
+        ("nd-home-status-proxy-unusable", "Нет связи с прокси. Проверьте его в разделе Настройки > Сервер."),
         ("nd-home-proxy-settings", "Настройки прокси"),
         ("nd-home-try-now", "Повторить сейчас"),
         ("nd-home-status-approval", "Ожидание, пока администратор одобрит этот компьютер."),

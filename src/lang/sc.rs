@@ -859,6 +859,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "Connetende a {}"),
         ("nd-home-status-offline", "Non faghet a si connètere a {}."),
         ("nd-home-status-offline-proxy", "Non faghet a si connètere a {} pro mèdiu de su serbidore intermediàriu {}."),
+        ("nd-home-status-proxy-unusable", "Non faghet a si connètere a su serbidore intermediàriu. Controlla·lu in Impostatziones > Serbidore."),
         ("nd-home-proxy-settings", "Impostatziones de su serbidore intermediàriu"),
         ("nd-home-try-now", "Proa como"),
         ("nd-home-status-approval", "Isetende chi un'amministradore aprovet custu elaboradore."),

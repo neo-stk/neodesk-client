@@ -859,6 +859,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "Đang kết nối với {}"),
         ("nd-home-status-offline", "Không kết nối được tới {}."),
         ("nd-home-status-offline-proxy", "Không kết nối được tới {} qua proxy {}."),
+        ("nd-home-status-proxy-unusable", "Không kết nối được tới proxy. Hãy kiểm tra trong Cài đặt > Máy chủ."),
         ("nd-home-proxy-settings", "Cài đặt proxy"),
         ("nd-home-try-now", "Thử ngay"),
         ("nd-home-status-approval", "Đang chờ quản trị viên duyệt máy tính này."),

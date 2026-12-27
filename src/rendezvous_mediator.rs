@@ -15,9 +15,10 @@ use hbb_common::{
     config::{
         self, keys::*, option2bool, use_ws, Config, CONNECT_TIMEOUT, REG_INTERVAL, RENDEZVOUS_PORT,
     },
-    futures::future::join_all,
+    futures::{executor::block_on, future::join_all},
     log,
     protobuf::Message as _,
+    proxy::Proxy,
     rendezvous_proto::*,
     sleep,
     socket_client::{self, connect_tcp, is_ipv4, new_direct_udp_for, new_udp_for},
@@ -290,6 +291,9 @@ static SHOULD_EXIT: AtomicBool = AtomicBool::new(false);
 static MANUAL_RESTARTED: AtomicBool = AtomicBool::new(false);
 static SENT_REGISTER_PK: AtomicBool = AtomicBool::new(false);
 pub(crate) static NEEDS_DEPLOY: AtomicBool = AtomicBool::new(false);
+/// Whether the last round of connecting failed with a proxy set that can't be
+/// used ([`proxy_unusable`]). The window asks for it over IPC.
+pub(crate) static PROXY_UNUSABLE: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "android")]
 static NOTIFIED_NEEDS_DEPLOY: AtomicBool = AtomicBool::new(false);
 /// The last register_pk while the device is awaiting deployment.
@@ -533,6 +537,9 @@ impl RendezvousMediator {
             if !reach.is_out() {
                 Config::reset_online();
             }
+            if Config::get_socks().is_none() {
+                PROXY_UNUSABLE.store(false, Ordering::SeqCst);
+            }
             // The Companion has no pause (onboard/companion.rs)
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             crate::onboard::companion::lift_pause();
@@ -598,6 +605,11 @@ impl RendezvousMediator {
                     Config::update_latency(&host, -1);
                 }
             }
+            // After the online state, since looking up the proxy's name can take a while
+            PROXY_UNUSABLE.store(
+                failed && proxy_unusable(Config::get_socks()).await,
+                Ordering::SeqCst,
+            );
             let timeout = *timeout.read().unwrap();
             if !MANUAL_RESTARTED.load(Ordering::SeqCst) {
                 let remaining = reconnect_wait(conn_start_time.elapsed(), timeout);
@@ -907,6 +919,8 @@ impl RendezvousMediator {
         let host = check_port(&host, RENDEZVOUS_PORT);
         log::info!("start tcp: {}", hbb_common::websocket::check_ws(&host));
         let mut conn = connect_tcp(host.clone(), CONNECT_TIMEOUT).await?;
+        // With a proxy set, this went through it
+        PROXY_UNUSABLE.store(false, Ordering::SeqCst);
         let key = crate::get_key(true).await;
         crate::secure_tcp(&mut conn, &key).await?;
         let mut rz = Self {
@@ -1692,6 +1706,24 @@ fn repeats_last_relay(
     repeats
 }
 
+/// Whether `conf` is a proxy that can't be used: its address is not valid or
+/// its name doesn't resolve. Off the async threads, as the lookup blocks.
+async fn proxy_unusable(conf: Option<config::Socks5Server>) -> bool {
+    let Some(conf) = conf else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || {
+        // from_conf looks up only a SOCKS5 proxy's name, proxy_addrs that of
+        // an HTTP one
+        match Proxy::from_conf(&conf, None) {
+            Ok(proxy) => block_on(proxy.proxy_addrs()).is_err(),
+            Err(_) => true,
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
 /// Whether the servers can be reached, over the rounds of connecting to
 /// them. The UDP loop finds that out by itself while it runs; over TCP,
 /// WebSocket or a proxy a round ends with the failure, and without this the
@@ -1715,6 +1747,34 @@ impl Reach {
     /// back with the next round.
     fn is_out(&self) -> bool {
         self.failures > 1
+    }
+}
+
+#[cfg(test)]
+mod proxy_unusable_tests {
+    use super::{config::Socks5Server, proxy_unusable, tokio};
+
+    #[tokio::test]
+    async fn only_a_proxy_without_a_usable_address_is_unusable() {
+        assert!(!proxy_unusable(None).await);
+        for (proxy, unusable) in [
+            // Whether something answers there is not asked
+            ("127.0.0.1:1", false),
+            ("socks5://127.0.0.1:1", false),
+            ("http://127.0.0.1:1", false),
+            // .invalid never resolves (RFC 6761)
+            ("socks5://proxy.invalid:1080", true),
+            ("http://proxy.invalid:3128", true),
+            ("https://proxy.invalid", true),
+            ("ftp://127.0.0.1:21", true),
+            ("socks5://", true),
+        ] {
+            let conf = Socks5Server {
+                proxy: proxy.to_owned(),
+                ..Default::default()
+            };
+            assert_eq!(proxy_unusable(Some(conf)).await, unusable, "{proxy}");
+        }
     }
 }
 

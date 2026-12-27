@@ -859,6 +859,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "جارٍ الاتصال بـ {}"),
         ("nd-home-status-offline", "تعذّر الوصول إلى {}."),
         ("nd-home-status-offline-proxy", "تعذّر الوصول إلى {} عبر الوكيل {}."),
+        ("nd-home-status-proxy-unusable", "تعذّر الوصول إلى الوكيل. تحقق منه في الاعدادات > الخادم."),
         ("nd-home-proxy-settings", "إعدادات الوكيل"),
         ("nd-home-try-now", "حاول الآن"),
         ("nd-home-status-approval", "بانتظار موافقة المسؤول على هذا الكمبيوتر."),

@@ -923,6 +923,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "Notiek savienošanās ar serveri {}"),
         ("nd-home-status-offline", "Nevar sazināties ar serveri {}."),
         ("nd-home-status-offline-proxy", "Nevar sazināties ar serveri {}, izmantojot starpniekserveri {}."),
+        ("nd-home-status-proxy-unusable", "Nevar sazināties ar starpniekserveri. Pārbaudiet to sadaļā Iestatījumi > Serveris."),
         ("nd-home-proxy-settings", "Starpniekservera iestatījumi"),
         ("nd-home-try-now", "Mēģināt tagad"),
         ("nd-home-status-approval", "Gaida, kad administrators apstiprinās šo datoru."),

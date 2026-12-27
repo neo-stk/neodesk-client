@@ -1061,6 +1061,8 @@ pub const IPC_2FA_SET: &str = "2fa-set";
 /// The Companion's tickets with something unread (nd_tickets.rs), which the
 /// tray asks the process with the device token for.
 pub const IPC_TICKETS_UNREAD: &str = "nd-tickets-unread";
+/// Whether this device is offline because its proxy can't be used, Y or N.
+pub const IPC_PROXY_UNUSABLE: &str = "proxy-unusable";
 
 fn bool_to_yn(value: bool) -> String {
     if value { "Y" } else { "N" }.to_owned()
@@ -1562,6 +1564,10 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                     value = crate::audio_service::get_voice_call_input_device();
                 } else if name == "trusted-devices" {
                     value = Some(Config::get_trusted_devices_json());
+                } else if name == IPC_PROXY_UNUSABLE {
+                    value = Some(bool_to_yn(
+                        crate::rendezvous_mediator::PROXY_UNUSABLE.load(Ordering::SeqCst),
+                    ));
                 } else if name == IPC_TICKETS_UNREAD {
                     // The Companion's tray: tickets with something unread
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]

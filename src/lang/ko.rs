@@ -923,6 +923,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "{}에 연결 중"),
         ("nd-home-status-offline", "{}에 연결할 수 없습니다."),
         ("nd-home-status-offline-proxy", "{}에 프록시 {}을(를) 통해 연결할 수 없습니다."),
+        ("nd-home-status-proxy-unusable", "프록시에 연결할 수 없습니다. 설정 > 서버에서 확인하세요."),
         ("nd-home-proxy-settings", "프록시 설정"),
         ("nd-home-try-now", "지금 시도"),
         ("nd-home-status-approval", "관리자가 이 컴퓨터를 승인하기를 기다리고 있습니다."),

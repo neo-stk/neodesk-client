@@ -859,6 +859,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-home-status-connecting", "Honekin konektatzen: {}"),
         ("nd-home-status-offline", "Ezin da {} atzitu."),
         ("nd-home-status-offline-proxy", "Ezin da {} atzitu {} proxiaren bidez."),
+        ("nd-home-status-proxy-unusable", "Ezin da proxya atzitu. Egiaztatu hemen: Ezarpenak > Zerbitzaria."),
         ("nd-home-proxy-settings", "Proxiaren ezarpenak"),
         ("nd-home-try-now", "Saiatu orain"),
         ("nd-home-status-approval", "Administratzaile batek ordenagailu hau onartzeko zain."),
