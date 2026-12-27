@@ -339,30 +339,37 @@ fn service_key_is_private(path: &std::path::Path) -> bool {
     }
 }
 
-/// The fingerprint of the service's key as the console shows it next to the
-/// approval: the first eight bytes of the Ed25519 public key in upper-case hex
-/// groups (the server's `keyFingerprint`). Read from the key the service
-/// writes after its restart; waits a short while and gives None if it does not
-/// appear. Reads only; it never makes a key, which is the service's to do. For
-/// `--join` to print, so the approver can compare it.
+/// The fingerprint of the service's key as it is now, in the console's form:
+/// the first eight bytes of the Ed25519 public key in upper-case hex groups
+/// (the server's `keyFingerprint`). None when the service has not made a key
+/// yet. Reads only; it never makes a key, which is the service's to do.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn service_key_fingerprint_now() -> Option<String> {
+    let path = service_key_path();
+    if !service_key_is_private(&path) {
+        return None;
+    }
+    let public = std::fs::read(&path)
+        .ok()
+        .and_then(|text| STANDARD.decode(text.trim_ascii()).ok())
+        .and_then(|bytes| sign::SecretKey::from_slice(&bytes))
+        .map(|secret| secret.public_key())?;
+    let shown: Vec<String> = public.0.iter().take(8).map(|b| format!("{b:02X}")).collect();
+    Some(shown.join(":"))
+}
+
+/// Waits a short while for the running service to make the key, then returns
+/// its fingerprint; None if it does not appear. Only for a fresh managed
+/// `--join`, where no former server's key is on disk to be mistaken for the
+/// new one (a join that changes the server points to `--service-key` instead).
 #[cfg(target_os = "linux")]
 pub fn service_key_fingerprint_soon() -> Option<String> {
-    let path = service_key_path();
     // The running service makes the key soon after it takes on the server, so
     // give it up to about half a minute, checked often so the line comes as
     // soon as the key does.
     for _ in 0..60 {
-        if service_key_is_private(&path) {
-            if let Some(public) = std::fs::read(&path)
-                .ok()
-                .and_then(|text| STANDARD.decode(text.trim_ascii()).ok())
-                .and_then(|bytes| sign::SecretKey::from_slice(&bytes))
-                .map(|secret| secret.public_key())
-            {
-                let shown: Vec<String> =
-                    public.0.iter().take(8).map(|b| format!("{b:02X}")).collect();
-                return Some(shown.join(":"));
-            }
+        if let Some(fp) = service_key_fingerprint_now() {
+            return Some(fp);
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -845,6 +852,13 @@ const LOOK: Duration = Duration::from_secs(10);
 /// state goes too, and the app before the server hears of it.
 const GONE_FOR: Duration = Duration::from_secs(60);
 
+/// Whether the service once worked for a server, so a computer now without a
+/// file has a former isolation to let go of. The key is in `LocalConfig`,
+/// where [`settle_server`] keeps it.
+fn had_a_former_server() -> bool {
+    !LocalConfig::get_option(SERVER_OPTION).is_empty()
+}
+
 /// Waits until a server may manage this computer. A device management system
 /// can bring the install-time file after the service has started.
 fn wait_for_server() -> Paired {
@@ -858,7 +872,7 @@ fn wait_for_server() -> Paired {
             without += LOOK;
             // Only a service that once worked for a server has anything to let
             // go of; one that never did leaves its state and its log alone.
-            if without >= GONE_FOR && !Config::get_option(SERVER_OPTION).is_empty() {
+            if without >= GONE_FOR && had_a_former_server() {
                 crate::response::forget_former_server();
             }
         }
@@ -1089,6 +1103,20 @@ mod tests {
         assert!(runs_for(true, false), "a managed Desktop or the Mac runs it");
         assert!(!runs_for(true, true), "NeoDesk Headless must not run it");
         assert!(!runs_for(false, false), "an unsupported system does not run it");
+    }
+
+    // A service that once worked for a server lets its former isolation go a
+    // minute after its file is gone; one that never had a server does not. The
+    // note is in LocalConfig (settle_server), so reading it anywhere else sees
+    // nothing and nobody could end that isolation.
+    #[test]
+    fn only_a_former_server_lets_the_service_let_go() {
+        let before = LocalConfig::get_option(SERVER_OPTION);
+        LocalConfig::set_option(SERVER_OPTION.to_owned(), "a-former-servers-key".to_owned());
+        assert!(had_a_former_server(), "a noted former server is let go of");
+        LocalConfig::set_option(SERVER_OPTION.to_owned(), String::new());
+        assert!(!had_a_former_server(), "no former server, nothing to let go of");
+        LocalConfig::set_option(SERVER_OPTION.to_owned(), before);
     }
 
     struct Server {

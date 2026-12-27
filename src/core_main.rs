@@ -644,6 +644,27 @@ pub fn core_main() -> Option<CoreMainAction> {
             crate::onboard::cli_leave_server();
             #[cfg(not(target_os = "linux"))]
             return None;
+        } else if args[0] == "--service-key" {
+            // Prints the fingerprint of the key the service has now, in the
+            // console's form, so an administrator can compare it with the
+            // approval without joining again (root_channel.rs).
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                if !is_root() {
+                    eprintln!("Run it with sudo: the service's key is root's to read.");
+                    std::process::exit(1);
+                }
+                match crate::root_channel::service_key_fingerprint_now() {
+                    Some(fp) => println!(
+                        "The service's key fingerprint is {fp}. The console shows the same next to \
+                         this computer's approval."
+                    ),
+                    None => println!(
+                        "The service has no key yet; it makes one once a server manages this computer."
+                    ),
+                }
+            }
+            return None;
         } else if args[0] == "--uninstall-service" {
             log::info!("start --uninstall-service");
             crate::platform::uninstall_service(false, true);
@@ -1548,6 +1569,7 @@ mod tests {
             "--cm",
             "--check-hwcodec-config",
             "--connect",
+            "--service-key",
         ] {
             assert!(!is_service_settings_command(&args(&[command])));
         }

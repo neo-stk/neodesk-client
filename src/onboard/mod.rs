@@ -2668,6 +2668,21 @@ fn managed_join(headless: bool, root: bool, invite_names_console: bool) -> Manag
     }
 }
 
+/// Whether this managed join moves the computer from one server to another, so
+/// a former server's service key is still on disk (the service replaces it
+/// only on its restart). Reads the install-time file as it is before the join
+/// writes the new one.
+#[cfg(target_os = "linux")]
+fn managed_server_changing(joined: &join::Joined) -> bool {
+    crate::headless::install_file_text()
+        .map(|text| install_file::InstallFile::parse(&text))
+        .map_or(false, |prior| {
+            prior.is_desktop()
+                && !prior.server.trim().is_empty()
+                && prior.server.trim() != joined.server.id_server.trim()
+        })
+}
+
 /// `--join` with a join link or code: joins, prints the result and exits.
 fn cli_join(invite: Invite) -> Option<CoreMainAction> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2704,6 +2719,11 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
             // show the server fixed at once (not only next time).
             #[cfg(target_os = "linux")]
             if managed == ManagedJoin::Manage {
+                // A former server's key may still be on disk; the service
+                // replaces it only on its restart. So a join that changes the
+                // server must not read the key before the restart, or it would
+                // show the old server's fingerprint.
+                let changing = managed_server_changing(&joined);
                 if let Err(err) = write_desktop_managed_file(&joined) {
                     exit_with(&err, &server);
                 }
@@ -2721,17 +2741,26 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
                         true,
                     ),
                 }
-                // Read the key before the restart: the running service takes
-                // on the new server and makes the key within seconds, and the
-                // restart's stop ends processes named "neodesk --", this
-                // command among them, so it must not still be waiting then.
-                if let Some(fp) = crate::root_channel::service_key_fingerprint_soon() {
-                    say(&format!(
-                        "The service's key fingerprint is {fp}. The console shows the same next to this \
-                         computer's approval; approve it only if they match.",
-                    ));
+                // A fresh join: the running service makes the key within
+                // seconds and this command reads it before the restart (the
+                // restart's stop ends processes named "neodesk --", this one
+                // among them, so it must not still be waiting then).
+                if !changing {
+                    if let Some(fp) = crate::root_channel::service_key_fingerprint_soon() {
+                        say(&format!(
+                            "The service's key fingerprint is {fp}. The console shows the same next to \
+                             this computer's approval; approve it only if they match.",
+                        ));
+                    }
                 }
                 restart_service_detached();
+                if changing {
+                    say(
+                        "This computer was managed by another server; the service makes a new key for \
+                         this one after it restarts. Read its fingerprint with sudo neodesk --service-key \
+                         and compare it with the console before approving.",
+                    );
+                }
             }
             None
         }
