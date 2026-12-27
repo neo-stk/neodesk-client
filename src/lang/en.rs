@@ -1142,7 +1142,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Wrong 2FA Code", "Wrong two-factor code"),
         ("Incoming only mode", "This app only accepts connections"),
         ("Connection not allowed in incoming-only mode", "The other computer only accepts incoming connections"),
-        ("Public RustDesk servers are disabled in NeoDesk. Configure your NeoDesk server in Network settings.", "NeoDesk doesn't use public servers. Set up your server under Settings > Network."),
+        ("Public RustDesk servers are disabled in NeoDesk. Configure your NeoDesk server in Network settings.", "NeoDesk doesn't use public servers. Set up your server under Settings > Server."),
         ("Failed to secure tcp", "Couldn't encrypt the connection"),
         ("other punch hole failure", "Couldn't connect to the other computer"),
         ("No active console user logged on, please connect and logon first.", "Nobody is signed in on the other computer. Connect and sign in there first."),
