@@ -367,6 +367,31 @@ def mute(c):
     c.say("rolled back first, then the old version registered: marked failed")
 
 
+@case("updater-cut-off")
+def cut_off(c):
+    """The service reaches the server and the updater's own program doesn't, as
+    behind a firewall that goes by the program: called off before the swap,
+    said once."""
+    dropin = f"/etc/systemd/system/{WATCHER}.service.d"
+    c(f"mkdir {dropin} && printf '[Service]\\nPrivateNetwork=yes\\n' > {dropin}/cut.conf")
+    pid, began = c("systemctl show neodesk -p MainPID --value"), time.time()
+    c.policy("Y")
+    c.wait("the update is called off", lambda: c.state()["state"] == "cannot_update", 90)
+    time.sleep(20)
+    said = lambda: int(c("cat /root/.local/share/logs/*/server/*.log | grep -c 'is called off'", check=False))
+    looks = [a["path"] for a in c.looked_for_releases(began)]
+    assert said() == 1 and sum(p.endswith(".tar.gz") for p in looks) == 1 and len(looks) > 5, f"said {said()} times, {looks}"
+    assert c("systemctl show neodesk -p MainPID --value") == pid and not c.failed(), c.standing()
+    c.ends(c.world.old, "cannot_update", reason=f"the firewall has to let {STAGE}/old/neodesk out")
+    c("systemctl restart neodesk")
+    time.sleep(14)
+    assert said() == 1, "said again after a restart of the service"
+    c.say(f"{len(looks)} requests, one of them the package; said once, also after a restart")
+    # The same version again only when somebody takes the note away
+    c(f"rm -r {dropin} {DATA}/called-off.json && systemctl daemon-reload && systemctl restart neodesk")
+    c.ends(c.world.new)
+
+
 @case("registration-down")
 def registration_down(c):
     """The API answers over HTTPS, the ID server is there for neither version."""

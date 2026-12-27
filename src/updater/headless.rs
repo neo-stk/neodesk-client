@@ -88,6 +88,8 @@ const HOLD_AFTER_TRIAL: Duration = Duration::from_secs(5 * 60);
 /// A release that can't be put in place is downloaded again after this, in
 /// seconds.
 const NOT_NOW: i64 = 24 * 60 * 60;
+/// The watcher has this long to start and to ask the server a few times.
+const READY_AT_MOST: Duration = Duration::from_secs(120);
 /// The largest file of a package, unpacked.
 const UNPACKED_AT_MOST: u64 = 1024 * 1024 * 1024;
 
@@ -99,6 +101,8 @@ static HOLD: Mutex<Option<Instant>> = Mutex::new(None);
 static ON_TRIAL: Mutex<Option<(Trial, Instant)>> = Mutex::new(None);
 /// The release that couldn't be put in place, also when the disk takes no note.
 static NOT_INSTALLED: Mutex<Option<NotInstalled>> = Mutex::new(None);
+/// The version that was called off ([`call_off`]), also when the disk takes no note.
+static CALLED_OFF: Mutex<Option<String>> = Mutex::new(None);
 static ASKED: AtomicBool = AtomicBool::new(false);
 
 fn unpoisoned<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -506,6 +510,13 @@ fn update(place: &Place, asked: bool) -> ResultType<()> {
         log::info!("{} could not be put in place, trying again a day later", newest.version);
         return Ok(());
     }
+    let off = unpoisoned(&CALLED_OFF).clone().or_else(|| trial::called_off_version(place));
+    if wanted(&newest.version, off.as_deref(), asked).is_none() {
+        // The log has it since then. The console hears it again after the
+        // setting was off
+        trial::write_state(place, &State::new("cannot_update", &newest.version, &unreached(place)));
+        return Ok(());
+    }
     // Before the download: a /usr that can't be written ends it here
     trial::fresh_stage(place)?;
     let result = fetch(place, &sources, &newest)
@@ -516,6 +527,31 @@ fn update(place: &Place, asked: bool) -> ResultType<()> {
         }
     }
     result
+}
+
+/// The updater's own program can't reach the server, though this one can: a
+/// firewall lets only the installed program out. The watcher would hear nothing
+/// during the whole trial then. A new version that can't register would look like
+/// a server that is away, never be marked as failed, and be tried again and
+/// again. Said once: the next looks leave this version alone, until there is a
+/// newer one, a person asks for it or install.ps1 runs.
+fn call_off(place: &Place, version: &str) {
+    let reason = unreached(place);
+    log::error!("The update to {version} is called off: {reason}");
+    *unpoisoned(&CALLED_OFF) = Some(version.to_owned());
+    if let Err(err) = trial::note_called_off(place, version) {
+        log::warn!("The update that was called off isn't noted: {err:#}");
+    }
+    trial::write_state(place, &State::new("cannot_update", version, &reason));
+}
+
+/// Why an update was called off, with what helps.
+fn unreached(place: &Place) -> String {
+    let rule = if cfg!(windows) { " (install.ps1 -FirewallRules 1 adds the rule)" } else { "" };
+    format!(
+        "the server answers NeoDesk, but not its updater: the firewall has to let {} out{rule}",
+        place.old_bin().display()
+    )
 }
 
 /// Where releases come from. The joined server only while an administrator
@@ -672,11 +708,19 @@ fn swap(place: &Place, version: &str, asked: bool) -> ResultType<bool> {
     log::info!("Updating {} to {version}, update {}", trial.from, trial.number);
     disk::keep_rights(place, &place.new_bin())?;
     test_step("staged");
-    if let Err(err) = prepare(place, &trial) {
+    let ready = prepare(place, &trial);
+    if !matches!(ready, Ok(true)) {
         // BIN is the old one. The watcher must not see a half-removed trial
         service::stop_watcher();
         abandon(place)?;
-        return Err(err);
+        ready?;
+        if server_answers() {
+            call_off(place, version);
+        } else {
+            log::warn!("The server went away, the update to {version} waits for the next look");
+            leave(place, &["waiting", "updating"]);
+        }
+        return Ok(false);
     }
     take_place(place, &trial, asked)
 }
@@ -721,20 +765,24 @@ fn take_place(place: &Place, trial: &Trial, _asked: bool) -> ResultType<bool> {
     Ok(true)
 }
 
-/// Everything before the swap. Afterwards the judge is there and says so.
-fn prepare(place: &Place, trial: &Trial) -> ResultType<()> {
+/// Everything before the swap. Afterwards the judge is there and says so. False
+/// when it is there and can't reach the server.
+fn prepare(place: &Place, trial: &Trial) -> ResultType<bool> {
     trial::back_up(place, trial)?;
     test_step("backed_up");
     service::install_watcher(place)?;
     let since = Instant::now();
     while !watcher::is_ready(place, trial) {
-        if since.elapsed() > Duration::from_secs(30) {
+        if watcher::is_cut_off(place, trial) {
+            return Ok(false);
+        }
+        if since.elapsed() > READY_AT_MOST {
             bail!("the watcher doesn't start");
         }
         std::thread::sleep(Duration::from_millis(200));
     }
     test_step("watched");
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(not(feature = "update-test"))]

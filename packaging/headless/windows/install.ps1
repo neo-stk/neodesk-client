@@ -20,6 +20,7 @@ itself (allow-headless-auto-update) ends then, and what this installs stays.
 Without -ShellUser the shell runs as the account that runs this script.
 Headless creates no firewall rules by default. On an update, leaving
 -FirewallRules out keeps the previous choice. Use 0 to skip or remove the rules.
+With 1, NeoDesk and the updater it runs from a folder of its own get through.
 -Uninstall also removes ProgramData\NeoDesk Headless with the ID, the join
 and the logs, so a reinstall starts as a new device. With -KeepData they
 stay, and a reinstall comes back with the same ID.
@@ -152,6 +153,15 @@ function Set-NeoDeskFirewallRules([bool]$Enable) {
         } elseif (-not $Enable -and $rule) {
             $rule | Remove-NetFirewallRule
         }
+    }
+    # The updater asks the server from its own path, which only administrators
+    # can write to
+    $name = "$updater Outbound"
+    $rule = Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue
+    if ($Enable -and -not $rule) {
+        New-NetFirewallRule -Name $name -DisplayName $updater -Direction Outbound -Program (Join-Path $updateDir 'stage\old\neodesk.exe') -Action Allow | Out-Null
+    } elseif (-not $Enable -and $rule) {
+        $rule | Remove-NetFirewallRule
     }
 }
 

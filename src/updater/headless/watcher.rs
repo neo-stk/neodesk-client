@@ -42,6 +42,9 @@ const RESTART_EVERY: Duration = Duration::from_secs(60);
 const READ_AGAIN: Duration = Duration::from_secs(30);
 /// How often the server is asked.
 const ASK_EVERY: Duration = Duration::from_secs(15);
+/// How often it is asked before the swap, and the wait in between.
+const REACH_TRIES: u32 = 3;
+const REACH_AGAIN: Duration = Duration::from_secs(3);
 
 fn ready_file(place: &Place) -> PathBuf {
     place.data.join("watching")
@@ -52,7 +55,28 @@ pub(super) fn is_ready(place: &Place, trial: &Trial) -> bool {
     fs::read_to_string(ready_file(place)).map_or(false, |said| said == trial.number)
 }
 
+fn cut_off_file(place: &Place) -> PathBuf {
+    place.data.join("cut-off")
+}
+
+/// Whether the watcher of this trial runs and can't reach the server.
+pub(super) fn is_cut_off(place: &Place, trial: &Trial) -> bool {
+    fs::read_to_string(cut_off_file(place)).map_or(false, |said| said == trial.number)
+}
+
+/// Whether the server answers this program, which runs from the backup: a
+/// firewall may let only the installed one out.
+fn reaches_server() -> bool {
+    (0..REACH_TRIES).any(|attempt| {
+        if attempt > 0 {
+            std::thread::sleep(REACH_AGAIN);
+        }
+        server_answers()
+    })
+}
+
 pub(super) fn forget(place: &Place) -> ResultType<()> {
+    disk::remove(&cut_off_file(place))?;
     #[cfg(windows)]
     disk::remove(&hand_over_file(place))?;
     disk::remove(&ready_file(place))
@@ -137,7 +161,16 @@ pub fn run() -> ResultType<()> {
         return clean_up(&place);
     };
     if !is_ready(&place, &trial) {
-        let said = disk::write_durable(&ready_file(&place), trial.number.as_bytes(), 0o600);
+        // Until the swap the updater can still leave it. Afterwards the new
+        // version is judged with or without the server
+        let before = trial.back.is_none() && trial::live(&place, &trial)? == Live::Old;
+        let file = if before && !reaches_server() {
+            log::error!("The server doesn't answer the updater's program");
+            cut_off_file(&place)
+        } else {
+            ready_file(&place)
+        };
+        let said = disk::write_durable(&file, trial.number.as_bytes(), 0o600);
         may_fail("The updater doesn't hear of the watcher", said);
     }
     // The updater has the lock until its swap is done, or until it is gone

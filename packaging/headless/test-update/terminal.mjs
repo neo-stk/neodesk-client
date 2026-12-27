@@ -1,11 +1,17 @@
-// A person's terminal in the console, for run.py:
-//   node terminal.mjs <node_modules/playwright> <console> <password file> <device> <seconds>
-// Counts in the shell, into /tmp/tick, for that long. Says "lost" when the
+// A person's terminal in the console, for run.py and windows/run.py:
+//   node terminal.mjs <node_modules/playwright> <console> <password file> <device> <seconds> [<PowerShell's tick file>]
+// Counts in the shell, into /tmp/tick or that file, for that long. BROWSER_CHANNEL
+// names an installed browser. Says "lost" when the
 // session ended before, and prints what the page shows when no shell opens.
 import fs from 'node:fs';
-const [playwright, base, file, device, seconds] = process.argv.slice(2);
-const { chromium } = await import(playwright + '/index.mjs');
-const browser = await chromium.launch();
+import { pathToFileURL } from 'node:url';
+const [playwright, base, file, device, seconds, tick] = process.argv.slice(2);
+const { chromium } = await import(pathToFileURL(playwright + '/index.mjs').href);
+const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL });
+const prompt = tick ? /PS\s[A-Z]:\\/ : /[$#] /;
+const count = tick
+	? `$i=0; while (1) { sleep 1; $i++; $i | Set-Content ${tick}; $i }`
+	: 'i=0; while sleep 1; do i=$((i+1)); echo $i | tee /tmp/tick; done';
 const page = await (await browser.newContext({ baseURL: base, ignoreHTTPSErrors: true })).newPage();
 const shown = async () => (await page.locator('body').innerText()).replace(/\s+/g, ' ');
 try {
@@ -17,12 +23,12 @@ try {
 	await page.goto(`/remote/session/${encodeURIComponent(device)}?session=terminal`);
 	const rows = () => page.locator('.xterm-rows').first().innerText().catch(() => '');
 	const until = Date.now() + 25_000;
-	while (Date.now() < until && !/[$#] /.test(await rows()) && !/being updated/.test(await shown())) await page.waitForTimeout(300);
-	if (!/[$#] /.test(await rows())) {
+	while (Date.now() < until && !prompt.test(await rows()) && !/being updated/.test(await shown())) await page.waitForTimeout(300);
+	if (!prompt.test(await rows())) {
 		console.log('no shell:', await shown());
 	} else {
 		await page.locator('.xterm').first().click();
-		await page.keyboard.type('i=0; while sleep 1; do i=$((i+1)); echo $i | tee /tmp/tick; done\n');
+		await page.keyboard.type(count + '\n');
 		const end = Date.now() + Number(seconds) * 1000;
 		let last = '', still = 0;
 		while (Date.now() < end) {

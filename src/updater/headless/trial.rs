@@ -125,6 +125,10 @@ impl Place {
         self.data.join("failed.json")
     }
 
+    fn called_off_file(&self) -> PathBuf {
+        self.data.join("called-off.json")
+    }
+
     fn not_installed_file(&self) -> PathBuf {
         self.data.join("not-installed.json")
     }
@@ -472,6 +476,15 @@ pub(crate) fn note_failed(place: &Place, version: &str) -> ResultType<()> {
 
 pub(crate) fn failed_version(place: &Place) -> Option<String> {
     serde_json::from_slice(&fs::read(place.failed_file()).ok()?).ok()
+}
+
+/// Remembers the version whose update was called off before it began.
+pub(crate) fn note_called_off(place: &Place, version: &str) -> ResultType<()> {
+    write_durable(&place.called_off_file(), &serde_json::to_vec(version)?, 0o600)
+}
+
+pub(crate) fn called_off_version(place: &Place) -> Option<String> {
+    serde_json::from_slice(&fs::read(place.called_off_file()).ok()?).ok()
 }
 
 pub(crate) fn read_state(place: &Place) -> State {

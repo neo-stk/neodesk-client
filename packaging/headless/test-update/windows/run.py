@@ -7,6 +7,10 @@ computer trusts and its hosts file.
 
     windows/build.sh <work>
     python windows/run.py <work> --server <neodesk-server-windows-amd64.exe> [--part 1/3] [case ...]
+    python windows/run.py <work> --server <neodesk-server-linux-amd64> --wsl <distribution> --playwright <node_modules/playwright-core>
+
+The second one has the cases of a firewall and of a terminal. Windows' firewall
+leaves traffic within the computer alone, so the server runs in WSL there.
 
 "Killed" is TerminateProcess for every process of NeoDesk and of its updater at
 the same moment, and Windows starts their services again by itself. That shows
@@ -129,15 +133,47 @@ def registry(name):
 
 def firewall():
     # Without a rule PowerShell ends with 1
-    return ps(f"Get-NetFirewallRule -DisplayName '{SERVICE} Service' -ErrorAction SilentlyContinue | Sort-Object Name | "
+    return ps(f"Get-NetFirewallRule -DisplayName '{SERVICE} Service', '{WATCHER}' -ErrorAction SilentlyContinue | Sort-Object Name | "
               "ForEach-Object { \"$($_.Name) $($_.Direction) $($_.Action) $($_.Enabled) $(($_ | Get-NetFirewallApplicationFilter).Program)\" }", check=False)
+
+
+class BlockedOut:
+    """A firewall that lets nothing out but what has a rule: NeoDesk's own, and
+    every other program that runs now, or the runner would be lost."""
+
+    GROUP = "NeoDesk update test"
+
+    def __enter__(self):
+        self.was = ps("(Get-NetFirewallProfile | ForEach-Object { \"Set-NetFirewallProfile -Name $($_.Name) -Enabled $($_.Enabled) -DefaultOutboundAction $($_.DefaultOutboundAction)\" }) -join '; '")
+        # Should this process end before it opens the firewall again
+        self.guard = subprocess.Popen(["powershell.exe", "-NoProfile", "-Command", f"Start-Sleep 900; {self.was}"],
+                         creationflags=subprocess.DETACHED_PROCESS, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        ps("$p = @(Get-Process | Where-Object { $_.Path -and $_.Name -ne 'neodesk' } | ForEach-Object Path) + "
+           f"@('{sys.executable}', \"$env:SystemRoot\\System32\\svchost.exe\") | Sort-Object -Unique; "
+           f"$p | ForEach-Object {{ New-NetFirewallRule -Group '{self.GROUP}' -DisplayName $_ -Program $_ -Direction Outbound -Action Allow | Out-Null }}; "
+           "Set-NetFirewallProfile -All -Enabled True -DefaultOutboundAction Block", timeout=180)
+        return self
+
+    def __exit__(self, *args):
+        ps(f"{self.was}; Remove-NetFirewallRule -Group '{self.GROUP}'", timeout=180)
+        self.guard.kill()
+
+    @staticmethod
+    def stops(program, url):
+        """Whether `program`, a curl somewhere, doesn't get to `url`."""
+        done = subprocess.run([str(program), "-s", "-m", "6", "-o", "NUL", url], capture_output=True, timeout=30)
+        return done.returncode != 0
 
 
 class World:
     """The server and the releases, there for all cases."""
 
-    def __init__(self, work, server):
+    def __init__(self, work, server, distribution="", playwright=""):
         self.work, self.binary, self.process = work, server, None
+        self.wsl = ["wsl.exe", "-d", distribution, "-u", "root", "--exec"] if distribution else []
+        self.playwright, self.ip = playwright, "127.0.0.1"
+        if self.wsl:
+            self.ip = sh(*self.wsl, "sh", "-c", "ip -4 -o addr show eth0 scope global | grep -oE 'inet [0-9.]+' | cut -d' ' -f2", timeout=120).split()[0]
         versions = sorted(p.name.removeprefix("neodesk-headless-").split("-windows-")[0] for p in (work / "packages").glob("*.zip"))
         self.old = next(v for v in versions if "-rc." in v)
         self.new = next(v for v in versions if "-rc." not in v)
@@ -156,7 +192,7 @@ class World:
     def names(self, **other):
         """Where the two names of the server lead to."""
         kept = [line for line in HOSTS.read_text().splitlines() if ".test" not in line]
-        at = {ID_NAME: "127.0.0.1", "nd-api.test": "127.0.0.1", **{k.replace("_", "-") + ".test": v for k, v in other.items()}}
+        at = {ID_NAME: self.ip, "nd-api.test": self.ip, **{k.replace("_", "-") + ".test": v for k, v in other.items()}}
         HOSTS.write_text("\n".join(kept + [f"{ip} {name}" for name, ip in at.items()]) + "\n")
         sh("ipconfig", "/flushdns")
 
@@ -164,25 +200,34 @@ class World:
         self.names()
         self.serve_releases()
         self.start_server()
-        self.console = Console("http://127.0.0.1:3375", self.password)
-        self.key = (self.work / "server/id_ed25519.pub").read_text().strip()
+        self.console = Console(f"http://{self.ip}:3375", self.password)
+        key = self.work / "server/id_ed25519.pub"
+        self.key = sh(*self.wsl, "cat", "/srv/nd/id_ed25519.pub") if self.wsl else key.read_text().strip()
         made = self.console("POST", "/api/panel/tokens", {"name": f"update test {secrets.token_hex(3)}", "max_uses": 100, "kind": "rollout", "expires_in_seconds": 86400})
         self.token = made["data"]["token"]
 
     def start_server(self):
         folder = self.work / "server"
         folder.mkdir(exist_ok=True)
-        env = {**os.environ, "DATA_DIR": str(folder / "data"), "API_HOST": "0.0.0.0", "INIT_ADMIN_USER": "admin", "INIT_ADMIN_PASS": self.password,
+        env = {"DATA_DIR": str(folder / "data"), "API_HOST": "0.0.0.0", "INIT_ADMIN_USER": "admin", "INIT_ADMIN_PASS": self.password,
                "DEFAULT_ADMIN_PASSWORD": self.password, "NEODESK_COMPANION_AUTO_IMPORT": "off", "AGENT_BUILD_WORKER": "off",
                "LOGIN_RATE_LIMIT_MAX": "100000", "RATE_LIMIT_MAX": "1000000", "PANEL_READ_RATE_LIMIT_MAX": "1000000",
                "SIGNAL_RATE_LIMIT_PER_IP": "2000", "RELAY_SERVERS": ID_NAME, "ALWAYS_USE_RELAY": "Y"}
         log = open(folder / "server.log", "ab")
-        self.process = subprocess.Popen([str(self.binary), "-db", "db.sqlite3", "-key-file", "id_ed25519"],
-                                        cwd=folder, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+        command = [str(self.binary)]
+        if self.wsl:
+            # The server vouches for a browser's shell only over HTTPS
+            env |= {"DATA_DIR": "/srv/nd/data", "HTTPS_ENABLED": "true", "HTTP_REDIRECT_HTTPS": "false",
+                    "SSL_CERT_PATH": "/srv/nd/front.pem", "SSL_KEY_PATH": "/srv/nd/front.key"}
+            inside = [sh(*self.wsl, "wslpath", str(f).replace("\\", "/")) for f in (self.binary, self.work / "front.pem", self.work / "front.key")]
+            sh(*self.wsl, "sh", "-c", f"mkdir -p /srv/nd/data && cp '{inside[0]}' /srv/nd/server && cp '{inside[1]}' '{inside[2]}' /srv/nd/ && chmod 755 /srv/nd/server", timeout=120)
+            command = [*self.wsl, "env", "-C", "/srv/nd", *(f"{k}={v}" for k, v in env.items()), "/srv/nd/server"]
+        self.process = subprocess.Popen([*command, "-db", "db.sqlite3", "-key-file", "id_ed25519"],
+                                        cwd=folder, env={**os.environ, **env}, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
         end = time.monotonic() + 90
         while True:
             try:
-                for url in ("http://127.0.0.1:21121/api/health", "http://127.0.0.1:3375/api/auth/login-page"):
+                for url in (f"http://{self.ip}:21121/api/health", f"http://{self.ip}:3375/api/auth/login-page"):
                     urllib.request.urlopen(url, timeout=3).read()
                 return
             except OSError:
@@ -382,11 +427,15 @@ class Computer:
 
 
 CASES = {}
+# The ones that need the server in WSL
+WITH_WSL = []
 
 
-def case(name, release="good"):
+def case(name, release="good", wsl=False):
     def note(run):
         CASES[name] = (release, run)
+        if wsl:
+            WITH_WSL.append(name)
         return run
     return note
 
@@ -649,17 +698,117 @@ def fleet(c):
     c.ends(c.world.new, within=150)
 
 
+def called_off():
+    """How often the updater said it, in all logs of this case."""
+    return sum(file.read_text(errors="replace").count("is called off") for file in (DATA / "log/server").glob("*.log"))
+
+
+def closed(c):
+    """The firewall works: a program without a rule doesn't get to the server."""
+    other = c.world.work / "blocked-curl.exe"
+    shutil.copy(Path(os.environ["SystemRoot"]) / "System32/curl.exe", other)
+    assert BlockedOut.stops(other, f"{API}/api/health"), "the firewall lets an unknown program out"
+
+
+@case("firewall-without-the-updaters-rule", wsl=True)
+def firewall_without(c):
+    """Only the installed neodesk.exe may go out, as with the rules of an older
+    install.ps1: called off before the swap, said once."""
+    began = time.time()
+    ps(f"Remove-NetFirewallRule -Name '{WATCHER} Outbound'")
+    c.before["firewall"] = firewall()
+    assert str(STAGE) not in c.before["firewall"]
+    with BlockedOut():
+        closed(c)
+        c.updates()
+        c.wait("the update is called off", lambda: c.state()["state"] == "cannot_update", 150)
+        pid, stamp, told = service(SERVICE)["pid"], time.time(), c.state()
+        assert c.nothing_left() and told["reason"] == (f"the server answers NeoDesk, but not its updater: the firewall has to let {STAGE}\\old\\neodesk.exe out "
+                                  "(install.ps1 -FirewallRules 1 adds the rule)"), c.standing()
+        time.sleep(25)
+        looks = [a for a in c.world.asked if a[0] > stamp]
+        assert len(looks) > 1 and called_off() == 1, f"{looks}, said {called_off()} times\n{c.standing()}"
+        assert service(SERVICE)["pid"] == pid and not (UPDATE / "trial.json").exists() and not c.failed(), c.standing()
+        ps(f"Restart-Service '{SERVICE}'")
+        time.sleep(20)
+        assert called_off() == 1, "said again after a restart of the service"
+        loads = [a for a in c.world.asked if a[0] > began and a[1].endswith(".zip")]
+        assert len(loads) == 1, f"the package was downloaded {len(loads)} times"
+        c.ends(c.world.old, "cannot_update", reason=told["reason"])
+        c.say(f"{len(looks)} more looks and a restart: said once, one download, the service kept running")
+        # What the reason says to do
+        c.script(c.world.old, "-FirewallRules", "1")
+        c.before["firewall"] = firewall()
+        assert str(STAGE) in c.before["firewall"]
+        c.ends(c.world.new, within=150)
+        c.say("after install.ps1 -FirewallRules 1: updated")
+
+
+@case("firewall-with-the-updaters-rule", wsl=True)
+def firewall_with(c):
+    assert f"{STAGE}\\old\\neodesk.exe" in c.before["firewall"], c.before["firewall"]
+    with BlockedOut():
+        closed(c)
+        c.updates()
+        c.ends(c.world.new, within=150)
+    assert not called_off()
+    c.script(c.world.new, "-FirewallRules", "0")
+    assert not firewall(), firewall()
+    c.say("-FirewallRules 0 took all three rules away")
+
+
+@case("firewall-with-the-rule-and-a-silent-version", "mute", wsl=True)
+def firewall_silent(c):
+    """The updater reaches the server, so a version that never registers is
+    marked as failed and not taken for a server that is away."""
+    with BlockedOut():
+        closed(c)
+        c.updates()
+        c.wait("the new version failed", c.failed, 200)
+        c.ends(c.world.old, "failed", reason="could not register, the one before could")
+
+
+@case("open-terminal", wsl=True)
+def terminal(c):
+    c.settings()
+    ps(f"Restart-Service '{SERVICE}'")
+    c.wait("the server hears from it", lambda: c.heard(time.time() - 5), 60)
+    tick, password = Path(os.environ["PUBLIC"]) / "nd-tick.txt", c.world.work / "admin"
+    tick.unlink(missing_ok=True)
+    password.write_text(c.world.password)
+    person = subprocess.Popen(["node", str(HERE.parent / "terminal.mjs"), c.world.playwright, f"https://{c.world.ip}:5443", str(password), c.id, "50", str(tick)],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, "BROWSER_CHANNEL": "chrome"})
+    try:
+        c.wait("the shell counts", lambda: person.poll() is not None or tick.exists(), 60)
+        assert tick.exists(), person.communicate()[0]
+        c.neodesk("--option", OPTION, "Y")
+        c.wait("the update waits", lambda: c.state()["state"] == "waiting", 40)
+        first = int(tick.read_text())
+        time.sleep(12)
+        ticks = int(tick.read_text())
+        assert c.installed() == c.world.old and ticks >= first + 8, f"the terminal stood still: {first} {ticks}"
+        c.say(f"terminal open: still {c.installed()}, console {json.dumps(c.state())}, the shell counted {first} -> {ticks}")
+    finally:
+        out = person.communicate(timeout=120)[0]
+    assert "lost" not in out, out
+    c.say("the person closed the terminal")
+    c.ends(c.world.new, within=150)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("work", type=Path)
     parser.add_argument("cases", nargs="*")
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--part", default="1/1", help="which part of the cases, 2/3 for every third from the second")
+    parser.add_argument("--wsl", default="", help="the WSL distribution the server runs in, for the cases that need it")
+    parser.add_argument("--playwright", default="", help="node_modules/playwright-core, for the terminal")
     args = parser.parse_args()
-    world = World(args.work.resolve(), args.server.resolve())
+    world = World(args.work.resolve(), args.server.resolve(), args.wsl, args.playwright)
     world.up()
     part, parts = map(int, args.part.split("/"))
-    wanted = args.cases or list(CASES)[part - 1::parts]
+    ours = [name for name in CASES if (name in WITH_WSL) == bool(args.wsl)]
+    wanted = args.cases or ours[part - 1::parts]
     passed = []
     for name in wanted:
         release, run = CASES[name]

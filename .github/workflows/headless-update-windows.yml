@@ -125,7 +125,7 @@ jobs:
           if-no-files-found: error
 
   prove:
-    name: Updates ${{ matrix.part }} of 4 on ${{ matrix.os }}
+    name: Updates ${{ matrix.wsl && 'with a firewall and a terminal' || format('{0} of 4', matrix.part) }} on ${{ matrix.os }}
     needs: build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -137,6 +137,8 @@ jobs:
           - { part: 2, os: windows-2025 }
           - { part: 3, os: windows-2022 }
           - { part: 4, os: windows-2025 }
+          # WSL 2 is on this image
+          - { wsl: u, os: windows-2025 }
     steps:
       - name: Checkout source code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -154,7 +156,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SERVER: ${{ inputs.server || 'v4.3.4' }}
-        run: gh release download "$SERVER" -R neodeskapp/neodesk -p neodesk-server-windows-amd64.exe -D "$(cygpath -u "$RUNNER_TEMP")"
+        run: gh release download "$SERVER" -R neodeskapp/neodesk -p neodesk-server-${{ matrix.wsl && 'linux-amd64' || 'windows-amd64.exe' }} -D "$(cygpath -u "$RUNNER_TEMP")"
+
+      # Windows' firewall leaves traffic within the computer alone, so the
+      # server gets a Linux with an address of its own
+      - name: Set up a Linux for the server, and a terminal
+        if: matrix.wsl
+        shell: pwsh
+        run: |
+          Set-Location $env:RUNNER_TEMP
+          curl.exe -sSfL --retry 3 -o u.wsl https://releases.ubuntu.com/24.04/ubuntu-24.04.3-wsl-amd64.wsl
+          if ((Get-FileHash u.wsl).Hash -ne 'c74833a55e525b1e99e1541509c566bb3e32bdb53bf27ea3347174364a57f47c') { throw 'the Ubuntu image is not the expected one' }
+          wsl --import u C:\u u.wsl --version 2
+          wsl -d u -u root -- sh -c 'printf "[boot]\nsystemd=false\n" > /etc/wsl.conf'
+          wsl --terminate u
+          npm install --no-audit --no-fund --prefix pw playwright-core@1.55.0
 
       - name: Update, kill, go back
         shell: bash
@@ -164,4 +180,4 @@ jobs:
         run: |
           work="$(cygpath -m "$RUNNER_TEMP")"
           # shellcheck disable=SC2086
-          python packaging/headless/test-update/windows/run.py "$work/work" --server "$work/neodesk-server-windows-amd64.exe" --part ${{ matrix.part }}/4 $CASES
+          python packaging/headless/test-update/windows/run.py "$work/work" ${{ matrix.wsl && '--server "$work/neodesk-server-linux-amd64" --wsl u --playwright "$work/pw/node_modules/playwright-core"' || format('--server "$work/neodesk-server-windows-amd64.exe" --part {0}/4', matrix.part) }} $CASES
