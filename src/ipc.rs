@@ -2665,16 +2665,18 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
             Data::SyncServiceConfig(config)
         }
         Data::HandOverSecrets(HandOver::Secrets(mut secrets)) if peer.is_service_peer() => {
-            // A service without a key takes over a whole profile, an
-            // administrator's only. The key is looked at again after the wait
-            // for the groups
-            let whole = takes_a_profile() && peer.is_administrator().await && takes_a_profile();
+            // A service without a key takes over a whole profile, after a new
+            // install an administrator's only. The key is looked at again after
+            // the wait for the groups
+            let whole = takes_a_profile() && comes_whole(peer).await && takes_a_profile();
             if !whole {
                 leave_held_secrets(&mut secrets);
                 let two_factor = secrets.options.contains_key(keys::OPTION_2FA);
                 if leave_locked_secrets(&mut secrets) {
                     log::warn!("Left the password, 2FA secret or unlock PIN of an older profile: only an administrator sets them");
-                    note_locks_left(two_factor);
+                    if crate::platform::settings_import::is_new_install() {
+                        note_locks_left(two_factor);
+                    }
                 }
             }
             let Some(public_key) = take_handed_over_secrets(*secrets) else {
@@ -2686,7 +2688,7 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
             let (config, config2) = *configs;
             let _chk = CheckIfRestart::new();
             if takes_a_profile() {
-                let whole = peer.is_administrator().await;
+                let whole = comes_whole(peer).await;
                 take_profile_settings(config, config2, whole);
             }
             return;
@@ -2757,6 +2759,14 @@ fn note_locks_left(two_factor: bool) {
     }
 }
 
+/// Whether the root service without a key takes the profile of `peer` whole: any
+/// profile where no new install was noted (settings_import.rs), else that of an
+/// administrator.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn comes_whole(peer: &Peer) -> bool {
+    !crate::platform::settings_import::is_new_install() || peer.is_administrator().await
+}
+
 /// Whether this is a root service that has no key itself.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn takes_a_profile() -> bool {
@@ -2773,9 +2783,10 @@ fn takes_a_profile() -> bool {
 /// (neodeskapp/neodesk#642). What this service has set itself stays: its
 /// options, proxy, unlock PIN and stored password. No secret comes this
 /// way; the key pair, the stored password and the secret options are
-/// handed over as [`HandOver::Secrets`]. Unless the profile comes `whole`, an
-/// administrator's, its proxy and its locked options, the Telegram bot among
-/// them, stay behind. The trusted devices never come this way.
+/// handed over as [`HandOver::Secrets`]. Unless the profile comes `whole`
+/// ([`comes_whole`]), its proxy and its locked options, the Telegram bot among
+/// them, stay behind, apart from what only narrows (settings_lock.rs
+/// leave_locked). The trusted devices never come this way.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn take_profile_settings(config: Config, mut config2: Config2, whole: bool) -> bool {
     if !takes_a_profile() {
@@ -2789,11 +2800,8 @@ fn take_profile_settings(config: Config, mut config2: Config2, whole: bool) -> b
     if !whole {
         let mut left = own_socks.is_none() && has_proxy(&config2);
         keep_proxy(&mut config2);
-        config2.options.retain(|name, value| {
-            let locked = crate::settings_lock::LOCKED_OPTIONS.contains(&name.as_str());
-            left |= locked && !value.is_empty() && !own_options.contains_key(name);
-            !locked && name != OPTION_LOCKS_LEFT
-        });
+        left |= crate::settings_lock::leave_locked(&mut config2.options, &own_options);
+        config2.options.remove(OPTION_LOCKS_LEFT);
         if left {
             log::info!("Left the proxy or locked settings of the profile: only an administrator sets them");
             note_locks_left(false);
@@ -4098,6 +4106,8 @@ pub(crate) mod device_key_tests {
     impl ConfigFilesGuard {
         pub(crate) fn new() -> Self {
             config::Status::set(HELD_SECRETS, String::new());
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            crate::platform::settings_import::test_new_install(false);
             Self {
                 files: [Config::file(), Config2::file()]
                     .into_iter()
@@ -4126,6 +4136,8 @@ pub(crate) mod device_key_tests {
                     }
                 }
             }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            crate::platform::settings_import::test_new_install(false);
             // The on-disk fixture was restored and may carry another key.
             Config::set_holds_secrets(true);
             config::Status::set(HELD_SECRETS, String::new());
@@ -4773,7 +4785,7 @@ pub(crate) mod device_key_tests {
     /// that holds the lock takes the password, the 2FA secret and the PIN of
     /// one only from a process with the rights of Unlock, and the copies stay
     /// until then. The root service asks the same once it has a key, and notes
-    /// for the home page that some were left.
+    /// for the home page that some were left where it was newly installed.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_profile_sets_no_locked_secret_without_the_rights_of_unlock() {
@@ -4798,11 +4810,13 @@ pub(crate) mod device_key_tests {
             }
         };
         let public_key = crate::encode64(&own_key.1);
-        for (postfix, answer, note) in [
-            (ipc_lock::TEST_LOCKED_POSTFIX, "", ""),
-            (ipc_lock::TEST_SESSION_HOST_POSTFIX, public_key.as_str(), "2fa"),
-            (ipc_lock::TEST_ADMIN_SESSION_HOST_POSTFIX, public_key.as_str(), "2fa"),
+        for (postfix, answer, new, note) in [
+            (ipc_lock::TEST_LOCKED_POSTFIX, "", false, ""),
+            (ipc_lock::TEST_SESSION_HOST_POSTFIX, public_key.as_str(), false, ""),
+            (ipc_lock::TEST_SESSION_HOST_POSTFIX, public_key.as_str(), true, "2fa"),
+            (ipc_lock::TEST_ADMIN_SESSION_HOST_POSTFIX, public_key.as_str(), true, "2fa"),
         ] {
+            crate::platform::settings_import::test_new_install(new);
             Config::set_option(OPTION_LOCKS_LEFT.to_owned(), "".to_owned());
             assert_eq!(held(postfix), answer, "{postfix}");
             assert_eq!(Config::get_option(OPTION_LOCKS_LEFT), note, "{postfix}: the notice");
@@ -5552,11 +5566,12 @@ pub(crate) mod device_key_tests {
         assert_ne!(taken.get(OPTION), taken.get("key"));
     }
 
-    /// A first install: the root service has no key. The ID, the key, the
-    /// server and the open settings of the profile come from everybody. The
+    /// A new install: the root service has no key. The ID, the key, the
+    /// server, the open settings and what only narrows come from everybody. The
     /// password, the 2FA secret, the unlock PIN, the Telegram bot, the proxy
     /// and the locked settings come from an administrator, and else the service
-    /// notes that they stayed behind.
+    /// notes that they stayed behind. Where no new install was noted, a person's
+    /// profile comes whole too.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_first_install_takes_what_is_locked_from_an_administrator_only() {
@@ -5564,18 +5579,20 @@ pub(crate) mod device_key_tests {
         let without = |name: &str| {
             let mut config2: Config2 = serde_json::from_value(serde_json::json!({
                 "socks": { "proxy": "proxy.example.com:1080" },
-                "options": { SERVER: "desk.example.com", "theme": "dark", "bot": "b", "approve-mode": "password" },
+                "options": { SERVER: "desk.example.com", "theme": "dark", "bot": "b", "approve-mode": "password", "enable-terminal": "N", "whitelist": "10.0.0.1", "access-mode": "full" },
             }))
             .unwrap();
             config2.options.remove(name);
             config2
         };
         let _lock = lock();
-        for (postfix, administrator) in [
-            (ipc_lock::TEST_SESSION_HOST_POSTFIX, false),
-            (ipc_lock::TEST_ADMIN_SESSION_HOST_POSTFIX, true),
+        for (postfix, new, administrator) in [
+            (ipc_lock::TEST_SESSION_HOST_POSTFIX, true, false),
+            (ipc_lock::TEST_ADMIN_SESSION_HOST_POSTFIX, true, true),
+            (ipc_lock::TEST_SESSION_HOST_POSTFIX, false, true),
         ] {
             let _files = ConfigFilesGuard::new();
+            crate::platform::settings_import::test_new_install(new);
             own_key_pair();
             Config::set_permanent_password("");
             Config2::set(Config2::default());
@@ -5615,6 +5632,9 @@ pub(crate) mod device_key_tests {
             assert_eq!(!Config::get_unlock_pin().is_empty(), administrator, "{postfix}: the unlock PIN");
             Config::set_unlock_pin("");
             assert_eq!(Config::get_option("theme"), "dark", "{postfix}");
+            assert_eq!(Config::get_option("enable-terminal"), "N", "{postfix}");
+            assert_eq!(Config::get_option("whitelist"), "10.0.0.1", "{postfix}");
+            assert_eq!(Config::get_option("access-mode"), if administrator { "full" } else { "" }, "{postfix}");
             assert_eq!(Config::get_option("bot"), if administrator { "b" } else { "" }, "{postfix}");
             assert_eq!(Config::get_option("approve-mode"), if administrator { "password" } else { "" }, "{postfix}");
             assert_eq!(Config::get_socks().is_some(), administrator, "{postfix}: the proxy");
@@ -5631,6 +5651,7 @@ pub(crate) mod device_key_tests {
             let mut config2 = without(open);
             if left.is_empty() {
                 config2.options.remove("approve-mode");
+                config2.options.remove("access-mode");
                 keep_proxy(&mut config2);
             }
             assert!(take_profile_settings(Config::default(), config2, false));
@@ -5680,7 +5701,7 @@ pub(crate) mod device_key_tests {
         const SERVER: &str = "custom-rendezvous-server";
         let _lock = lock();
         let _files = ConfigFilesGuard::new();
-        let postfix = ipc_lock::TEST_ADMIN_SESSION_HOST_POSTFIX;
+        let postfix = ipc_lock::TEST_SESSION_HOST_POSTFIX;
         // The root service at its first start: an ID it made, one setting
         // an administrator gave it, no key
         own_key_pair();

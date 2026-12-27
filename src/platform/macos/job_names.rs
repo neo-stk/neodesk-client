@@ -94,6 +94,22 @@ pub fn on_shared_jobs(shared_daemon: Option<&str>, own_daemon_exists: bool, own_
         })
 }
 
+/// The part of the install's root script that sets `$new_install` to
+/// `--new-install`, or to nothing when one of the daemon's `plists` starts one of
+/// the app's `bundles`: a service of the app was there. It runs before the
+/// install writes its own plists.
+pub fn new_install_commands(plists: &[String], bundles: &[String]) -> String {
+    let quoted = |list: &[String]| {
+        list.iter().map(|text| format!("'{}'", text.replace('\'', "'\\''"))).collect::<Vec<_>>().join(" ")
+    };
+    format!(
+        "new_install=--new-install; for plist in {}; do for bundle in {}; do \
+         if /usr/bin/grep -qsF \"$bundle/Contents/MacOS/\" \"$plist\"; then new_install=; fi; done; done; ",
+        quoted(plists),
+        quoted(bundles)
+    )
+}
+
 /// Paths an update leaves next to the bundle while it runs: no move then.
 pub fn update_leftovers(bundle: &str, siblings: &[&str]) -> bool {
     let name = bundle.rsplit('/').next().unwrap_or(bundle);
@@ -229,6 +245,44 @@ mod tests {
         // A bundle whose name starts like the Companion's is another one
         let other = DAEMON.replace("/Applications/RustDesk.app", "/Applications/NeoDesk Companion.app.old.123");
         assert!(!on_shared_jobs(Some(&other), false, bundle));
+    }
+
+    /// A Mac with a service of the app is updated or repaired by an install,
+    /// also one under the app's old name or on Desktop's jobs.
+    #[cfg(unix)]
+    #[test]
+    fn an_install_over_a_service_of_the_app_is_no_new_one() {
+        let folder = std::env::temp_dir().join(format!("nd new install-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let plists = ["own.plist", "shared.plist"].map(|name| folder.join(name).display().to_string());
+        let bundles = ["NeoDesk Companion", "NeoDesk Support Agent"].map(|name| format!("/Applications/{name}.app"));
+        let new_install = |plist: usize, starts: Option<&str>| {
+            for plist in &plists {
+                std::fs::remove_file(plist).ok();
+            }
+            if let Some(app) = starts {
+                std::fs::write(&plists[plist], DAEMON.replace("/Applications/RustDesk.app", &format!("/Applications/{app}.app"))).unwrap();
+            }
+            let script = format!("{}printf %s \"$new_install\"", new_install_commands(&plists, &bundles));
+            let out = std::process::Command::new("/bin/sh").args(["-c", &script]).output().unwrap();
+            assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(new_install(0, None), "--new-install");
+        assert_eq!(new_install(0, Some("NeoDesk Companion")), "");
+        assert_eq!(new_install(1, Some("NeoDesk Support Agent")), "");
+        // Desktop's service isn't the Companion's
+        assert_eq!(new_install(1, Some("NeoDesk Desktop")), "--new-install");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The install hands what it found to the service it installs. The update
+    /// notes no new install.
+    #[test]
+    fn only_the_install_notes_a_new_one() {
+        let at = |needle: &str| INSTALL.find(needle).unwrap_or_else(|| panic!("no {needle}"));
+        assert!(at("root2_toml & \" $new_install || echo") < at("set sh to look_for_service & sh3 & sh4 & place_copy & take_settings"));
+        assert!(!UPDATE.contains("new_install") && !UPDATE.contains("--new-install") && !UPDATE.contains("--take-settings"));
     }
 
     #[test]

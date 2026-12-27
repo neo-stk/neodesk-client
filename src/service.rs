@@ -17,10 +17,11 @@ fn main() {
         std::process::exit(librustdesk::platform::macos::run_agent());
     }
     // The install takes over a person's profile, before anything reads it
-    if let [_, take, key, settings] = args.as_slice() {
-        if take == "--take-settings" {
+    if let [_, take, key, settings, new @ ..] = args.as_slice() {
+        let new_install = matches!(new, [new] if new == "--new-install");
+        if take == "--take-settings" && (new.is_empty() || new_install) {
             let [key, settings] = [key, settings].map(std::path::Path::new);
-            if let Err(err) = librustdesk::platform::settings_import::take(key, settings) {
+            if let Err(err) = librustdesk::platform::settings_import::take(key, settings, new_install) {
                 eprintln!("Failed to take over the settings: {err}");
                 std::process::exit(1);
             }

@@ -109,6 +109,21 @@ postinst = read("res/DEBIAN/postinst")
 require("res/DEBIAN/postinst", postinst, "ln -f -s /usr/share/neodesk/neodesk /usr/bin/neodesk")
 require("res/DEBIAN/postinst", postinst, "/usr/lib/systemd/system/neodesk.service")
 require("res/DEBIAN/postinst", postinst, "systemctl enable neodesk")
+# A new install is noted before the service starts, an upgrade isn't
+NEW_INSTALL = "/usr/bin/neodesk --new-install || :"
+for relative, condition in (
+    ("res/DEBIAN/postinst", 'if [ -z "$2" ]; then'),
+    ("res/rpm-flutter.spec", 'if [ "$1" = 1 ]; then'),
+    ("res/rpm-flutter-suse.spec", 'if [ "$1" = 1 ]; then'),
+    ("res/rpm.spec", 'if [ "$1" = 1 ]; then'),
+    ("res/rpm-suse.spec", 'if [ "$1" = 1 ]; then'),
+    ("res/pacman_install", "post_install() {"),
+):
+    text = read(relative)
+    if not re.search(re.escape(condition) + r"\s+" + re.escape(NEW_INSTALL), text) or text.count(NEW_INSTALL) != 1:
+        failures.append(f"{relative}: a new install, and only that, runs {NEW_INSTALL}")
+    elif text.index(NEW_INSTALL) > text.index("systemctl start neodesk"):
+        failures.append(f"{relative}: the service starts before the new install is noted")
 require("res/DEBIAN/prerm", read("res/DEBIAN/prerm"), "systemctl stop neodesk")
 require("res/DEBIAN/postrm", read("res/DEBIAN/postrm"), "/root/.config/neodeskclient")
 

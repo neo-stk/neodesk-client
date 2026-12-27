@@ -1,12 +1,17 @@
 //! The install of the background service takes over the profile of the person
 //! who installs it, where root has none yet: the file with the device's key and
 //! the permanent password, and the one with the settings. The ID, the key, the
-//! server and the open settings come from everybody. The permanent password, the
-//! unlock PIN, the trusted devices, the proxy and the locked settings
-//! ([`LOCKED_OPTIONS`], with the 2FA secret and the Telegram bot) come only from
-//! the profile of an administrator. The owner of the files counts, not who
-//! approved the install. What the app in the person's session hands over later
-//! is under the same rule (ipc.rs, HandOver).
+//! server, the open settings and what only narrows access (settings_lock.rs
+//! NARROWING) come from everybody. The permanent password, the unlock PIN, the
+//! trusted devices, the proxy and the other locked settings, with the 2FA secret
+//! and the Telegram bot, come only from the profile of an administrator. The
+//! owner of the files counts, not who approved the install. What the app in the
+//! person's session hands over later is under the same rule (ipc.rs, HandOver).
+//!
+//! The rule applies where a new install was noted: a mark beside root's settings
+//! ([`is_new_install`]). The package writes it on Linux ([`NEW_INSTALL_ARG`]),
+//! the install script on a Mac where no service of the app was there. An update
+//! writes none, and without the mark every profile comes whole.
 //!
 //! Whom an administrator allowed is the service's own note (server_rights.rs).
 //! It doesn't come from a profile. The server of a person who is no
@@ -18,11 +23,15 @@
 
 #[cfg(target_os = "linux")]
 use super::linux::is_administrator;
-use crate::{ipc::OPTION_LOCKS_LEFT, settings_lock::LOCKED_OPTIONS};
-#[cfg(target_os = "linux")]
-use hbb_common::config;
-use hbb_common::{anyhow::anyhow, bail, config::keys, libc, toml, ResultType};
+use crate::{ipc::OPTION_LOCKS_LEFT, settings_lock::leave_locked};
+use hbb_common::{
+    anyhow::anyhow,
+    bail,
+    config::{self, keys},
+    libc, toml, ResultType,
+};
 use std::{
+    collections::HashMap,
     ffi::{CString, OsStr},
     fs::File,
     io::Read,
@@ -33,7 +42,7 @@ use std::{
             fs::{MetadataExt, OpenOptionsExt},
         },
     },
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// The largest file an install takes over, in bytes.
@@ -43,65 +52,120 @@ const MAX_SIZE: u64 = 1024 * 1024;
 #[cfg(target_os = "linux")]
 pub const TAKE_ARG: &str = "--take-settings";
 
-/// `neodesk --take-settings <folder>`, run by the install as root: `folder` is
-/// the person's settings folder. None for any other command. Runs before
-/// anything reads this process's settings.
+/// The argument of the command a package runs as root on a new install, before
+/// it starts the service.
+#[cfg(target_os = "linux")]
+const NEW_INSTALL_ARG: &str = "--new-install";
+
+/// `neodesk --take-settings <folder> <uid>`, run by the install as root: `folder`
+/// is the settings folder of the person `uid`. `neodesk --new-install` notes a
+/// new install. None for any other command. Runs before anything reads this
+/// process's settings.
 #[cfg(target_os = "linux")]
 pub fn command() -> Option<ResultType<()>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
-        [take, folder] if take == TAKE_ARG => Some(take_folder(Path::new(folder))),
+        [take, folder, uid] if take == TAKE_ARG => Some(take_folder(Path::new(folder), uid)),
+        [new] if new == NEW_INSTALL_ARG => Some(root_files().and_then(|root| note_new_install(&root[0]))),
         _ => None,
     }
 }
 
+/// The mark that a new install was noted beside root's file with the key.
+fn mark_of(key: &Path) -> PathBuf {
+    key.with_extension("installed")
+}
+
+fn note_new_install(key: &Path) -> ResultType<()> {
+    Ok(crate::response::write_private(&mark_of(key), b"")?)
+}
+
+/// Whether a new install was noted for this service.
+pub fn is_new_install() -> bool {
+    mark_of(&config::Config::file()).symlink_metadata().is_ok()
+}
+
+/// Notes a new install for the service of a test, or takes the note back.
+#[cfg(test)]
+pub(crate) fn test_new_install(new: bool) {
+    let key = config::Config::file();
+    if new {
+        note_new_install(&key).unwrap();
+    } else {
+        let _ = std::fs::remove_file(mark_of(&key));
+    }
+}
+
+/// The two files the service reads, the one with the key and the one with the
+/// settings, in a folder that is there.
 #[cfg(target_os = "linux")]
-fn take_folder(person: &Path) -> ResultType<()> {
+fn root_files() -> ResultType<[PathBuf; 2]> {
     use std::os::unix::fs::DirBuilderExt;
     if !nix::unistd::geteuid().is_root() {
-        bail!("only root takes over a person's settings");
+        bail!("only root can run this command");
     }
-    crate::load_custom_client();
-    // $HOME is set to root's own: the targets are the files the service reads
+    // Root's own home, set before anything looks at $HOME
     let Some(home) = hbb_common::platform::linux::get_home_dir_trusted() else {
         bail!("root has no home folder");
     };
     std::env::set_var("HOME", home);
     std::env::remove_var("XDG_CONFIG_HOME");
+    crate::load_custom_client();
     let root = [config::Config::file(), config::Config2::file()];
     if let Some(folder) = root[0].parent() {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
     }
+    Ok(root)
+}
+
+/// The home, the folder and the two files must all be the person's own.
+#[cfg(target_os = "linux")]
+fn take_folder(folder: &Path, uid: &OsStr) -> ResultType<()> {
+    let Some(uid) = uid.to_str().and_then(|uid| uid.parse().ok()) else {
+        bail!("no account is named");
+    };
+    let root = root_files()?;
+    take_of(folder, uid, [&root[0], &root[1]], &is_administrator)
+}
+
+/// Takes over the profile in `folder`, `<home>/.config/<app>`, of the person
+/// `uid`.
+#[cfg(any(target_os = "linux", test))]
+fn take_of(folder: &Path, uid: u32, root: [&Path; 2], administrator: &dyn Fn(u32) -> bool) -> ResultType<()> {
     let names = [root[0].file_name(), root[1].file_name()];
     let [Some(key), Some(settings)] = names else {
         bail!("root has no settings folder");
     };
-    let Some((folder, folder_owner)) = persons_folder(person)? else {
+    let Some(folder) = persons_folder(folder, uid)? else {
         return Ok(());
     };
-    take_over(&folder, Some(folder_owner), [key, settings], [&root[0], &root[1]], &is_administrator)
+    take_over(&folder, Some(uid), [key, settings], root, administrator)
 }
 
-/// The person's settings folder, opened, with its owner. None when it isn't the
-/// installing person's own: its owner must match the owner of the home it sits
-/// under, so a folder in another account's home brings nothing, while a folder
-/// someone links inside their own home still counts.
-#[cfg(target_os = "linux")]
-fn persons_folder(path: &Path) -> ResultType<Option<(Folder, u32)>> {
+/// The settings folder of the person `uid`, opened, None without one. It and the
+/// home it sits under must both be theirs, else it is refused. A folder someone
+/// links inside their own home still counts.
+#[cfg(any(target_os = "linux", test))]
+fn persons_folder(path: &Path, uid: u32) -> ResultType<Option<Folder>> {
     let Some(folder) = Folder::open(path)? else {
         return Ok(None);
     };
-    let folder_owner = folder.0.metadata()?.uid();
-    if home_owner(path) != Some(folder_owner) {
-        return Ok(None);
+    is_of(uid, home_owner(path))?;
+    is_of(uid, Some(folder.0.metadata()?.uid()))?;
+    Ok(Some(folder))
+}
+
+fn is_of(uid: u32, owner: Option<u32>) -> ResultType<()> {
+    if owner != Some(uid) {
+        bail!("the settings to take over are another account's");
     }
-    Ok(Some((folder, folder_owner)))
+    Ok(())
 }
 
 /// The owner of the home the settings folder sits under, its grandparent. None
 /// when it can't be read. The home is reached through its own links; only the
 /// settings folder itself is opened without following one.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn home_owner(folder: &Path) -> Option<u32> {
     let home = folder.parent()?.parent()?;
     let opened = std::fs::OpenOptions::new()
@@ -114,7 +178,7 @@ fn home_owner(folder: &Path) -> Option<u32> {
 
 /// The settings folder of the person whose home is `home`, for [`TAKE_ARG`].
 #[cfg(target_os = "linux")]
-pub fn folder_in(home: &Path) -> std::path::PathBuf {
+pub fn folder_in(home: &Path) -> PathBuf {
     let own = config::Config::file();
     let name = own.parent().and_then(Path::file_name).unwrap_or_default();
     home.join(".config").join(name)
@@ -122,14 +186,18 @@ pub fn folder_in(home: &Path) -> std::path::PathBuf {
 
 /// Where the script of a Mac puts the copy for root's file `target`.
 #[cfg(any(target_os = "macos", test))]
-fn staged(target: &Path) -> std::path::PathBuf {
+fn staged(target: &Path) -> PathBuf {
     target.with_extension("import")
 }
 
-/// `service --take-settings <file with the key> <file with the settings>`, run
-/// by the install as root on a Mac. There is no copy of a file root had before.
+/// `service --take-settings <file with the key> <file with the settings>
+/// [--new-install]`, run by the install as root on a Mac. There is no copy of a
+/// file root had before.
 #[cfg(target_os = "macos")]
-pub fn take(key: &Path, settings: &Path) -> ResultType<()> {
+pub fn take(key: &Path, settings: &Path, new_install: bool) -> ResultType<()> {
+    if new_install {
+        note_new_install(key)?;
+    }
     take_staged(key, settings, &is_administrator)
 }
 
@@ -147,7 +215,7 @@ fn take_staged(key: &Path, settings: &Path, administrator: &dyn Fn(u32) -> bool)
 /// looked at.
 #[cfg(any(target_os = "macos", test))]
 fn take_copies(
-    copies: &[std::path::PathBuf; 2],
+    copies: &[PathBuf; 2],
     to: [&Path; 2],
     administrator: &dyn Fn(u32) -> bool,
 ) -> ResultType<()> {
@@ -163,12 +231,12 @@ fn take_copies(
 }
 
 /// Puts the two files of a profile, the one with the key and the one with the
-/// settings, in root's places. A file root has already stays. The profile is an
-/// administrator's when one account owns both files, and the folder where
-/// `folder_owner` is given, and that account is an administrator.
+/// settings, in root's places. A file root has already stays. A file that isn't
+/// the person `uid`'s is refused, where one is given. The profile is an
+/// administrator's when one account owns both files and is an administrator.
 fn take_over(
     folder: &Folder,
-    folder_owner: Option<u32>,
+    uid: Option<u32>,
     names: [&OsStr; 2],
     to: [&Path; 2],
     administrator: &dyn Fn(u32) -> bool,
@@ -179,13 +247,16 @@ fn take_over(
     };
     let (key, settings) = (find(0)?, find(1)?);
     let mut owners: Vec<u32> = [&key, &settings].into_iter().flatten().map(|found| found.owner).collect();
-    owners.extend(folder_owner);
+    if let Some(uid) = uid {
+        owners.iter().try_for_each(|owner| is_of(uid, Some(*owner)))?;
+    }
     owners.dedup();
     let by_administrator = matches!(owners[..], [owner] if administrator(owner));
+    let whole = by_administrator || mark_of(to[0]).symlink_metadata().is_err();
     // Both are read before one is written
-    let key = key.map(|found| key_file(&found.text, by_administrator)).transpose()?;
+    let key = key.map(|found| key_file(&found.text, whole)).transpose()?;
     let password_left = key.as_ref().is_some_and(|(_, left)| *left);
-    let settings = settings.map(|found| settled(&found.text, by_administrator, password_left)).transpose()?;
+    let settings = settings.map(|found| settled(&found.text, by_administrator, whole, password_left)).transpose()?;
     for (text, to) in [key.map(|(text, _)| text), settings].into_iter().zip(to) {
         if let Some(text) = text {
             crate::response::write_private(to, text.as_bytes())?;
@@ -207,7 +278,7 @@ impl Folder {
     /// The folder at `path`, None without one. A link at `path` is refused.
     fn open(path: &Path) -> ResultType<Option<Self>> {
         // Without a slash at the end
-        let path: std::path::PathBuf = path.components().collect();
+        let path: PathBuf = path.components().collect();
         let opened = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
@@ -270,10 +341,10 @@ fn is_set(value: Option<&toml::Value>) -> bool {
 
 /// The file with the key as root takes it over, and whether a password stayed
 /// behind.
-fn key_file(text: &str, by_administrator: bool) -> ResultType<(String, bool)> {
+fn key_file(text: &str, whole: bool) -> ResultType<(String, bool)> {
     let mut file = table(text)?;
     let mut left = false;
-    if !by_administrator {
+    if !whole {
         left = is_set(file.remove("password").as_ref());
         file.remove("salt");
     }
@@ -282,9 +353,9 @@ fn key_file(text: &str, by_administrator: bool) -> ResultType<(String, bool)> {
 
 /// The file with the settings as root takes it over. When locked settings stay
 /// behind, or the password did (`left`), it has the note for the home page.
-fn settled(text: &str, by_administrator: bool, mut left: bool) -> ResultType<String> {
+fn settled(text: &str, by_administrator: bool, whole: bool, mut left: bool) -> ResultType<String> {
     let mut settings = table(text)?;
-    if !by_administrator {
+    if !whole {
         left |= is_set(settings.remove("unlock_pin").as_ref());
         left |= settings.remove("socks").is_some_and(|socks| is_set(socks.get("proxy")));
         settings.remove("trusted_devices");
@@ -294,13 +365,15 @@ fn settled(text: &str, by_administrator: bool, mut left: bool) -> ResultType<Str
         *options = toml::Table::new().into();
     }
     if let Some(options) = options.as_table_mut() {
-        if !by_administrator {
+        if !whole {
             let two_factor = is_set(options.get(keys::OPTION_2FA));
-            options.retain(|name, value| {
-                let locked = LOCKED_OPTIONS.contains(&name);
-                left |= locked && is_set(Some(value));
-                !locked && name != OPTION_LOCKS_LEFT
-            });
+            let mut taken: HashMap<String, String> = options
+                .iter()
+                .map(|(name, value)| (name.clone(), value.as_str().map_or_else(|| value.to_string(), str::to_owned)))
+                .collect();
+            left |= leave_locked(&mut taken, &HashMap::new());
+            options.retain(|name, _| taken.contains_key(name));
+            options.remove(OPTION_LOCKS_LEFT);
             if left {
                 options.insert(OPTION_LOCKS_LEFT.to_owned(), crate::ipc::locks_left(two_factor).into());
             }
@@ -337,7 +410,7 @@ pub(crate) fn is_administrator(uid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use PathBuf;
 
     fn allowed(text: &str) -> Option<String> {
         let settings: toml::Table = text.parse().unwrap();
@@ -355,19 +428,21 @@ mod tests {
             "options = { key = \"abc\", nd-allowed-server = \"abc\" }\n",
             "options.nd-allowed-server = \"abc\"\noptions.key = \"abc\"\n",
         ] {
-            let taken = settled(text, false, false).unwrap();
+            let taken = settled(text, false, false, false).unwrap();
             assert_eq!(allowed(&taken).as_deref(), Some("none"), "{text}");
             assert!(taken.contains("key = \"abc\""), "{taken}");
+            // Nor does one that comes whole
+            assert_eq!(allowed(&settled(text, false, true, false).unwrap()).as_deref(), Some("none"), "{text}");
             // The service looks at an administrator's server itself
-            assert_eq!(allowed(&settled(text, true, false).unwrap()), None, "{text}");
+            assert_eq!(allowed(&settled(text, true, true, false).unwrap()), None, "{text}");
         }
         let joined = "[options]\nkey = \"abc\"\nnd-allowed-server = \"none\"\n";
-        assert_eq!(allowed(&settled(joined, true, false).unwrap()).as_deref(), Some("none"));
+        assert_eq!(allowed(&settled(joined, true, true, false).unwrap()).as_deref(), Some("none"));
         for text in ["", "options = 5\n"] {
-            assert_eq!(allowed(&settled(text, false, false).unwrap()).as_deref(), Some("none"), "{text}");
+            assert_eq!(allowed(&settled(text, false, false, false).unwrap()).as_deref(), Some("none"), "{text}");
         }
         // The error has nothing of the text
-        let err = settled("[options]\nkey = \"hidden", false, false).unwrap_err();
+        let err = settled("[options]\nkey = \"hidden", false, false, false).unwrap_err();
         assert!(!format!("{err:?}").contains("hidden"), "{err:?}");
     }
 
@@ -377,7 +452,7 @@ mod tests {
     }
 
     const KEY_FILE: &str = "enc_id = \"id\"\npassword = \"p\"\nsalt = \"s\"\nkey_pair = [[1], [2]]\n";
-    const SETTINGS: &str = "unlock_pin = \"1\"\ntrusted_devices = \"d\"\n\n[socks]\nproxy = \"proxy.example:1080\"\n\n[options]\ncustom-rendezvous-server = \"desk.example\"\nkey = \"abc\"\ntheme = \"dark\"\n2fa = \"t\"\nbot = \"b\"\napprove-mode = \"password\"\nnd-allowed-server = \"abc\"\n";
+    const SETTINGS: &str = "unlock_pin = \"1\"\ntrusted_devices = \"d\"\n\n[socks]\nproxy = \"proxy.example:1080\"\n\n[options]\ncustom-rendezvous-server = \"desk.example\"\nkey = \"abc\"\ntheme = \"dark\"\n2fa = \"t\"\nbot = \"b\"\napprove-mode = \"password\"\nenable-terminal = \"N\"\nwhitelist = \"10.0.0.1\"\nnd-allowed-server = \"abc\"\n";
 
     impl Profile {
         fn new(name: &str) -> Self {
@@ -385,13 +460,14 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             let profile = Self { dir };
             std::fs::create_dir_all(profile.of_person("")).unwrap();
+            note_new_install(&profile.of_root("NeoDesk.toml")).unwrap();
             std::fs::write(profile.of_person("NeoDesk.toml"), KEY_FILE).unwrap();
             std::fs::write(profile.of_person("NeoDesk2.toml"), SETTINGS).unwrap();
             profile
         }
 
         fn of_person(&self, name: &str) -> PathBuf {
-            self.dir.join("person").join(name)
+            self.dir.join("person/.config/neodesk").join(name)
         }
 
         fn of_root(&self, name: &str) -> PathBuf {
@@ -400,17 +476,12 @@ mod tests {
 
         fn take(&self, administrator: bool) -> ResultType<()> {
             let me = unsafe { libc::getuid() };
-            self.take_from(me, &|uid| uid == me && administrator)
+            self.take_of(me, &|uid| uid == me && administrator)
         }
 
-        fn take_from(&self, folder_owner: u32, administrator: &dyn Fn(u32) -> bool) -> ResultType<()> {
-            take_over(
-                &Folder::open(&self.of_person(""))?.unwrap(),
-                Some(folder_owner),
-                ["NeoDesk.toml".as_ref(), "NeoDesk2.toml".as_ref()],
-                [&self.of_root("NeoDesk.toml"), &self.of_root("NeoDesk2.toml")],
-                administrator,
-            )
+        fn take_of(&self, uid: u32, administrator: &dyn Fn(u32) -> bool) -> ResultType<()> {
+            let root = [self.of_root("NeoDesk.toml"), self.of_root("NeoDesk2.toml")];
+            take_of(&self.of_person(""), uid, [&root[0], &root[1]], administrator)
         }
 
         fn table(&self, name: &str) -> toml::Table {
@@ -429,18 +500,20 @@ mod tests {
         }
     }
 
-    /// The ID, the key, the server and the open settings come from everybody,
-    /// the password and what else is locked from an administrator.
+    /// The ID, the key, the server, the open settings and what only narrows come
+    /// from everybody, the password and what else is locked from an
+    /// administrator.
     #[test]
-    fn a_persons_profile_brings_nothing_locked() {
+    fn a_persons_profile_brings_nothing_else_that_is_locked() {
         let profile = Profile::new("person");
         profile.take(false).unwrap();
         let (key, settings) = (profile.table("NeoDesk.toml"), profile.table("NeoDesk2.toml"));
         assert_eq!(key.keys().collect::<Vec<_>>(), ["enc_id", "key_pair"]);
         assert_eq!(settings.keys().collect::<Vec<_>>(), ["options"]);
         let options = settings["options"].as_table().unwrap();
-        let open = ["custom-rendezvous-server", "key", crate::server_rights::OPTION, OPTION_LOCKS_LEFT, "theme"];
+        let open = ["custom-rendezvous-server", "enable-terminal", "key", crate::server_rights::OPTION, OPTION_LOCKS_LEFT, "theme", "whitelist"];
         assert_eq!(options.keys().collect::<Vec<_>>(), open);
+        assert_eq!((options["enable-terminal"].as_str(), options["whitelist"].as_str()), (Some("N"), Some("10.0.0.1")));
         assert_eq!(options[crate::server_rights::OPTION].as_str(), Some("none"));
         assert_eq!(options[OPTION_LOCKS_LEFT].as_str(), Some("2fa"));
     }
@@ -455,31 +528,46 @@ mod tests {
         assert_eq!(profile.table("NeoDesk2.toml"), settings.parse::<toml::Table>().unwrap());
     }
 
+    /// Without the note of a new install everything comes, whoever's it is. The
+    /// server isn't allowed by that.
+    #[test]
+    fn a_persons_profile_comes_whole_on_an_update() {
+        let profile = Profile::new("update");
+        std::fs::remove_file(mark_of(&profile.of_root("NeoDesk.toml"))).unwrap();
+        profile.take(false).unwrap();
+        assert_eq!(profile.table("NeoDesk.toml"), KEY_FILE.parse::<toml::Table>().unwrap());
+        let settings = SETTINGS.replace("nd-allowed-server = \"abc\"", "nd-allowed-server = \"none\"");
+        assert_eq!(profile.table("NeoDesk2.toml"), settings.parse::<toml::Table>().unwrap());
+    }
+
     /// The home page hears of it only when something stayed behind.
     #[test]
     fn the_note_says_what_stayed_behind() {
         let note = |text: &str, password: bool| {
-            let settings: toml::Table = settled(text, false, password).unwrap().parse().unwrap();
+            let settings: toml::Table = settled(text, false, false, password).unwrap().parse().unwrap();
             settings["options"].get(OPTION_LOCKS_LEFT).and_then(|note| note.as_str()).map(str::to_owned)
         };
-        let open = "unlock_pin = \"\"\n\n[options]\ntheme = \"dark\"\napprove-mode = \"\"\nnd-locks-left = \"Y\"\n";
+        let open = "unlock_pin = \"\"\n\n[options]\ntheme = \"dark\"\nenable-terminal = \"N\"\nwhitelist = \"w\"\napprove-mode = \"\"\nnd-locks-left = \"Y\"\n";
         assert_eq!(note(open, false), None);
         assert_eq!(note(open, true).as_deref(), Some("Y"));
-        for locked in ["unlock_pin = \"1\"", "socks = { proxy = \"p\" }", "options.bot = \"b\"", "options.whitelist = \"w\""] {
+        for locked in ["unlock_pin = \"1\"", "socks = { proxy = \"p\" }", "options.bot = \"b\"", "options.enable-terminal = \"Y\""] {
             assert_eq!(note(locked, false).as_deref(), Some("Y"), "{locked}");
         }
         assert_eq!(note("options.2fa = \"t\"", false).as_deref(), Some("2fa"));
     }
 
-    /// One administrator owns the folder and both files, or nothing locked
-    /// comes.
+    /// The folder and the files are the named account's, or nothing comes.
     #[test]
-    fn the_folder_and_the_files_have_one_owner() {
+    fn the_settings_of_another_account_are_refused() {
         let profile = Profile::new("owner");
         let me = unsafe { libc::getuid() };
-        profile.take_from(me + 1, &|_| true).unwrap();
-        assert!(!profile.table("NeoDesk.toml").contains_key("password"));
-        assert!(!profile.table("NeoDesk2.toml").contains_key("unlock_pin"));
+        assert!(profile.take_of(me + 1, &|_| true).is_err() && profile.is_left());
+        // One of the files alone
+        let folder = Folder::open(&profile.of_person("")).unwrap().unwrap();
+        let root = [profile.of_root("NeoDesk.toml"), profile.of_root("NeoDesk2.toml")];
+        let names = [root[0].file_name().unwrap(), root[1].file_name().unwrap()];
+        assert!(take_over(&folder, Some(me + 1), names, [&root[0], &root[1]], &|_| true).is_err());
+        assert!(profile.is_left());
     }
 
     /// The install looks where the app keeps its settings.
@@ -521,7 +609,7 @@ mod tests {
         std::fs::create_dir_all(real.join("NeoDesk")).unwrap();
         std::os::unix::fs::symlink(&real, base.join(".config")).unwrap();
         let folder = base.join(".config").join("NeoDesk");
-        assert!(persons_folder(&folder).unwrap().is_some());
+        assert!(persons_folder(&folder, unsafe { libc::getuid() }).unwrap().is_some());
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -545,7 +633,9 @@ mod tests {
             .unwrap();
         assert!(status.success());
         let folder = base.join(".config").join("NeoDesk");
-        assert!(persons_folder(&folder).unwrap().is_none());
+        for uid in [0, 65534] {
+            assert!(persons_folder(&folder, uid).is_err(), "{uid}");
+        }
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -563,6 +653,7 @@ mod tests {
     fn the_copies_of_a_mac_are_read_and_go() {
         let profile = Profile::new("staged");
         let targets = [profile.of_root("NeoDesk.toml"), profile.of_root("NeoDesk2.toml")];
+        note_new_install(&targets[0]).unwrap();
         let stage = || {
             std::fs::copy(profile.of_person("NeoDesk.toml"), staged(&targets[0])).unwrap();
             std::fs::copy(profile.of_person("NeoDesk2.toml"), staged(&targets[1])).unwrap();

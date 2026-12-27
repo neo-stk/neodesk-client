@@ -3748,9 +3748,10 @@ fn switch_service(stop: bool) -> String {
         let folder = super::settings_import::folder_in(Path::new(&home));
         let folder = shell_quote(&folder.to_string_lossy());
         format!(
-            "/usr/bin/{} {} {folder} || echo 'The settings of this account were not taken over' >&2;",
+            "/usr/bin/{} {} {folder} {} || echo 'The settings of this account were not taken over' >&2;",
             crate::get_exe_name(),
-            super::settings_import::TAKE_ARG
+            super::settings_import::TAKE_ARG,
+            nix::unistd::getuid()
         )
     } else {
         "".to_owned()

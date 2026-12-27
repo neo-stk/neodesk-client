@@ -64,12 +64,17 @@ OPTIONS = ("!strip", "!debug")
 
 INSTALL = """\
 post_install() {
+  /usr/bin/neodesk --new-install || :
+  service_hint
+}
+
+service_hint() {
   echo "==> NeoDesk needs its service to accept connections to this computer."
   echo "==> To start it now and on every boot: sudo systemctl enable --now neodesk"
 }
 
 post_upgrade() {
-  systemctl -q is-enabled neodesk.service 2>/dev/null || post_install
+  systemctl -q is-enabled neodesk.service 2>/dev/null || service_hint
   # The pacman hook 30-systemd-restart-marked restarts marked services.
   ! systemctl -q is-active neodesk.service 2>/dev/null \\
     || systemctl set-property neodesk.service Markers=needs-restart
