@@ -155,10 +155,11 @@ case "$1" in
     fi
     rm -f /etc/neodesk/service-key || true
     rmdir /etc/neodesk 2>/dev/null || true
-    # Lift the isolation when no NeoDesk product is left (neither this Desktop
-    # nor a Headless that may follow or precede it: they share the table and the
-    # boot script), so the computer gets its network back at once and after a
-    # restart. A switch leaves it for the other product; a later uninstall of
+    # Lift the isolation when no NeoDesk product is left, so the computer gets
+    # its network back at once and after a restart. This runs only when neither
+    # binary is present (Headless and Desktop share the table and the boot
+    # script). A switch between the two lifts it here, and the server sets it
+    # again once the new service is joined and approved; a later uninstall of
     # the gone product does not touch the installed one. Safe with the service
     # dead, nft missing, or the table already gone. An upgrade (case 1) keeps it.
     if [ ! -x /usr/share/neodesk/neodesk ] && [ ! -x /usr/bin/neodesk ]; then

@@ -184,12 +184,14 @@ exactly those:
   script are root's and nobody else can write them, through a new file
   opened with `O_NOFOLLOW | O_EXCL`. A failed write leaves the live table in
   force and is tried again at every tick; only a failed load of the rules
-  is a failed apply. The oneshot unit `neodesk-isolation.service` (enabled
-  by the Headless packages, ordered after `nftables.service` and
-  `firewalld.service`, whose start flushes the ruleset, and before
-  `network-pre.target`) loads it before any interface comes up, and only
-  when the folder and the script are root's alone; the service takes over
-  once it runs.
+  is a failed apply. The oneshot unit `neodesk-isolation.service` (ordered
+  after `nftables.service` and `firewalld.service`, whose start flushes the
+  ruleset, and before `network-pre.target`) loads it before any interface
+  comes up, and only when the folder and the script are root's alone; the
+  service takes over once it runs. The unit ships with the NeoDesk packages
+  (Headless and Desktop). Removing the package lifts the isolation;
+  replacing Headless with Desktop or the other way round lifts it until the
+  new installation is joined and its service approved.
 - Windows: Windows Firewall block rules named `NeoDesk-isolation-<n>-<i>`
   in the group "NeoDesk isolation".
   A block rule wins over every allow rule, so NeoDesk adds only block
