@@ -101,8 +101,8 @@ static HOLD: Mutex<Option<Instant>> = Mutex::new(None);
 static ON_TRIAL: Mutex<Option<(Trial, Instant)>> = Mutex::new(None);
 /// The release that couldn't be put in place, also when the disk takes no note.
 static NOT_INSTALLED: Mutex<Option<NotInstalled>> = Mutex::new(None);
-/// The version that was called off ([`call_off`]), also when the disk takes no note.
-static CALLED_OFF: Mutex<Option<String>> = Mutex::new(None);
+/// The release that was called off ([`call_off`]), also when the disk takes no note.
+static CALLED_OFF: Mutex<Option<NotInstalled>> = Mutex::new(None);
 static ASKED: AtomicBool = AtomicBool::new(false);
 
 fn unpoisoned<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -510,8 +510,7 @@ fn update(place: &Place, asked: bool) -> ResultType<()> {
         log::info!("{} could not be put in place, trying again a day later", newest.version);
         return Ok(());
     }
-    let off = unpoisoned(&CALLED_OFF).clone().or_else(|| trial::called_off_version(place));
-    if wanted(&newest.version, off.as_deref(), asked).is_none() {
+    if !asked && not_now(called_off(place).as_ref(), &newest.version, hbb_common::get_time() / 1000) {
         // The log has it since then. The console hears it again after the
         // setting was off
         trial::write_state(place, &State::new("cannot_update", &newest.version, &unreached(place)));
@@ -533,16 +532,23 @@ fn update(place: &Place, asked: bool) -> ResultType<()> {
 /// firewall lets only the installed program out. The watcher would hear nothing
 /// during the whole trial then. A new version that can't register would look like
 /// a server that is away, never be marked as failed, and be tried again and
-/// again. Said once: the next looks leave this version alone, until there is a
-/// newer one, a person asks for it or install.ps1 runs.
+/// again. The next looks leave this version alone for a day: somebody may have
+/// opened the firewall by then. The log has the reason once a version.
 fn call_off(place: &Place, version: &str) {
     let reason = unreached(place);
-    log::error!("The update to {version} is called off: {reason}");
-    *unpoisoned(&CALLED_OFF) = Some(version.to_owned());
-    if let Err(err) = trial::note_called_off(place, version) {
+    if called_off(place).map_or(true, |note| note.version != version) {
+        log::error!("The update to {version} is called off: {reason}");
+    }
+    let note = NotInstalled { version: version.to_owned(), at: hbb_common::get_time() / 1000 };
+    *unpoisoned(&CALLED_OFF) = Some(note.clone());
+    if let Err(err) = trial::note_called_off(place, &note) {
         log::warn!("The update that was called off isn't noted: {err:#}");
     }
     trial::write_state(place, &State::new("cannot_update", version, &reason));
+}
+
+fn called_off(place: &Place) -> Option<NotInstalled> {
+    unpoisoned(&CALLED_OFF).clone().or_else(|| trial::called_off(place))
 }
 
 /// Why an update was called off, with what helps.
@@ -566,7 +572,8 @@ fn sources(granted: bool, api: &str) -> Vec<HeadlessSource> {
 }
 
 /// Whether `version` could not be put in place within the last day. What is in
-/// the way, a full disk or a program nobody may replace, rarely goes sooner.
+/// the way, a full disk, a firewall or a program nobody may replace, rarely goes
+/// sooner.
 fn not_now(note: Option<&NotInstalled>, version: &str, now: i64) -> bool {
     note.map_or(false, |note| note.version == version && (now - note.at).abs() < NOT_NOW)
 }
@@ -718,7 +725,11 @@ fn swap(place: &Place, version: &str, asked: bool) -> ResultType<bool> {
             call_off(place, version);
         } else {
             log::warn!("The server went away, the update to {version} waits for the next look");
-            leave(place, &["waiting", "updating"]);
+            if called_off(place).map_or(false, |note| note.version == version) {
+                trial::write_state(place, &State::new("cannot_update", version, &unreached(place)));
+            } else {
+                leave(place, &["waiting", "updating"]);
+            }
         }
         return Ok(false);
     }

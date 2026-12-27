@@ -707,6 +707,13 @@ def called_off():
     return sum(file.read_text(errors="replace").count("is called off") for file in (DATA / "log/server").glob("*.log"))
 
 
+def a_day_later(note):
+    """The note as it is a day after it was made. The service that remembers it
+    has to start anew."""
+    text = json.loads(note.read_text())
+    note.write_text(json.dumps({**text, "at": text["at"] - 24 * 60 * 60}))
+
+
 @case("firewall-without-the-updaters-rule", wsl=True)
 def firewall_without(c):
     """Only the installed neodesk.exe may go out, as with the rules of an older
@@ -732,12 +739,21 @@ def firewall_without(c):
         assert len(loads) == 1, f"the package was downloaded {len(loads)} times"
         c.ends(c.world.old, "cannot_update", reason=told["reason"])
         c.say(f"{len(looks)} more looks and a restart: said once, one download, the service kept running")
-        # What the reason says to do
-        c.script(c.world.old, "-FirewallRules", "1")
-        c.before["firewall"] = firewall()
-        assert str(STAGE) in c.before["firewall"]
+        # A day later it is tried again, which is no news for the log
+        note = UPDATE / "called-off.json"
+        a_day_later(note)
+        first = json.loads(note.read_text())["at"]
+        ps(f"Restart-Service '{SERVICE}'")
+        c.wait("it is tried again and called off", lambda: json.loads(note.read_text())["at"] > first, 120)
+        c.ends(c.world.old, "cannot_update", reason=told["reason"])
+        assert called_off() == 1, f"said {called_off()} times"
+        c.say("a day later: tried again and called off, not said again")
+        # Somebody opens the firewall by hand, without install.ps1
+        ps(f"New-NetFirewallRule -Group '{BlockedOut.GROUP}' -DisplayName 'by hand' -Direction Outbound -Program '{STAGE}\\old\\neodesk.exe' -Action Allow | Out-Null")
+        a_day_later(note)
+        ps(f"Restart-Service '{SERVICE}'")
         c.ends(c.world.new, within=150)
-        c.say("after install.ps1 -FirewallRules 1: updated")
+        c.say("the firewall opened by hand: updated at the next day's look")
 
 
 @case("firewall-with-the-updaters-rule", wsl=True)

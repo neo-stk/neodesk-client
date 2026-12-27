@@ -387,8 +387,20 @@ def cut_off(c):
     time.sleep(14)
     assert said() == 1, "said again after a restart of the service"
     c.say(f"{len(looks)} requests, one of them the package; said once, also after a restart")
-    # The same version again only when somebody takes the note away
-    c(f"rm -r {dropin} {DATA}/called-off.json && systemctl daemon-reload && systemctl restart neodesk")
+    # A day later: tried again, which is no news for the log
+    note = f"{DATA}/called-off.json"
+    a_day_later = f"python3 -c 'import json; n = json.load(open(\"{note}\")); n[\"at\"] -= 86400; json.dump(n, open(\"{note}\", \"w\"))'"
+    c(a_day_later)
+    first = json.loads(c(f"cat {note}"))["at"]
+    c("systemctl restart neodesk")
+    c.wait("it is tried again and called off", lambda: json.loads(c(f"cat {note}"))["at"] > first, 90)
+    c.ends(c.world.old, "cannot_update", reason="the firewall has to let")
+    assert said() == 1, "said again a day later"
+    c.say("a day later: tried again and called off, not said again")
+    # Somebody opened the firewall meanwhile
+    c(f"rm -r {dropin} && systemctl daemon-reload")
+    c(a_day_later)
+    c("systemctl restart neodesk")
     c.ends(c.world.new)
 
 

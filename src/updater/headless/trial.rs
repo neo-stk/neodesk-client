@@ -478,12 +478,12 @@ pub(crate) fn failed_version(place: &Place) -> Option<String> {
     serde_json::from_slice(&fs::read(place.failed_file()).ok()?).ok()
 }
 
-/// Remembers the version whose update was called off before it began.
-pub(crate) fn note_called_off(place: &Place, version: &str) -> ResultType<()> {
-    write_durable(&place.called_off_file(), &serde_json::to_vec(version)?, 0o600)
+/// Remembers the release whose update was called off before the swap.
+pub(crate) fn note_called_off(place: &Place, note: &NotInstalled) -> ResultType<()> {
+    write_durable(&place.called_off_file(), &serde_json::to_vec(note)?, 0o600)
 }
 
-pub(crate) fn called_off_version(place: &Place) -> Option<String> {
+pub(crate) fn called_off(place: &Place) -> Option<NotInstalled> {
     serde_json::from_slice(&fs::read(place.called_off_file()).ok()?).ok()
 }
 
