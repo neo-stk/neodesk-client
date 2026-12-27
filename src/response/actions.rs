@@ -103,8 +103,35 @@ pub(crate) fn end_sessions_with(sessions: &dyn Sessions, wait: Duration, step: D
 /// (LocalSystem in the signed-in person's session), root on Linux and the
 /// background service of a Mac.
 pub fn can_lock() -> bool {
+    // On Linux a person may lock their own graphical session without root
+    // (loginctl lock-session on one's own session), so the non-root desktop
+    // process can lock when that person has a graphical session. Isolation,
+    // which needs root, stays with the service.
+    #[cfg(target_os = "linux")]
+    if !crate::fleet::host_is_elevated() {
+        return !own_graphical_sessions().is_empty();
+    }
     (cfg!(any(windows, target_os = "linux")) || super::in_service())
         && crate::fleet::host_is_elevated()
+}
+
+/// [`can_lock`] for the capability list, which is built on every register,
+/// sysinfo and heartbeat: the answer is kept for a minute so the Linux path
+/// doesn't run loginctl (a process per session) each time. The lock command
+/// path calls `can_lock` itself, which looks afresh.
+pub fn can_lock_listed() -> bool {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
+    const FOR: Duration = Duration::from_secs(60);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((value, at)) = *cache {
+        if at.elapsed() < FOR {
+            return value;
+        }
+    }
+    let value = can_lock();
+    *cache = Some((value, Instant::now()));
+    value
 }
 
 /// Locks the signed-in person's session.
@@ -229,20 +256,54 @@ fn graphical_sessions(sessions: Vec<Session>, is_login_screen: impl Fn(u32) -> b
         .collect()
 }
 
+/// The graphical sessions to lock: every signed-in person's when the root
+/// service runs it (`elevated`), else only the running person's own (`me`),
+/// since a non-root process can lock no one else's session.
+#[cfg(target_os = "linux")]
+fn sessions_to_lock(described: Vec<Session>, elevated: bool, me: u32, is_login: impl Fn(u32) -> bool) -> Vec<String> {
+    if elevated {
+        graphical_sessions(described, is_login)
+    } else {
+        graphical_sessions(described.into_iter().filter(|s| s.uid == me).collect(), is_login)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn loginctl(args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("loginctl").args(args).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The sessions logind knows now, each described; None when loginctl can't run.
+#[cfg(target_os = "linux")]
+fn describe_sessions() -> Option<Vec<Session>> {
+    let list = loginctl(&["list-sessions", "--no-legend"])?;
+    Some(
+        dm::session_ids(&list)
+            .iter()
+            .filter_map(|id| Some(dm::parse_session(id, &loginctl(&["show-session", id])?)))
+            .collect(),
+    )
+}
+
+/// The current person's own graphical sessions: what this non-root process may
+/// lock without root.
+#[cfg(target_os = "linux")]
+fn own_graphical_sessions() -> Vec<String> {
+    let me = unsafe { hbb_common::libc::getuid() } as u32;
+    sessions_to_lock(describe_sessions().unwrap_or_default(), false, me, |uid| {
+        crate::platform::linux::is_login_screen_account(&uid.to_string())
+    })
+}
+
+
 #[cfg(target_os = "linux")]
 fn lock_platform() -> Outcome {
-    let loginctl = |args: &[&str]| -> Option<String> {
-        let out = std::process::Command::new("loginctl").args(args).output().ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-    };
-    let Some(list) = loginctl(&["list-sessions", "--no-legend"]) else {
+    let Some(described) = describe_sessions() else {
         return Outcome::failed(code::FAILED, "loginctl is not available.");
     };
-    let described = dm::session_ids(&list)
-        .iter()
-        .filter_map(|id| Some(dm::parse_session(id, &loginctl(&["show-session", id])?)))
-        .collect();
-    let sessions = graphical_sessions(described, |uid| {
+    let me = unsafe { hbb_common::libc::getuid() } as u32;
+    let sessions = sessions_to_lock(described, crate::fleet::host_is_elevated(), me, |uid| {
         crate::platform::linux::is_login_screen_account(&uid.to_string())
     });
     if sessions.is_empty() {
@@ -566,5 +627,29 @@ mod tests {
             session("c2", 985, "x11", "user", "active"),
         ];
         assert_eq!(graphical_sessions(sessions, |uid| uid == 985), vec!["2", "3"]);
+    }
+
+    /// Without root a person's process locks only their own graphical session
+    /// (#977), not another person's and not the login screen; the root service
+    /// still locks every person's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_person_without_root_locks_only_their_own_session() {
+        let session = |id: &str, uid: u32, kind: &str, class: &str, state: &str| {
+            dm::parse_session(id, &format!("User={uid}\nType={kind}\nClass={class}\nState={state}\n"))
+        };
+        let sessions = || {
+            vec![
+                session("2", 1000, "wayland", "user", "active"), // the running person
+                session("3", 1000, "tty", "user", "active"),     // same person, not graphical
+                session("5", 1001, "x11", "user", "active"),     // another person
+                session("c1", 985, "x11", "user", "active"),     // a login screen
+            ]
+        };
+        let is_login = |uid: u32| uid == 985;
+        // Not elevated: only uid 1000's graphical session.
+        assert_eq!(sessions_to_lock(sessions(), false, 1000, is_login), vec!["2"]);
+        // The root service: every signed-in person's, still not the login screen.
+        assert_eq!(sessions_to_lock(sessions(), true, 0, is_login), vec!["2", "5"]);
     }
 }
