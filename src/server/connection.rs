@@ -10885,6 +10885,7 @@ mod test {
                         let mut lr = LoginRequest::new();
                         lr.my_id = "123456789".to_owned();
                         lr.version = crate::VERSION.to_owned();
+                        lr.username = Config::get_id();
                         if hashed {
                             let salted = Sha256::digest(hash.salt.as_bytes());
                             let login = Sha256::new().chain_update(salted).chain_update(hash.challenge.as_bytes());
