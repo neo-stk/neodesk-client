@@ -42,8 +42,13 @@ if [ "$1" = configure ]; then
 		rm -f /etc/systemd/system/neodesk.service /usr/lib/systemd/user/neodesk.service
 		mkdir -p /usr/lib/systemd/system/
 		cp /usr/share/neodesk/files/systemd/neodesk.service /usr/lib/systemd/system/neodesk.service
+		# The isolation unit reapplies a managed desktop's isolation before the
+		# network at boot; it does nothing and adds no delay while the computer
+		# is not isolated (the script it needs is absent).
+		cp /usr/share/neodesk/files/systemd/neodesk-isolation.service /usr/lib/systemd/system/neodesk-isolation.service
 		systemctl daemon-reload >/dev/null 2>&1 || :
 		systemctl enable neodesk >/dev/null 2>&1 || :
+		systemctl enable neodesk-isolation >/dev/null 2>&1 || :
 		systemctl start neodesk >/dev/null 2>&1 || :
 	fi
 	update-desktop-database >/dev/null 2>&1 || :
