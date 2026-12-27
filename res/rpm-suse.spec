@@ -34,6 +34,7 @@ mkdir -p %{buildroot}/usr/share/icons/hicolor/scalable/apps/
 install -m 755 $HBB/target/release/rustdesk %{buildroot}/usr/bin/neodesk
 install $HBB/libsciter-gtk.so %{buildroot}/usr/share/neodesk/libsciter-gtk.so
 install $HBB/res/neodesk.service %{buildroot}/usr/share/neodesk/files/
+install $HBB/res/neodesk-isolation.service %{buildroot}/usr/share/neodesk/files/
 install $HBB/res/128x128@2x.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/neodesk.png
 install $HBB/res/scalable.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/neodesk.svg
 install -Dm 644 $HBB/res/marker-font/NeoDeskMarker.ttf "%{buildroot}/usr/share/fonts/truetype/neodesk/NeoDeskMarker.ttf"
@@ -44,6 +45,7 @@ install $HBB/res/neodesk-link.desktop %{buildroot}/usr/share/neodesk/files/
 /usr/bin/neodesk
 /usr/share/neodesk/libsciter-gtk.so
 /usr/share/neodesk/files/neodesk.service
+/usr/share/neodesk/files/neodesk-isolation.service
 /usr/share/icons/hicolor/256x256/apps/neodesk.png
 /usr/share/icons/hicolor/scalable/apps/neodesk.svg
 %dir /usr/share/fonts/truetype/neodesk
@@ -94,6 +96,8 @@ if [ -f /etc/systemd/system/neodesk.service ]; then
 fi
 mkdir -p /usr/lib/systemd/system
 cp /usr/share/neodesk/files/neodesk.service /usr/lib/systemd/system/neodesk.service
+# The isolation unit reapplies a managed desktop's isolation before the network at boot; it does nothing while not isolated.
+cp /usr/share/neodesk/files/neodesk-isolation.service /usr/lib/systemd/system/neodesk-isolation.service
 cp /usr/share/neodesk/files/neodesk.desktop /usr/share/applications/
 cp /usr/share/neodesk/files/neodesk-link.desktop /usr/share/applications/
 # $1 is how many versions are installed now: 1 on a new install
@@ -102,6 +106,7 @@ if [ "$1" = 1 ]; then
 fi
 systemctl daemon-reload >/dev/null 2>&1 || :
 systemctl enable neodesk >/dev/null 2>&1 || :
+systemctl enable neodesk-isolation >/dev/null 2>&1 || :
 systemctl start neodesk >/dev/null 2>&1 || :
 update-desktop-database >/dev/null 2>&1 || :
 fc-cache >/dev/null 2>&1 || :
@@ -138,6 +143,20 @@ case "$1" in
     fi
     rm -f /etc/neodesk/service-key || true
     rmdir /etc/neodesk 2>/dev/null || true
+    # Lift the isolation when no NeoDesk product is left (Headless and Desktop
+    # share the table and the boot script and follow one another), so the
+    # computer gets its network back at once and after a restart. A switch
+    # leaves it for the other product; a later uninstall of the gone product
+    # does not touch the installed one. Safe with the service dead, nft missing,
+    # or the table already gone. An upgrade (case 1) keeps it.
+    if [ ! -x /usr/share/neodesk/neodesk ] && [ ! -x /usr/bin/neodesk ]; then
+      command -v nft >/dev/null 2>&1 && nft delete table inet neodesk_isolation 2>/dev/null || true
+      rm -f /var/lib/neodesk-isolation/isolation.nft || true
+      rmdir /var/lib/neodesk-isolation 2>/dev/null || true
+      systemctl disable neodesk-isolation >/dev/null 2>&1 || true
+      rm -f /usr/lib/systemd/system/neodesk-isolation.service || true
+      systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
     update-desktop-database >/dev/null 2>&1 || :
     fc-cache >/dev/null 2>&1 || :
   ;;
