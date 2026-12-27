@@ -3,12 +3,10 @@
 set -e
 
 case $1 in
-    purge)
-		# The service's settings, under the app's name and the names it had
-		# before the rename (NeoDesk Client, NeoDesk Support Agent).
-		rm -rf /root/.config/neodeskdesktop /root/.config/neodeskcompanion /root/.config/neodeskclient /root/.config/neodesksupportagent || true
+    remove|purge)
 		# A managed join (sudo neodesk --join) leaves two files in /etc/neodesk.
-		# Delete the install file only when it is this Desktop's own
+		# Take them along on an uninstall, not on an upgrade, so the deb matches
+		# the rpm. Delete the install file only when it is this Desktop's own
 		# (product=desktop), never a Headless file this computer may have had
 		# before or after (the packages conflict but can follow each other).
 		# The service key is Desktop's alone. Never the folder: install-kind
@@ -18,6 +16,14 @@ case $1 in
 		fi
 		rm -f /etc/neodesk/service-key || true
 		rmdir --ignore-fail-on-non-empty /etc/neodesk 2>/dev/null || true
+        ;;
+esac
+
+case $1 in
+    purge)
+		# The service's settings, under the app's name and the names it had
+		# before the rename (NeoDesk Client, NeoDesk Support Agent).
+		rm -rf /root/.config/neodeskdesktop /root/.config/neodeskcompanion /root/.config/neodeskclient /root/.config/neodesksupportagent || true
         ;;
 esac
 
