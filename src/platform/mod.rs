@@ -76,11 +76,11 @@ mod root_home_tests {
         let account = super::root_service_home().expect("the test runner has an account home");
 
         let before = std::env::var_os("HOME");
-        let foreign = std::env::temp_dir().join(format!("nd-foreign-{}", std::process::id()));
+        let foreign = std::env::temp_dir().join(format!("foreign-home-{}", std::process::id()));
         std::env::set_var("HOME", &foreign);
         let foreign_file = hbb_common::config::Config2::file();
         std::fs::create_dir_all(foreign_file.parent().unwrap()).unwrap();
-        std::fs::write(&foreign_file, b"[options]\nnd-foreign-keep = 'yes'\n").unwrap();
+        std::fs::write(&foreign_file, b"[options]\nkeep = 'yes'\n").unwrap();
         let foreign_before = std::fs::read(&foreign_file).unwrap();
 
         assert!(super::use_root_service_config_home(), "root's own home was found");
