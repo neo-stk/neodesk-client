@@ -1856,7 +1856,7 @@ pub fn unlock_settings_as_admin() -> bool {
         };
         let pid = std::process::id().to_string();
         let exe = exe.to_string_lossy().to_string();
-        // gtk_sudo takes a shell line already quoted; the exe path may hold a space
+        // gtk_sudo::run takes a shell line that is quoted already
         let line = format!(
             "{} --unlock-settings {pid}",
             hbb_common::platform::linux::shell_quote(&exe)

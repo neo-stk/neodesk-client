@@ -2170,9 +2170,9 @@ pub fn is_root() -> bool {
 }
 
 /// Whether the account `uid` is an administrator of this computer: root, or a
-/// member of sudo or wheel. The system is asked, so the account's primary group
-/// and the groups of a directory (LDAP, SSSD) count. An account or a group that
-/// can't be read is no administrator.
+/// member of sudo or wheel. The account's primary group and the groups of a
+/// directory (LDAP, SSSD) count. An account or a group that can't be read is no
+/// administrator.
 pub(crate) fn is_administrator(uid: u32) -> bool {
     use nix::unistd::{getgrouplist, Group, Uid, User};
     if uid == 0 {
@@ -3744,9 +3744,7 @@ fn switch_service(stop: bool) -> String {
         .unwrap_or_default();
     Config::set_option("stop-service".into(), if stop { "Y" } else { "" }.into());
     if !stop && !home.is_empty() && home != "/root" {
-        // Root takes the profile over itself (settings_import.rs).
-        // SECURITY: the path is quoted, as it may contain spaces, semicolons, or
-        // other special characters.
+        // Root takes the profile over itself (settings_import.rs)
         let folder = super::settings_import::folder_in(Path::new(&home));
         let folder = shell_quote(&folder.to_string_lossy());
         format!(

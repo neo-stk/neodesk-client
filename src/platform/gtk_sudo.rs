@@ -39,6 +39,8 @@ enum Message {
     Exit(i32),
 }
 
+/// Runs `cmds` as root after the person approved it. Joined with spaces, they are
+/// one line for the shell, which the caller has quoted already.
 pub fn run(cmds: Vec<&str>) -> ResultType<()> {
     // rustdesk service kill `rustdesk --` processes
     let second_arg = std::env::args().nth(1).unwrap_or_default();
@@ -477,7 +479,7 @@ fn child(su_user: Option<String>, args: Vec<String>) -> ResultType<()> {
     params.push(CMD_SH.to_string());
     params.push("-c".to_string());
 
-    // The arguments are a shell line already, with the quotes it needs
+    // The arguments are a shell line already, see `run`
     let command = args.join(" ");
     let mut command = if bsd {
         let lc = match std::env::var("LC_ALL") {
@@ -499,7 +501,7 @@ fn child(su_user: Option<String>, args: Vec<String>) -> ResultType<()> {
         command.to_string()
     };
     if su_user.is_some() {
-        // It goes through the shell of `su` as one word
+        // One word for the shell of `su`
         command = shell_quote(&command);
     }
     params.push(command);

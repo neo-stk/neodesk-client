@@ -166,8 +166,7 @@ impl Peer {
     }
 
     /// Whether the account at the other end is root or an administrator of
-    /// this computer. On a thread of its own: a directory of accounts in the
-    /// network may take its time.
+    /// this computer. The system is asked on a thread of its own.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) async fn is_administrator(&self) -> bool {
         let Some(uid) = self.uid else {
