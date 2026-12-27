@@ -116,7 +116,6 @@ if [ "$1" = 1 ]; then
 fi
 systemctl daemon-reload >/dev/null 2>&1 || :
 systemctl enable neodesk >/dev/null 2>&1 || :
-systemctl enable neodesk-isolation >/dev/null 2>&1 || :
 systemctl start neodesk >/dev/null 2>&1 || :
 update-desktop-database >/dev/null 2>&1 || :
 fc-cache >/dev/null 2>&1 || :
