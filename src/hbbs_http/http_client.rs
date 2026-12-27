@@ -571,7 +571,7 @@ async fn create_http_client_async_with_url_(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -621,18 +621,17 @@ mod tests {
 
     pub(super) const OWN_PROCESS: &str = "NEODESK_TEST_OWN_PROCESS";
 
-    /// For a test that uses a proxy: runs `test`, the caller, again in a
+    /// For a test that uses a proxy: runs `test`, the caller's full name, again in a
     /// process and a home of its own and returns true when it passed. In that
     /// process it returns false and the test goes on.
-    fn ran_in_own_process(test: &str) -> bool {
+    pub(crate) fn ran_in_own_process(test: &str) -> bool {
         if std::env::var_os(OWN_PROCESS).is_some() {
             return false;
         }
         let home = std::env::temp_dir().join(format!("neodesk-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&home).unwrap();
-        let test = format!("hbbs_http::http_client::tests::{test}");
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([&test, "--exact", "--nocapture"])
+            .args([test, "--exact", "--nocapture"])
             .env(OWN_PROCESS, "1")
             .env("HOME", &home)
             .env_remove("XDG_CONFIG_HOME")
@@ -663,7 +662,9 @@ mod tests {
     #[test]
     fn no_request_goes_out_without_the_configured_proxy() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        if ran_in_own_process("no_request_goes_out_without_the_configured_proxy") {
+        if ran_in_own_process(
+            "hbbs_http::http_client::tests::no_request_goes_out_without_the_configured_proxy",
+        ) {
             return;
         }
         // Counts the connections and closes each one
@@ -784,7 +785,9 @@ mod tests {
     fn requests_go_through_the_configured_proxy() {
         use hbb_common::base64::{engine::general_purpose::STANDARD, Engine};
         use std::io::{Read, Write};
-        if ran_in_own_process("requests_go_through_the_configured_proxy") {
+        if ran_in_own_process(
+            "hbbs_http::http_client::tests::requests_go_through_the_configured_proxy",
+        ) {
             return;
         }
         let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
