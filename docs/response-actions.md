@@ -192,9 +192,12 @@ exactly those:
   ruleset, and before `network-pre.target`) loads it before any interface
   comes up, and only when the folder and the script are root's alone; the
   service takes over once it runs. The unit ships with the NeoDesk packages
-  (Headless and Desktop). Removing the package lifts the isolation;
-  replacing Headless with Desktop or the other way round lifts it until the
-  new installation is joined and its service approved.
+  (Headless and Desktop). Removing the package releases the isolation for
+  good (the prerm reports it released and the server takes its isolation
+  back), so a reinstall of the same product stays released and the console
+  shows it released, by whom. Replacing Headless with Desktop or the other
+  way round isolates again once the new installation is joined and its
+  service is approved, because the other product keeps its own state file.
 - Windows: Windows Firewall block rules named `NeoDesk-isolation-<n>-<i>`
   in the group "NeoDesk isolation".
   A block rule wins over every allow rule, so NeoDesk adds only block
