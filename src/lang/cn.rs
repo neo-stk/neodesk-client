@@ -847,6 +847,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-wazuh-taken-over", "此电脑上的 Wazuh 代理现在由您的 NeoDesk 服务器管理。之前由您以前的服务器管理。"),
         ("nd-join-leave-password", "旧服务器为此电脑设置的密码将被删除。如果新服务器没有设置密码，请在“设置”的“安全”中设置自己的密码。"),
         ("nd-console-password-ended", "您以前的服务器为此电脑设置的密码已删除。您可以在“设置”的“安全”中设置自己的密码。"),
+        ("nd-install-locks-left", "安装时未保留固定密码和其他已锁定的设置，因为只有管理员可以设置它们。请在设置中重新设置。"),
+        ("nd-install-locks-2fa-left", "安装时未保留固定密码、双重认证和其他已锁定的设置，因为只有管理员可以设置它们。请在设置中重新设置。"),
         ("nd-join", "加入"),
         ("nd-join-a-server", "加入服务器"),
         ("nd-home-this-computer", "此电脑"),

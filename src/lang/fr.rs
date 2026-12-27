@@ -847,6 +847,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-wazuh-taken-over", "Votre serveur NeoDesk gère désormais l’agent Wazuh de cet ordinateur. Votre ancien serveur le gérait auparavant."),
         ("nd-join-leave-password", "Le mot de passe défini par l’ancien serveur pour cet ordinateur sera supprimé. Si le nouveau serveur n’en définit aucun, définissez le vôtre dans Paramètres, Sécurité."),
         ("nd-console-password-ended", "Le mot de passe défini par votre ancien serveur pour cet ordinateur a été supprimé. Vous pouvez définir le vôtre dans Paramètres, Sécurité."),
+        ("nd-install-locks-left", "L’installation n’a pas repris le mot de passe permanent ni d’autres paramètres verrouillés, car seul un administrateur peut les définir. Définissez-les à nouveau dans les paramètres."),
+        ("nd-install-locks-2fa-left", "L’installation n’a pas repris le mot de passe permanent, l’authentification à deux facteurs ni d’autres paramètres verrouillés, car seul un administrateur peut les définir. Définissez-les à nouveau dans les paramètres."),
         ("nd-join", "Rejoindre"),
         ("nd-join-a-server", "Rejoindre un serveur"),
         ("nd-home-this-computer", "Cet ordinateur"),

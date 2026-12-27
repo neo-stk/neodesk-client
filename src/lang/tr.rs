@@ -911,6 +911,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-wazuh-taken-over", "Bu bilgisayardaki Wazuh ajanını artık NeoDesk sunucunuz yönetiyor. Daha önce onu önceki sunucunuz yönetiyordu."),
         ("nd-join-leave-password", "Eski sunucunun bu bilgisayar için belirlediği parola kaldırılacak. Yeni sunucu bir parola belirlemezse Ayarlar, Güvenlik altında kendi parolanızı belirleyin."),
         ("nd-console-password-ended", "Önceki sunucunuzun bu bilgisayar için belirlediği parola kaldırıldı. Ayarlar, Güvenlik altında kendi parolanızı belirleyebilirsiniz."),
+        ("nd-install-locks-left", "Kurulum, kalıcı parolayı ve diğer kilitli ayarları devralmadı, çünkü bunları yalnızca bir yönetici belirleyebilir. Bunları ayarlarda yeniden belirleyin."),
+        ("nd-install-locks-2fa-left", "Kurulum, kalıcı parolayı, iki faktörlü kimlik doğrulamasını ve diğer kilitli ayarları devralmadı, çünkü bunları yalnızca bir yönetici belirleyebilir. Bunları ayarlarda yeniden belirleyin."),
         ("nd-join", "Katıl"),
         ("nd-join-a-server", "Bir sunucuya katıl"),
         ("nd-home-this-computer", "Bu bilgisayar"),

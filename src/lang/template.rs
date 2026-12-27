@@ -904,6 +904,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-wazuh-taken-over", ""),
         ("nd-join-leave-password", ""),
         ("nd-console-password-ended", ""),
+        ("nd-install-locks-left", ""),
+        ("nd-install-locks-2fa-left", ""),
         ("nd-join", ""),
         ("nd-join-a-server", ""),
         ("nd-home-this-computer", ""),

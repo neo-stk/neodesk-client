@@ -6,7 +6,7 @@ use gtk::{glib, prelude::*};
 use hbb_common::{
     anyhow::{bail, Error},
     log,
-    platform::linux::CMD_SH,
+    platform::linux::{shell_quote, CMD_SH},
     ResultType,
 };
 use nix::{
@@ -39,6 +39,8 @@ enum Message {
     Exit(i32),
 }
 
+/// Runs `cmds` as root after the person approved it. Joined with spaces, they are
+/// one line for the shell, which the caller has quoted already.
 pub fn run(cmds: Vec<&str>) -> ResultType<()> {
     // rustdesk service kill `rustdesk --` processes
     let second_arg = std::env::args().nth(1).unwrap_or_default();
@@ -477,17 +479,8 @@ fn child(su_user: Option<String>, args: Vec<String>) -> ResultType<()> {
     params.push(CMD_SH.to_string());
     params.push("-c".to_string());
 
-    let command = args
-        .iter()
-        .map(|s| {
-            if su_user.is_some() {
-                s.to_string()
-            } else {
-                quote_shell_arg(s, true)
-            }
-        })
-        .collect::<Vec<String>>()
-        .join(" ");
+    // The arguments are a shell line already, see `run`
+    let command = args.join(" ");
     let mut command = if bsd {
         let lc = match std::env::var("LC_ALL") {
             Ok(lc_all) => {
@@ -508,7 +501,8 @@ fn child(su_user: Option<String>, args: Vec<String>) -> ResultType<()> {
         command.to_string()
     };
     if su_user.is_some() {
-        command = format!("'{}'", quote_shell_arg(&command, false));
+        // One word for the shell of `su`
+        command = shell_quote(&command);
     }
     params.push(command);
     std::env::set_var("LC_ALL", "C");
@@ -759,19 +753,4 @@ fn error_dialog_and_exit(err_msg: &str, exit_code: i32) {
     dialog.run();
     dialog.close();
     std::process::exit(exit_code);
-}
-
-fn quote_shell_arg(arg: &str, add_splash_if_match: bool) -> String {
-    let mut rv = arg.to_string();
-    let re = hbb_common::regex::Regex::new("(\\s|[][!\"#$&'()*,;<=>?\\^`{}|~])");
-    let Ok(re) = re else {
-        return rv;
-    };
-    if re.is_match(arg) {
-        rv = rv.replace("'", "'\\''");
-        if add_splash_if_match {
-            rv = format!("'{}'", rv);
-        }
-    }
-    rv
 }

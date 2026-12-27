@@ -82,6 +82,10 @@ cp /usr/share/neodesk/files/neodesk.service /usr/lib/systemd/system/neodesk.serv
 cp /usr/share/neodesk/files/neodesk.desktop /usr/share/applications/
 cp /usr/share/neodesk/files/neodesk-link.desktop /usr/share/applications/
 ln -sf /usr/share/neodesk/neodesk /usr/bin/neodesk
+# $1 is how many versions are installed now: 1 on a new install
+if [ "$1" = 1 ]; then
+  /usr/bin/neodesk --new-install || :
+fi
 systemctl daemon-reload >/dev/null 2>&1 || :
 systemctl enable neodesk >/dev/null 2>&1 || :
 systemctl start neodesk >/dev/null 2>&1 || :

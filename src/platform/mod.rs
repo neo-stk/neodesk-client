@@ -25,11 +25,8 @@ pub mod person_session;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
-// Its tests run on Linux too
-#[cfg(all(test, target_os = "linux"))]
-#[allow(dead_code)]
-#[path = "macos/settings_import.rs"]
-mod settings_import;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod settings_import;
 
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "macos/bundle_layout.rs"]

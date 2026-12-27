@@ -6,6 +6,10 @@ if [ "$1" = configure ]; then
 
 	INITSYS=$(ls -al /proc/1/exe | awk -F' ' '{print $NF}' | awk -F'/' '{print $NF}')
 	ln -f -s /usr/share/neodesk/neodesk /usr/bin/neodesk
+	# $2 is the version that was configured before: none on a new install
+	if [ -z "$2" ]; then
+		/usr/bin/neodesk --new-install || :
+	fi
 
 	if [ "systemd" == "$INITSYS" ]; then
 

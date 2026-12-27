@@ -11,7 +11,6 @@ mod managed_file;
 pub mod peer_code;
 mod renamed_bundle;
 mod run_copy;
-pub mod settings_import;
 pub mod as_account;
 mod session_mark;
 mod sign_in_allowed;
@@ -466,6 +465,17 @@ fn install_daemon(wait: bool, given: Option<crate::onboard::install_file::Instal
         ),
         None => cleanup,
     };
+    // Whether a service of this app is there already, under its own jobs or the
+    // ones the Companion shared with Desktop, also of the app's old name
+    let own_bundle = std::iter::once(renamed_bundle::bundle_of(&crate::get_app_name()));
+    let look_for_service = job_names::new_install_commands(
+        &[
+            daemon_plist_file.clone(),
+            job_names::daemon_plist(&job_names::stem(hbb_common::config::EXE_NAME, own)),
+            job_names::daemon_plist(&job_names::stem(hbb_common::config::EXE_NAME, false)),
+        ],
+        &own_bundle.chain(old_bundles.iter().cloned()).collect::<Vec<_>>(),
+    );
     // The person's settings folder, which the script copies to root's
     let prefs_dir = hbb_common::config::Config::file()
         .parent()
@@ -507,6 +517,7 @@ fn install_daemon(wait: bool, given: Option<crate::onboard::install_file::Instal
         match std::process::Command::new("osascript")
             .arg("-e")
             .arg(install_script_body)
+            .arg(&look_for_service)
             .arg(&place_copy)
             .arg(&cleanup)
             .arg(&prefs_dir)

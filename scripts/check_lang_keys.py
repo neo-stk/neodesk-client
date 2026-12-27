@@ -129,6 +129,7 @@ NOT_TEXT = {
     # The isolation note the server process writes for the windows
     # (src/response/mod.rs NOTE_OPTION, isolation_notice.dart).
     "nd-isolation-note": "response/mod.rs NOTE_OPTION, option",
+    "nd-locks-left": "ipc.rs OPTION_LOCKS_LEFT, option",
     # ICMPv6 type names of nftables in the isolation's rules
     # (src/response/rules.rs).
     "nd-router-solicit": "nftables ICMPv6 type",

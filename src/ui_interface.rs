@@ -1856,7 +1856,12 @@ pub fn unlock_settings_as_admin() -> bool {
         };
         let pid = std::process::id().to_string();
         let exe = exe.to_string_lossy().to_string();
-        return crate::platform::gtk_sudo::run(vec![&exe, "--unlock-settings", &pid]).is_ok();
+        // gtk_sudo::run takes a shell line that is quoted already
+        let line = format!(
+            "{} --unlock-settings {pid}",
+            hbb_common::platform::linux::shell_quote(&exe)
+        );
+        return crate::platform::gtk_sudo::run(vec![&line]).is_ok();
     }
     #[cfg(target_os = "macos")]
     return crate::platform::macos::unlock_settings_as_admin(std::process::id()).unwrap_or(false);

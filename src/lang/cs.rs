@@ -847,6 +847,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-wazuh-taken-over", "Agenta Wazuh na tomto počítači teď spravuje váš server NeoDesk. Dříve ho spravoval váš předchozí server."),
         ("nd-join-leave-password", "Heslo, které pro tento počítač nastavil starý server, bude odstraněno. Pokud nový server žádné nenastaví, nastavte si vlastní v Nastavení, Zabezpečení."),
         ("nd-console-password-ended", "Heslo, které pro tento počítač nastavil váš předchozí server, bylo odstraněno. Vlastní heslo můžete nastavit v Nastavení, Zabezpečení."),
+        ("nd-install-locks-left", "Instalace nepřevzala trvalé heslo a další uzamčená nastavení, protože je smí nastavit jen správce. Nastavte je znovu v nastavení."),
+        ("nd-install-locks-2fa-left", "Instalace nepřevzala trvalé heslo, dvoufaktorové ověřování a další uzamčená nastavení, protože je smí nastavit jen správce. Nastavte je znovu v nastavení."),
         ("nd-join", "Připojit"),
         ("nd-join-a-server", "Připojit k serveru"),
         ("nd-home-this-computer", "Tento počítač"),

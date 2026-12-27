@@ -110,6 +110,86 @@ pub const SERVER_OPTIONS: &[&str] = &[
     "neodesk-console",
 ];
 
+/// What of a locked option comes from everybody's profile on an install.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+pub enum Narrowing {
+    /// This value.
+    Value(&'static str),
+    /// A list with an entry in it, unless one is the entry named here, which
+    /// lets everybody in.
+    AllowList(&'static str),
+    /// A list with an entry in it.
+    BlockList,
+}
+
+/// The locked options with a value that only narrows who gets in or what a
+/// session may do. An install takes that value from everybody's profile, as it
+/// takes an open setting; any other value comes from an administrator's
+/// ([`leave_locked`]). "auto-disconnect-timeout" goes with
+/// "allow-auto-disconnect".
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub const NARROWING: &[(&str, Narrowing)] = &[
+    ("access-mode", Narrowing::Value("view")),
+    ("enable-keyboard", Narrowing::Value("N")),
+    ("enable-remote-printer", Narrowing::Value("N")),
+    ("enable-clipboard", Narrowing::Value("N")),
+    ("enable-file-transfer", Narrowing::Value("N")),
+    ("enable-audio", Narrowing::Value("N")),
+    ("enable-camera", Narrowing::Value("N")),
+    ("enable-terminal", Narrowing::Value("N")),
+    ("enable-tunnel", Narrowing::Value("N")),
+    ("enable-remote-restart", Narrowing::Value("N")),
+    ("enable-block-input", Narrowing::Value("N")),
+    ("enable-privacy-mode", Narrowing::Value("N")),
+    ("enable-trusted-devices", Narrowing::Value("N")),
+    ("enable-lan-discovery", Narrowing::Value("N")),
+    ("approve-mode", Narrowing::Value("click")),
+    ("verification-method", Narrowing::Value("use-permanent-password")),
+    ("direct-server", Narrowing::Value("N")),
+    ("whitelist", Narrowing::AllowList("0.0.0.0")),
+    ("id-whitelist", Narrowing::AllowList("*")),
+    ("ip-blacklist", Narrowing::BlockList),
+    (AUTO_DISCONNECT, Narrowing::Value("Y")),
+    ("allow-only-conn-window-open", Narrowing::Value("Y")),
+];
+
+const AUTO_DISCONNECT: &str = "allow-auto-disconnect";
+const AUTO_DISCONNECT_TIMEOUT: &str = "auto-disconnect-timeout";
+
+/// Whether `value` is the one of the option `name` that only narrows.
+fn narrows(name: &str, value: &str) -> bool {
+    let mut entries = value.split(',').map(str::trim).filter(|entry| !entry.is_empty()).peekable();
+    NARROWING.iter().any(|(option, narrowing)| {
+        *option == name
+            && match narrowing {
+                Narrowing::Value(narrow) => value == *narrow,
+                Narrowing::AllowList(everybody) => entries.peek().is_some() && entries.all(|entry| entry != *everybody && entry.strip_suffix("/0") != Some(*everybody)),
+                Narrowing::BlockList => entries.peek().is_some(),
+            }
+    })
+}
+
+/// Takes out of `options`, those of a person's profile, the locked ones, for a
+/// service that has the options `own`. What only narrows stays in
+/// ([`NARROWING`]). Whether something was taken out that the service has no
+/// value for.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub fn leave_locked(options: &mut HashMap<String, String>, own: &HashMap<String, String>) -> bool {
+    // The time counts only with the switch it belongs to
+    let disconnects = !own.contains_key(AUTO_DISCONNECT)
+        && options.get(AUTO_DISCONNECT).map_or(false, |value| narrows(AUTO_DISCONNECT, value));
+    let mut left = false;
+    options.retain(|name, value| {
+        let comes = !LOCKED_OPTIONS.contains(&name.as_str())
+            || narrows(name, value)
+            || name == AUTO_DISCONNECT_TIMEOUT && disconnects;
+        left |= !comes && !value.is_empty() && !own.contains_key(name);
+        comes
+    });
+    left
+}
+
 /// The names of [`crate::ipc::Data::Config`] writes that change a locked
 /// setting: Change ID, the permanent password and its salt, the unlock PIN
 /// and 2FA.
@@ -297,6 +377,65 @@ mod tests {
         let mut sent = options(&[("relay-server", "elsewhere.example"), ("custom-rendezvous-server", "x"), ("theme", "light")]);
         keep_servers(&mut sent, &current);
         assert_eq!(sent, options(&[("custom-rendezvous-server", "desk.example"), ("theme", "light")]));
+    }
+
+    /// Each option of the table comes with the value that narrows and stays
+    /// behind with the one that opens.
+    #[test]
+    fn what_only_narrows_comes_from_everybody() {
+        let cases = [
+            ("access-mode", "view", "full"),
+            ("enable-keyboard", "N", "Y"),
+            ("enable-remote-printer", "N", "Y"),
+            ("enable-clipboard", "N", "Y"),
+            ("enable-file-transfer", "N", "Y"),
+            ("enable-audio", "N", "Y"),
+            ("enable-camera", "N", "Y"),
+            ("enable-terminal", "N", "Y"),
+            ("enable-tunnel", "N", "Y"),
+            ("enable-remote-restart", "N", "Y"),
+            ("enable-block-input", "N", "Y"),
+            ("enable-privacy-mode", "N", "Y"),
+            ("enable-trusted-devices", "N", "Y"),
+            ("enable-lan-discovery", "N", "Y"),
+            ("approve-mode", "click", "password"),
+            ("verification-method", "use-permanent-password", "use-both-passwords"),
+            ("direct-server", "N", "Y"),
+            ("whitelist", "10.0.0.0/8, 192.0.2.7", "10.0.0.0/8, 0.0.0.0"),
+            ("id-whitelist", "123456789,9*", "123456789, *"),
+            ("ip-blacklist", "192.0.2.7", " , "),
+            ("allow-auto-disconnect", "Y", "N"),
+            ("allow-only-conn-window-open", "Y", "N"),
+        ];
+        assert!(NARROWING.iter().map(|(name, _)| *name).eq(cases.iter().map(|(name, ..)| *name)));
+        for (name, narrow, open) in cases {
+            assert!(LOCKED_OPTIONS.contains(&name), "{name}");
+            for (value, comes) in [(narrow, true), (open, false)] {
+                let mut sent = options(&[(name, value), ("theme", "dark")]);
+                assert_eq!(leave_locked(&mut sent, &HashMap::new()), !comes, "{name} = {value}: the notice");
+                assert_eq!(sent.get(name).map(String::as_str), comes.then_some(value), "{name} = {value}");
+                assert!(sent.contains_key("theme"));
+            }
+        }
+        for (name, value) in [("enable-record-session", "N"), ("bot", "b")] {
+            let mut sent = options(&[(name, value)]);
+            assert!(leave_locked(&mut sent, &HashMap::new()) && sent.is_empty(), "{name} = {value}");
+        }
+        // An allow-all whitelist, written as a CIDR, stays behind too
+        let mut all = options(&[("whitelist", "0.0.0.0/0")]);
+        assert!(leave_locked(&mut all, &HashMap::new()) && all.is_empty());
+    }
+
+    /// The time of the automatic disconnect comes with the switch, unless the
+    /// service has its own.
+    #[test]
+    fn the_time_goes_with_the_automatic_disconnect() {
+        let on = options(&[("allow-auto-disconnect", "Y")]);
+        for (switch, own, comes) in [("Y", HashMap::new(), true), ("N", HashMap::new(), false), ("Y", on, false)] {
+            let mut sent = options(&[("allow-auto-disconnect", switch), ("auto-disconnect-timeout", "600")]);
+            leave_locked(&mut sent, &own);
+            assert_eq!(sent.contains_key("auto-disconnect-timeout"), comes, "{switch}, {own:?}");
+        }
     }
 
     #[test]
