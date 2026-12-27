@@ -697,14 +697,14 @@ pub struct CheckTestNatType {
 impl CheckTestNatType {
     pub fn new() -> Self {
         Self {
-            is_direct: Config::get_socks().is_none() && !config::use_ws(),
+            is_direct: is_direct_network(),
         }
     }
 }
 
 impl Drop for CheckTestNatType {
     fn drop(&mut self) {
-        let is_direct = Config::get_socks().is_none() && !config::use_ws();
+        let is_direct = is_direct_network();
         if self.is_direct != is_direct {
             test_nat_type();
         }
@@ -712,7 +712,6 @@ impl Drop for CheckTestNatType {
 }
 
 pub fn test_nat_type() {
-    test_ipv6_sync();
     use std::sync::atomic::{AtomicBool, Ordering};
     std::thread::spawn(move || {
         static IS_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -723,12 +722,12 @@ pub fn test_nat_type() {
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         crate::ipc::get_socks_ws();
-        let is_direct = Config::get_socks().is_none() && !config::use_ws();
-        if !is_direct {
+        if !is_direct_network() {
             Config::set_nat_type(NatType::SYMMETRIC as _);
             IS_RUNNING.store(false, Ordering::SeqCst);
             return;
         }
+        test_ipv6_sync();
 
         let mut i = 0;
         loop {
@@ -1311,6 +1310,18 @@ pub fn get_ipv6_punch_enabled() -> bool {
         keys::OPTION_ENABLE_IPV6_PUNCH,
         &get_local_option(keys::OPTION_ENABLE_IPV6_PUNCH),
     )
+}
+
+/// Whether connections go out without a proxy and without WebSocket.
+pub fn is_direct_network() -> bool {
+    Config::get_socks().is_none() && !config::use_ws()
+}
+
+/// Whether this app offers its IPv6 address when it connects to a device.
+/// The called side answers an offer whatever its own IPv6 option says, so
+/// looking the address up asks only [`is_direct_network`].
+pub fn should_offer_ipv6() -> bool {
+    get_ipv6_punch_enabled() && is_direct_network()
 }
 
 pub fn get_local_option(key: &str) -> String {
@@ -3646,7 +3657,11 @@ async fn test_bind_ipv6() -> ResultType<SocketAddr> {
     Ok(socket.local_addr()?)
 }
 
+/// Looks up the public IPv6 address, unless a proxy or WebSocket is in use.
 pub async fn test_ipv6() -> Option<tokio::task::JoinHandle<()>> {
+    if !is_direct_network() {
+        return None;
+    }
     if PUBLIC_IPV6_ADDR
         .lock()
         .unwrap()
@@ -3818,7 +3833,12 @@ fn test_ipv6_sync() {
     std::thread::spawn(func);
 }
 
+/// A socket on the public IPv6 address and that address to offer. None with a
+/// proxy or WebSocket, also when an address is known.
 pub async fn get_ipv6_socket() -> Option<(Arc<UdpSocket>, bytes::Bytes)> {
+    if !is_direct_network() {
+        return None;
+    }
     let Some(addr) = PUBLIC_IPV6_ADDR.lock().unwrap().0 else {
         return None;
     };
@@ -3975,6 +3995,53 @@ mod tests {
     };
 
     use hbb_common::rendezvous_proto::control_permissions::Permission;
+
+    /// With a proxy or WebSocket the app neither looks for its IPv6 address
+    /// nor offers one it knows. The settings are in memory only.
+    #[test]
+    fn ipv6_is_not_looked_up_or_offered_with_a_proxy_or_websocket() {
+        if crate::hbbs_http::ran_in_own_process(
+            "common::tests::ipv6_is_not_looked_up_or_offered_with_a_proxy_or_websocket",
+        ) {
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let set_ipv6 = |value: &str| {
+            config::OVERWRITE_LOCAL_SETTINGS
+                .write()
+                .unwrap()
+                .insert(keys::OPTION_ENABLE_IPV6_PUNCH.to_owned(), value.to_owned());
+        };
+        // Any address of this computer will do, and not every one has IPv6
+        let known = Some("127.0.0.1:0".parse().unwrap());
+        *PUBLIC_IPV6_ADDR.lock().unwrap() = (known, None);
+
+        set_ipv6("N");
+        assert!(!should_offer_ipv6());
+        set_ipv6("Y");
+        assert!(should_offer_ipv6());
+        assert!(runtime.block_on(get_ipv6_socket()).is_some());
+
+        for (key, value) in [
+            (keys::OPTION_PROXY_URL, "socks5://127.0.0.1:9"),
+            (keys::OPTION_ALLOW_WEBSOCKET, "Y"),
+        ] {
+            config::OVERWRITE_SETTINGS
+                .write()
+                .unwrap()
+                .insert(key.to_owned(), value.to_owned());
+            assert!(!should_offer_ipv6(), "{key}");
+            assert!(runtime.block_on(get_ipv6_socket()).is_none(), "{key}");
+            assert!(runtime.block_on(test_ipv6()).is_none(), "{key}");
+            // The time of the last lookup
+            assert!(PUBLIC_IPV6_ADDR.lock().unwrap().1.is_none(), "{key}");
+            config::OVERWRITE_SETTINGS.write().unwrap().remove(key);
+        }
+        assert!(should_offer_ipv6());
+    }
 
     /// Without a server (first start) the NAT test waits for one instead
     /// of logging "test nat: invalid socket address" again and again.
