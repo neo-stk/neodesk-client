@@ -64,7 +64,7 @@ OPTIONS = ("!strip", "!debug")
 
 INSTALL = """\
 post_install() {
-  /usr/bin/neodesk --new-install || :
+  /usr/bin/neodesk --new-install || { failed="neodesk: the new install was not noted, it counts as an update"; echo "$failed" >&2; logger -t neodesk "$failed" >/dev/null 2>&1 || :; }
   service_hint
 }
 

@@ -111,14 +111,16 @@ pub const SERVER_OPTIONS: &[&str] = &[
 ];
 
 /// What of a locked option comes from everybody's profile on an install.
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Copy, Debug)]
 pub enum Narrowing {
     /// This value.
     Value(&'static str),
-    /// A list with an entry in it, unless one is the entry named here, which
-    /// lets everybody in.
-    AllowList(&'static str),
+    /// A list with a valid address or network in it, unless an entry lets
+    /// everybody in.
+    AllowedAddresses,
+    /// The same for IDs and patterns of them.
+    AllowedIds,
     /// A list with an entry in it.
     BlockList,
 }
@@ -128,7 +130,7 @@ pub enum Narrowing {
 /// takes an open setting; any other value comes from an administrator's
 /// ([`leave_locked`]). "auto-disconnect-timeout" goes with
 /// "allow-auto-disconnect".
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub const NARROWING: &[(&str, Narrowing)] = &[
     ("access-mode", Narrowing::Value("view")),
     ("enable-keyboard", Narrowing::Value("N")),
@@ -146,26 +148,35 @@ pub const NARROWING: &[(&str, Narrowing)] = &[
     ("enable-lan-discovery", Narrowing::Value("N")),
     ("approve-mode", Narrowing::Value("click")),
     ("verification-method", Narrowing::Value("use-permanent-password")),
+    ("allow-numeric-one-time-password", Narrowing::Value("N")),
     ("direct-server", Narrowing::Value("N")),
-    ("whitelist", Narrowing::AllowList("0.0.0.0")),
-    ("id-whitelist", Narrowing::AllowList("*")),
+    ("whitelist", Narrowing::AllowedAddresses),
+    ("id-whitelist", Narrowing::AllowedIds),
     ("ip-blacklist", Narrowing::BlockList),
     (AUTO_DISCONNECT, Narrowing::Value("Y")),
     ("allow-only-conn-window-open", Narrowing::Value("Y")),
 ];
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const AUTO_DISCONNECT: &str = "allow-auto-disconnect";
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const AUTO_DISCONNECT_TIMEOUT: &str = "auto-disconnect-timeout";
 
 /// Whether `value` is the one of the option `name` that only narrows.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn narrows(name: &str, value: &str) -> bool {
-    let mut entries = value.split(',').map(str::trim).filter(|entry| !entry.is_empty()).peekable();
+    use crate::server::{ip_lists, is_id_rule, is_id_rule_for_everybody};
+    let entries: Vec<_> = value.split(',').map(str::trim).filter(|entry| !entry.is_empty()).collect();
+    let allows_some = |is_rule: fn(&str) -> bool, for_everybody: fn(&str) -> bool| {
+        entries.iter().any(|entry| is_rule(entry)) && !entries.iter().any(|entry| for_everybody(entry))
+    };
     NARROWING.iter().any(|(option, narrowing)| {
         *option == name
             && match narrowing {
                 Narrowing::Value(narrow) => value == *narrow,
-                Narrowing::AllowList(everybody) => entries.peek().is_some() && entries.all(|entry| entry != *everybody && entry.strip_suffix("/0") != Some(*everybody)),
-                Narrowing::BlockList => entries.peek().is_some(),
+                Narrowing::AllowedAddresses => allows_some(ip_lists::is_rule, ip_lists::is_for_everybody),
+                Narrowing::AllowedIds => allows_some(is_id_rule, is_id_rule_for_everybody),
+                Narrowing::BlockList => !entries.is_empty(),
             }
     })
 }
@@ -174,7 +185,7 @@ fn narrows(name: &str, value: &str) -> bool {
 /// service that has the options `own`. What only narrows stays in
 /// ([`NARROWING`]). Whether something was taken out that the service has no
 /// value for.
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn leave_locked(options: &mut HashMap<String, String>, own: &HashMap<String, String>) -> bool {
     // The time counts only with the switch it belongs to
     let disconnects = !own.contains_key(AUTO_DISCONNECT)
@@ -381,6 +392,7 @@ mod tests {
 
     /// Each option of the table comes with the value that narrows and stays
     /// behind with the one that opens.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn what_only_narrows_comes_from_everybody() {
         let cases = [
@@ -400,6 +412,7 @@ mod tests {
             ("enable-lan-discovery", "N", "Y"),
             ("approve-mode", "click", "password"),
             ("verification-method", "use-permanent-password", "use-both-passwords"),
+            ("allow-numeric-one-time-password", "N", "Y"),
             ("direct-server", "N", "Y"),
             ("whitelist", "10.0.0.0/8, 192.0.2.7", "10.0.0.0/8, 0.0.0.0"),
             ("id-whitelist", "123456789,9*", "123456789, *"),
@@ -421,13 +434,33 @@ mod tests {
             let mut sent = options(&[(name, value)]);
             assert!(leave_locked(&mut sent, &HashMap::new()) && sent.is_empty(), "{name} = {value}");
         }
-        // An allow-all whitelist, written as a CIDR, stays behind too
-        let mut all = options(&[("whitelist", "0.0.0.0/0")]);
-        assert!(leave_locked(&mut all, &HashMap::new()) && all.is_empty());
+    }
+
+    /// A list of who may connect comes with a valid entry in it. One without,
+    /// or with an entry for everybody, stays behind, and the notice says so.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_list_of_who_may_connect_comes_only_when_it_lets_some_in() {
+        for (name, comes, lists) in [
+            ("whitelist", true, ["192.0.2.7", "2001:db8::/32", "192.0.2.7-9, nonsense, 10.0.0.0/8"]),
+            ("whitelist", false, ["nonsense", "192.0.2.300, 10.0.0.0/33", "desk.example.com,192.0.2.7-9"]),
+            ("whitelist", false, ["0.0.0.0/0", "10.0.0.1, 10.0.0.0/0", "10.0.0.1, ::/0"]),
+            ("whitelist", false, ["::ffff:0.0.0.0/96", " , ", ","]),
+            ("id-whitelist", true, ["123456789", "anna-pc*", "12345????@desk.example.com, !"]),
+            ("id-whitelist", false, ["!", "12/34, a b", "--install,@desk.example.com"]),
+            ("id-whitelist", false, ["**", "123456789, ?*", "*@desk.example.com"]),
+        ] {
+            for list in lists {
+                let mut sent = options(&[(name, list)]);
+                assert_eq!(leave_locked(&mut sent, &HashMap::new()), !comes, "{name} = {list}: the notice");
+                assert_eq!(sent.contains_key(name), comes, "{name} = {list}");
+            }
+        }
     }
 
     /// The time of the automatic disconnect comes with the switch, unless the
     /// service has its own.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_time_goes_with_the_automatic_disconnect() {
         let on = options(&[("allow-auto-disconnect", "Y")]);

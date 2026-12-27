@@ -4,7 +4,7 @@
 
 # arg 1:  the new package version
 post_install() {
-	/usr/bin/neodesk --new-install || :
+	/usr/bin/neodesk --new-install || { failed="neodesk: the new install was not noted, it counts as an update"; echo "$failed" >&2; logger -t neodesk "$failed" >/dev/null 2>&1 || :; }
 	# Where packages keep their units. The copy older packages left in /etc
 	# would override it, and its enable link would point at nothing.
 	if [ -f /etc/systemd/system/neodesk.service ]; then

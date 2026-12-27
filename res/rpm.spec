@@ -80,7 +80,7 @@ cp /usr/share/neodesk/files/neodesk.desktop /usr/share/applications/
 cp /usr/share/neodesk/files/neodesk-link.desktop /usr/share/applications/
 # $1 is how many versions are installed now: 1 on a new install
 if [ "$1" = 1 ]; then
-  /usr/bin/neodesk --new-install || :
+  /usr/bin/neodesk --new-install || { failed="neodesk: the new install was not noted, it counts as an update"; echo "$failed" >&2; logger -t neodesk "$failed" >/dev/null 2>&1 || :; }
 fi
 systemctl daemon-reload >/dev/null 2>&1 || :
 systemctl enable neodesk >/dev/null 2>&1 || :

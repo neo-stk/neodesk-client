@@ -547,10 +547,10 @@ mod tests {
             let settings: toml::Table = settled(text, false, false, password).unwrap().parse().unwrap();
             settings["options"].get(OPTION_LOCKS_LEFT).and_then(|note| note.as_str()).map(str::to_owned)
         };
-        let open = "unlock_pin = \"\"\n\n[options]\ntheme = \"dark\"\nenable-terminal = \"N\"\nwhitelist = \"w\"\napprove-mode = \"\"\nnd-locks-left = \"Y\"\n";
+        let open = "unlock_pin = \"\"\n\n[options]\ntheme = \"dark\"\nenable-terminal = \"N\"\nwhitelist = \"192.0.2.7\"\napprove-mode = \"\"\nnd-locks-left = \"Y\"\n";
         assert_eq!(note(open, false), None);
         assert_eq!(note(open, true).as_deref(), Some("Y"));
-        for locked in ["unlock_pin = \"1\"", "socks = { proxy = \"p\" }", "options.bot = \"b\"", "options.enable-terminal = \"Y\""] {
+        for locked in ["unlock_pin = \"1\"", "socks = { proxy = \"p\" }", "options.bot = \"b\"", "options.enable-terminal = \"Y\"", "options.whitelist = \"w\""] {
             assert_eq!(note(locked, false).as_deref(), Some("Y"), "{locked}");
         }
         assert_eq!(note("options.2fa = \"t\"", false).as_deref(), Some("2fa"));

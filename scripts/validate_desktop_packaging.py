@@ -109,8 +109,12 @@ postinst = read("res/DEBIAN/postinst")
 require("res/DEBIAN/postinst", postinst, "ln -f -s /usr/share/neodesk/neodesk /usr/bin/neodesk")
 require("res/DEBIAN/postinst", postinst, "/usr/lib/systemd/system/neodesk.service")
 require("res/DEBIAN/postinst", postinst, "systemctl enable neodesk")
-# A new install is noted before the service starts, an upgrade isn't
-NEW_INSTALL = "/usr/bin/neodesk --new-install || :"
+# A new install is noted before the service starts, an upgrade isn't. When that
+# fails, the package's output and the system log say so, and the install goes on
+NEW_INSTALL = (
+    '/usr/bin/neodesk --new-install || { failed="neodesk: the new install was not noted, it counts as an update"; '
+    'echo "$failed" >&2; logger -t neodesk "$failed" >/dev/null 2>&1 || :; }'
+)
 for relative, condition in (
     ("res/DEBIAN/postinst", 'if [ -z "$2" ]; then'),
     ("res/rpm-flutter.spec", 'if [ "$1" = 1 ]; then'),
@@ -118,11 +122,12 @@ for relative, condition in (
     ("res/rpm.spec", 'if [ "$1" = 1 ]; then'),
     ("res/rpm-suse.spec", 'if [ "$1" = 1 ]; then'),
     ("res/pacman_install", "post_install() {"),
+    ("packaging/aur/make_pkgbuild.py", "post_install() {"),
 ):
     text = read(relative)
     if not re.search(re.escape(condition) + r"\s+" + re.escape(NEW_INSTALL), text) or text.count(NEW_INSTALL) != 1:
         failures.append(f"{relative}: a new install, and only that, runs {NEW_INSTALL}")
-    elif text.index(NEW_INSTALL) > text.index("systemctl start neodesk"):
+    elif text.index(NEW_INSTALL) > text.find("systemctl start neodesk") >= 0:
         failures.append(f"{relative}: the service starts before the new install is noted")
 require("res/DEBIAN/prerm", read("res/DEBIAN/prerm"), "systemctl stop neodesk")
 require("res/DEBIAN/postrm", read("res/DEBIAN/postrm"), "/root/.config/neodeskclient")

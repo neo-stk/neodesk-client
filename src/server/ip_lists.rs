@@ -5,10 +5,13 @@
 //! organization's ranges come on top (onboard/session_policy.rs).
 
 use cidr_utils::cidr::IpCidr;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// The option with the addresses that may not connect, named as in RustDesk.
 pub const OPTION_IP_BLOCKLIST: &str = "ip-blacklist";
+
+/// The entry of the allowed addresses that lets every address in.
+const EVERYBODY: &str = "0.0.0.0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -25,7 +28,7 @@ pub fn refusal(ip: IpAddr, blocked: &str, allowed: &str) -> Option<Refused> {
         return Some(Refused::Blocked);
     }
     let allowed = entries(allowed);
-    let may = allowed.is_empty() || allowed.iter().any(|entry| entry == "0.0.0.0" || names(entry, ip));
+    let may = allowed.is_empty() || allowed.iter().any(|entry| entry == EVERYBODY || names(entry, ip));
     (!may).then_some(Refused::NotAllowed)
 }
 
@@ -38,6 +41,22 @@ fn entries(option: &str) -> Vec<String> {
         .filter(|entry| !entry.is_empty())
         .map(|entry| entry.trim().to_owned())
         .collect()
+}
+
+/// Whether the entry is an address or a network.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub fn is_rule(entry: &str) -> bool {
+    IpCidr::from_str(entry).is_ok()
+}
+
+/// Whether the entry lets every IPv4 or every IPv6 address in: [`EVERYBODY`], or
+/// a network with the first and the last one in it.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub fn is_for_everybody(entry: &str) -> bool {
+    let holds = |first: IpAddr, last: IpAddr| names(entry, first) && names(entry, last);
+    entry == EVERYBODY
+        || holds(Ipv4Addr::UNSPECIFIED.into(), Ipv4Addr::BROADCAST.into())
+        || holds(Ipv6Addr::UNSPECIFIED.into(), Ipv6Addr::from(u128::MAX).into())
 }
 
 /// Whether the entry is `ip` or a network it is in. A caller's
