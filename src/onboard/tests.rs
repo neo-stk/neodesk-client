@@ -3082,17 +3082,21 @@ fn the_clear_of_the_servers_decision_is_in_the_device_audit_file() {
 /// root Desktop on the command line just joins.
 #[cfg(target_os = "linux")]
 #[test]
-fn only_a_root_desktop_join_from_a_link_manages_the_computer() {
+fn only_a_root_desktop_join_from_an_https_link_manages_the_computer() {
     use super::{managed_join, ManagedJoin::*};
-    // Desktop (not Headless) as root: a link manages, a bare code is refused.
-    assert_eq!(managed_join(false, true, true), Manage);
-    assert_eq!(managed_join(false, true, false), UseLink);
+    // managed_join(headless, root, has_console, console_https)
+    // Desktop (not Headless) as root: an https link manages; an http link and a
+    // bare code are each turned away, with their own reason.
+    assert_eq!(managed_join(false, true, true, true), Manage);
+    assert_eq!(managed_join(false, true, true, false), NeedsHttps);
+    assert_eq!(managed_join(false, true, false, false), UseLink);
     // Not root (a person's join), whatever the invite: an ordinary join, so a
-    // join in a window writes no managed file.
-    assert_eq!(managed_join(false, false, true), Ordinary);
-    assert_eq!(managed_join(false, false, false), Ordinary);
+    // join in a window writes no managed file. Nothing changes for it.
+    assert_eq!(managed_join(false, false, true, true), Ordinary);
+    assert_eq!(managed_join(false, false, true, false), Ordinary);
+    assert_eq!(managed_join(false, false, false, false), Ordinary);
     // NeoDesk Headless never manages a desktop this way; it enrolls.
-    assert_eq!(managed_join(true, true, true), Ordinary);
+    assert_eq!(managed_join(true, true, true, true), Ordinary);
 }
 
 /// A join that moves a managed desktop to another server counts as a change,

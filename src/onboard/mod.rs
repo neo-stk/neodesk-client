@@ -2649,22 +2649,26 @@ fn cli_join_refusal(invite: &Invite) -> Option<String> {
 enum ManagedJoin {
     /// Just joins; the root service does no work for the server.
     Ordinary,
-    /// A Desktop --join as root with a join link: the computer becomes managed.
+    /// A Desktop --join as root with an https join link: becomes managed.
     Manage,
     /// A Desktop --join as root with a bare code: turned away, use the link.
     UseLink,
+    /// A Desktop --join as root with an http link: turned away, needs https.
+    NeedsHttps,
 }
 
 /// Whether a command-line `--join` makes the computer managed. Only a Desktop
-/// (not NeoDesk Headless) as root, and only from a link that names its own
-/// console: a bare code would take the server from this process's settings, so
-/// it is turned away. Everything else is an ordinary join.
+/// as root, and only from a link that names its console over https; the other
+/// two are turned away.
 #[cfg(target_os = "linux")]
-fn managed_join(headless: bool, root: bool, invite_names_console: bool) -> ManagedJoin {
-    match (!headless && root, invite_names_console) {
-        (false, _) => ManagedJoin::Ordinary,
+fn managed_join(headless: bool, root: bool, has_console: bool, console_https: bool) -> ManagedJoin {
+    if headless || !root {
+        return ManagedJoin::Ordinary;
+    }
+    match (has_console, console_https) {
+        (false, _) => ManagedJoin::UseLink,
+        (true, false) => ManagedJoin::NeedsHttps,
         (true, true) => ManagedJoin::Manage,
-        (true, false) => ManagedJoin::UseLink,
     }
 }
 
@@ -2714,10 +2718,20 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
     // names. A code on its own names no server of its own, so it is turned
     // away here and the person uses the link instead.
     #[cfg(target_os = "linux")]
-    let managed = managed_join(crate::headless::ENABLED, crate::core_main::is_root(), invite.console.is_some());
+    let managed = managed_join(
+        crate::headless::ENABLED,
+        crate::core_main::is_root(),
+        invite.console.is_some(),
+        invite.console.as_ref().map_or(false, |c| c.https),
+    );
     #[cfg(target_os = "linux")]
     if managed == ManagedJoin::UseLink {
         say_to("Use the join link to manage this computer from its server; a code on its own won't.", true);
+        std::process::exit(1);
+    }
+    #[cfg(target_os = "linux")]
+    if managed == ManagedJoin::NeedsHttps {
+        say_to("This computer can only be managed over https. Use a join link that starts with https://.", true);
         std::process::exit(1);
     }
     match join_now(invite.console, &invite.code) {
@@ -2765,7 +2779,10 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
                         ));
                     }
                 }
-                restart_service_detached();
+                if !restart_service_detached() {
+                    say_to("Couldn't restart the service. Run: sudo systemctl restart neodesk", true);
+                    std::process::exit(1);
+                }
                 if changing {
                     say(
                         "This computer was managed by another server; the service makes a new key for \
