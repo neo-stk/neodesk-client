@@ -100,7 +100,7 @@ fn nftables_works() -> bool {
 /// with (b). NeoDesk Headless, which has isolated as root since 1.6, is not
 /// touched. Until then an approved desktop neither lists nor takes isolation.
 #[cfg(target_os = "linux")]
-pub(crate) const LINUX_ISOLATION: bool = false;
+pub(crate) const LINUX_ISOLATION: bool = true;
 
 /// Whether Linux isolation is allowed for a process: Headless keeps it, a
 /// Desktop waits for [`LINUX_ISOLATION`]. Takes `headless` so a test covers
@@ -941,16 +941,14 @@ mod tests {
         assert_eq!(find(&own_entries_with(&allow, &[]), "192.0.2.31"), None);
     }
 
-    /// A Linux Desktop's isolation stays behind its switch until the isolation
-    /// pull request, while NeoDesk Headless, which has isolated since 1.6, is
-    /// not touched. The Desktop line flips when (b) turns LINUX_ISOLATION on.
+    /// With part (b)'s switch on, a Linux Desktop isolates like NeoDesk
+    /// Headless, which has isolated since 1.6.
     #[cfg(target_os = "linux")]
     #[test]
-    fn only_a_desktops_isolation_waits_for_its_switch() {
-        assert!(!LINUX_ISOLATION, "a Desktop's isolation ships off until the isolation PR");
-        // Headless keeps isolation; a Desktop does not, until (b).
-        assert!(isolation_allowed_for(true), "Headless isolation must not change");
-        assert!(!isolation_allowed_for(false), "a Desktop takes no isolation in part (a)");
+    fn a_desktop_isolates_with_the_switch_on() {
+        assert!(LINUX_ISOLATION, "a Desktop isolates from part (b) on");
+        assert!(isolation_allowed_for(true), "Headless isolation is unchanged");
+        assert!(isolation_allowed_for(false), "a Desktop isolates too now");
     }
 
     #[cfg(unix)]
