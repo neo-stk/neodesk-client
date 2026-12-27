@@ -206,6 +206,22 @@ pub fn write_boot_script(dir: &std::path::Path, script: &str) -> Result<(), Stri
     super::write_private(&path, script.as_bytes()).map_err(|err| format!("{}: {err}", path.display()))
 }
 
+/// Turns the boot unit `neodesk-isolation.service` on the first time the
+/// computer isolates, so a reboot reapplies the rules. It never turns it off:
+/// without the boot script the unit does nothing, so leaving it on does no
+/// harm, and the packages remove the unit and its link when the product goes.
+/// Enables only when it isn't on already, since each enable reloads systemd.
+#[cfg(target_os = "linux")]
+fn enable_boot_unit() {
+    let Some(systemctl) = find(&["systemctl"]) else { return };
+    if run(&systemctl, &["is-enabled", "neodesk-isolation"], None).map_or(false, |s| s.trim() == "enabled") {
+        return;
+    }
+    if let Err(err) = run(&systemctl, &["enable", "neodesk-isolation"], None) {
+        log::warn!("response: systemctl enable neodesk-isolation: {err}");
+    }
+}
+
 /// The ports of a role in the server's list; what the device's own
 /// configuration of that role gets.
 fn role_ports(allow: &AllowList, role: &str, default: &[Port]) -> Vec<Port> {
@@ -544,7 +560,14 @@ impl System {
     fn write_pending_boot_script(&mut self) {
         let Some(script) = self.boot_pending.as_deref() else { return };
         match write_boot_script(std::path::Path::new(BOOT_DIR), script) {
-            Ok(()) => self.boot_pending = None,
+            Ok(()) => {
+                self.boot_pending = None;
+                // The root process that owns the isolation turns the boot unit
+                // on, so a reboot reapplies it. This covers the AUR build,
+                // which enables no services, and a managed desktop updated from
+                // a version without the unit; the packages turn it off again.
+                enable_boot_unit();
+            }
             Err(err) => log::error!("response: the isolation for the next boot was not saved: {err}"),
         }
     }
