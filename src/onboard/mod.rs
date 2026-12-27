@@ -2647,29 +2647,31 @@ fn cli_join_refusal(invite: &Invite) -> Option<String> {
 #[cfg(target_os = "linux")]
 #[derive(Debug, PartialEq, Eq)]
 enum ManagedJoin {
-    /// Just joins; the root service does no work for the server.
+    /// Joins without managing; the root service does no work for the server.
     Ordinary,
-    /// A Desktop --join as root with an https join link: becomes managed.
+    /// A Desktop --join as root from an https join link: becomes managed.
     Manage,
-    /// A Desktop --join as root with a bare code: turned away, use the link.
-    UseLink,
-    /// A Desktop --join as root with an http link: turned away, needs https.
-    NeedsHttps,
 }
 
 /// Whether a command-line `--join` makes the computer managed. Only a Desktop
-/// as root, and only from a link that names its console over https; the other
-/// two are turned away.
+/// as root from a join link that names its console over https; the others join
+/// as before.
 #[cfg(target_os = "linux")]
 fn managed_join(headless: bool, root: bool, has_console: bool, console_https: bool) -> ManagedJoin {
-    if headless || !root {
-        return ManagedJoin::Ordinary;
+    if !headless && root && has_console && console_https {
+        ManagedJoin::Manage
+    } else {
+        ManagedJoin::Ordinary
     }
-    match (has_console, console_https) {
-        (false, _) => ManagedJoin::UseLink,
-        (true, false) => ManagedJoin::NeedsHttps,
-        (true, true) => ManagedJoin::Manage,
-    }
+}
+
+/// Whether this Desktop is already managed: a Desktop install file names a
+/// server of its own.
+#[cfg(target_os = "linux")]
+fn is_already_managed() -> bool {
+    crate::headless::install_file_text()
+        .map(|text| install_file::InstallFile::parse(&text))
+        .map_or(false, |f| f.is_desktop() && !f.server.trim().is_empty())
 }
 
 /// Whether this managed join moves the computer from one server to another, so
@@ -2714,9 +2716,9 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
     if let Some(link) = invite.deep_link().filter(|_| companion::installed() && crate::core_main::is_root()) {
         companion_move::offer(&link);
     }
-    // A Desktop --join as root manages this computer from the server the link
-    // names. A code on its own names no server of its own, so it is turned
-    // away here and the person uses the link instead.
+    // Only a Desktop --join as root from an https join link manages this
+    // computer from the server the link names. An http link or a bare code
+    // joins as before.
     #[cfg(target_os = "linux")]
     let managed = managed_join(
         crate::headless::ENABLED,
@@ -2724,14 +2726,18 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
         invite.console.is_some(),
         invite.console.as_ref().map_or(false, |c| c.https),
     );
+    // This computer is managed already and this join would not manage it:
+    // refuse before the code is spent, and leave the managing file as it is.
     #[cfg(target_os = "linux")]
-    if managed == ManagedJoin::UseLink {
-        say_to("Use the join link to manage this computer from its server; a code on its own won't.", true);
-        std::process::exit(1);
-    }
-    #[cfg(target_os = "linux")]
-    if managed == ManagedJoin::NeedsHttps {
-        say_to("This computer can only be managed over https. Use a join link that starts with https://.", true);
+    if managed == ManagedJoin::Ordinary
+        && !crate::headless::ENABLED
+        && crate::core_main::is_root()
+        && is_already_managed()
+    {
+        say_to(
+            "This computer is managed by its server. Leave that first: sudo neodesk --leave-server.",
+            true,
+        );
         std::process::exit(1);
     }
     match join_now(invite.console, &invite.code) {
@@ -2780,8 +2786,11 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
                     }
                 }
                 if !restart_service_detached() {
-                    say_to("Couldn't restart the service. Run: sudo systemctl restart neodesk", true);
-                    std::process::exit(1);
+                    say_to(
+                        "Couldn't restart the service now; it takes the change on its next start, \
+                         or run: sudo systemctl restart neodesk",
+                        true,
+                    );
                 }
                 if changing {
                     say(
@@ -2790,6 +2799,15 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
                          and compare it with the console before approving.",
                     );
                 }
+            }
+            // A root Desktop join that did not manage: say what a managing join
+            // needs.
+            #[cfg(target_os = "linux")]
+            if managed == ManagedJoin::Ordinary
+                && !crate::headless::ENABLED
+                && crate::core_main::is_root()
+            {
+                say("This computer isn't managed by the server: that needs a join link that starts with https://.");
             }
             None
         }
@@ -2816,6 +2834,16 @@ fn managed_notice(answered: &Console, id_server: &str) -> String {
     )
 }
 
+/// The systemctl binary by full path, `/usr/bin` or `/bin`: under a sudo
+/// without secure_path a bare "systemctl" would run the first one in the
+/// caller's PATH.
+#[cfg(target_os = "linux")]
+fn systemctl_path() -> Option<&'static str> {
+    ["/usr/bin/systemctl", "/bin/systemctl"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).exists())
+}
+
 /// Restarts the Desktop service so it and the person's --server reload their
 /// settings, without killing this command. The Desktop unit stops its session
 /// processes by name (`pkill -f "neodesk --"`, res/neodesk.service), which
@@ -2825,9 +2853,10 @@ fn managed_notice(answered: &Console, id_server: &str) -> String {
 #[cfg(target_os = "linux")]
 fn restart_service_detached() -> bool {
     use std::os::unix::process::CommandExt;
-    // By its path: under a sudo without secure_path, a bare "systemctl" would
-    // run the first one in the administrator's PATH.
-    let mut command = std::process::Command::new("/usr/bin/systemctl");
+    let Some(systemctl) = systemctl_path() else {
+        return false;
+    };
+    let mut command = std::process::Command::new(systemctl);
     command
         .args(["restart", "neodesk"])
         .stdin(std::process::Stdio::null())

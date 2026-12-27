@@ -3085,11 +3085,11 @@ fn the_clear_of_the_servers_decision_is_in_the_device_audit_file() {
 fn only_a_root_desktop_join_from_an_https_link_manages_the_computer() {
     use super::{managed_join, ManagedJoin::*};
     // managed_join(headless, root, has_console, console_https)
-    // Desktop (not Headless) as root: an https link manages; an http link and a
-    // bare code are each turned away, with their own reason.
+    // Desktop (not Headless) as root: only an https link manages; an http link
+    // and a bare code join as before.
     assert_eq!(managed_join(false, true, true, true), Manage);
-    assert_eq!(managed_join(false, true, true, false), NeedsHttps);
-    assert_eq!(managed_join(false, true, false, false), UseLink);
+    assert_eq!(managed_join(false, true, true, false), Ordinary);
+    assert_eq!(managed_join(false, true, false, false), Ordinary);
     // Not root (a person's join), whatever the invite: an ordinary join, so a
     // join in a window writes no managed file. Nothing changes for it.
     assert_eq!(managed_join(false, false, true, true), Ordinary);
