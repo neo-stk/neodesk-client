@@ -3095,6 +3095,21 @@ fn only_a_root_desktop_join_from_a_link_manages_the_computer() {
     assert_eq!(managed_join(true, true, true), Ordinary);
 }
 
+/// A join that moves a managed desktop to another server counts as a change,
+/// so --join points to --service-key instead of showing a key that may still
+/// be the former server's. A fresh join or the same server does not.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_join_to_another_server_is_a_change() {
+    use super::{install_file::InstallFile, join_changes_server};
+    let desktop = |server: &str| InstallFile::parse(&format!("product=desktop\nserver={server}\nkey=k"));
+    assert!(join_changes_server(&desktop("a.example.com:21116"), "b.example.com:21116"), "A to B");
+    assert!(!join_changes_server(&desktop("a.example.com:21116"), "a.example.com:21116"), "same server");
+    assert!(!join_changes_server(&desktop(""), "b.example.com:21116"), "no former server");
+    // A Headless or legacy file (no product=desktop) is not this Desktop's.
+    assert!(!join_changes_server(&InstallFile::parse("server=a.example.com:21116\nkey=k"), "b.example.com:21116"));
+}
+
 /// A Desktop --join run as root marks its install-time file product=desktop
 /// and keeps no token in it, so Headless leaves it alone and every app
 /// process may read the fixed server (root_channel.rs).
