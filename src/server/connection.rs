@@ -10851,6 +10851,62 @@ mod test {
         assert_eq!(unauthorized_count(), 0);
     }
 
+    /// Only the permanent password counts and the computer has none: a sign-in with an empty
+    /// password is refused, sent as no password or as the hash of an empty one.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn an_empty_password_is_refused_where_no_permanent_one_is_set() {
+        use crate::client::{LOGIN_MSG_NO_PASSWORD_ACCESS, LOGIN_MSG_PASSWORD_EMPTY, LOGIN_MSG_PASSWORD_WRONG};
+        let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _key = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        Config::set_permanent_password("");
+        Config::set_option("verification-method".to_owned(), "use-permanent-password".to_owned());
+        assert!(password::permanent_enabled() && !password::temporary_enabled());
+        assert!(!Config::has_permanent_password());
+        for (approve_mode, hashed, answer) in [
+            ("", false, LOGIN_MSG_NO_PASSWORD_ACCESS),
+            ("", true, LOGIN_MSG_NO_PASSWORD_ACCESS),
+            ("password", false, LOGIN_MSG_PASSWORD_EMPTY),
+            ("password", true, LOGIN_MSG_PASSWORD_WRONG),
+        ] {
+            Config::set_option("approve-mode".to_owned(), approve_mode.to_owned());
+            let server = crate::server::new_for_test();
+            let (served, mut controller, _) = stalled_incoming().await;
+            let addr: SocketAddr = "192.0.2.81:1".parse().unwrap();
+            let connection = tokio::spawn(async move {
+                crate::server::create_tcp_connection(server, served, addr, false, Default::default()).await
+            });
+            let mut answers = Vec::new();
+            // The deadline is 2 s in tests; read until the connection goes
+            while let Some(Ok(bytes)) = controller.next_timeout(10_000).await {
+                match Message::parse_from_bytes(&bytes).ok().and_then(|msg| msg.union) {
+                    Some(message::Union::Hash(hash)) => {
+                        let mut lr = LoginRequest::new();
+                        lr.my_id = "123456789".to_owned();
+                        lr.version = crate::VERSION.to_owned();
+                        if hashed {
+                            let salted = Sha256::digest(hash.salt.as_bytes());
+                            let login = Sha256::new().chain_update(salted).chain_update(hash.challenge.as_bytes());
+                            lr.password = login.finalize().to_vec().into();
+                        }
+                        let mut msg = Message::new();
+                        msg.set_login_request(lr);
+                        controller.send(&msg).await.unwrap();
+                    }
+                    Some(message::Union::LoginResponse(response)) => answers.push(match response.union {
+                        Some(login_response::Union::Error(why)) => why,
+                        other => panic!("{approve_mode:?}, hashed {hashed}: signed in, {other:?}"),
+                    }),
+                    _ => {}
+                }
+            }
+            assert_eq!(answers, vec![answer.to_owned()], "{approve_mode:?}, hashed {hashed}");
+            let _ = hbb_common::timeout(3000, connection).await;
+        }
+        assert_eq!(unauthorized_count(), 0);
+    }
+
     /// An app that takes encrypted connections only (here the Companion's package; an
     /// installed app too since neodeskapp/neodesk#786) ends an unencrypted one and tells the
     /// controller why. Before, the socket only closed and the controller showed a reset.
