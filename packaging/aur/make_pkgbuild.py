@@ -102,9 +102,21 @@ post_upgrade() {
 }
 
 pre_remove() {
-  if systemctl -q is-active neodesk.service 2>/dev/null; then
-    echo "==> The NeoDesk service keeps running until you stop it: sudo systemctl disable --now neodesk"
+  # Stop the service first, or its next tick puts the rules back; then lift the
+  # isolation while the program is still here, so the computer has its network
+  # back at once and after a restart.
+  systemctl stop neodesk.service >/dev/null 2>&1 || :
+  /usr/bin/neodesk --lift-resource-rules || :
+}
+
+post_remove() {
+  # A managed join (sudo neodesk --join) leaves two files in /etc/neodesk.
+  # Take Desktop's own along (product=desktop) and the service key.
+  if grep -qi '^product=desktop$' /etc/neodesk/neodesk-install.txt 2>/dev/null; then
+    rm -f /etc/neodesk/neodesk-install.txt || :
   fi
+  rm -f /etc/neodesk/service-key || :
+  rmdir /etc/neodesk 2>/dev/null || :
 }
 """
 
@@ -155,6 +167,9 @@ def pkgbuild(version, repo, sums):
         '  ln -s /usr/share/neodesk/neodesk "${pkgdir}/usr/bin/neodesk"',
         '  install -Dm644 "${pkgdir}/usr/share/neodesk/files/systemd/neodesk.service" \\',
         '    "${pkgdir}/usr/lib/systemd/system/neodesk.service"',
+        "  # The boot-isolation unit; the service turns it on when it isolates.",
+        '  install -Dm644 "${pkgdir}/usr/share/neodesk/files/systemd/neodesk-isolation.service" \\',
+        '    "${pkgdir}/usr/lib/systemd/system/neodesk-isolation.service"',
         '  install -Dm644 "${pkgdir}/usr/lib/neodesk/LICENSE.libdrmtap" \\',
         '    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.libdrmtap"',
         "  # The Flutter plugins carry a RUNPATH of the build machine; their",

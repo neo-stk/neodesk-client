@@ -38,6 +38,7 @@ package() {
   mkdir -p "${pkgdir}/usr/bin"
   pushd ${pkgdir} && ln -s /usr/share/neodesk/neodesk usr/bin/neodesk && popd
   install -Dm 644 $HBB/res/neodesk.service -t "${pkgdir}/usr/share/neodesk/files"
+  install -Dm 644 $HBB/res/neodesk-isolation.service -t "${pkgdir}/usr/share/neodesk/files"
   install -Dm 644 $HBB/res/neodesk.desktop -t "${pkgdir}/usr/share/neodesk/files"
   install -Dm 644 $HBB/res/neodesk-link.desktop -t "${pkgdir}/usr/share/neodesk/files"
   install -Dm 644 $HBB/res/128x128@2x.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/neodesk.png"

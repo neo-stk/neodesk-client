@@ -36,6 +36,10 @@ post_install() {
 	fi
 	mkdir -p /usr/lib/systemd/system
 	cp /usr/share/neodesk/files/neodesk.service /usr/lib/systemd/system/neodesk.service
+	# The isolation unit reapplies a managed desktop's isolation before the
+	# network at boot; the service turns it on when it starts isolating, so this
+	# only lays down the file.
+	cp /usr/share/neodesk/files/neodesk-isolation.service /usr/lib/systemd/system/neodesk-isolation.service
 	cp /usr/share/neodesk/files/neodesk.desktop /usr/share/applications/
 	cp /usr/share/neodesk/files/neodesk-link.desktop /usr/share/applications/
 	systemctl daemon-reload >/dev/null 2>&1 || :
@@ -63,6 +67,7 @@ post_upgrade() {
 	fi
 	mkdir -p /usr/lib/systemd/system
 	cp /usr/share/neodesk/files/neodesk.service /usr/lib/systemd/system/neodesk.service
+	cp /usr/share/neodesk/files/neodesk-isolation.service /usr/lib/systemd/system/neodesk-isolation.service
 	cp /usr/share/neodesk/files/neodesk.desktop /usr/share/applications/
 	cp /usr/share/neodesk/files/neodesk-link.desktop /usr/share/applications/
 	systemctl daemon-reload >/dev/null 2>&1 || :
@@ -75,9 +80,13 @@ post_upgrade() {
 # arg 1:  the old package version
 pre_remove() {
 	systemctl stop neodesk >/dev/null 2>&1 || :
+	# Lifts the isolation: the live table goes, the boot script is removed and
+	# the isolation unit is turned off, so the computer has its network back at
+	# once and after a restart (pacman doesn't run this on an upgrade).
 	/usr/bin/neodesk --lift-resource-rules || :
 	systemctl disable neodesk >/dev/null 2>&1 || :
 	rm -f /usr/lib/systemd/system/neodesk.service /etc/systemd/system/neodesk.service
+	rm -f /usr/lib/systemd/system/neodesk-isolation.service
 	systemctl daemon-reload >/dev/null 2>&1 || :
 	systemctl reset-failed neodesk >/dev/null 2>&1 || :
 }
@@ -86,6 +95,14 @@ pre_remove() {
 post_remove() {
 	rm /usr/share/applications/neodesk.desktop || true
 	rm /usr/share/applications/neodesk-link.desktop || true
+	# A managed join (sudo neodesk --join) leaves two files in /etc/neodesk.
+	# Take Desktop's own along (product=desktop), and the service key, which is
+	# Desktop's alone. Never the folder: a Headless file may live there.
+	if grep -qi '^product=desktop$' /etc/neodesk/neodesk-install.txt 2>/dev/null; then
+		rm -f /etc/neodesk/neodesk-install.txt || true
+	fi
+	rm -f /etc/neodesk/service-key || true
+	rmdir /etc/neodesk 2>/dev/null || true
 	update-desktop-database >/dev/null 2>&1 || :
 	fc-cache >/dev/null 2>&1 || :
 }
