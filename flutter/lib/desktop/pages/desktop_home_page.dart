@@ -185,17 +185,22 @@ class _DesktopHomePageState extends State<DesktopHomePage>
             ),
           if (signOut.ended.value)
             SignedOutNotice(onSignIn: loginDialog, onClose: signOut.clear),
-          // While the device's IT isolates this computer
-          IsolationNotice(
-            read: () => bind.mainGetOptionSync(key: kOptionNdIsolationNote),
-            translate: translate,
-            padding: EdgeInsets.zero,
-          ),
-          LocksLeftNotice(
-            read: () => bind.mainGetOptionSync(key: kOptionNdLocksLeft),
-            onClose: () => bind.mainSetOption(key: kOptionNdLocksLeft, value: ''),
-            translate: translate,
-          ),
+          // One entry of the list: a hidden notice takes no space
+          Column(children: [
+            LocksLeftNotice(
+              read: () => bind.mainGetOptionSync(key: kOptionNdLocksLeft),
+              onClose: () =>
+                  bind.mainSetOption(key: kOptionNdLocksLeft, value: ''),
+              translate: translate,
+              padding: const EdgeInsets.only(bottom: 16),
+            ),
+            // While the device's IT isolates this computer
+            IsolationNotice(
+              read: () => bind.mainGetOptionSync(key: kOptionNdIsolationNote),
+              translate: translate,
+              padding: EdgeInsets.zero,
+            ),
+          ]),
           buildUpdateNotice(updateUrl),
           buildPresetPasswordWarning(),
           ...buildHelpNotices(),
