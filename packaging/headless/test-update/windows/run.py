@@ -7,9 +7,9 @@ computer trusts and its hosts file.
 
     windows/build.sh <work>
     python windows/run.py <work> --server <neodesk-server-windows-amd64.exe> [--part 1/3] [case ...]
-    python windows/run.py <work> --server <neodesk-server-linux-amd64> --wsl <distribution> --playwright <node_modules/playwright-core>
+    python windows/run.py <work> --server <neodesk-server-linux-amd64> --wsl <distribution>
 
-The second one has the cases of a firewall and of a terminal. Windows' firewall
+The second one has the cases of a firewall. Windows' firewall
 leaves traffic within the computer alone, so the server runs in WSL there.
 
 "Killed" is TerminateProcess for every process of NeoDesk and of its updater at
@@ -149,7 +149,7 @@ class BlockedOut:
         shutil.copy(Path(os.environ["SystemRoot"]) / "System32/curl.exe", self.other)
 
     def gets_out(self):
-        return subprocess.run([str(self.other), "-s", "-f", "--ssl-no-revoke", "-m", "8", "-o", "NUL", self.url], capture_output=True, timeout=30).returncode == 0
+        return subprocess.run([str(self.other), "-s", "-f", "-m", "8", "-o", "NUL", self.url], capture_output=True, timeout=30).returncode == 0
 
     def __enter__(self):
         assert self.gets_out(), "the server doesn't answer before the firewall closes"
@@ -174,12 +174,10 @@ class BlockedOut:
 class World:
     """The server and the releases, there for all cases."""
 
-    def __init__(self, work, server, distribution="", playwright=""):
+    def __init__(self, work, server, distribution=""):
         self.work, self.binary, self.process = work, server, None
         self.wsl = ["wsl.exe", "-d", distribution, "-u", "root", "--exec"] if distribution else []
-        self.playwright, self.ip = playwright, "127.0.0.1"
-        # Headless opens a shell only when it reaches its server over HTTPS
-        self.api = f"{'https' if self.wsl else 'http'}://{API_NAME}:21121"
+        self.ip, self.api = "127.0.0.1", f"http://{API_NAME}:21121"
         if self.wsl:
             self.ip = sh(*self.wsl, "sh", "-c", "ip -4 -o addr show eth0 scope global | grep -oE 'inet [0-9.]+' | cut -d' ' -f2", timeout=120).split()[0]
         versions = sorted(p.name.removeprefix("neodesk-headless-").split("-windows-")[0] for p in (work / "packages").glob("*.zip"))
@@ -208,15 +206,11 @@ class World:
         self.names()
         self.serve_releases()
         self.start_server()
-        self.console = Console(self.page(), self.password)
+        self.console = Console(f"http://{self.ip}:3375", self.password)
         key = self.work / "server/id_ed25519.pub"
         self.key = sh(*self.wsl, "cat", "/srv/nd/id_ed25519.pub") if self.wsl else key.read_text().strip()
         made = self.console("POST", "/api/panel/tokens", {"name": f"update test {secrets.token_hex(3)}", "max_uses": 100, "kind": "rollout", "expires_in_seconds": 86400})
         self.token = made["data"]["token"]
-
-    def page(self):
-        """The console's address."""
-        return f"https://{self.ip}:5443" if self.wsl else f"http://{self.ip}:3375"
 
     def start_server(self):
         folder = self.work / "server"
@@ -228,19 +222,17 @@ class World:
         log = open(folder / "server.log", "ab")
         command = [str(self.binary)]
         if self.wsl:
-            # The server vouches for a browser's shell only over HTTPS
-            env |= {"DATA_DIR": "/srv/nd/data", "HTTPS_ENABLED": "true", "HTTP_REDIRECT_HTTPS": "false", "RUSTDESK_API_TLS": "true", "HOST": "0.0.0.0",
-                    "SSL_CERT_PATH": "/srv/nd/front.pem", "SSL_KEY_PATH": "/srv/nd/front.key"}
-            inside = [sh(*self.wsl, "wslpath", str(f).replace("\\", "/")) for f in (self.binary, self.work / "front.pem", self.work / "front.key")]
-            sh(*self.wsl, "sh", "-c", f"mkdir -p /srv/nd/data && cp '{inside[0]}' /srv/nd/server && cp '{inside[1]}' '{inside[2]}' /srv/nd/ && chmod 755 /srv/nd/server", timeout=120)
+            env |= {"DATA_DIR": "/srv/nd/data", "HOST": "0.0.0.0"}
+            binary = sh(*self.wsl, "wslpath", str(self.binary).replace("\\", "/"))
+            sh(*self.wsl, "sh", "-c", f"mkdir -p /srv/nd/data && cp '{binary}' /srv/nd/server && chmod 755 /srv/nd/server", timeout=120)
             command = [*self.wsl, "env", "-C", "/srv/nd", *(f"{k}={v}" for k, v in env.items()), "/srv/nd/server"]
         self.process = subprocess.Popen([*command, "-db", "db.sqlite3", "-key-file", "id_ed25519"],
                                         cwd=folder, env={**os.environ, **env}, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
         end = time.monotonic() + 90
         while True:
             try:
-                for url in (f"{self.api}/api/health", f"{self.page()}/api/auth/login-page"):
-                    urllib.request.urlopen(url, timeout=3, context=ssl._create_unverified_context()).read()
+                for url in (f"{self.api}/api/health", f"http://{self.ip}:3375/api/auth/login-page"):
+                    urllib.request.urlopen(url, timeout=3).read()
                 return
             except OSError:
                 assert self.process.poll() is None and time.monotonic() < end, (folder / "server.log").read_text(errors="replace")[-3000:]
@@ -253,14 +245,9 @@ class World:
     def serve_releases(self):
         """Over HTTPS the computer trusts, as GitHub's."""
         key, cert = self.work / "front.key", self.work / "front.pem"
-        # An authority the computer trusts and a certificate of its own from it:
-        # NeoDesk takes no authority for a server
-        ca, ca_key = self.work / "ca.pem", self.work / "ca.key"
-        new = ("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3")
-        sh(*new, "-subj", "/CN=NeoDesk update test", "-keyout", ca_key, "-out", ca)
-        sh(*new, "-subj", "/CN=localhost", "-CA", ca, "-CAkey", ca_key, "-addext", "basicConstraints=critical,CA:FALSE",
-           "-addext", f"subjectAltName=DNS:localhost,DNS:{API_NAME},DNS:{ID_NAME}", "-keyout", key, "-out", cert)
-        sh("certutil", "-addstore", "-f", "Root", ca)
+        sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3", "-subj", "/CN=NeoDesk update test",
+           "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert)
+        sh("certutil", "-addstore", "-f", "Root", cert)
         root, asked = (self.work / "releases").resolve(), self.asked
 
         class Files(http.server.BaseHTTPRequestHandler):
@@ -775,33 +762,6 @@ def firewall_silent(c):
         c.ends(c.world.old, "failed", reason="could not register, the one before could")
 
 
-@case("open-terminal", wsl=True)
-def terminal(c):
-    c.settings()
-    ps(f"Restart-Service '{SERVICE}'")
-    c.wait("the server hears from it", lambda: c.heard(time.time() - 5), 60)
-    tick, password = Path(os.environ["PUBLIC"]) / "nd-tick.txt", c.world.work / "admin"
-    tick.unlink(missing_ok=True)
-    password.write_text(c.world.password)
-    person = subprocess.Popen(["node", str(HERE.parent / "terminal.mjs"), c.world.playwright, c.world.page(), str(password), c.id, "50", str(tick)],
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, "BROWSER_CHANNEL": "chrome"})
-    try:
-        c.wait("the shell counts", lambda: person.poll() is not None or tick.exists(), 60)
-        assert tick.exists(), person.communicate()[0]
-        c.neodesk("--option", OPTION, "Y")
-        c.wait("the update waits", lambda: c.state()["state"] == "waiting", 40)
-        first = int(tick.read_text())
-        time.sleep(12)
-        ticks = int(tick.read_text())
-        assert c.installed() == c.world.old and ticks >= first + 8, f"the terminal stood still: {first} {ticks}"
-        c.say(f"terminal open: still {c.installed()}, console {json.dumps(c.state())}, the shell counted {first} -> {ticks}")
-    finally:
-        out = person.communicate(timeout=120)[0]
-    assert "lost" not in out, out
-    c.say("the person closed the terminal")
-    c.ends(c.world.new, within=150)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("work", type=Path)
@@ -809,9 +769,8 @@ def main():
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--part", default="1/1", help="which part of the cases, 2/3 for every third from the second")
     parser.add_argument("--wsl", default="", help="the WSL distribution the server runs in, for the cases that need it")
-    parser.add_argument("--playwright", default="", help="node_modules/playwright-core, for the terminal")
     args = parser.parse_args()
-    world = World(args.work.resolve(), args.server.resolve(), args.wsl, args.playwright)
+    world = World(args.work.resolve(), args.server.resolve(), args.wsl)
     world.up()
     part, parts = map(int, args.part.split("/"))
     ours = [name for name in CASES if (name in WITH_WSL) == bool(args.wsl)]

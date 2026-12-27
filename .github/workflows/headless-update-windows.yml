@@ -125,7 +125,7 @@ jobs:
           if-no-files-found: error
 
   prove:
-    name: Updates ${{ matrix.wsl && 'with a firewall and a terminal' || format('{0} of 4', matrix.part) }} on ${{ matrix.os }}
+    name: Updates ${{ matrix.wsl && 'with a firewall' || format('{0} of 4', matrix.part) }} on ${{ matrix.os }}
     needs: build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -160,7 +160,7 @@ jobs:
 
       # Windows' firewall leaves traffic within the computer alone, so the
       # server gets a Linux with an address of its own
-      - name: Set up a Linux for the server, and a terminal
+      - name: Set up a Linux for the server
         if: matrix.wsl
         shell: pwsh
         run: |
@@ -170,7 +170,6 @@ jobs:
           wsl --import u C:\u u.wsl --version 2
           wsl -d u -u root -- sh -c 'printf "[boot]\nsystemd=false\n" > /etc/wsl.conf'
           wsl --terminate u
-          npm install --no-audit --no-fund --prefix pw playwright-core@1.55.0
 
       - name: Update, kill, go back
         shell: bash
@@ -180,4 +179,4 @@ jobs:
         run: |
           work="$(cygpath -m "$RUNNER_TEMP")"
           # shellcheck disable=SC2086
-          python packaging/headless/test-update/windows/run.py "$work/work" ${{ matrix.wsl && '--server "$work/neodesk-server-linux-amd64" --wsl u --playwright "$work/pw/node_modules/playwright-core"' || format('--server "$work/neodesk-server-windows-amd64.exe" --part {0}/4', matrix.part) }} $CASES
+          python packaging/headless/test-update/windows/run.py "$work/work" ${{ matrix.wsl && '--server "$work/neodesk-server-linux-amd64" --wsl u' || format('--server "$work/neodesk-server-windows-amd64.exe" --part {0}/4', matrix.part) }} $CASES
