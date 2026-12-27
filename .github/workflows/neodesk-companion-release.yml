@@ -259,7 +259,9 @@ jobs:
             mkdir -p "stage/linux-${arch}/root"
             dpkg-deb -x "$deb" "stage/linux-${arch}/root"
             ! find "stage/linux-${arch}" \( -iname custom.txt -o -name .custom-txt-here \) -print -quit | grep -q .
-            tar -C "stage/linux-${arch}" -czf "out/NeoDesk-Companion-${version}-Linux-$(label "$arch").tar.gz" root
+            # Never with a usr/bin/neodesk: NeoDesk Headless has its program there,
+            # and unpacking the archive would replace it
+            tar -C "stage/linux-${arch}" --owner=0 --group=0 --numeric-owner -czf "out/NeoDesk-Companion-${version}-Linux-$(label "$arch").tar.gz" root
           }
 
           package_windows x86_64

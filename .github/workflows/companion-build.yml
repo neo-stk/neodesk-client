@@ -286,7 +286,9 @@ jobs:
               echo "External config found in Linux artifact" >&2
               exit 1
             fi
-            tar -C "stage/linux-${arch}" -czf "out/${NAME_PREFIX}-${GENERATION_ID}-linux-${arch}.tar.gz" root
+            # Never with a usr/bin/neodesk: NeoDesk Headless has its program there,
+            # and unpacking the archive would replace it
+            tar -C "stage/linux-${arch}" --owner=0 --group=0 --numeric-owner -czf "out/${NAME_PREFIX}-${GENERATION_ID}-linux-${arch}.tar.gz" root
           }
 
           # Only the targets the server asked for (all six when it named none).
