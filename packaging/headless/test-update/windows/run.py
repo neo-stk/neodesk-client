@@ -221,7 +221,7 @@ class World:
         command = [str(self.binary)]
         if self.wsl:
             # The server vouches for a browser's shell only over HTTPS
-            env |= {"DATA_DIR": "/srv/nd/data", "HTTPS_ENABLED": "true", "HTTP_REDIRECT_HTTPS": "false", "RUSTDESK_API_TLS": "false",
+            env |= {"DATA_DIR": "/srv/nd/data", "HTTPS_ENABLED": "true", "HTTP_REDIRECT_HTTPS": "false", "RUSTDESK_API_TLS": "false", "HOST": "0.0.0.0",
                     "SSL_CERT_PATH": "/srv/nd/front.pem", "SSL_KEY_PATH": "/srv/nd/front.key"}
             inside = [sh(*self.wsl, "wslpath", str(f).replace("\\", "/")) for f in (self.binary, self.work / "front.pem", self.work / "front.key")]
             sh(*self.wsl, "sh", "-c", f"mkdir -p /srv/nd/data && cp '{inside[0]}' /srv/nd/server && cp '{inside[1]}' '{inside[2]}' /srv/nd/ && chmod 755 /srv/nd/server", timeout=120)
