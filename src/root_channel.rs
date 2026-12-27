@@ -585,8 +585,6 @@ fn read_answer(text: &str, paired: &Paired, question: &Question) -> Result<Work,
     Ok(work)
 }
 
-/// Sends a request to the paired server, over https only with a
-/// certificate that checks out.
 /// Whether the managing server's device API answers at `api`. A root `--join`
 /// asks this once (onboard/mod.rs): the service presents its key over this
 /// address, and unlike the person's app it has no fall-back to the signal
@@ -608,6 +606,8 @@ pub fn api_reachable(api: &str) -> Result<(), String> {
     })
 }
 
+/// Sends a request to the paired server, over https only with a
+/// certificate that checks out.
 async fn send(request: impl FnOnce(reqwest::Client) -> reqwest::RequestBuilder, url: &str) -> ResultType<(u16, String)> {
     let client = if url.starts_with("https://") {
         crate::hbbs_http::create_http_client_async_with_url_strict(url).await?
