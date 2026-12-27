@@ -1361,6 +1361,27 @@ pub fn get_active_user_home() -> Option<PathBuf> {
     None
 }
 
+/// Root's home from the account database (`getpwuid(0)`, normally `/var/root`),
+/// the folder the root daemon keeps its config in, not `$HOME`, which a `sudo`
+/// leaves as the person's. None when the lookup finds nothing.
+pub fn root_home_from_account_db() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // Safe: single-threaded command start-up; the returned pointer is read
+    // at once and not kept.
+    unsafe {
+        let pw = hbb_common::libc::getpwuid(0);
+        if pw.is_null() {
+            return None;
+        }
+        let dir = (*pw).pw_dir;
+        if dir.is_null() {
+            return None;
+        }
+        let bytes = std::ffi::CStr::from_ptr(dir).to_bytes();
+        (!bytes.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+    }
+}
+
 pub fn is_prelogin() -> bool {
     get_active_userid() == "0"
 }
