@@ -1326,7 +1326,6 @@ fn is_service_settings_command(args: &[String]) -> bool {
 /// the config through hand_over and fall to the file. It is its own list, not
 /// `is_service_settings_command`, which also drives the IPC scope and the
 /// installed-and-root check that these two do not take.
-/// (`--leave-server` joins this list with the managed-desktop branch.)
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn needs_root_service_home(args: &[String]) -> bool {
     is_service_settings_command(args)
