@@ -339,7 +339,7 @@ mod tests {
             assert_eq!(allowed(&settled(text, false, false).unwrap()).as_deref(), Some("none"), "{text}");
         }
         // The error has nothing of the text
-        let err = settled("[options\nkey = \"hidden", false, false).unwrap_err();
+        let err = settled("[options]\nkey = \"hidden", false, false).unwrap_err();
         assert!(!format!("{err:?}").contains("hidden"), "{err:?}");
     }
 
