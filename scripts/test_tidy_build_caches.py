@@ -40,6 +40,23 @@ class TidyBuildCaches(unittest.TestCase):
             [7, 4, 1],
         )
 
+    def test_keeps_a_systems_only_cache_when_others_are_refreshed(self) -> None:
+        # The Intel Mac build was cancelled, so it saved no new cache, while the
+        # other systems saved one. Its one cache is the newest of its family and
+        # must stay; only the genuinely superseded old caches go. Otherwise the
+        # Intel type check would have no cache to restore (it builds no cache of
+        # its own) and would fall back to building vcpkg from source.
+        self.assertEqual(
+            self.ids(
+                cache(1, f"vcpkg-macos-15-intel-x64-osx-{COMMIT}-{HASH_A}-100"),  # the only Intel cache
+                cache(2, f"vcpkg-macos-26-arm64-osx-{COMMIT}-{HASH_A}-100"),      # old arm
+                cache(3, f"vcpkg-ubuntu-22.04-x64-linux-{COMMIT}-{HASH_A}-100"),  # old linux
+                cache(4, f"vcpkg-macos-26-arm64-osx-{COMMIT}-{HASH_B}-200"),      # new arm
+                cache(5, f"vcpkg-ubuntu-22.04-x64-linux-{COMMIT}-{HASH_B}-200"),  # new linux
+            ),
+            [3, 2],
+        )
+
     def test_leaves_other_branches_and_other_caches_alone(self) -> None:
         key = "macos-aarch64-apple-darwin-rust-1.100.1-"
         self.assertEqual(
