@@ -107,7 +107,26 @@ EOF
 cat > "$DEB/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
+# One copy of packaging/restore-system-folders.sh (GHSA-fj22-xvv8-4863),
+# checked equal by scripts/validate_desktop_packaging.py.
+neodesk_restore_system_folders() {
+	folders="/ /usr /usr/bin /usr/lib /usr/share /usr/share/applications /usr/share/fonts /usr/share/fonts/truetype /usr/share/icons /usr/share/icons/hicolor /usr/share/icons/hicolor/256x256 /usr/share/icons/hicolor/256x256/apps /usr/share/icons/hicolor/scalable /usr/share/icons/hicolor/scalable/apps /usr/share/polkit-1 /usr/share/polkit-1/actions"
+	files="/usr/bin/neodesk /usr/share/applications/neodesk.desktop /usr/share/applications/neodesk-link.desktop /usr/share/icons/hicolor/256x256/apps/neodesk.png /usr/share/icons/hicolor/scalable/apps/neodesk.svg"
+	own="/usr/share/neodesk /usr/lib/neodesk /usr/share/fonts/truetype/neodesk"
+	mine="-uid 1001"
+	runner_uid=$(id -u runner 2>/dev/null || true)
+	[ -n "$runner_uid" ] && mine="$mine -o -uid $runner_uid"
+	find $folders -maxdepth 0 -type d \( $mine \) -exec chown -h root:root {} + 2>/dev/null || true
+	find $files -maxdepth 0 \( $mine \) -exec chown -h root:root {} + 2>/dev/null || true
+	find $own \( $mine \) -exec chown -h root:root {} + 2>/dev/null || true
+	if command -v restorecon >/dev/null 2>&1; then
+		find $folders -maxdepth 0 -type d -exec restorecon -F {} + 2>/dev/null || true
+		find $files -maxdepth 0 -exec restorecon -F {} + 2>/dev/null || true
+		find $own -exec restorecon -F {} + 2>/dev/null || true
+	fi
+}
 if [ "$1" = configure ]; then
+  neodesk_restore_system_folders
   mkdir -p -m 0755 /etc/neodesk
   echo deb > /etc/neodesk/install-kind
   chmod 0644 /etc/neodesk/install-kind
@@ -172,29 +191,50 @@ cp -a $RPM/root/. %{buildroot}/
 %doc /usr/share/doc/neodesk-headless/THIRD-PARTY-LICENSES.txt
 /usr/lib/systemd/system/neodesk.service
 /usr/lib/systemd/system/neodesk-isolation.service
+EOF
+  cat >> "$RPM/SPECS/neodesk-headless.spec" <<'EOF'
 %post
+# One copy of packaging/restore-system-folders.sh (GHSA-fj22-xvv8-4863),
+# checked equal by scripts/validate_desktop_packaging.py.
+neodesk_restore_system_folders() {
+	folders="/ /usr /usr/bin /usr/lib /usr/share /usr/share/applications /usr/share/fonts /usr/share/fonts/truetype /usr/share/icons /usr/share/icons/hicolor /usr/share/icons/hicolor/256x256 /usr/share/icons/hicolor/256x256/apps /usr/share/icons/hicolor/scalable /usr/share/icons/hicolor/scalable/apps /usr/share/polkit-1 /usr/share/polkit-1/actions"
+	files="/usr/bin/neodesk /usr/share/applications/neodesk.desktop /usr/share/applications/neodesk-link.desktop /usr/share/icons/hicolor/256x256/apps/neodesk.png /usr/share/icons/hicolor/scalable/apps/neodesk.svg"
+	own="/usr/share/neodesk /usr/lib/neodesk /usr/share/fonts/truetype/neodesk"
+	mine="-uid 1001"
+	runner_uid=$(id -u runner 2>/dev/null || true)
+	[ -n "$runner_uid" ] && mine="$mine -o -uid $runner_uid"
+	find $folders -maxdepth 0 -type d \( $mine \) -exec chown -h root:root {} + 2>/dev/null || true
+	find $files -maxdepth 0 \( $mine \) -exec chown -h root:root {} + 2>/dev/null || true
+	find $own \( $mine \) -exec chown -h root:root {} + 2>/dev/null || true
+	if command -v restorecon >/dev/null 2>&1; then
+		find $folders -maxdepth 0 -type d -exec restorecon -F {} + 2>/dev/null || true
+		find $files -maxdepth 0 -exec restorecon -F {} + 2>/dev/null || true
+		find $own -exec restorecon -F {} + 2>/dev/null || true
+	fi
+}
+neodesk_restore_system_folders
 mkdir -p -m 0755 /etc/neodesk
 echo rpm > /etc/neodesk/install-kind
 chmod 0644 /etc/neodesk/install-kind
 # Drop a portable install's leftover units when unchanged from ours, so the
 # package's units in /usr/lib win; keep ones the admin edited.
 for u in neodesk.service neodesk-isolation.service; do
-  if [ -f "/etc/systemd/system/\$u" ] && cmp -s "/etc/systemd/system/\$u" "/usr/lib/systemd/system/\$u"; then
-    rm -f "/etc/systemd/system/\$u"
+  if [ -f "/etc/systemd/system/$u" ] && cmp -s "/etc/systemd/system/$u" "/usr/lib/systemd/system/$u"; then
+    rm -f "/etc/systemd/system/$u"
   fi
 done
 systemctl daemon-reload >/dev/null 2>&1 || :
 systemctl enable neodesk neodesk-isolation >/dev/null 2>&1 || :
 systemctl restart neodesk >/dev/null 2>&1 || :
 %preun
-if [ \$1 -eq 0 ]; then
+if [ $1 -eq 0 ]; then
   systemctl stop neodesk >/dev/null 2>&1 || :
   /usr/bin/neodesk --lift-resource-rules || :
   systemctl disable neodesk neodesk-isolation >/dev/null 2>&1 || :
 fi
 %postun
 systemctl daemon-reload >/dev/null 2>&1 || :
-if [ \$1 -eq 0 ]; then
+if [ $1 -eq 0 ]; then
   rm -f /etc/neodesk/install-kind
 fi
 EOF
