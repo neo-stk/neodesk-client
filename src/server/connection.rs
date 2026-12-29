@@ -4548,8 +4548,11 @@ impl Connection {
                 return false;
             }
 
+            // NeoDesk Headless opens its shell as the shell account, also with
+            // nobody signed in (fill_headless_terminal_token)
             #[cfg(target_os = "windows")]
             if self.terminal
+                && !crate::headless::ENABLED
                 && lr.os_login.username.trim().is_empty()
                 && crate::platform::is_prelogin()
             {
