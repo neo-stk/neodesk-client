@@ -1036,7 +1036,8 @@ def check_build_kind(lib):
     if wrong in data or want not in data:
         raise SystemExit(
             f'build-kind check failed: a {kind} build, but {lib} does not carry '
-            f'{want.decode()} (the build variables did not reach cargo).')
+            f'{want.decode()}: the build variables did not reach cargo'
+            f'{"" if wrong in data else ", or the linker dropped the marker"}.')
     print(f'build-kind check ok: a {kind} build, {want.decode()} in {lib}')
 
 
