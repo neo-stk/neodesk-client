@@ -3131,6 +3131,35 @@ impl Drop for GenericBuild {
     }
 }
 
+/// A new install that runs as the service's account takes the server in the
+/// service's settings when it is allowed there. A person's install takes theirs.
+#[test]
+fn an_install_as_the_service_takes_only_a_server_that_is_allowed() {
+    use crate::server_rights::{OPEN, OPTION};
+    use hbb_common::config::Config;
+    struct Forget;
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            super::TEST_SERVICE.with(|cell| cell.set(None));
+        }
+    }
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    let _generic = GenericBuild::set(true);
+    let _forget = Forget;
+    for (note, takes) in [(OPEN, false), ("b3RoZXI=", false), ("a2V5PQ==", true), ("", true)] {
+        Config::set_options(HashMap::from([
+            ("custom-rendezvous-server".to_owned(), "desk.example.com".to_owned()),
+            ("key".to_owned(), "a2V5PQ==".to_owned()),
+            (OPTION.to_owned(), note.to_owned()),
+        ]));
+        for (service, takes) in [(true, takes), (false, true)] {
+            super::TEST_SERVICE.with(|cell| cell.set(Some(service)));
+            assert_eq!(super::install_time_file(None, false).is_some(), takes, "{note:?}, {service}");
+        }
+    }
+}
+
 /// The two meanings of "the Companion" (#718): the package opens the
 /// Companion's window and lets a caller in by a click only; what an
 /// installed, managed computer does stays off until it is installed.
