@@ -91,15 +91,60 @@ fn unix_seconds(value: Option<&Value>) -> Option<i64> {
         .map(|t| t.timestamp())
 }
 
-fn collect_disk_percent() -> Option<f64> {
+/// The used part of all disks together and of the fullest one, in percent.
+fn collect_disk_percent() -> (Option<f64>, Option<f64>) {
     let disks = hbb_common::sysinfo::Disks::new_with_refreshed_list();
+    let fullest = fullest_disk_percent(disks.iter().map(|disk| DiskSpace {
+        total: disk.total_space(),
+        available: disk.available_space(),
+        removable: disk.is_removable(),
+        file_system: disk.file_system().to_string_lossy().into_owned(),
+    }));
     let total = disks.iter().map(|disk| disk.total_space()).sum::<u64>();
     let available = disks.iter().map(|disk| disk.available_space()).sum::<u64>();
-    if total == 0 {
+    let together = if total == 0 {
         None
     } else {
         Some(total.saturating_sub(available) as f64 / total as f64 * 100.0)
-    }
+    };
+    (together, fullest)
+}
+
+/// A disk as the fullest one is picked.
+struct DiskSpace {
+    total: u64,
+    available: u64,
+    removable: bool,
+    file_system: String,
+}
+
+/// Whether a mount says something about a disk of this computer. sysinfo leaves
+/// network drives out on Windows and macOS, and NFS and snap packages on Linux,
+/// but lists other shares there, and images that are always full: AppImages
+/// (FUSE), and the root of an image-based system (erofs, or an overlay without
+/// any room).
+fn is_own_disk(disk: &DiskSpace) -> bool {
+    let name = disk.file_system.to_ascii_lowercase();
+    let elsewhere = match name.as_str() {
+        "cifs" | "smb" | "smb2" | "smb3" | "smbfs" | "nfs" | "nfs4" | "ncpfs" | "afs" | "9p"
+        | "ceph" | "glusterfs" | "davfs" | "erofs" | "udf" => true,
+        "overlay" => disk.available == 0,
+        // One pool of the computer's own disks; NTFS is "fuseblk"
+        "fuse.mergerfs" => false,
+        fuse => fuse.starts_with("fuse."),
+    };
+    disk.total > 0 && !disk.removable && !elsewhere
+}
+
+/// The used part of the fullest disk in percent. A USB stick or a share
+/// says nothing about the computer's own disks, so only those count
+/// ([`is_own_disk`]).
+fn fullest_disk_percent(disks: impl IntoIterator<Item = DiskSpace>) -> Option<f64> {
+    disks
+        .into_iter()
+        .filter(is_own_disk)
+        .map(|disk| disk.total.saturating_sub(disk.available) as f64 / disk.total as f64 * 100.0)
+        .reduce(f64::max)
 }
 
 /// One reading of the usage counters. sysinfo measures CPU load between two
@@ -270,7 +315,7 @@ pub fn heartbeat() -> Value {
             "permission_denied"
         }),
     );
-    let disk_percent = collect_disk_percent();
+    let (disk_percent, fullest_disk) = collect_disk_percent();
     let network = usage.received_per_second.map(|_| {
         json!({
             "received_bytes": usage.received_bytes,
@@ -305,7 +350,12 @@ pub fn heartbeat() -> Value {
         // nothing, and no rates
         "cpu_window_seconds": cpu_percent.and(usage.window_seconds),
         "memory_percent": memory_percent,
+        // All disks together, for the charts
         "disk_percent": disk_percent,
+        // The one the server's alert rules on disk use watch. Always sent,
+        // null when unknown: a server that finds the key doesn't fall back
+        // to disk_percent
+        "fullest_disk_percent": fullest_disk,
         "gpu_percent": Value::Null,
         "network": network,
     });
@@ -1895,6 +1945,36 @@ mod tests {
         assert!(window > 0.0);
     }
 
+    /// The fullest of the computer's own disks counts: a full USB stick, a
+    /// full share and a disk without a size don't.
+    #[test]
+    fn the_fullest_disk_is_one_of_the_computers_own() {
+        let disk = |total, available, removable, file_system: &str| DiskSpace {
+            total,
+            available,
+            removable,
+            file_system: file_system.to_owned(),
+        };
+        let own = || vec![disk(4000, 3600, false, "ext4"), disk(500, 25, false, "NTFS")];
+        assert_eq!(fullest_disk_percent(own()), Some(95.0));
+        let mut all = own();
+        all.push(disk(64, 0, true, "vfat"));
+        all.push(disk(0, 0, false, "ext4"));
+        for share in ["cifs", "smb3", "fuse.sshfs", "CIFS"] {
+            all.push(disk(1000, 1, false, share));
+        }
+        // Read-only images are always full
+        for image in ["fuse.Editor.AppImage", "fuse.snapfuse", "erofs", "overlay"] {
+            all.push(disk(100, 0, false, image));
+        }
+        assert_eq!(fullest_disk_percent(all), Some(95.0));
+        // A container's root and a pool of disks are the computer's own
+        assert_eq!(fullest_disk_percent(vec![disk(100, 20, false, "overlay")]), Some(80.0));
+        assert_eq!(fullest_disk_percent(vec![disk(100, 0, false, "fuse.mergerfs")]), Some(100.0));
+        assert_eq!(fullest_disk_percent(vec![disk(100, 0, false, "fuseblk")]), Some(100.0));
+        assert_eq!(fullest_disk_percent(vec![disk(64, 0, true, "vfat")]), None);
+    }
+
     #[test]
     fn heartbeat_has_bounded_contract_fields() {
         let _turn = sampler_turn();
@@ -1907,6 +1987,9 @@ mod tests {
             value["metrics"]["disk_percent"].is_number()
                 || value["metrics"]["disk_percent"].is_null()
         );
+        // The key is there also when the value is unknown
+        let metrics = value["metrics"].as_object().expect("metrics");
+        assert!(metrics.contains_key("fullest_disk_percent"));
         assert!(value["metrics"]["network"].is_object() || value["metrics"]["network"].is_null());
         assert_eq!(value["status"]["services"], "on_demand");
         assert_eq!(value["status"]["processes"], "on_demand");
