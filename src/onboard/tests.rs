@@ -2612,6 +2612,8 @@ fn the_companion_of_an_invite_waits_for_an_administrator() {
     use hbb_common::config::{Config, HARD_SETTINGS};
     const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
     const OTHER_KEY: &str = "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
+    // As the tests of the policy take them
+    let _policy = companion::tests::POLICY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let _turn = crate::ipc::device_key_tests::lock();
     let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
     let _service = test_installed(true);
@@ -2677,7 +2679,14 @@ fn the_companion_of_an_invite_waits_for_an_administrator() {
     crate::ipc::keep_service_owned(&mut sent, &current);
     assert_eq!(sent, current);
 
+    // The policy blocks removing the app from the yes on, not before
+    let policy = |removing: bool| {
+        companion::apply_policy(&json!({"policies": {"security": {"allow_uninstall": removing}}}));
+        companion::removing_allowed()
+    };
+    assert_eq!(policy(false), Some(true));
     assert!(allow(&Shown::of(&Config::get_options()).unwrap().to_text()));
+    assert_eq!(companion::removing_allowed(), Some(false));
     let allowed = || {
         assert!(!super::waits_for_administrator() && granted());
         assert!(unattended::vouches_here() && super::is_allowed_companion());
@@ -2693,6 +2702,8 @@ fn the_companion_of_an_invite_waits_for_an_administrator() {
     // Another server waits again, and so does a new install with an invite
     set("key", OTHER_KEY);
     waits("another server");
+    companion::follow_server();
+    assert_eq!(companion::removing_allowed(), Some(true), "another server keeps the block");
     set("key", KEY);
     allowed();
     companion::adopt(made());
@@ -2701,6 +2712,8 @@ fn the_companion_of_an_invite_waits_for_an_administrator() {
     // One that brings its own yes takes the place of the invite
     companion::adopt(InstallFile::parse(&format!("companion=Y\nserver=desk.example.com\nkey={KEY}")));
     allowed();
+    assert_eq!(policy(false), Some(false));
+    assert_eq!(policy(true), Some(true));
 }
 
 /// A join in the window is the person's, also in a window with administrator

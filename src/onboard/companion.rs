@@ -216,11 +216,13 @@ fn following(file: &InstallFile, option: impl Fn(&str) -> String) -> Option<Inst
     (now != *file).then_some(now)
 }
 
-/// [`following`] in the process that keeps the settings.
+/// [`following`] in the process that keeps the settings. Another server, which
+/// waits again, doesn't keep the block on removing the app either.
 pub fn follow_server() {
-    if !Config::holds_secrets() {
+    if !Config::holds_secrets() || invited().is_none() {
         return;
     }
+    follow_uninstall();
     let mut file = FILE.lock().unwrap();
     let Some(now) = file.as_ref().and_then(|file| following(file, Config::get_option)) else {
         return;
@@ -810,6 +812,9 @@ const APPROVAL_WAITS: &str = "waits";
 
 /// An administrator allowed the server: its approval counts from now on.
 pub fn note_server_allowed() {
+    if super::is_installed_companion() {
+        follow_uninstall();
+    }
     let known = POLICY.lock().unwrap().org.is_some();
     if known && !super::is_companion_package() && !super::is_quick_support() {
         note_full_client_approval();
@@ -852,18 +857,35 @@ pub fn apply_policy(answer: &Value) {
             }
         }
     }
+    follow_uninstall();
+}
+
+/// Lets the person remove the app or not, as the policy applied last says. A
+/// server that waits for an administrator ([`super::waits_for_administrator`])
+/// blocks it for nobody: whoever installed the app from its invite can take it
+/// off again.
+fn follow_uninstall() {
+    let policy = APPLIED.lock().unwrap().map(|policy| policy.allow_uninstall);
+    let allowed = if super::waits_for_administrator() { Some(true) } else { policy };
+    let Some(allowed) = allowed else {
+        return;
+    };
     let mut uninstall = UNINSTALL_APPLIED.lock().unwrap();
-    if *uninstall != Some(resolved.allow_uninstall) {
-        #[cfg(windows)]
-        match crate::platform::windows::set_companion_uninstall_allowed(resolved.allow_uninstall) {
-            Ok(()) => *uninstall = Some(resolved.allow_uninstall),
-            Err(err) => log::warn!("The app's uninstall entry was not changed: {err}"),
-        }
-        #[cfg(not(windows))]
-        {
-            *uninstall = Some(resolved.allow_uninstall);
-        }
+    if *uninstall == Some(allowed) {
+        return;
     }
+    #[cfg(windows)]
+    if let Err(err) = crate::platform::windows::set_companion_uninstall_allowed(allowed) {
+        log::warn!("The app's uninstall entry was not changed: {err}");
+        return;
+    }
+    *uninstall = Some(allowed);
+}
+
+/// Whether the uninstall entry lets the person remove the app, for tests.
+#[cfg(test)]
+pub(super) fn removing_allowed() -> Option<bool> {
+    *UNINSTALL_APPLIED.lock().unwrap()
 }
 
 /// The policy applied last, for tests.
@@ -1006,7 +1028,7 @@ pub fn open_window() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -1167,7 +1189,7 @@ admission=3f9c"));
     }
 
     /// The tests that change the process's policy run one at a time.
-    static POLICY_TESTS: Mutex<()> = Mutex::new(());
+    pub(in crate::onboard) static POLICY_TESTS: Mutex<()> = Mutex::new(());
 
     #[test]
     fn the_full_client_keeps_its_own_settings_and_names_the_rule() {
@@ -1221,6 +1243,7 @@ admission=3f9c"));
         note_access_policy(None);
         apply_policy(&json!({"policies": {"connection": {"mode": "ask_always"}, "security": {"allow_uninstall": false}}}));
         assert_eq!(applied(), Some(companion_policy::Resolved { allow_uninstall: false }));
+        assert_eq!(removing_allowed(), Some(false), "a Companion no invite made follows at once");
         assert_eq!(Config::get_option("approve-mode"), "click");
         // Unattended for the organization: still the click, and no password;
         // a vouched caller skips the click in the connection itself
