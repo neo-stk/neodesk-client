@@ -94,6 +94,21 @@ fn validate_embedded_support_config() {
     println!("cargo:rerun-if-env-changed=NEODESK_GENERIC_SUPPORT");
     println!("cargo:rerun-if-env-changed=NEODESK_COMPANION_VERSION");
 
+    // A Companion build (generic support or an embedded config), from the same
+    // two variables common.rs reads. common.rs compiles a build-kind marker
+    // from this cfg so a workflow check can tell the kinds apart and catch a
+    // Companion build that silently came out as Desktop.
+    println!("cargo:rustc-check-cfg=cfg(companion_build)");
+    let generic = std::env::var("NEODESK_GENERIC_SUPPORT")
+        .map(|v| matches!(v.trim(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    let embedded = std::env::var("NEODESK_SUPPORT_CONFIG_B64")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    if generic || embedded {
+        println!("cargo:rustc-cfg=companion_build");
+    }
+
     let Ok(value) = std::env::var("NEODESK_SUPPORT_CONFIG_B64") else {
         return;
     };
