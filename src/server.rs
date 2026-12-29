@@ -822,6 +822,9 @@ pub async fn start_server(is_server: bool, no_server: bool) {
         // The settings watcher of the device audit file, where this
         // process holds the settings (Windows, NeoDesk Headless)
         crate::device_audit::start(false);
+        // Here too, not in that thread alone: nothing goes online with the word
+        // for a server that a new install takes back
+        crate::server_rights::settle_before_ipc("");
         std::thread::spawn(move || {
             if let Err(err) = crate::ipc::start("") {
                 log::error!("Failed to start ipc: {}", err);
