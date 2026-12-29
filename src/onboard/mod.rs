@@ -40,6 +40,8 @@ pub mod scam_guard;
 mod support;
 pub(crate) mod unattended;
 pub(crate) mod unattended_off;
+#[cfg(any(windows, test))]
+pub mod update_file;
 
 pub use caller::{caller_check_of, CallerCheck, Helper};
 pub use unattended::{Outcome as UnattendedOutcome, Unattended};

@@ -65,6 +65,8 @@ pub fn load_install_file() {
         return;
     };
     let file = InstallFile::parse(&text);
+    #[cfg(windows)]
+    let file = super::update_file::waiting_instead(&text).unwrap_or(file);
     // Desktop and Headless share /etc/neodesk/neodesk-install.txt but never
     // run together, so each reads only a file with its own marker and leaves
     // one the other left behind alone (install_file.rs product marker). A
@@ -218,7 +220,7 @@ pub fn invited() -> Option<String> {
 /// The file of a Companion that an invite made, for the server in the
 /// settings now: every process reads there whose support links it takes. None
 /// when it says so already.
-fn following(file: &InstallFile, option: impl Fn(&str) -> String) -> Option<InstallFile> {
+pub(super) fn following(file: &InstallFile, option: impl Fn(&str) -> String) -> Option<InstallFile> {
     let server = option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER).trim().to_owned();
     if file.invited.is_empty() || server.is_empty() {
         return None;
