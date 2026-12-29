@@ -34,6 +34,7 @@ pub const LOCKED_OPTIONS: &[&str] = &[
     "privacy-mode-impl-key",
     "allow-remote-config-modification",
     "telemetry-activity-enabled",
+    "telemetry-idle-enabled",
     // Security: Password
     "approve-mode",
     "verification-method",
@@ -279,7 +280,8 @@ pub fn is_locked_config(name: &str) -> bool {
 /// Puts the locked options in `sent` back as the service has them in
 /// `current`, for a process that may not change them, and answers the ones
 /// it put back. The server options stay as sent where the change keeps the
-/// computer on its server ([`server_change_is_open`]).
+/// computer on its server ([`server_change_is_open`]). How the server came stays
+/// with its key ([`crate::server_rights::keep_way`]).
 pub fn keep_locked_options(
     sent: &mut HashMap<String, String>,
     current: &HashMap<String, String>,
@@ -307,6 +309,7 @@ pub fn keep_locked_options(
             keep(key, sent);
         }
     }
+    crate::server_rights::keep_way(sent, current);
     kept
 }
 
@@ -725,6 +728,7 @@ mod tests {
     /// may do here: its key and API address stay, and with them its rules.
     #[test]
     fn an_allowed_server_keeps_its_key_and_api_address() {
+        use crate::server_rights::OVER_HTTP;
         let mut current = options(&[
             ("custom-rendezvous-server", "desk.example.com"),
             ("api-server", "https://desk.example.com"),
@@ -738,6 +742,7 @@ mod tests {
         ] {
             let mut sent = current.clone();
             sent.insert(key.into(), value.into());
+            sent.insert(OVER_HTTP.into(), "K2".into());
             keep_locked_options(&mut sent, &current);
             assert_eq!(sent, current, "{key} {value}");
         }
@@ -750,7 +755,27 @@ mod tests {
         current.insert(crate::server_rights::OPTION.into(), "none".into());
         let mut sent = current.clone();
         sent.insert("key".into(), "K2".into());
+        sent.insert(OVER_HTTP.into(), "K2".into());
         assert!(keep_locked_options(&mut sent, &current).is_empty());
+        assert_eq!(sent[OVER_HTTP], "K2");
+        // How the server came stays with its key, and a new address may add the note
+        const SAME: &str = "https://desk.example.com";
+        const NEW: &str = "http://desk.example.com:21121";
+        for (had, note, api, then) in [
+            ("K", "", SAME, "K"),
+            ("K", "K2", SAME, "K"),
+            ("K", "", NEW, "K"),
+            ("", "K", SAME, ""),
+            ("", "K", NEW, "K"),
+            ("K2", "K", NEW, "K"),
+        ] {
+            current.insert(OVER_HTTP.into(), had.into());
+            let mut sent = current.clone();
+            sent.insert(OVER_HTTP.into(), note.into());
+            sent.insert("api-server".into(), api.into());
+            assert!(keep_locked_options(&mut sent, &current).is_empty());
+            assert_eq!(sent[OVER_HTTP], then, "{had:?} {note:?} {api}");
+        }
     }
 
     #[test]

@@ -449,9 +449,10 @@ void main() {
   test('the offer to keep the app and its install come from the core (A277)',
       () {
     final offered = parseOnboardingState(jsonEncode(
-        {'phase': 'supportEnded', 'offerCompanion': true, 'companionInstalling': true}));
+        {'phase': 'supportEnded', 'offerCompanion': true, 'companionInstalling': true, 'companionNotInstalled': 'No.'}));
     expect(offered.offerCompanion, isTrue);
     expect(offered.companionInstalling, isTrue);
+    expect(offered.companionNotInstalled, 'No.');
     // A core from before the rename sends the old names
     final old = parseOnboardingState(jsonEncode(
         {'phase': 'supportEnded', 'offerReceiver': true, 'receiverInstalling': true}));
@@ -460,6 +461,7 @@ void main() {
     final plain = parseOnboardingState(jsonEncode({'phase': 'supportEnded'}));
     expect(plain.offerCompanion, isFalse);
     expect(plain.companionInstalling, isFalse);
+    expect(plain.companionNotInstalled, isEmpty);
     final native = FakeNative();
     final service = serviceOf(native);
     service.installCompanion();
@@ -496,6 +498,10 @@ void main() {
       () async {
     final none = parseOnboardingState(jsonEncode({'phase': 'notSetUp'}));
     expect(none.unattended, isNull);
+    expect(none.waitsForAdministrator, isFalse);
+    final waits = parseOnboardingState(
+        jsonEncode({'phase': 'notSetUp', 'waitsForAdministrator': true}));
+    expect(waits.waitsForAdministrator, isTrue);
     final always = parseOnboardingState(
         jsonEncode({'phase': 'notSetUp', 'unattended': {'schedule': null}}));
     expect(always.unattended, const UnattendedAccess());

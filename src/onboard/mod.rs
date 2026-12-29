@@ -46,6 +46,7 @@ pub use unattended::{Outcome as UnattendedOutcome, Unattended};
 pub use named_caller::NamedCaller;
 
 use std::{
+    collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicI64, Ordering},
         mpsc, Arc, Mutex,
@@ -97,6 +98,15 @@ static FULL_APP_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 const INSTALL_COMPANION_ARG: &str = "--install-companion";
 /// The same argument of a version before the rename.
 const INSTALL_COMPANION_ARG_OLD: &str = "--install-receiver";
+/// After its request: the install asks the administrator about the server.
+#[cfg_attr(not(windows), allow(dead_code))]
+const ASK_ARG: &str = "--ask";
+/// The exit code of [`INSTALL_COMPANION_ARG`] after a No to Windows' prompt.
+#[cfg_attr(not(windows), allow(dead_code))]
+const INSTALL_DECLINED: i32 = 2;
+/// The one after a No to the question about the server.
+#[cfg(windows)]
+const INSTALL_SERVER_DECLINED: i32 = 3;
 
 /// Where onboarding stands, as the UI shows it. The names are the ones of
 /// the UI's `OnboardingPhase`.
@@ -273,7 +283,9 @@ lazy_static::lazy_static! {
     static ref GRANTS: Mutex<Grants> = Mutex::new(Grants::default());
     /// What the app installs when the person keeps it after quick support:
     /// the Companion of the session's server with the session's admission.
-    static ref OFFER: Mutex<Option<install_file::InstallFile>> = Mutex::new(None);
+    static ref OFFER: Mutex<Option<Offer>> = Mutex::new(None);
+    /// Why the last Install didn't, in the person's language; empty otherwise.
+    static ref COMPANION_NOT_INSTALLED: Mutex<String> = Mutex::new(String::new());
 }
 
 /// True in a quick support process.
@@ -321,6 +333,28 @@ pub fn is_installed_companion() -> bool {
         cfg!(debug_assertions),
         is_quick_support(),
     )
+}
+
+/// The installed Companion while its server waits for the word of an
+/// administrator of this computer (server_rights.rs): a setup file's invite
+/// made it, and its rules, Get help and the support links are there. What the
+/// server may do without the person isn't: unattended access, a password of the
+/// console, tasks and commands.
+pub fn waits_for_administrator() -> bool {
+    waits_in(&Config::get_options())
+}
+
+/// [`waits_for_administrator`] by the service's `options`, as the window has
+/// them.
+pub fn waits_in(options: &HashMap<String, String>) -> bool {
+    is_installed_companion() && companion::invited().is_some() && !crate::server_rights::granted_in(options)
+}
+
+/// The installed Companion whose server may do all it is there for
+/// ([`waits_for_administrator`]). [`is_installed_companion`] asks for the rules
+/// alone.
+pub fn is_allowed_companion() -> bool {
+    is_installed_companion() && !waits_for_administrator()
 }
 
 /// True when this program is the Companion's package: the installed
@@ -748,14 +782,15 @@ pub fn pending_join_deep_link() -> Option<String> {
 }
 
 /// The install-time file the installer of a setup file with a join invite
-/// writes (neodeskapp/neodesk#437): the invite's server, as Desktop's MSI
-/// writes SERVER=. The installer runs as administrator, so the computer
-/// moves to that server with the install, and the join that follows asks
-/// for no Unlock. None without a join invite.
+/// writes. Desktop's (neodeskapp/neodesk#437) has the invite's server, as its
+/// MSI writes SERVER=: the installer runs as administrator, so the computer
+/// moves to that server with the install, and the join that follows asks for
+/// no Unlock. The Companion's says that an invite made it
+/// ([`install_file::InstallFile::invited`]). None without a join invite.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn setup_file_install_file() -> Option<install_file::InstallFile> {
     let pending = PENDING.lock().unwrap();
-    invite_install_file(pending.as_ref()?)
+    invite_install_file(pending.as_ref()?, is_companion_package())
 }
 
 /// The install-time file an install of this program writes
@@ -764,9 +799,11 @@ pub fn setup_file_install_file() -> Option<install_file::InstallFile> {
 /// of an embedded build makes the managed Companion; otherwise a setup
 /// file's join invite ([`setup_file_install_file`]). `installed`: the file of
 /// the app that is installed already, Some(None) when it has none.
+/// `left_over`: only its folder is there.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn install_time_file(
     installed: Option<Option<install_file::InstallFile>>,
+    left_over: bool,
 ) -> Option<install_file::InstallFile> {
     install_file::for_install(
         is_companion_package(),
@@ -774,6 +811,7 @@ pub fn install_time_file(
             built_in: built_in_install_file(),
             invite: setup_file_install_file(),
             installed,
+            left_over,
             own: own_install_file(),
         },
     )
@@ -794,9 +832,10 @@ fn built_in_install_file() -> Option<install_file::InstallFile> {
 /// The server compiled into an embedded build counts always. Any other
 /// comes from the person's settings, so it takes an administrator who reads
 /// its name in the password prompt, and https, which proves that the server
-/// of that name holds the key. Run as root (`as_root`), as a device
-/// management system's script does, nobody reads a prompt: the script names
-/// the server itself (`--install-service server=... key=...`).
+/// of that name holds the key. Not one that was joined over plain HTTP. Run
+/// as root (`as_root`), as a device management system's script does, nobody
+/// reads a prompt: the script names the server itself
+/// (`--install-service server=... key=...`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn mac_managed_file(as_root: bool) -> Option<install_file::InstallFile> {
     if !is_companion_package() {
@@ -821,7 +860,8 @@ pub fn mac_managed_file(as_root: bool) -> Option<install_file::InstallFile> {
         (!as_root)
             .then(|| of(&|key| Config::get_option(key)))
             .flatten()
-            .filter(|file| file.api.starts_with("https://"))
+            // An answer over plain HTTP can name any https address
+            .filter(|file| file.api.starts_with("https://") && !crate::server_rights::came_over_http(&file.key))
     })
     .and_then(|file| mac_managed_plain(file).ok())
 }
@@ -934,12 +974,19 @@ pub fn update_install_file(msi: bool, has_file: bool) -> Option<install_file::In
 
 /// [`setup_file_install_file`] for `invite`: the console's host as the ID
 /// server, the console as the API and the console. The join fills in the
-/// rest.
-fn invite_install_file(invite: &Invite) -> Option<install_file::InstallFile> {
+/// rest. The Companion's names no server: nobody has joined one yet.
+fn invite_install_file(invite: &Invite, companion: bool) -> Option<install_file::InstallFile> {
     if invite.kind != Some(Kind::Join) {
         return None;
     }
     let console = invite.console.as_ref()?;
+    if companion {
+        return Some(install_file::InstallFile {
+            companion: true,
+            invited: uuid::Uuid::new_v4().simple().to_string(),
+            ..Default::default()
+        });
+    }
     let host = if console.host.contains(':') {
         format!("[{}]", console.host)
     } else {
@@ -1078,8 +1125,10 @@ fn local_state_json() -> String {
     value["offerCompanion"] = Value::Bool(can_offer_companion());
     value["companionInstalling"] = Value::Bool(COMPANION_INSTALLING.load(Ordering::Relaxed));
     value["companionInstall"] = Value::from(install_offer_now().as_str());
+    value["companionNotInstalled"] = Value::from(COMPANION_NOT_INSTALLED.lock().unwrap().as_str());
     value["hasServer"] = Value::Bool(has_server());
     value["unattended"] = unattended_line();
+    value["waitsForAdministrator"] = Value::Bool(has_server() && waits_for_administrator());
     value.to_string()
 }
 
@@ -1089,7 +1138,7 @@ fn local_state_json() -> String {
 fn unattended_line() -> Value {
     // On a Mac nobody gets in without the person's Allow, managed or not
     // (companion::installed)
-    if !is_installed_companion() || cfg!(target_os = "macos") {
+    if !is_allowed_companion() || cfg!(target_os = "macos") {
         return Value::Null;
     }
     let local_offset = chrono::Local::now().offset().local_minus_utc();
@@ -1192,6 +1241,54 @@ pub fn redeem_join(text: String) {
     }
 }
 
+/// What the arguments of `--join` say beside the link.
+#[derive(Debug, Default, PartialEq)]
+struct Asked {
+    /// `--key`: the key the server's answer has to have.
+    key: Option<String>,
+    /// `--api`: the API address the answer has to name, for a server that has it
+    /// on another host than the link ([`crate::server_rights::plain_address`]).
+    api: Option<String>,
+    /// NeoDesk Headless: whom its shell runs as (A283).
+    shell: Option<crate::headless::JoinShell>,
+}
+
+/// The value after `flag` in the arguments of a `--join`, "" when none follows. Err
+/// when the flag is there twice.
+fn join_value<'a>(args: &'a [String], flag: &str) -> Result<Option<&'a str>, String> {
+    let mut places = args.iter().enumerate().skip(2).filter(|(_, arg)| arg.as_str() == flag);
+    let Some((at, _)) = places.next() else {
+        return Ok(None);
+    };
+    if places.next().is_some() {
+        return Err(format!("{flag} is there twice. Leave one out."));
+    }
+    Ok(Some(args.get(at + 1).map_or("", |value| value.trim())))
+}
+
+/// The values of `--key` and `--api` in the arguments of a `--join`. Err when
+/// one can't be meant. `link`: the invite names its server. With a code alone the
+/// key would count for the address of an earlier join.
+fn join_server(args: &[String], link: bool) -> Result<Asked, String> {
+    let key = join_value(args, "--key")?.map(str::to_owned);
+    if key.as_deref().is_some_and(|key| !crate::server_rights::is_key(key)) {
+        return Err("--key needs the server's key, 44 characters with a = at the end. The console shows it under Devices, Add devices, Manual setup.".to_owned());
+    }
+    if key.is_some() && !link {
+        return Err("--key goes with a join link. Use the link of the invite in place of its code.".to_owned());
+    }
+    let Some(api) = join_value(args, "--api")? else {
+        return Ok(Asked { key, ..Default::default() });
+    };
+    if key.is_none() {
+        return Err("--api counts only together with --key and the server's key. Add --key, or leave --api out.".to_owned());
+    }
+    let Some(api) = crate::server_rights::plain_address(api) else {
+        return Err("--api needs the server's API address without a path, such as http://192.168.1.5:21121. The console shows it as API server under Devices, Add devices, Manual setup.".to_owned());
+    };
+    Ok(Asked { key, api: Some(api), shell: None })
+}
+
 /// A join of the installed Companion's window to another server, which only an
 /// administrator makes: a process with those rights joins (companion_move.rs).
 #[cfg(windows)]
@@ -1248,7 +1345,16 @@ fn show_join_end(end: &JoinEnd) {
 /// Joins the console with `code` and takes over its settings. Blocks; runs
 /// outside any async runtime. With the join, the console that answered.
 fn join_now(console: Option<Console>, code: &str) -> Result<(Joined, Console), OnboardError> {
-    join_if(console, code, &|_| Ok(()))
+    // The scheme of the console counts, also when it sent the join on
+    join_if(console, code, &accept_in_window)
+}
+
+/// The window's word on the server of a join. In the Companion of a setup
+/// file's invite the join is the person's alone, also when that window has
+/// administrator rights: it said to them that an administrator is asked
+/// separately.
+fn accept_in_window(_: &Joined, answered: &Console) -> Result<bool, OnboardError> {
+    Ok(answered.https && companion::invited().is_none())
 }
 
 /// [`join_now`], which takes over nothing of a server that `accept` refuses.
@@ -1288,8 +1394,11 @@ impl Drop for JoinRun {
     }
 }
 
-/// The last word on the server that answered a join.
-type Accept<'a> = dyn Fn(&Joined) -> Result<(), OnboardError> + 'a;
+/// The last word on the server of a join, with the console that answered:
+/// whether an administrator who joins allows it. True when the answer came over
+/// HTTPS or has the key they gave ([`vouched`]), or after a yes to a question that
+/// named the server and its key.
+type Accept<'a> = dyn Fn(&Joined, &Console) -> Result<bool, OnboardError> + 'a;
 
 fn join_with(console: Option<Console>, code: &str, accept: &Accept) -> Result<(Joined, Console), OnboardError> {
     let from_invite = console.is_some();
@@ -1319,13 +1428,14 @@ fn join_with(console: Option<Console>, code: &str, accept: &Accept) -> Result<(J
         .unwrap_or(Err(OnboardError::Server(0)))
     };
     let (joined, answered) = redeem_at(console, from_invite, redeem)?;
-    accept(&joined)?;
+    // Before anything is stored
+    let vouched = accept(&joined, &answered)?;
     STATE.update(|s| s.join_step = 1);
     #[cfg(any(target_os = "linux", windows))]
     if crate::headless::ENABLED {
         crate::headless::before_join_settings();
     }
-    apply_join(&joined, &device.device_id)?;
+    apply_join(&joined, &device.device_id, &answered, vouched)?;
     #[cfg(any(target_os = "linux", windows))]
     if crate::headless::ENABLED {
         crate::headless::after_join_settings();
@@ -1336,6 +1446,110 @@ fn join_with(console: Option<Console>, code: &str, accept: &Accept) -> Result<(J
     });
     log::info!("Joined {} as device {}", joined.console, device.device_id);
     Ok((joined, answered))
+}
+
+/// Whether an administrator allows the server with this join: the console
+/// `answered` over HTTPS, or its answer has the key they gave and names no address
+/// they don't know ([`unknown_address`]). Err names both when the answer has another
+/// key or API address than the ones given.
+fn vouched(joined: &Joined, answered: &Console, asked: &Asked) -> Result<bool, OnboardError> {
+    let Some(key) = &asked.key else {
+        return Ok(answered.https);
+    };
+    let other = |what: &str, flag: &str, theirs: &str, given: &str| {
+        Err(OnboardError::NotSaved(format!(
+            "The server that answered at {} has another {what} than the one after {flag}.\nIts {what}: {}\nAfter {flag}: {given}\nNothing was changed on this computer. An invite for one computer is used up now.",
+            answered.host_port(),
+            printable(theirs)
+        )))
+    };
+    if joined.server.key != *key {
+        return other("key", "--key", &joined.server.key, key);
+    }
+    let api = api_of(joined);
+    if let Some(given) = asked.api.as_ref().filter(|given| crate::server_rights::plain_address(&api).as_ref() != Some(given)) {
+        return other("API address", "--api", &api, given);
+    }
+    Ok(answered.https || unknown_address(joined, answered, asked).is_none())
+}
+
+/// Asks the administrator whether the installed Companion may move to the server
+/// of a join: why it isn't [`vouched`] for, and what a script adds.
+type MoveQuestion<'a> = dyn Fn(&Joined, &str, &str) -> Result<bool, OnboardError> + 'a;
+
+/// The word of a `--join` with the arguments `asked` on the server that answered.
+/// `question`: for an administrator's command that may move the installed
+/// Companion, when the server isn't [`vouched`] for.
+fn accept_asked(
+    joined: &Joined,
+    answered: &Console,
+    asked: &Asked,
+    question: Option<&MoveQuestion>,
+) -> Result<bool, OnboardError> {
+    let mut vouched = vouched(joined, answered, asked)?;
+    if let Some(question) = question.filter(|_| !vouched) {
+        let (why, api_helps) = waits_because(joined, answered, asked);
+        vouched = question(joined, &why, script_hint(asked, api_helps))?;
+    }
+    if let Some(shell) = &asked.shell {
+        crate::headless::store_join_shell(shell);
+    }
+    Ok(vouched)
+}
+
+/// What a script adds to its `--join`, so that the server needs no question.
+/// `api_helps`: see [`waits_because`]. "" when nothing does.
+fn script_hint(asked: &Asked, api_helps: bool) -> &'static str {
+    if asked.key.is_none() {
+        "In a script, add --key and the server's key to the command."
+    } else if api_helps {
+        "In a script, add --api with the API server that the console shows under Devices, Add devices, Manual setup."
+    } else {
+        ""
+    }
+}
+
+/// The API address that comes with a join.
+fn api_of(joined: &Joined) -> String {
+    crate::get_api_server(joined.server.api_server.clone(), joined.server.id_server.clone())
+}
+
+/// The first address in the answer of a join that an administrator who gave the
+/// key doesn't know, as what and which. The server's addresses are on the link's
+/// host or the one after `--api`, the console is on the link's.
+fn unknown_address<'a>(
+    joined: &'a Joined,
+    answered: &Console,
+    asked: &Asked,
+) -> Option<(&'static str, std::borrow::Cow<'a, str>)> {
+    let host = |address: &str| {
+        crate::server_rights::plain_address(address).and_then(|address| Console::from_base(&address)).map(|at| at.host)
+    };
+    let on_link = |address: &str| host(address).is_some_and(|host| host == answered.host);
+    let given = asked.api.as_deref().and_then(host);
+    let known = |address: &str| on_link(address) || given.is_some() && host(address) == given;
+    // The ID server and the relay come without a scheme
+    let known_server = |address: &str| known(&crate::common::api_server_of_id_server(address));
+    let (api, server) = (api_of(joined), &joined.server);
+    if !known(&api) {
+        return Some(("API address", api.into()));
+    }
+    if !known_server(&server.id_server) {
+        return Some(("ID server", server.id_server.as_str().into()));
+    }
+    if !server.relay_server.is_empty() && !known_server(&server.relay_server) {
+        return Some(("relay server", server.relay_server.as_str().into()));
+    }
+    (!joined.console.is_empty() && !on_link(&joined.console)).then(|| ("console", joined.console.as_str().into()))
+}
+
+/// A text of an answer that nobody checked, for a terminal: without control
+/// characters, and not endless.
+fn printable(text: &str) -> String {
+    match text.escape_default().take(200).collect::<String>() {
+        text if text.is_empty() => "none".to_owned(),
+        text => text,
+    }
 }
 
 /// Redeems the code at `console`, and for a code without a console of its
@@ -1378,17 +1592,15 @@ fn joined_line(answered: &Console, device_name: &str, id: &str) -> String {
     format!("This computer joined {}{name}. ID: {id}", answered.host_port())
 }
 
-/// Takes over the server settings of a join, in the server process when one
-/// runs, and hands it the device token.
-fn apply_join(joined: &Joined, device_id: &str) -> Result<(), OnboardError> {
-    let mut changes: Vec<(String, String)> = join::option_changes(&joined.server)
-        .into_iter()
-        .map(|(key, value)| (key.to_owned(), value))
-        .collect();
-    if !joined.console.is_empty() {
-        changes.push((OPTION_CONSOLE.to_owned(), joined.console.clone()));
-    }
-    take_join_options(changes)?;
+/// Takes over the server settings of a join that the console `answered`, in
+/// the server process when one runs, and hands it the device token. An
+/// administrator allows the server with it when it is [`vouched`] for. How the key
+/// came is another question: over HTTPS also where the join allows nothing.
+fn apply_join(joined: &Joined, device_id: &str, answered: &Console, vouched: bool) -> Result<(), OnboardError> {
+    let mut changes = join_changes(joined, answered);
+    let (name, value) = crate::server_rights::way(&joined.server.key, vouched || answered.https);
+    changes.push((name.to_owned(), value));
+    take_join_options(changes, vouched)?;
     #[cfg(windows)]
     companion::follow_move();
     let api = crate::get_api_server(
@@ -1414,18 +1626,44 @@ fn apply_join(joined: &Joined, device_id: &str) -> Result<(), OnboardError> {
     Ok(())
 }
 
+/// The console to keep from an answer that names one: a code without a link goes
+/// there later. When the answer came over plain HTTP, an https address in it
+/// doesn't count, and the console that `answered` stays.
+fn console_to_keep(named: &str, answered: &Console) -> String {
+    let named = named.trim();
+    let plain = Console::from_base(named).is_some_and(|console| !console.https);
+    if named.is_empty() || answered.https || plain {
+        named.to_owned()
+    } else {
+        answered.base()
+    }
+}
+
+/// The options a join sets that the console `answered`.
+fn join_changes(joined: &Joined, answered: &Console) -> Vec<(String, String)> {
+    let mut changes: Vec<(String, String)> = join::option_changes(&joined.server)
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect();
+    let console = console_to_keep(&joined.console, answered);
+    if !console.is_empty() {
+        changes.push((OPTION_CONSOLE.to_owned(), console));
+    }
+    changes
+}
+
 /// The service was there before the code was used, and no longer answers.
 fn not_saved_without_service() -> OnboardError {
     OnboardError::NotSaved(crate::lang::translate("nd-home-status-no-service".to_owned()))
 }
 
-/// Stores the server of a join. An administrator who joins allows the server
-/// full rights with it, also at the root service of Linux and macOS
+/// Stores the server of a join. When it is [`vouched`] for, an administrator who
+/// joins allows it full rights, also at the root service of Linux and macOS
 /// (server_rights.rs). Anyone else can't replace the key or the API address of
 /// a server that is allowed.
-fn take_join_options(changes: Vec<(String, String)>) -> Result<(), OnboardError> {
+fn take_join_options(changes: Vec<(String, String)>, vouched: bool) -> Result<(), OnboardError> {
     if crate::core_main::by_administrator() {
-        if let Err(err) = crate::ipc::command::hand_over(crate::ipc::command::Change::Join(changes)) {
+        if let Err(err) = crate::ipc::command::hand_over(crate::ipc::command::Change::Join(changes, vouched)) {
             log::warn!("Join settings not saved: {err}");
             return Err(OnboardError::NotSaved(err.to_string()));
         }
@@ -1694,6 +1932,25 @@ fn send_feedback_now(channel: &feedback::Channel, body: &Value) -> &'static str 
     })
 }
 
+/// The Companion that Install installs.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone)]
+struct Offer {
+    file: install_file::InstallFile,
+    /// Its server was reached over plain HTTP, so the administrator is asked
+    /// about it.
+    over_http: bool,
+}
+
+impl Offer {
+    fn of(console: &Console, redeemed: &support::Redeemed) -> Option<Self> {
+        (!redeemed.offer_admission.is_empty()).then(|| Self {
+            file: offer_install_file(console, redeemed),
+            over_http: !console.https,
+        })
+    }
+}
+
 /// The install-time file the offer after quick support installs: the
 /// Companion of the session's server, its key and API, the console, and the
 /// one-time admission that lets the server take the computer (A277).
@@ -1704,9 +1961,8 @@ fn offer_install_file(console: &Console, redeemed: &support::Redeemed) -> instal
         server: server.id_server.trim().to_owned(),
         key: server.key.trim().to_owned(),
         api: server.api_server.trim().to_owned(),
-        console: Some(redeemed.console.trim())
+        console: Some(console_to_keep(&redeemed.console, console))
             .filter(|c| !c.is_empty())
-            .map(str::to_owned)
             .unwrap_or_else(|| console.base()),
         admission: redeemed.offer_admission.clone(),
         ..Default::default()
@@ -1830,6 +2086,30 @@ fn installed_facts() -> (bool, bool) {
     (false, false)
 }
 
+/// Whether an install of this program asks the administrator about the server
+/// with the `key` in its install-time file first: one that this person joined
+/// over plain HTTP. Not about a server that is compiled in or, with a Companion
+/// `installed` already, that one's.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn install_asks_about_server(key: &str, installed: bool) -> bool {
+    !installed && built_in_install_file().is_none() && crate::server_rights::came_over_http(key)
+}
+
+/// `--ask-about-server <file>`, which the elevated install script starts: the
+/// administrator's word for the server in that install-time file. No without
+/// one that can be shown plainly.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ask_about_server(text: &str, ask: impl FnOnce(&str, &str, bool) -> bool) -> bool {
+    let file = install_file::InstallFile::parse(text);
+    let shown = crate::server_rights::Shown::named(&file.server, &file.api_or_default(), &file.key);
+    let Some((shown, hosts)) = shown.and_then(|shown| shown.hosts().map(|hosts| (shown, hosts))) else {
+        log::warn!("The server of the install can't be shown to the administrator");
+        return false;
+    };
+    // Its server came over plain HTTP, and so did the address that would confirm the key
+    ask(&hosts, &shown.key, false)
+}
+
 /// The install-time file Install writes for the Companion's package that
 /// runs without installing: the server, key, API and console it joined,
 /// with companion=Y. None without a server and key.
@@ -1889,27 +2169,33 @@ fn can_offer_companion() -> bool {
 /// Windows' prompt. After quick support it takes the session's server and
 /// admission; the package its own server, and the install keeps its ID and
 /// keys, with which the installed service registers again. Once it is
-/// installed its window opens and this app quits; otherwise the offer stays.
+/// installed its window opens and this app quits; otherwise the offer stays
+/// and says why.
 pub fn install_companion() {
-    let file = if can_offer_companion() {
+    let offer = if can_offer_companion() {
         OFFER.lock().unwrap().clone()
     } else if install_offer_now() == InstallOffer::Install {
-        own_install_file()
+        own_install_file().map(|file| Offer { over_http: install_asks_about_server(&file.key, false), file })
     } else {
         None
     };
-    let Some(file) = file else {
+    let Some(offer) = offer else {
         return;
     };
     if COMPANION_INSTALLING.swap(true, Ordering::Relaxed) {
         return;
     }
+    COMPANION_NOT_INSTALLED.lock().unwrap().clear();
     std::thread::spawn(move || {
         #[cfg(windows)]
         {
             let full = FULL_APP_NAME.get().cloned().unwrap_or_else(crate::get_app_name);
-            match run_companion_install(&file, &full) {
-                Ok(exe) => {
+            match run_companion_install(&offer, &full) {
+                Ok(Err(why)) => {
+                    log::info!("The Companion was not installed: {why}");
+                    *COMPANION_NOT_INSTALLED.lock().unwrap() = crate::lang::translate(why.to_owned());
+                }
+                Ok(Ok(exe)) => {
                     // The install ends this app's processes, this one too
                     // as a rule; `--install-companion` opens the installed
                     // window (open_installed_window). When this one is still
@@ -1926,23 +2212,29 @@ pub fn install_companion() {
                     std::thread::sleep(Duration::from_secs(1));
                     std::process::exit(0);
                 }
-                Err(err) => log::error!("The Companion was not installed: {err}"),
+                Err(err) => {
+                    log::error!("The Companion was not installed: {err}");
+                    let text = |key: &str| crate::lang::translate(key.to_owned());
+                    *COMPANION_NOT_INSTALLED.lock().unwrap() =
+                        format!("{}. {}", text("nd-install-error-setup"), text("nd-install-error-antivirus"));
+                }
             }
         }
         #[cfg(not(windows))]
-        let _ = file;
+        let _ = offer;
         COMPANION_INSTALLING.store(false, Ordering::Relaxed);
     });
 }
 
 /// Runs `--install-Companion` with the install-time file of the offer: this
 /// program as the client (not quick support), which installs itself and
-/// asks Windows for administrator rights for it. The installed program.
+/// asks Windows for administrator rights for it. The installed program, or the
+/// text for the No that kept it from being installed.
 #[cfg(windows)]
 fn run_companion_install(
-    file: &install_file::InstallFile,
+    offer: &Offer,
     app_name: &str,
-) -> hbb_common::ResultType<std::path::PathBuf> {
+) -> hbb_common::ResultType<Result<std::path::PathBuf, &'static str>> {
     use hbb_common::rand::Rng;
     let dir = std::env::temp_dir().join(format!(
         "neodesk-companion-{:016x}",
@@ -1950,16 +2242,20 @@ fn run_companion_install(
     ));
     std::fs::create_dir(&dir)?;
     let request = dir.join("request.txt");
-    let ran = std::fs::write(&request, file.render()).and_then(|_| {
+    let ran = std::fs::write(&request, offer.file.render()).and_then(|_| {
         std::process::Command::new(std::env::current_exe()?)
-            .arg(INSTALL_COMPANION_ARG)
-            .arg(&request)
+            .args(install_companion_arguments(&request, offer.over_http))
             .env_remove(QUICK_SUPPORT_ENV)
             .env_remove(crate::common::PORTABLE_APPNAME_RUNTIME_ENV_KEY)
             .status()
     });
     std::fs::remove_dir_all(&dir).ok();
     let status = ran?;
+    match status.code() {
+        Some(INSTALL_DECLINED) => return Ok(Err("nd-install-cancelled")),
+        Some(INSTALL_SERVER_DECLINED) => return Ok(Err("nd-install-server-declined")),
+        _ => {}
+    }
     if !status.success() {
         hbb_common::bail!("the install ended with {status}");
     }
@@ -1967,12 +2263,30 @@ fn run_companion_install(
     if !exe.exists() {
         hbb_common::bail!("{} is not there", exe.display());
     }
-    Ok(exe)
+    Ok(Ok(exe))
+}
+
+/// The arguments [`install_companion_command`] takes: the file `request`, and to
+/// ask about its server when that was reached `over_http`.
+#[cfg(any(windows, test))]
+fn install_companion_arguments(request: &std::path::Path, over_http: bool) -> Vec<std::ffi::OsString> {
+    let mut arguments = vec![INSTALL_COMPANION_ARG.into(), request.into()];
+    arguments.extend(over_http.then(|| ASK_ARG.into()));
+    arguments
 }
 
 /// `--install-Companion <file>`: installs this program as the Companion with
-/// the offer's install-time file. Windows only.
+/// the offer's install-time file, and `--ask-about-server`, which its script
+/// starts. Windows only.
 pub fn install_companion_command(args: &[String]) -> Option<Option<CoreMainAction>> {
+    #[cfg(windows)]
+    if args.first().map(String::as_str) == Some("--ask-about-server") {
+        let text = args.get(1).and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+        let agreed = ask_about_server(&text, |hosts, key, confirmed| {
+            crate::platform::windows::ask_to_allow_server(hosts, key, confirmed, None)
+        });
+        std::process::exit(if agreed { 0 } else { 1 });
+    }
     if !matches!(
         args.first().map(String::as_str),
         Some(INSTALL_COMPANION_ARG | INSTALL_COMPANION_ARG_OLD)
@@ -1981,13 +2295,19 @@ pub fn install_companion_command(args: &[String]) -> Option<Option<CoreMainActio
     }
     #[cfg(windows)]
     {
+        let asks = args.get(2).map(String::as_str) == Some(ASK_ARG);
         let done = args
             .get(1)
             .ok_or_else(|| hbb_common::anyhow::anyhow!("no request"))
-            .and_then(|request| crate::platform::windows::install_companion_from(request));
+            .and_then(|request| crate::platform::windows::install_companion_from(request, asks));
         if let Err(err) = done {
             log::error!("The Companion was not installed: {err}");
-            std::process::exit(1);
+            use crate::platform::windows::install_progress::{is_cancelled, is_server_declined};
+            std::process::exit(match err.to_string() {
+                err if is_server_declined(&err) => INSTALL_SERVER_DECLINED,
+                err if is_cancelled(&err) => INSTALL_DECLINED,
+                _ => 1,
+            });
         }
         open_installed_window();
     }
@@ -2188,7 +2508,7 @@ pub fn note_login_without_secret(
     secret: &str,
     relay_session: Option<&str>,
 ) -> bool {
-    let would_ask = is_installed_companion()
+    let would_ask = is_allowed_companion()
         || in_support_session()
         || full_client_approval() == companion_policy::FullClientApproval::Vouched;
     if !would_ask
@@ -2253,17 +2573,18 @@ pub fn device_managed() -> bool {
 /// Whether the server stands for who connects: the scam warning stays away,
 /// and privacy mode and blocked input are on by default (scam_guard.rs). On a
 /// managed device ([`device_managed`]) once an administrator allowed its
-/// server (server_rights.rs). The installed Companion's server always does:
-/// only an administrator installs it.
+/// server (server_rights.rs). The installed Companion's server always does,
+/// as an administrator installed it for that server, unless it still waits
+/// ([`waits_for_administrator`]).
 pub fn server_stands_for_callers() -> bool {
-    device_managed() && (is_installed_companion() || crate::server_rights::granted())
+    device_managed() && (is_allowed_companion() || crate::server_rights::granted())
 }
 
 /// [`server_stands_for_callers`] by the service's `options`, as the window has
 /// them.
 pub fn server_stands_for_callers_in(options: &std::collections::HashMap<String, String>) -> bool {
     let managed = options.get(OPTION_ORG_MANAGED).map_or(false, |v| v == "Y");
-    is_installed_companion() || (managed && crate::server_rights::granted_in(options))
+    (is_installed_companion() && !waits_in(options)) || (managed && crate::server_rights::granted_in(options))
 }
 
 /// Keeps the options only the service writes as the service has them in
@@ -2462,8 +2783,7 @@ impl support::SupportHost for AppHost {
     }
 
     fn redeemed(&self, console: &Console, redeemed: &support::Redeemed) {
-        *OFFER.lock().unwrap() = (!redeemed.offer_admission.is_empty())
-            .then(|| offer_install_file(console, redeemed));
+        *OFFER.lock().unwrap() = Offer::of(console, redeemed);
     }
 
     fn apply_server(&self, server: &ServerSettings) {
@@ -2566,21 +2886,26 @@ pub fn core_main_hook(args: &[String]) -> Option<Option<CoreMainAction>> {
                 say_to(&refusal, true);
                 std::process::exit(1);
             }
-            // NeoDesk Headless: who the shell runs as (A283)
-            if crate::headless::ENABLED {
-                let invoking = crate::headless::invoking_user();
-                match crate::headless::join_shell(args, invoking.as_deref()) {
-                    Ok(shell) => crate::headless::store_join_shell(&shell),
-                    Err(err) => {
-                        say_to(&err, true);
-                        std::process::exit(1);
-                    }
+            match asked_of(args, invite.console.is_some()) {
+                Ok(asked) => Some(cli_join(invite, &asked)),
+                Err(err) => {
+                    say_to(&err, true);
+                    std::process::exit(1);
                 }
             }
-            Some(cli_join(invite))
         }
         _ => None,
     }
+}
+
+/// The arguments of a `--join` beside its link. Err names a bad one, before the
+/// code is used.
+fn asked_of(args: &[String], link: bool) -> Result<Asked, String> {
+    let mut asked = join_server(args, link)?;
+    if crate::headless::ENABLED {
+        asked.shell = Some(crate::headless::join_shell(args, crate::headless::invoking_user().as_deref())?);
+    }
+    Ok(asked)
 }
 
 /// A support link of its own server opened in the installed Companion (a
@@ -2713,7 +3038,7 @@ fn join_changes_server(prior: &install_file::InstallFile, new_id_server: &str, n
 }
 
 /// `--join` with a join link or code: joins, prints the result and exits.
-fn cli_join(invite: Invite) -> Option<CoreMainAction> {
+fn cli_join(invite: Invite, asked: &Asked) -> Option<CoreMainAction> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let _user_main_ipc_scope = crate::core_main::by_administrator().then(crate::ipc::UserMainIpcScope::new);
     let server = invite
@@ -2722,10 +3047,24 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
         .or_else(known_console)
         .map(|c| c.host_port())
         .unwrap_or_default();
+    let administrator = crate::core_main::by_administrator();
+    let kept = || crate::ipc::command::options().unwrap_or_else(Config::get_options);
+    let before = if administrator { kept() } else { HashMap::new() };
     // An administrator, who names the server in the command
     #[cfg(windows)]
-    if let Some(link) = invite.deep_link().filter(|_| companion::installed() && crate::core_main::is_root()) {
-        companion_move::offer(&link);
+    let link = invite.deep_link().filter(|_| companion::installed() && crate::core_main::is_root());
+    // The key says in the answer whether it counts
+    #[cfg(windows)]
+    let agreed = match &invite.console {
+        Some(console) if link.is_some() && !console.https && asked.key.is_none() => {
+            companion_move::ask_before_command(console, script_hint(asked, false))
+                .unwrap_or_else(|err| exit_with(&err, &server))
+        }
+        _ => None,
+    };
+    #[cfg(windows)]
+    if let Some(link) = &link {
+        companion_move::offer(link);
     }
     // Only a Desktop --join as root from an https join link manages this
     // computer from the server the link names. An http link or a bare code
@@ -2752,9 +3091,56 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
         );
         std::process::exit(1);
     }
-    match join_now(invite.console, &invite.code) {
+    #[cfg(windows)]
+    let ask = |joined: &Joined, why: &str, script: &str| {
+        companion_move::allow_for_command(joined, agreed.as_ref(), (why, script))
+    };
+    #[cfg(windows)]
+    let question = link.is_some().then_some(&ask as &MoveQuestion);
+    #[cfg(not(windows))]
+    let question = None;
+    match join_if(invite.console, &invite.code, &|joined, answered| accept_asked(joined, answered, asked, question)) {
         Ok((joined, answered)) => {
-            say(&joined_line(&answered, &joined.device_name, &Config::get_id()));
+            let mut text = joined_line(&answered, &joined.device_name, &Config::get_id());
+            let waiting = (administrator && !answered.https).then(kept).filter(crate::server_rights::needs_word);
+            let different = waiting.as_ref().is_some_and(|options| !crate::server_rights::keeps_allowed(options, &before));
+            #[cfg(target_os = "linux")]
+            let unmanaged = administrator && !crate::headless::ENABLED && managed == ManagedJoin::Ordinary;
+            #[cfg(not(target_os = "linux"))]
+            let unmanaged = false;
+            let because = waiting.as_ref().map(|_| waits_because(&joined, &answered, asked));
+            let why = because.as_ref().map(|(why, _)| why.as_str());
+            if unmanaged {
+                if different {
+                    text += "\nThis is a different server than the one that was allowed here before.";
+                }
+                let notice = unmanaged_notice(why, asked.key.is_some(), is_companion_package());
+                if !notice.is_empty() {
+                    text += &format!("\n{notice}\n");
+                }
+            } else if let Some(why) = why {
+                text += &waiting_notice(why, different, asked.key.is_some());
+            }
+            if let Some(options) = waiting {
+                let mut allowed = false;
+                if at_terminal() {
+                    say(&text);
+                    text.clear();
+                    allowed = allow_joined(&options);
+                } else {
+                    text += &server_to_compare(&options);
+                }
+                if !allowed {
+                    let to = if unmanaged { "To let it run tasks as the person who is signed in, and set the password and settings" } else { "To allow it" };
+                    text += &format!("{to}, run: {}", crate::server_rights::command());
+                    if because.is_some_and(|(_, api_helps)| api_helps) {
+                        text += &format!("\n{}", script_hint(asked, true));
+                    }
+                }
+            }
+            if !text.is_empty() {
+                say(text.trim_end());
+            }
             // A root --join on a Linux desktop with a join link makes this a
             // managed computer: write the file here, behind the notice, so a
             // join in a window or at start stays an ordinary join. Say so, so
@@ -2812,13 +3198,6 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
                     );
                 }
             }
-            // A Desktop-as-root join that did not manage: say what a managing
-            // join needs. Not for a Companion, whose one-line install joins
-            // this way on every server.
-            #[cfg(target_os = "linux")]
-            if managed == ManagedJoin::Ordinary && managing_desktop_as_root(headless, companion, root) {
-                say("This computer isn't managed by the server: that needs a join link that starts with https://.");
-            }
             None
         }
         // Its service has a socket that only root reaches
@@ -2828,6 +3207,120 @@ fn cli_join(invite: Invite) -> Option<CoreMainAction> {
             std::process::exit(1);
         }
         Err(err) => exit_with(&err, &server),
+    }
+}
+
+/// Why the server of a join waits for the administrator's word, and whether
+/// `--api` would make it count ([`vouched`]).
+fn waits_because(joined: &Joined, answered: &Console, asked: &Asked) -> (String, bool) {
+    let unknown = asked.key.as_ref().and_then(|_| unknown_address(joined, answered, asked));
+    let Some((what, address)) = unknown else {
+        return ("The join went over plain HTTP".to_owned(), false);
+    };
+    let plain = crate::server_rights::plain_address(&address).is_some();
+    let where_it_is = if Console::from_base(&address).is_some_and(|at| at.host == answered.host) {
+        "has more in it than a host and a port"
+    } else {
+        "is on another host than the link"
+    };
+    let why = format!("The key is right, but the server's {what} {} {where_it_is}", printable(&address));
+    (why, what == "API address" && plain)
+}
+
+/// What `--join` adds when the server waits for the administrator's word.
+/// `different`: another one was allowed here before. `right_key`: it has the key
+/// after `--key`.
+fn waiting_notice(why: &str, different: bool, right_key: bool) -> String {
+    let before = if different {
+        "This is a different server than the one that was allowed here before.\n"
+    } else {
+        ""
+    };
+    let script = if right_key {
+        ""
+    } else {
+        " In a script, add --key and the server's key to the command."
+    };
+    format!("\n{before}{why}, so the server can't manage this computer until an administrator allows it.{script}\n")
+}
+
+fn at_terminal() -> bool {
+    use std::io::{stdin, stdout, IsTerminal};
+    stdin().is_terminal() && stdout().is_terminal()
+}
+
+/// What an administrator does with the key they are shown after a join.
+const COMPARE_KEY: &str = "The console shows the server's key under Devices, Add devices, Manual setup. Compare the two.";
+
+/// The server and its key for the output of a join that asks nothing, as
+/// `--allow-server` shows them. "" for one that can't be shown plainly.
+fn server_to_compare(options: &HashMap<String, String>) -> String {
+    crate::server_rights::Shown::of(options)
+        .and_then(|shown| shown.hosts().map(|hosts| format!("Server: {hosts}\nKey: {}\n{COMPARE_KEY}\n", shown.key)))
+        .unwrap_or_default()
+}
+
+/// How long `--join` waits for the answer to its question.
+const ANSWER_WAIT: Duration = Duration::from_secs(120);
+
+/// Shows the administrator the server they joined, as `--allow-server` does,
+/// and asks once. False without a yes.
+fn allow_joined(options: &HashMap<String, String>) -> bool {
+    let shown = crate::server_rights::Shown::of(options);
+    let allowed = crate::core_main::allow_server(shown, |hosts, _, _| {
+        println!("{COMPARE_KEY}");
+        let question = if works_as_person() {
+            format!("Allow {hosts} to run tasks on this computer as the person who is signed in, and to set its password and settings?")
+        } else {
+            format!("Allow {hosts} to manage this computer and install software on it?")
+        };
+        println!("{question} Type y and press Enter. Anything else declines, and so does no answer in two minutes.");
+        said_yes(ANSWER_WAIT, || {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).ok().map(|_| line)
+        })
+    });
+    allowed.unwrap_or_else(|err| {
+        println!("{err}");
+        false
+    })
+}
+
+/// Whether the line that `read` waits for is a yes and comes in time. A program
+/// that runs in a hidden console has a terminal, and nobody who answers there.
+fn said_yes(wait: Duration, read: impl FnOnce() -> Option<String> + Send + 'static) -> bool {
+    let (tell, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tell.send(read());
+    });
+    let line = answer.recv_timeout(wait).ok().flatten().unwrap_or_default();
+    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// Whether the server's work runs as the person who is signed in: on Linux,
+/// where it doesn't manage the computer.
+#[cfg(target_os = "linux")]
+pub fn works_as_person() -> bool {
+    !crate::headless::ENABLED && !is_already_managed()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn works_as_person() -> bool {
+    false
+}
+
+/// What `--join` as root adds on a Linux computer that the server doesn't
+/// manage. `waits`: why the server isn't allowed yet ([`waits_because`]). `right_key`: it has the key
+/// after `--key`. `companion`: no link makes this one managed.
+fn unmanaged_notice(waits: Option<&str>, right_key: bool, companion: bool) -> String {
+    const LINK: &str = "(that takes a join link that starts with https://)";
+    match (waits, right_key) {
+        (Some(why), _) if companion => format!("{why}, so the server may not run tasks on this computer or set its password and settings yet."),
+        (Some(why), false) => format!("{why}, so the server doesn't manage this computer as root {LINK} and may not run tasks on it or set its password and settings yet."),
+        (Some(why), true) => format!("{why}, so the server may not run tasks on this computer or set its password and settings yet. It doesn't manage it as root either {LINK}."),
+        (None, _) if companion => String::new(),
+        (None, true) => format!("The key is right, so the server may run tasks on this computer as the person who is signed in, and set its password and settings, but it doesn't manage it as root {LINK}."),
+        (None, false) => format!("The server may run tasks on this computer as the person who is signed in, and set its password and settings, but it doesn't manage it as root {LINK}."),
     }
 }
 

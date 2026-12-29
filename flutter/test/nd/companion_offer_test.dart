@@ -9,6 +9,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show translate;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
+import 'package:flutter_hbb/companion/companion_install_notice.dart';
 import 'package:flutter_hbb/onboarding/onboarding_service.dart';
 import 'package:flutter_hbb/onboarding/quick_support_view.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -116,6 +117,31 @@ void main() {
             calls),
         size: _size);
     expect(find.text(tr('nd-qs-keep-title-nocompany')), findsOneWidget);
+  });
+
+  testWidgets('an install that ended with a No says so beside the offer',
+      (tester) async {
+    final calls = <String>[];
+    final why = tr('nd-install-cancelled');
+    final offered = _ended.copyWith(offerCompanion: true);
+    await pumpScreen(tester, _screen(offered, calls), size: _size);
+    expect(find.text(why), findsNothing);
+    await pumpScreen(
+        tester, _screen(offered.copyWith(companionNotInstalled: why), calls),
+        size: _size);
+    expect(find.text(why), findsOneWidget);
+    // The offer stays
+    await tester.tap(find.byKey(const ValueKey('qs-keep-install')));
+    expect(calls, ['install']);
+
+    // The same in the window of the package that isn't installed
+    await pumpScreen(
+        tester,
+        CompanionInstallNotice(
+            offer: CompanionInstall.install, notInstalled: why),
+        size: _size);
+    expect(find.text(why), findsOneWidget);
+    expect(find.byKey(const ValueKey('rcv-install')), findsOneWidget);
   });
 
   testWidgets('the service passes Install to the core', (tester) async {

@@ -2240,11 +2240,43 @@ pub fn install_me(
     // Install in its window does (neodeskapp/neodesk#805); a setup file with
     // a join invite hands on the invite's server as the MSI's SERVER= does
     // (neodeskapp/neodesk#437). An installed Companion keeps the file it has
-    let files: Vec<(&str, String)> = crate::onboard::install_time_file(installed_companion_file()?)
+    let (file, here) = file_of_this_install()?;
+    // Nobody would see the question of a silent install
+    let asks = !silent
+        && file.as_ref().is_some_and(|file| crate::onboard::install_asks_about_server(&file.key, here));
+    let files: Vec<(&str, String)> = file
         .map(|file| (crate::onboard::install_file::FILE_NAME, file.render()))
         .into_iter()
         .collect();
-    install_me_with(options, path, silent, debug, firewall_rules, &files)
+    install_me_with(options, path, silent, debug, firewall_rules, &files, asks)
+}
+
+/// The install-time file that an install of this program writes now, and
+/// whether a Companion is installed already.
+fn file_of_this_install() -> ResultType<(Option<crate::onboard::install_file::InstallFile>, bool)> {
+    let installed = installed_companion_file()?;
+    let here = installed.is_some();
+    Ok((crate::onboard::install_time_file(installed, here && is_left_over()), here))
+}
+
+/// Whether the Companion that this install makes waits for an administrator
+/// (onboard/mod.rs waits_for_administrator), for the page before it.
+pub fn install_makes_it_wait() -> bool {
+    file_of_this_install().is_ok_and(|(file, _)| file.is_some_and(|file| !file.invited.is_empty()))
+}
+
+/// Whether only the folder of the app is there, under its name or the one
+/// before the rename: no service, and no entry in the list of apps.
+fn is_left_over() -> bool {
+    let app = crate::get_app_name();
+    let old = hbb_common::config::app_rename::old_app_name(&app);
+    !std::iter::once(app.as_str()).chain(old).any(|name| {
+        service_exists(name)
+            || [get_subkey(name, false), get_subkey(name, true)]
+                .iter()
+                .any(|subkey| !get_reg_of(subkey, "UninstallString").is_empty())
+            || !matches!(msi_registry::find_product_code(name), Ok(None))
+    })
 }
 
 /// The commands that write `files` (name and text) into the install folder
@@ -2271,7 +2303,8 @@ fn install_folder_file_commands(files: &[(&str, String)], path: &str) -> ResultT
 
 /// [`install_me`] with `files` (name and text) written into the install
 /// folder before the service starts: the Companion's install-time file of
-/// the offer after quick support.
+/// the offer after quick support. `asks`: the administrator has to allow the
+/// server in that file first.
 fn install_me_with(
     options: &str,
     path: String,
@@ -2279,6 +2312,7 @@ fn install_me_with(
     debug: bool,
     firewall_rules: Option<bool>,
     files: &[(&str, String)],
+    asks: bool,
 ) -> ResultType<()> {
     // MSI and EXE installations use different registry layouts, so MSI-to-EXE upgrades are not supported.
     let (installed_subkey, _, _, previous_exe) = get_install_info();
@@ -2398,6 +2432,15 @@ if exist \"{tmp_path}\\{app_name} Tray.lnk\" del /f /q \"{tmp_path}\\{app_name} 
     let mut files = files.to_vec();
     files.extend(import_file());
     let extra_files = install_folder_file_commands(&files, &path)?;
+    let server_file = files.iter().position(|(name, _)| *name == crate::onboard::install_file::FILE_NAME);
+    let ask = match server_file.filter(|_| asks) {
+        // The file the script installs, which nobody without rights can change
+        Some(at) => install_commands::ask_about_server(
+            &src_exe,
+            installer_shell::path_for_cmd_environment(extra_files.files[at].path())?,
+        ),
+        None => String::new(),
+    };
 
     // Desktop's install-time file (a setup file's join invite) presets the
     // server in this config too, as the license below does, so the window
@@ -2470,7 +2513,8 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
     let import_config = if SERVICE_IMPORTS { String::new() } else { get_import_config(&exe) };
     let remove_renamed = remove_renamed_install_commands(&path);
     let cmds = install_commands::install_script(&install_commands::InstallSteps {
-        uninstall_str: &uninstall_str,
+        // The question comes before the first change
+        uninstall_str: &format!("{ask}{uninstall_str}"),
         path: &path,
         remove_renamed: &remove_renamed,
         copy_exe: &copy_exe,
@@ -2517,7 +2561,9 @@ copy /Y \"{tmp_path}\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\
         },
         debug,
         "install",
-        silent.then_some(ELEVATED_SILENT_INSTALL_LIMIT),
+        // The Companion's install after quick support is silent and asks all the
+        // same (install_companion_from): the question waits for a person
+        (silent && !asks).then_some(ELEVATED_SILENT_INSTALL_LIMIT),
     )?;
     log_unwritten_version();
     install_progress::script_done();
@@ -5643,7 +5689,8 @@ pub fn ask_to_allow_server(hosts: &str, key: &str, confirmed: bool, leaves: Opti
     let text = wide_string(&text);
     let caption = wide_string(&crate::own_name::output_box_caption());
     let icon = if confirmed { MB_ICONQUESTION } else { MB_ICONWARNING };
-    let kind = MB_YESNO | icon | MB_DEFBUTTON2 | MB_SETFOREGROUND;
+    // In front also when an install script starts it, which has no window
+    let kind = MB_YESNO | icon | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST;
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), kind) == IDYES }
 }
 
@@ -6627,8 +6674,9 @@ pub fn install_exe_of(app_name: &str) -> PathBuf {
 /// client, as the Companion of the offer after quick support. The request
 /// is the install-time file the quick support app wrote; it goes into the
 /// install folder with the admission and without anything else that admits
-/// a computer.
-pub fn install_companion_from(request: &str) -> ResultType<()> {
+/// a computer. `asks`: the session's server was reached over plain HTTP, so the
+/// administrator is asked about it.
+pub fn install_companion_from(request: &str, asks: bool) -> ResultType<()> {
     let text = fs::read_to_string(request)?;
     fs::remove_file(request).ok();
     let Some(file) = crate::onboard::install_file::offer_request(&text) else {
@@ -6641,6 +6689,7 @@ pub fn install_companion_from(request: &str) -> ResultType<()> {
         false,
         None,
         &[(crate::onboard::install_file::FILE_NAME, file.render())],
+        asks,
     )
 }
 

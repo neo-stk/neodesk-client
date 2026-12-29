@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
+import 'package:flutter_hbb/onboarding/onboarding_service.dart';
 import 'package:flutter_hbb/common/nd_format.dart';
 
 /// The steps of an exe install, in the order the install page shows them
@@ -47,6 +48,36 @@ class InstalledStanding {
       return null;
     }
   }
+}
+
+/// Whether the computer joins the server of a setup file's invite after the
+/// install. A profile that still has a server from before reads as joined; a
+/// Companion that [waits] joins the invite's all the same.
+bool _joinsAfter(OnboardingState st, bool waits) =>
+    (st.server ?? '').trim().isNotEmpty &&
+    (waits || st.phase != OnboardingPhase.joined);
+
+/// What happens after the install, in [st]. [waits]: it makes the Companion of
+/// an invite, whose server waits for an administrator. One that is installed
+/// already, or a package with a server of its own, doesn't.
+String installLead(OnboardingState st, {required bool waits}) {
+  if (!_joinsAfter(st, waits)) return tr('nd-install-lead');
+  final company = (st.company ?? '').trim();
+  final server = st.server!.trim();
+  if (waits) return tr('nd-install-lead-managed', [server]);
+  // Without a company name the server is named once.
+  return company.isNotEmpty
+      ? tr('nd-install-lead-join', [company, server])
+      : tr('nd-install-lead-join-server', [server]);
+}
+
+/// While installing: how long, and the server the computer joins right after;
+/// null when it joins none.
+String? installingLeadOf(OnboardingState st, {required bool waits}) {
+  if (!_joinsAfter(st, waits)) return null;
+  final company = (st.company ?? '').trim();
+  return tr('nd-install-installing-join',
+      [company.isNotEmpty ? company : st.server!.trim()]);
 }
 
 /// The install page (DESIGN.md, Install): one Install button, the options

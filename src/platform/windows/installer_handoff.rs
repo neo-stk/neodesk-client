@@ -46,6 +46,18 @@ impl InstallCommandScript {
     }
 }
 
+/// The administrator said no to the question about the server.
+#[derive(Debug)]
+pub(super) struct ServerDeclined;
+
+impl std::fmt::Display for ServerDeclined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the administrator didn't allow the server")
+    }
+}
+
+impl std::error::Error for ServerDeclined {}
+
 /// Whether the person said no to Windows' prompt.
 fn is_declined(err: &hbb_common::anyhow::Error) -> bool {
     err.downcast_ref::<windows::core::Error>()
@@ -194,6 +206,9 @@ pub(super) fn run_cmds_within(
         }
         bail!(failure_text(&reason));
     }
+    if exit_code == install_commands::SERVER_DECLINED {
+        return Err(ServerDeclined.into());
+    }
     if exit_code != 0 {
         bail!(failure_text(&format!(
             "{tip}, exit code {exit_code}: {}",
@@ -313,6 +328,42 @@ mod tests {
         let missing = ByScript { done: true, error: Some(install_commands::PROGRAM_NOT_THERE) };
         assert_eq!((gone.0, gone.2), (Some(missing), true), "exit code {:#x}", gone.1);
         assert!(waited.as_secs() < 20, "waited {waited:?} for a program that is gone");
+    }
+
+    /// Through cmd.exe: only a yes about the server lets the install begin.
+    #[test]
+    fn an_install_begins_after_a_yes_about_its_server() {
+        use install_commands::{ask_about_server, by_script, SERVER_DECLINED};
+        let root = std::env::temp_dir().join(format!("neodesk-ask-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let marker = root.join("installed");
+        let cmd = get_system_executable(CMD_RELATIVE_PATH).unwrap();
+        let step = ask_about_server(r"C:\Some Folder\neodesk.exe", r"C:\Other Folder\file.tmp");
+        let call = r#""C:\Some Folder\neodesk.exe" --ask-about-server "C:\Other Folder\file.tmp""#;
+        assert!(step.starts_with(call), "{step}");
+        let run = |program: &str| {
+            let commands = format!("{}echo done> \"{}\"", step.replace(call, program), marker.display());
+            let path = root.join(format!("{}.bat", uuid::Uuid::new_v4()));
+            let mut script = write_install_script(commands.into(), &path).unwrap();
+            super::super::installer_files::tests::release_copy_fixture(&mut script.file);
+            let code = run_script(&mut script).status.code().unwrap() as u32;
+            (code, fs::remove_file(&marker).is_ok())
+        };
+        let answers = |code: i32| format!("\"{}\" /d /c exit {code}", cmd.display());
+        // No, a crash, and a program that is gone
+        let gone = format!("\"{}\"", root.join("gone.exe").display());
+        let refused = [answers(1), answers(-1073741819), gone].map(|program| run(&program));
+        let agreed = run(&answers(0));
+        fs::remove_dir_all(&root).ok();
+        assert_eq!(refused, [(SERVER_DECLINED, false); 3]);
+        assert_eq!(agreed, (0, true));
+        assert_eq!(by_script(SERVER_DECLINED), None);
+        // The windows tell the two questions apart by their errors
+        use super::super::install_progress::{is_cancelled, is_server_declined};
+        let windows = windows::core::Error::from(ERROR_CANCELLED).to_string();
+        let server = hbb_common::anyhow::Error::from(ServerDeclined).to_string();
+        assert!(is_cancelled(&windows) && !is_server_declined(&windows), "{windows}");
+        assert!(is_server_declined(&server) && !is_cancelled(&server), "{server}");
     }
 
     /// A silent install stops waiting after its limit while the script goes on.

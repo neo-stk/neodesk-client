@@ -158,6 +158,10 @@ fn app_capabilities() -> Vec<&'static str> {
     if config::is_remote_connection_mode_controlled() {
         capabilities.push("connection-mode.remote-control");
     }
+    // Has the switch for the idle time, which a policy may set
+    if crate::idle_time::capable() {
+        capabilities.push(crate::idle_time::CAPABILITY);
+    }
     // Takes the wazuh_agent fleet task with all its actions and reports
     // its agent: a client with full rights on a system the job runs on
     // (docs/wazuh-agent-job.md)
@@ -170,6 +174,9 @@ fn app_capabilities() -> Vec<&'static str> {
     // The device response actions it carries out (response/mod.rs)
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     capabilities.extend(crate::response::capabilities());
+    // Takes "Update now": NeoDesk Headless where it updates itself
+    #[cfg(any(target_os = "linux", windows))]
+    capabilities.extend(crate::updater::headless::update_now_capability());
     // Incoming-only restricts the connection direction, not the features
     // available after an approved operator session.
     capabilities
@@ -191,6 +198,12 @@ pub fn device_identity_fields() -> Value {
         let fleet = crate::fleet::device_identity();
         out["companion"] = serde_json::json!(fleet.companion);
         out["fleet_admin"] = serde_json::json!(fleet.admin);
+        // The console says why it has no unattended access, password or tasks
+        // here yet, and what helps. A server from before it reads `companion`
+        // alone, and leaves the computer out of tasks as one that only joined
+        if crate::onboard::waits_for_administrator() {
+            out["waits_for_administrator"] = Value::Bool(true);
+        }
     }
     #[cfg(not(any(
         windows,

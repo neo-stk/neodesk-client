@@ -13,11 +13,14 @@ itself (allow-headless-auto-update) ends then, and what this installs stays.
 
   .\install.ps1                                      install or update
   .\install.ps1 -FirewallRules 1                     add Windows firewall rules
-  .\install.ps1 -Join "<invite link or code>" [-ShellUser <account>] [-AllowRootShell]
+  .\install.ps1 -Join "<invite link or code>" [-Key <key> [-Api <url>]] [-ShellUser <account>] [-AllowRootShell]
   .\install.ps1 -Enroll -Server <host[:port]> -Key <key> -Token <token> [-Api <url>] [-Group <folder>] [-ShellUser <account>]
   .\install.ps1 -Uninstall [-KeepData]
 
 Without -ShellUser the shell runs as the account that runs this script.
+With an invite link and -Key a join counts only at the server with this key;
+a script needs it for a server without HTTPS, and -Api when the server's API
+address is on another host than the link.
 Headless creates no firewall rules by default. On an update, leaving
 -FirewallRules out keeps the previous choice. Use 0 to skip or remove the rules.
 With 1, NeoDesk and the updater it runs from a folder of its own get through.
@@ -30,9 +33,9 @@ param(
     [Parameter(ParameterSetName = 'Join', Mandatory = $true)][string]$Join,
     [Parameter(ParameterSetName = 'Enroll', Mandatory = $true)][switch]$Enroll,
     [Parameter(ParameterSetName = 'Enroll', Mandatory = $true)][string]$Server,
-    [Parameter(ParameterSetName = 'Enroll', Mandatory = $true)][string]$Key,
+    [Parameter(ParameterSetName = 'Install')][Parameter(ParameterSetName = 'Join')][Parameter(ParameterSetName = 'Enroll', Mandatory = $true)][string]$Key,
     [Parameter(ParameterSetName = 'Enroll', Mandatory = $true)][string]$Token,
-    [Parameter(ParameterSetName = 'Enroll')][string]$Api,
+    [Parameter(ParameterSetName = 'Install')][Parameter(ParameterSetName = 'Join')][Parameter(ParameterSetName = 'Enroll')][string]$Api,
     [Parameter(ParameterSetName = 'Enroll')][string]$Group,
     [Parameter(ParameterSetName = 'Join')][Parameter(ParameterSetName = 'Enroll')][string]$ShellUser,
     [Parameter(ParameterSetName = 'Join')][Parameter(ParameterSetName = 'Enroll')][switch]$AllowRootShell,
@@ -43,6 +46,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (($Key -or $Api) -and $PSCmdlet.ParameterSetName -eq 'Install') {
+    Write-Error '-Key and -Api go with -Join <invite link or code>, or with -Enroll, -Server and -Token.'
+    exit 1
+}
 $service = 'NeoDesk Headless'
 # The 64-bit Program Files, also from a 32-bit PowerShell, whose
 # ProgramFiles is "Program Files (x86)"
@@ -278,8 +285,13 @@ $shell = @()
 if ($ShellUser) { $shell += @('--shell-user', $ShellUser) }
 if ($AllowRootShell) { $shell += '--allow-root-shell' }
 
+# What the program says as an error doesn't end this script before its exit code
+$ErrorActionPreference = 'Continue'
 if ($Join) {
-    & $exe --join $Join @shell
+    $joinArgs = @('--join', $Join)
+    if ($Key) { $joinArgs += @('--key', $Key) }
+    if ($Api) { $joinArgs += @('--api', $Api) }
+    & $exe @joinArgs @shell
     exit $LASTEXITCODE
 }
 if ($Enroll) {

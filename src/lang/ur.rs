@@ -1319,6 +1319,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:nd-set-row-print-without-asking", "منتخب پرنٹر پر فوراً پرنٹ کریں۔"),
         ("nd-set-row-share-app-activity-with-the-server", "ایپ کی سرگرمی سرور کے ساتھ شیئر کریں"),
         ("nd-desc:nd-set-row-share-app-activity-with-the-server", "کنسول میں رپورٹس کے لیے سرور کو بتاتا ہے کہ کون سے پروگرام استعمال ہو رہے ہیں۔"),
+        ("nd-set-row-share-idle-time-with-the-server", "غیر فعال وقت سرور کے ساتھ شیئر کریں"),
+        ("nd-desc:nd-set-row-share-idle-time-with-the-server", "کنسول میں الرٹس کے لیے سرور کو بتاتا ہے کہ کی بورڈ یا ماؤس آخری بار کتنی دیر پہلے استعمال ہوا تھا۔"),
+        ("nd-set-idle-moved", "بند کر دیا گیا، کیونکہ یہ کمپیوٹر دوسرے سرور پر چلا گیا۔"),
         ("nd-install-title", "NeoDesk انسٹال کریں"),
         ("nd-install-lead-join", "انسٹال ہونے کے بعد یہ کمپیوٹر {} ({}) میں شامل ہو جائے گا۔ پھر NeoDesk، Windows کے ساتھ شروع ہوگا۔"),
         ("nd-install-lead", "پھر NeoDesk، Windows کے ساتھ شروع ہوگا، تاکہ آپ کی اجازت سے دوسرے اس کمپیوٹر تک پہنچ سکیں۔"),
@@ -1377,6 +1380,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-step-service", "Windows کے ساتھ شروع ہونے والی سروس سیٹ اپ ہو رہی ہے"),
         ("nd-install-step-starting", "NeoDesk شروع ہو رہا ہے"),
         ("nd-install-cancelled", "Windows کو اجازت نہیں ملی، اس لیے کچھ انسٹال نہیں ہوا۔ \"انسٹال کریں\" پر کلک کریں اور جب Windows پوچھے تو \"ہاں\" منتخب کریں۔"),
+        ("nd-install-server-declined", "کچھ انسٹال نہیں ہوا، کیونکہ سرور کو اجازت نہیں دی گئی۔"),
         ("nd-install-lead-join-server", "انسٹال ہونے کے بعد یہ کمپیوٹر {} میں شامل ہو جائے گا۔ پھر NeoDesk، Windows کے ساتھ شروع ہوگا۔"),
         ("nd-update-title", "NeoDesk اپ ڈیٹ کریں"),
         ("nd-update-lead", "اس کمپیوٹر پر NeoDesk {} انسٹال ہے۔ یہ فائل اسے {} پر اپ ڈیٹ کرتی ہے۔ کمپیوٹر کی ID، کلید، پاس ورڈ اور ترتیبات وہی رہتی ہیں۔"),
@@ -1622,6 +1626,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-unattended-off", "آپ کے IT نے اس کمپیوٹر کے لیے بغیر نگرانی رسائی بند کر دی ہے، اس لیے اس کا مستقل پاس ورڈ کسی کو اندر نہیں آنے دیتا۔ ایک بار کا پاس ورڈ اور یہاں ہر سیشن قبول کرنا اب بھی کام کرتے ہیں۔"),
         ("nd-rcv-unattended", "آپ کی سپورٹ ٹیم آپ سے پوچھے بغیر اس کمپیوٹر سے کنیکٹ ہو سکتی ہے۔"),
         ("nd-rcv-unattended-when", "آپ کی سپورٹ ٹیم {} آپ سے پوچھے بغیر اس کمپیوٹر سے کنیکٹ ہو سکتی ہے۔"),
+        ("nd-rcv-shares-idle", "یہ کمپیوٹر آپ کی سپورٹ ٹیم کو بتاتا ہے کہ کتنی دیر سے کسی نے اسے استعمال نہیں کیا۔"),
+        ("nd-rcv-shares-apps", "یہ کمپیوٹر آپ کی سپورٹ ٹیم کو بتاتا ہے کہ کون سے پروگرام استعمال ہو رہے ہیں۔"),
         ("nd-rcv-range", "{} تا {}"),
         ("nd-day-mon", "پیر"),
         ("nd-day-tue", "منگل"),
@@ -1672,6 +1678,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Keyboard mode", "کی بورڈ موڈ"),
         ("The other computer can't show your pointer.", "دوسرا کمپیوٹر آپ کا کرسر نہیں دکھا سکتا۔"),
         ("The other computer can't show your pointer. On Linux it needs the library libxkbcommon-x11.", "دوسرا کمپیوٹر آپ کا کرسر نہیں دکھا سکتا۔ Linux پر اسے libxkbcommon-x11 لائبریری چاہیے۔"),
+        ("nd-install-lead-managed", "انسٹال ہونے کے بعد یہ کمپیوٹر {} میں شامل ہو جائے گا۔ پھر وہ سرور یہاں NeoDesk کے اصول طے کرتا ہے۔ آپ کے بغیر کنیکٹ ہونے، پاس ورڈ سیٹ کرنے یا کام چلانے کے لیے پہلے اس کمپیوٹر پر ایک ایڈمنسٹریٹر کی ہاں درکار ہے۔ NeoDesk، Windows کے ساتھ شروع ہوتا ہے۔"),
+        ("nd-rcv-waits", "یہ سرور اس کمپیوٹر پر NeoDesk کے اصول طے کرتا ہے، لیکن آپ کے بغیر کنیکٹ ہونا، پاس ورڈ سیٹ کرنا یا کام چلانا صرف تب کر سکتا ہے جب کوئی ایڈمنسٹریٹر یہاں \"اجازت دیں\" منتخب کرے۔"),
     ].iter().cloned().collect();
 }
 

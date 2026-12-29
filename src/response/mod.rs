@@ -154,10 +154,15 @@ fn me() -> Me {
 }
 
 /// Whether this app takes response actions at all: not an incoming-only
-/// app that isn't the installed Companion (its telemetry commands are
+/// app that isn't the installed Companion with an allowed server (its telemetry commands are
 /// restricted the same way).
 fn takes_actions() -> bool {
-    !hbb_common::config::is_incoming_only() || crate::onboard::is_installed_companion()
+    takes_actions_in(hbb_common::config::is_incoming_only())
+}
+
+/// [`takes_actions`] for whether the app is `incoming_only`.
+pub(crate) fn takes_actions_in(incoming_only: bool) -> bool {
+    !incoming_only || crate::onboard::is_allowed_companion()
 }
 
 /// What decides the capabilities: the system, the rights of the process

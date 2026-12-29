@@ -316,7 +316,9 @@ class OnboardingState {
     this.offerCompanion = false,
     this.companionInstalling = false,
     this.companionInstall = CompanionInstall.none,
+    this.companionNotInstalled = '',
     this.unattended,
+    this.waitsForAdministrator = false,
   });
 
   final OnboardingPhase phase;
@@ -398,9 +400,18 @@ class OnboardingState {
   /// runs without being installed.
   final CompanionInstall companionInstall;
 
+  /// Why the last Install installed nothing, in the person's language; empty
+  /// otherwise.
+  final String companionNotInstalled;
+
   /// The installed Companion: staff may connect without asking (A279), at
   /// any time or on [UnattendedAccess.schedule]; null when they can't.
   final UnattendedAccess? unattended;
+
+  /// The installed Companion of a setup file's invite: its server connects
+  /// without the person, sets a password and runs tasks only once an
+  /// administrator allowed it on this computer.
+  final bool waitsForAdministrator;
 
   /// How long the session took, once it ended.
   Duration? get sessionLength =>
@@ -438,7 +449,9 @@ class OnboardingState {
     bool? offerCompanion,
     bool? companionInstalling,
     CompanionInstall? companionInstall,
+    String? companionNotInstalled,
     UnattendedAccess? unattended,
+    bool? waitsForAdministrator,
   }) =>
       OnboardingState(
         phase: phase ?? this.phase,
@@ -469,7 +482,11 @@ class OnboardingState {
         offerCompanion: offerCompanion ?? this.offerCompanion,
         companionInstalling: companionInstalling ?? this.companionInstalling,
         companionInstall: companionInstall ?? this.companionInstall,
+        companionNotInstalled:
+            companionNotInstalled ?? this.companionNotInstalled,
         unattended: unattended ?? this.unattended,
+        waitsForAdministrator:
+            waitsForAdministrator ?? this.waitsForAdministrator,
       );
 
   /// The supporter's first name for the short lines; the full name when the
