@@ -2637,7 +2637,8 @@ fn the_companion_of_an_invite_waits_for_an_administrator() {
     use crate::hbbs_http::sync::{OPTION_SERVER_MANAGED, OPTION_SERVER_MANAGED_OWN, OPTION_UPDATE_CHANNEL};
     set("allow-auto-update", "N");
     set(OPTION_UPDATE_CHANNEL, "beta");
-    set(OPTION_SERVER_MANAGED, &format!("allow-auto-update,{OPTION_UPDATE_CHANNEL}"));
+    set(crate::idle_time::OPTION, "Y");
+    set(OPTION_SERVER_MANAGED, &format!("allow-auto-update,{},{OPTION_UPDATE_CHANNEL}", crate::idle_time::OPTION));
     set(OPTION_SERVER_MANAGED_OWN, r#"{"allow-auto-update":"Y"}"#);
     companion::adopt(made());
     assert!(super::is_installed_companion() && super::relay_only());
@@ -2663,8 +2664,8 @@ fn the_companion_of_an_invite_waits_for_an_administrator() {
     };
     start();
     assert_eq!(Config::get_option(OPTION), OPEN);
-    let own = ["allow-auto-update", OPTION_UPDATE_CHANNEL, OPTION_SERVER_MANAGED].map(Config::get_option);
-    assert_eq!(own, ["Y", "", ""], "what the server had set stays without its word");
+    let own = ["allow-auto-update", OPTION_UPDATE_CHANNEL, crate::idle_time::OPTION, OPTION_SERVER_MANAGED].map(Config::get_option);
+    assert_eq!(own, ["Y", "", "", ""], "what the server had set stays without its word");
     waits("the first start");
     // Its own server's support links, once the file follows the join
     assert!(!companion::takes_link_of("desk.example.com"));
