@@ -976,14 +976,28 @@ pub fn note_file_transfer(to_this_computer: bool, path: &str, files: &[(String, 
 
 /// The state as JSON for the UI, with `inputActive` and `quickSupport`. In
 /// the installed Companion's window it is the state of the session in the
-/// service.
+/// service, and of a join, which runs in the window ([`shown_in_window`]).
 pub fn state_json() -> String {
     if companion::forwards_to_service() {
         if let Some(state) = companion::ask_service(json!({ "do": "state" })) {
-            return state.to_string();
+            return shown_in_window(state, &STATE.get()).to_string();
         }
     }
     local_state_json()
+}
+
+/// What the installed Companion's window shows: the state of its `service`,
+/// with the window's `own` join in it while the service has no session. Only
+/// a join counts: the window's own phase of a session it started stays behind
+/// when the service ends that session.
+fn shown_in_window(mut service: Value, own: &State) -> Value {
+    let joins = matches!(own.phase, Phase::Joining | Phase::Joined | Phase::JoinFailed);
+    if joins && service["phase"] == json!(Phase::NotSetUp) {
+        if let (Some(shown), Ok(Value::Object(own))) = (service.as_object_mut(), serde_json::to_value(own)) {
+            shown.extend(own);
+        }
+    }
+    service
 }
 
 /// The state of this process as JSON.
