@@ -563,7 +563,7 @@ async fn start_hbbs_sync_async() {
                 }
                 if text.is_some() {
                     let sealed = answer.as_ref().filter(|answer| answer.sealed);
-                    idle_time_taken.note(sealed.map(|answer| &answer.sealed_only), &url, &server_key);
+                    idle_time_taken.note(use_secure_request, sealed.map(|answer| &answer.sealed_only), &url, &server_key);
                     // A command's expiry counts from here
                     let arrived = std::time::Instant::now();
                     if let Some(answer) = answer {

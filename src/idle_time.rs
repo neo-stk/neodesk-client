@@ -105,12 +105,18 @@ pub fn keep(incoming: &mut HashMap<String, String>, current: &HashMap<String, St
 
 /// The server that takes the value, by the address and the key it answered
 /// under. Not kept over a restart: the next sealed answer says it again.
+/// Only a heartbeat that has something to seal is answered with it. The
+/// ones between two reports are plain on Desktop and change nothing.
 #[derive(Default)]
 pub struct Taken(Option<(String, String)>);
 
 impl Taken {
-    /// `sealed` are the fields of a sealed answer, None for any other one.
-    pub fn note(&mut self, sealed: Option<&HashMap<String, Value>>, url: &str, key: &str) {
+    /// `asked_sealed` is whether the heartbeat was one to seal, `sealed` are
+    /// the fields of a sealed answer, None for any other one.
+    pub fn note(&mut self, asked_sealed: bool, sealed: Option<&HashMap<String, Value>>, url: &str, key: &str) {
+        if !asked_sealed {
+            return;
+        }
         let taken = sealed.map_or(false, |fields| {
             fields.get(TAKEN_FIELD) == Some(&Value::Bool(true))
         });
@@ -287,16 +293,31 @@ mod tests {
         let sealed = |value: Value| HashMap::from([(TAKEN_FIELD.to_owned(), value)]);
         let mut taken = Taken::default();
         assert!(!taken.by("https://a/api/heartbeat", "A"));
-        taken.note(Some(&sealed(json!(true))), "https://a/api/heartbeat", "A");
+        taken.note(true, Some(&sealed(json!(true))), "https://a/api/heartbeat", "A");
         assert!(taken.by("https://a/api/heartbeat", "A"));
         assert!(!taken.by("https://b/api/heartbeat", "A"), "another address");
         assert!(!taken.by("https://a/api/heartbeat", "B"), "another server");
-        taken.note(None, "https://a/api/heartbeat", "A");
+        taken.note(true, None, "https://a/api/heartbeat", "A");
         assert!(!taken.by("https://a/api/heartbeat", "A"), "an answer that isn't sealed");
         for not in [Some(sealed(json!("true"))), Some(HashMap::new())] {
-            taken.note(not.as_ref(), "https://a/api/heartbeat", "A");
+            taken.note(true, not.as_ref(), "https://a/api/heartbeat", "A");
             assert!(!taken.by("https://a/api/heartbeat", "A"));
         }
+    }
+
+    /// Report, plain heartbeats, report: the second one may have the value.
+    #[test]
+    fn a_plain_heartbeat_between_two_reports_changes_nothing() {
+        let (url, key) = ("https://a/api/heartbeat", "A");
+        let says_so = HashMap::from([(TAKEN_FIELD.to_owned(), json!(true))]);
+        let mut taken = Taken::default();
+        taken.note(false, Some(&says_so), url, key);
+        assert!(!taken.by(url, key), "nobody asked");
+        taken.note(true, Some(&says_so), url, key);
+        for _ in 0..5 {
+            taken.note(false, None, url, key);
+        }
+        assert!(taken.by(url, key));
     }
 
     #[test]
