@@ -115,6 +115,7 @@ NOT_TEXT = {
     "nd-org-shell": "headless.rs OPTION_ORG_SHELL, the shell rules of the organization's policy",
     "nd-install-preset": "onboard/companion.rs PRESET_TAKEN",
     "nd-trusted-secret": "client.rs peer-config option, the caller's trusted-device secret for this device (#1298)",
+    "nd-idle-server": "idle_time.rs SERVER_OPTION, the server the person's yes to idle time is for",
     "nd-audit-file": "hbbs_http/sync.rs OPTION_AUDIT_FILE, the device audit file switch",
     "nd-audit-file-names": "hbbs_http/sync.rs OPTION_AUDIT_FILE_NAMES, file names in that file",
     "nd-companion-just-installed": "onboard/mod.rs OPTION_JUST_INSTALLED, local option",

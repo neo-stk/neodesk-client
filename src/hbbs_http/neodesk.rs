@@ -158,6 +158,10 @@ fn app_capabilities() -> Vec<&'static str> {
     if config::is_remote_connection_mode_controlled() {
         capabilities.push("connection-mode.remote-control");
     }
+    // Has the switch for the idle time, which a policy may set
+    if crate::idle_time::capable() {
+        capabilities.push(crate::idle_time::CAPABILITY);
+    }
     // Takes the wazuh_agent fleet task with all its actions and reports
     // its agent: a client with full rights on a system the job runs on
     // (docs/wazuh-agent-job.md)

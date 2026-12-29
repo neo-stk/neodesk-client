@@ -34,6 +34,7 @@ pub const LOCKED_OPTIONS: &[&str] = &[
     "privacy-mode-impl-key",
     "allow-remote-config-modification",
     "telemetry-activity-enabled",
+    "telemetry-idle-enabled",
     // Security: Password
     "approve-mode",
     "verification-method",
