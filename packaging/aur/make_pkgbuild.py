@@ -117,6 +117,18 @@ post_remove() {
   fi
   rm -f /etc/neodesk/service-key || :
   rmdir /etc/neodesk 2>/dev/null || :
+  # Lift the isolation when no NeoDesk program is left, as the deb's postrm
+  # does: pre_remove's --lift-resource-rules can't run when the program is
+  # broken (a missing library after a partial upgrade), so the live table, the
+  # boot script and the isolation unit go here too, and the enable link with it.
+  if [ ! -x /usr/share/neodesk/neodesk ] && [ ! -x /usr/bin/neodesk ]; then
+    command -v nft >/dev/null 2>&1 && nft delete table inet neodesk_isolation 2>/dev/null || true
+    rm -f /var/lib/neodesk-isolation/isolation.nft || true
+    rmdir /var/lib/neodesk-isolation 2>/dev/null || true
+    systemctl disable neodesk-isolation >/dev/null 2>&1 || true
+    rm -f /usr/lib/systemd/system/neodesk-isolation.service || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
 }
 """
 
