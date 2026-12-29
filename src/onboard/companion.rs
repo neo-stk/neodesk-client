@@ -868,16 +868,25 @@ pub fn apply_policy(answer: &Value) {
             resolved.allow_uninstall
         );
     }
-    // A session sets its own way in and puts these back when it ends
-    if !SESSION.load(Ordering::Relaxed) {
-        let console_password = crate::nd_device_password::console_password_active();
-        for (key, value) in companion_policy::connection_options_with(console_password) {
-            if Config::get_option(key) != value {
-                Config::set_option(key.to_owned(), value.to_owned());
-            }
+    apply_connection_options();
+    follow_uninstall();
+}
+
+/// Sets how a caller gets in to match the console password in force now: a
+/// password the server's console set lets a caller in without the person's
+/// click; without one it stays the click and a temporary password. A running
+/// session sets its own way in and puts these back when it ends, so this
+/// leaves the options untouched while a session is on.
+pub fn apply_connection_options() {
+    if SESSION.load(Ordering::Relaxed) {
+        return;
+    }
+    let console_password = crate::nd_device_password::console_password_active();
+    for (key, value) in companion_policy::connection_options_with(console_password) {
+        if Config::get_option(key) != value {
+            Config::set_option(key.to_owned(), value.to_owned());
         }
     }
-    follow_uninstall();
 }
 
 /// Lets the person remove the app or not, as the policy applied last says. A
