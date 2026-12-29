@@ -6,12 +6,12 @@
 //! can set up NeoDesk in the app. Such a server gets the screen, the
 //! keyboard and the mouse, and learns how the computer is doing. Tasks, files
 //! and the device password, whoever a task runs as, it gets once an
-//! administrator allowed it: by setting the
-//! server (the command line, an installer, a window with administrator
-//! rights), or afterwards with `--allow-server` or the button on the Server
-//! page. The unlock PIN and an unlocked page don't count, as those run as the
-//! person. Nor does another change of an administrator: whoever sets the
-//! server says so ([`SET_KEY`]).
+//! administrator allowed it: by setting the server (the command line, an
+//! installer, a window with administrator rights, a yes to the question of
+//! companion_move.rs), or afterwards with `--allow-server` or the button on
+//! the Server page. The unlock PIN and an unlocked page don't count, as those
+//! run as the person. Nor does another change of an administrator: whoever
+//! sets the server says so ([`SET_KEY`]).
 //!
 //! The service keeps the public key of the server that was allowed in
 //! [`OPTION`], which no other process can write (`keep`, as for
@@ -286,21 +286,37 @@ impl Shown {
         if !is_key(&self.key) {
             return None;
         }
-        let api = real_host(&self.api)?;
-        let id_server = match self.id_server.contains("://") {
-            true => real_host(&self.id_server)?,
-            false => real_host(&format!("http://{}", self.id_server))?,
-        };
-        let name = |url: &url::Url| url.host_str().unwrap_or_default().to_owned();
+        let (id_server, api) = self.addresses()?;
         let open = match api.scheme() {
             "http" | "ws" => "http://",
             _ => "",
         };
-        Some(if name(&api) == name(&id_server) {
+        Some(if api.host_str() == id_server.host_str() {
             format!("{open}{}", with_port(&api))
         } else {
             format!("{}, {open}{}", with_port(&id_server), with_port(&api))
         })
+    }
+
+    /// The addresses of the ID server and of the API server.
+    fn addresses(&self) -> Option<(url::Url, url::Url)> {
+        let id_server = match self.id_server.contains("://") {
+            true => real_host(&self.id_server)?,
+            false => real_host(&format!("http://{}", self.id_server))?,
+        };
+        Some((id_server, real_host(&self.api)?))
+    }
+
+    /// Whether both addresses are on the one host that `other` has.
+    #[cfg(any(windows, test))]
+    pub fn on_the_host_of(&self, other: &Self) -> bool {
+        let hosts = |shown: &Self| {
+            shown.addresses().map(|(id_server, api)| [id_server, api].map(|url| url.host_str().map(str::to_owned)))
+        };
+        match (hosts(self), hosts(other)) {
+            (Some(own), Some([id_server, api])) => id_server == api && own.iter().all(|host| *host == api),
+            _ => false,
+        }
     }
 
     /// Whether the server at the shown address proves over HTTPS that it has

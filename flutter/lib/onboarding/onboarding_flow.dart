@@ -6,6 +6,8 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd_dialog_host.dart';
 import 'package:flutter_hbb/common/widgets/branding_logo.dart';
+import 'package:flutter_hbb/companion/companion_links.dart'
+    show ndCompanionMode;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/settings/settings_widgets.dart'
@@ -432,18 +434,28 @@ final Set<String> _joinLinksAsked = {};
 /// What a join link checks before its question: whether this computer is
 /// installed, and the server it is on, as the Server page shows it.
 class JoinLinkFacts {
-  const JoinLinkFacts({required this.installed, required this.currentServer});
+  const JoinLinkFacts(
+      {required this.installed,
+      required this.currentServer,
+      this.byAdministrator = false});
 
   final bool installed;
 
   /// The ID server; empty without a server.
   final String currentServer;
 
+  /// Only an administrator moves this computer to another server, as the
+  /// installed Companion on Windows. The unlock PIN doesn't count there, and
+  /// the core asks for the rights and the administrator for their yes when it
+  /// joins (src/onboard/companion_move.rs).
+  final bool byAdministrator;
+
   static Future<JoinLinkFacts> read() async => JoinLinkFacts(
         installed: !isWeb && bind.mainIsInstalled(),
         currentServer: ServerConfig.fromOptions(
                 jsonDecodeOptions(await bind.mainGetOptions()))
             .idServer,
+        byAdministrator: isWindows && ndCompanionMode,
       );
 
   /// Whether the Server page keeps the server locked until Unlock: an
@@ -455,7 +467,10 @@ class JoinLinkFacts {
   /// which the Server page keeps locked until Unlock. The first setup, a
   /// link to the server the computer is on and a computer that runs without
   /// installing ask nothing more.
-  bool needsUnlock(String linkHost) =>
+  bool needsUnlock(String linkHost) => !byAdministrator && isMove(linkHost);
+
+  /// Whether joining [linkHost] takes an installed computer off its server.
+  bool isMove(String linkHost) =>
       serverLocked && !isSameServer(currentServer, linkHost);
 }
 
@@ -463,12 +478,13 @@ class JoinLinkFacts {
 /// computer joins it (plain HTTP links also carry the warning). On an
 /// installed computer that has another server the question asks for Unlock
 /// ([JoinLinkFacts.needsUnlock], [unlock]), and the join starts once it
-/// worked. Support links and anything else go straight to [handle].
+/// worked; [onNo] runs when the person says no. Support links and anything
+/// else go straight to [handle].
 Future<void> confirmOnboardingLink(
     String link, void Function(String link) handle,
     {Future<JoinLinkFacts> Function() facts = JoinLinkFacts.read,
-    Future<void> Function(void Function() onUnlock) unlock =
-        unlockSettings}) async {
+    Future<void> Function(void Function() onUnlock) unlock = unlockSettings,
+    void Function()? onNo}) async {
   final input = InviteInput.parse(link);
   if ((input.kind == InviteKind.joinLink ||
           input.kind == InviteKind.supportLink) &&
@@ -482,7 +498,7 @@ Future<void> confirmOnboardingLink(
   }
   if (!_joinLinksAsked.add(link)) return;
   try {
-    await _askBeforeJoining(input, link, handle, await facts(), unlock);
+    await _askBeforeJoining(input, link, handle, await facts(), unlock, onNo);
   } finally {
     _joinLinksAsked.remove(link);
   }
@@ -525,10 +541,14 @@ Future<void> _askBeforeJoining(
     String link,
     void Function(String link) handle,
     JoinLinkFacts facts,
-    Future<void> Function(void Function() onUnlock) unlock) async {
+    Future<void> Function(void Function() onUnlock) unlock,
+    void Function()? onNo) async {
   await _showWindowForLink();
   final host = input.host ?? '';
-  if (!await _joinQuestion(host, facts, plainHttp: input.isPlainHttp)) return;
+  if (!await _joinQuestion(host, facts, plainHttp: input.isPlainHttp)) {
+    onNo?.call();
+    return;
+  }
   if (facts.needsUnlock(host)) {
     await unlock(() => handle(link));
   } else {
@@ -537,8 +557,8 @@ Future<void> _askBeforeJoining(
 }
 
 /// The question before a join to [host]: what joining means, or, on an
-/// installed computer that has another server, that it needs Unlock. True
-/// for Join (Unlock).
+/// installed computer that has another server, which one that is and that it
+/// needs Unlock. True for Join (Unlock).
 Future<bool> _joinQuestion(String host, JoinLinkFacts facts,
     {bool plainHttp = false}) async {
   final locked = facts.needsUnlock(host);
@@ -553,7 +573,10 @@ Future<bool> _joinQuestion(String host, JoinLinkFacts facts,
         Text(
             locked
                 ? tr('nd-join-link-unlock', [facts.currentServer, host])
-                : tr('nd-join-link-text', [host]),
+                : facts.isMove(host)
+                    // The administrator reads the rest in their own question
+                    ? tr('nd-join-link-now', [facts.currentServer])
+                    : tr('nd-join-link-text', [host]),
             style: t.body),
         if (plainHttp)
           NdNotice(
@@ -574,13 +597,14 @@ Future<bool> _joinQuestion(String host, JoinLinkFacts facts,
 
 /// Runs [join] to [host] from Try another code after a failed join: at
 /// once, or, on an installed computer that has another server, after the
-/// question and Unlock a join link asks for.
+/// question and the Unlock a join link asks for.
 Future<void> guardServerChange(String host, Future<void> Function() join,
     {Future<JoinLinkFacts> Function() facts = JoinLinkFacts.read,
     Future<void> Function(void Function() onUnlock) unlock =
         unlockSettings}) async {
   final f = await facts();
-  if (!f.needsUnlock(host)) return join();
+  if (!f.isMove(host)) return join();
   if (!await _joinQuestion(host, f)) return;
+  if (!f.needsUnlock(host)) return join();
   await unlock(() => join());
 }

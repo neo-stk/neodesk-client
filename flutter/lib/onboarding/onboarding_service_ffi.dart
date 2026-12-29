@@ -205,7 +205,11 @@ OnboardingError? errorKindOf(String? code) {
       return OnboardingError.refused;
     case 'no_service':
       return OnboardingError.noService;
+    case 'no_rights':
+    case 'not_allowed':
+      return OnboardingError.noRights;
     case 'not_saved':
+    case 'other_server':
       return OnboardingError.notSaved;
     default:
       return OnboardingError.other;

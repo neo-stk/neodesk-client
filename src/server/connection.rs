@@ -4452,7 +4452,7 @@ impl Connection {
                 self.send_login_error(crate::response::BLOCKED_TEXT).await;
                 return false;
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             if crate::updater::headless::sessions_held() {
                 log::info!("#{} Refused: NeoDesk is being updated", self.inner.id);
                 self.send_login_error(crate::updater::headless::UPDATING_TEXT).await;
@@ -4548,8 +4548,11 @@ impl Connection {
                 return false;
             }
 
+            // NeoDesk Headless opens its shell as the shell account, also with
+            // nobody signed in (fill_headless_terminal_token)
             #[cfg(target_os = "windows")]
             if self.terminal
+                && !crate::headless::ENABLED
                 && lr.os_login.username.trim().is_empty()
                 && crate::platform::is_prelogin()
             {
@@ -9192,6 +9195,9 @@ pub struct AuthedConn {
     pub by_permanent_password: bool,
 }
 
+#[cfg(test)]
+pub use raii::ConnectionID;
+
 mod raii {
     // ALIVE_CONNS: all connections, including unauthorized connections
     // AUTHED_CONNS: all authorized connections
@@ -9991,7 +9997,7 @@ fn refusal_at_authorization() -> Option<&'static str> {
     if crate::response::sessions_blocked() {
         return Some(crate::response::BLOCKED_TEXT);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if crate::updater::headless::sessions_held() {
         return Some(crate::updater::headless::UPDATING_TEXT);
     }

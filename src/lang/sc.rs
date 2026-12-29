@@ -1004,6 +1004,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-link-title", "Aderire a {}?"),
         ("nd-join-link-text", "Custu elaboradore aderit a su serbidore {}. Sas persones chi lu manìgiant t'ant a pòdere agiudare in custu elaboradore."),
         ("nd-join-link-unlock", "Custu elaboradore est in su server {}. Pro t'aunire imbetzes a {} bisòngiant sos deretos de amministradore o su PIN tuo."),
+        ("nd-join-link-now", "Custu elaboradore est in su server {}."),
         ("nd-tb-keyboard", "Tecladu"),
         ("nd-tb-files", "Documentos"),
         ("nd-tb-full-screen", "Ischermu intreu"),

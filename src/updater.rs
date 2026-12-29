@@ -1,7 +1,7 @@
 ﻿mod artifact;
 pub(crate) mod companion;
 mod download;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[cfg_attr(not(feature = "headless"), allow(dead_code))]
 pub(crate) mod headless;
 #[cfg(any(target_os = "macos", test))]

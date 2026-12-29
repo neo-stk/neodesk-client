@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use hbb_common::tls::TlsType;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::link::Console;
@@ -18,7 +19,7 @@ use crate::hbbs_http::{create_http_client_async, create_http_client_async_with_u
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Why a join or a quick support step did not work.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OnboardError {
     /// The text is neither a link nor a code.
     NotALink,
@@ -49,6 +50,12 @@ pub enum OnboardError {
     Locked,
     /// The service that keeps this computer's settings doesn't answer.
     NoService,
+    /// The join needs an administrator, and nobody gave those rights.
+    NoRights,
+    /// The administrator who was asked didn't allow the server.
+    NotAllowed,
+    /// The console answered as another server than the one that was allowed.
+    OtherServer,
     /// The settings of the join were not saved, with the reason.
     NotSaved(String),
     /// Any other answer.
@@ -73,6 +80,9 @@ impl OnboardError {
             OnboardError::NoDeviceId => "no_device_id",
             OnboardError::Locked => "locked",
             OnboardError::NoService => "no_service",
+            OnboardError::NoRights => "no_rights",
+            OnboardError::NotAllowed => "not_allowed",
+            OnboardError::OtherServer => "other_server",
             OnboardError::NotSaved(_) => "not_saved",
             OnboardError::Server(_) => "server_error",
         }
@@ -114,6 +124,9 @@ impl OnboardError {
             OnboardError::NoDeviceId => words("nd-join-error-no-id", &[]),
             OnboardError::Locked => words("nd-set-locked", &[]),
             OnboardError::NoService => words("nd-home-status-no-service", &[]),
+            OnboardError::NoRights => words("nd-cm-elevate-failed", &[]),
+            OnboardError::NotAllowed => words("nd-server-rights-open", &[]),
+            OnboardError::OtherServer => words("Key mismatch", &[]),
             OnboardError::NotSaved(reason) => reason.clone(),
             OnboardError::Server(status) => {
                 words("nd-join-error-server", &[server, status.to_string().as_str()])

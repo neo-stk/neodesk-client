@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Check write_headless_manifest.py: the manifest lists NeoDesk Headless's
-Linux packages of one version under the names the updater asks for
+packages of one version under the names the updater asks for
 (src/updater/release.rs), and nothing of Desktop's."""
 
 from __future__ import annotations
@@ -16,14 +16,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from write_headless_manifest import build_manifest  # noqa: E402
 
 
-def packages(version: str) -> dict[str, tuple[str, str]]:
+def packages(version: str) -> dict[str, tuple[str, str, str]]:
     return {
-        f"neodesk-headless_{version}_amd64.deb": ("x86_64", "deb"),
-        f"neodesk-headless_{version}_arm64.deb": ("aarch64", "deb"),
-        f"neodesk-headless-{version}.x86_64.rpm": ("x86_64", "rpm"),
-        f"neodesk-headless-{version}.aarch64.rpm": ("aarch64", "rpm"),
-        f"neodesk-headless-{version}-linux-x86_64.tar.gz": ("x86_64", "tar.gz"),
-        f"neodesk-headless-{version}-linux-aarch64.tar.gz": ("aarch64", "tar.gz"),
+        f"neodesk-headless_{version}_amd64.deb": ("linux", "x86_64", "deb"),
+        f"neodesk-headless_{version}_arm64.deb": ("linux", "aarch64", "deb"),
+        f"neodesk-headless-{version}.x86_64.rpm": ("linux", "x86_64", "rpm"),
+        f"neodesk-headless-{version}.aarch64.rpm": ("linux", "aarch64", "rpm"),
+        f"neodesk-headless-{version}-linux-x86_64.tar.gz": ("linux", "x86_64", "tar.gz"),
+        f"neodesk-headless-{version}-linux-aarch64.tar.gz": ("linux", "aarch64", "tar.gz"),
+        f"neodesk-headless-{version}-windows-x86_64.zip": ("windows", "x86_64", "zip"),
     }
 
 
@@ -35,12 +36,12 @@ class WriteHeadlessManifest(unittest.TestCase):
             (Path(tmp.name) / name).write_bytes(name.encode())
         return Path(tmp.name)
 
-    def test_lists_every_linux_package_and_nothing_else(self) -> None:
+    def test_lists_every_package_and_nothing_of_desktop(self) -> None:
         for version in ("1.7.2", "1.8.0-rc.1"):
             want = packages(version)
             folder = self.folder(
                 *want,
-                f"neodesk-headless-{version}-windows-x86_64.zip",
+                f"neodesk-{version}-windows-x86_64.msi",
                 f"neodesk-{version}-linux-x86_64.deb",
                 "neodesk-desktop-manifest.json",
                 "neodesk-headless-manifest.json",
@@ -51,7 +52,7 @@ class WriteHeadlessManifest(unittest.TestCase):
             self.assertEqual(manifest["sku"], "neodesk-headless")
             self.assertEqual(manifest["version"], version)
             self.assertEqual(manifest["source_commit"], "abc")
-            self.assertEqual({a["name"]: (a["arch"], a["format"]) for a in manifest["assets"]}, want)
+            self.assertEqual({a["name"]: (a["platform"], a["arch"], a["format"]) for a in manifest["assets"]}, want)
             for asset in manifest["assets"]:
                 data = asset["name"].encode()
                 self.assertEqual((asset["sha256"], asset["size"]), (hashlib.sha256(data).hexdigest(), len(data)))

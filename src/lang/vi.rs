@@ -1004,6 +1004,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-link-title", "Tham gia {}?"),
         ("nd-join-link-text", "Máy tính này sẽ tham gia máy chủ {}. Sau đó, người quản lý máy chủ có thể hỗ trợ bạn trên máy tính này."),
         ("nd-join-link-unlock", "Máy tính này đang ở máy chủ {}. Để tham gia {} thay vào đó, cần quyền quản trị viên hoặc mã PIN của bạn."),
+        ("nd-join-link-now", "Máy tính này đang ở máy chủ {}."),
         ("nd-tb-keyboard", "Bàn phím"),
         ("nd-tb-files", "Tệp"),
         ("nd-tb-full-screen", "Toàn màn hình"),

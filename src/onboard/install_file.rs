@@ -296,9 +296,6 @@ pub struct Sources {
     pub installed: Option<Option<InstallFile>>,
     /// The server in the settings of the account that installs.
     pub own: Option<InstallFile>,
-    /// Nothing opens the installed app with the invite, which a Companion
-    /// takes its server from.
-    pub silent: bool,
 }
 
 /// The install-time file an install of this program writes. A Companion
@@ -308,18 +305,19 @@ pub struct Sources {
 /// MSI with SERVER= makes (neodeskapp/neodesk#805). A Companion that is
 /// installed already keeps its file, and one without a file the server in its
 /// service's settings: only a server that comes with the setup file takes
-/// their place, never one of the account that installs, and an invite only
-/// where the app opens with it (neodeskapp/neodesk-client#519). Otherwise,
-/// and for a Companion build without a server and key, the server of the
-/// invite.
+/// their place, never one of the account that installs, and no invite: that
+/// one moves the computer only once somebody joins with it
+/// (neodeskapp/neodesk-client#519, onboard/companion_move.rs).
+/// Otherwise, and for a Companion build without a server and key, the server
+/// of the invite.
 pub fn for_install(companion_build: bool, sources: Sources) -> Option<InstallFile> {
-    let Sources { built_in, invite, installed, own, silent } = sources;
+    let Sources { built_in, invite, installed, own } = sources;
     if !companion_build {
         return invite;
     }
     match installed {
         _ if built_in.is_some() => built_in,
-        Some(file) => invite.filter(|_| !silent).or(file),
+        Some(file) => file,
         None => own.or(invite),
     }
 }
@@ -525,7 +523,7 @@ mod tests {
     #[test]
     fn odd_lines_are_left_out() {
         let file = InstallFile::parse(
-            "# written by the MSI\n\nRECEIVER = yes\nServer= desk.lan \nnonsense\nunknown=1\nkey=\ntoken=a\u{7}b\n",
+            "# written by the MSI\n\nRECEIVER = yes\nServer= desk.lan \nnonsense\nunknown=1\nchangeable-until=1766700000\nkey=\ntoken=a\u{7}b\n",
         );
         assert!(file.companion);
         assert_eq!(file.server, "desk.lan");
@@ -776,28 +774,17 @@ server=desk.example.com").is_none());
             ..own()
         };
         let over = |file: Option<&InstallFile>, own, invite, built_in| {
-            for_install(true, Sources { installed: Some(file.cloned()), own, invite, built_in, silent: false })
+            for_install(true, Sources { installed: Some(file.cloned()), own, invite, built_in })
         };
-        for profile in [None, Some(own())] {
-            assert_eq!(over(Some(&installed), profile.clone(), None, None), Some(installed.clone()));
+        // Neither the profile nor an invite takes its place: the invite only
+        // moves the computer once somebody said yes to it
+        for (profile, invite) in [(None, None), (Some(own()), None), (None, Some(invite())), (Some(own()), Some(invite()))] {
+            assert_eq!(over(Some(&installed), profile.clone(), invite.clone(), None), Some(installed.clone()));
             // Its server is in the service's settings alone, and stays there
-            assert_eq!(over(None, profile, None, None), None);
+            assert_eq!(over(None, profile, invite, None), None);
         }
         assert_eq!(InstallFile::parse(&installed.render()), installed);
-        // The setup file names another one, whatever the profile has
-        for profile in [None, Some(own())] {
-            assert_eq!(over(Some(&installed), profile.clone(), Some(invite()), None), Some(invite()));
-            assert_eq!(over(None, profile, Some(invite()), None), Some(invite()));
-        }
-        assert_eq!(over(Some(&installed), None, None, Some(own())), Some(own()));
-        // A silent install opens nothing, so the invite would leave it without one
-        let silent = |file: Option<&InstallFile>, built_in| {
-            let (invite, own) = (Some(invite()), Some(own()));
-            for_install(true, Sources { installed: Some(file.cloned()), own, invite, built_in, silent: true })
-        };
-        assert_eq!(silent(Some(&installed), None), Some(installed.clone()));
-        assert_eq!(silent(None, None), None);
-        assert_eq!(silent(Some(&installed), Some(own())), Some(own()));
+        assert_eq!(over(Some(&installed), None, Some(invite()), Some(own())), Some(own()));
     }
 
     #[test]

@@ -1565,6 +1565,10 @@ jobs:
           dockerRunArgs: |
             --volume "${PWD}:/workspace"
             --volume "/opt/artifacts:/opt/artifacts"
+            --env NEODESK_RELEASE_VERSION
+            --env NEODESK_GENERIC_SUPPORT
+            --env NEODESK_SUPPORT_CONFIG_B64
+            --env NEODESK_COMPANION_VERSION
           shell: /bin/bash
           install: |
             apt-get -o Acquire::Retries=3 update -y
@@ -1633,8 +1637,11 @@ jobs:
               export JOBS=""
             fi
             echo $JOBS
-            # The container doesn't see the job's environment.
-            export NEODESK_RELEASE_VERSION="${{ inputs.version }}"
+            # The build variables the code, build.py and Flutter read come in
+            # through dockerRunArgs --env (above), from the job's environment,
+            # not pasted here, so the Companion's config and version reach cargo
+            # on Linux too (NEODESK_GENERIC_SUPPORT, NEODESK_SUPPORT_CONFIG_B64,
+            # NEODESK_COMPANION_VERSION, NEODESK_RELEASE_VERSION).
             # The .so built on the runner; build.py checks it comes from the pinned checkout.
             export DRMTAP_PREBUILT_DIR=/workspace/third_party/libdrmtap/build-pkg
             if [[ "${{ inputs.quick }}" == true ]]; then
@@ -1766,6 +1773,16 @@ jobs:
                 python3 /workspace/scripts/check_linux_runpath.py "$name"
                 mv "$name" /workspace/"${name%%.rpm}-suse.rpm"
             done
+
+      # build.py checks the build kind inside the container, where cargo and
+      # build.py read the same environment; if the job's variables never reach
+      # it both say Desktop and that check passes. This one runs on the runner,
+      # where the job's own inputs are, and reads the marker in the shipped
+      # library, so it catches a Companion job whose library came out Desktop.
+      - name: Check the build kind on the runner
+        if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true'
+        shell: bash
+        run: python3 scripts/check_build_kind.py flutter/build/linux/*/release/bundle/lib/librustdesk.so
 
       # Saved only by a build of the default branch that got through, as on
       # Windows and macOS, and only when no entry has this key yet.

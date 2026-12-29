@@ -429,7 +429,7 @@ async fn start_hbbs_sync_async() {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 crate::updater::companion::add_heartbeat_fields(&mut v);
                 // How the update of NeoDesk Headless stands
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 if crate::headless::ENABLED {
                     v["headless_update"] = crate::updater::headless::report();
                 }

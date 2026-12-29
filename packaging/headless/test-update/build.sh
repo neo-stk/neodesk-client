@@ -18,16 +18,7 @@ mkdir -p "$SRC"
 # The build writes src/version.rs, and only when the version changed
 rsync -a --delete --exclude /target --exclude /src/version.rs --exclude .git --exclude node_modules "$REPO/" "$SRC/"
 rm -f "$SRC/src/version.rs"
-[ -f "$WORK/release.pem" ] || (umask 077; openssl genpkey -algorithm ed25519 -out "$WORK/release.pem")
-python3 - "$SRC/src/updater/release.rs" "$WORK/release.pem" <<'PY'
-import re, subprocess, sys
-path, pem = sys.argv[1:]
-key = subprocess.check_output(["openssl", "pkey", "-in", pem, "-pubout", "-outform", "DER"])[-32:]
-text = open(path).read()
-text, hits = re.subn(r"(RELEASE_PUBLIC_KEY: \[u8; 32\] = \[)[^\]]*\]", lambda m: m[1] + ", ".join(map(str, key)) + "]", text)
-assert hits == 1
-open(path, "w").write(text)
-PY
+python3 "$REPO/packaging/headless/test-update/release_key.py" "$SRC/src/updater/release.rs" "$WORK/release.pem"
 cd "$SRC"
 touch build.rs
 for version in "$VERSION-rc.1" "$VERSION"; do

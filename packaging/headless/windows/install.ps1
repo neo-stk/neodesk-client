@@ -8,7 +8,8 @@ Copies neodesk.exe from this folder to Program Files\NeoDesk Headless and
 sets it up as the NeoDesk Headless service, which starts at boot and runs as SYSTEM. Terminal
 and file sessions run as the shell account, never as SYSTEM unless the
 join allows it. Run it in an elevated PowerShell; running it again updates
-the program and keeps the ID and the join.
+the program and keeps the ID and the join. An update NeoDesk is just doing by
+itself (allow-headless-auto-update) ends then, and what this installs stays.
 
   .\install.ps1                                      install or update
   .\install.ps1 -FirewallRules 1                     add Windows firewall rules
@@ -19,6 +20,7 @@ the program and keeps the ID and the join.
 Without -ShellUser the shell runs as the account that runs this script.
 Headless creates no firewall rules by default. On an update, leaving
 -FirewallRules out keeps the previous choice. Use 0 to skip or remove the rules.
+With 1, NeoDesk and the updater it runs from a folder of its own get through.
 -Uninstall also removes ProgramData\NeoDesk Headless with the ID, the join
 and the logs, so a reinstall starts as a new device. With -KeepData they
 stay, and a reinstall comes back with the same ID.
@@ -51,6 +53,11 @@ $exe = Join-Path $dir 'neodesk.exe'
 $data = Join-Path $env:ProgramData 'NeoDesk Headless'
 $installKey = "SOFTWARE\NeoDesk\$service"
 $ruleDisplayName = "$service Service"
+# What an update NeoDesk does by itself has of its own (src/updater/headless):
+# a service that watches the new version, and a folder with that service's
+# program, the backup and the record of the update
+$updater = "$service Update"
+$updateDir = Join-Path $dir 'update'
 
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -72,6 +79,67 @@ function Stop-NeoDesk {
         Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
+# The processes of the updater. Get-Process shows a 32-bit PowerShell no path
+# of a 64-bit program
+function Get-UpdaterProcess {
+    @(Get-CimInstance Win32_Process -Filter "Name='neodesk.exe'" |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$updateDir\", 'OrdinalIgnoreCase') })
+}
+
+# Ends an update NeoDesk is doing by itself, wherever it stands: nothing of it
+# may bring another version back over this one
+function Remove-Updater {
+    # Without the record NeoDesk's service doesn't set the updater up again
+    Remove-Item -Force -LiteralPath (Join-Path $updateDir 'trial.json') -ErrorAction SilentlyContinue
+    if (Get-Service -Name $updater -ErrorAction SilentlyContinue) {
+        # Windows starts it again after a crash, not while it is disabled
+        & sc.exe config $updater start= disabled | Out-Null
+        & sc.exe stop $updater | Out-Null
+        $until = (Get-Date).AddSeconds(30)
+        while ((Get-Service -Name $updater -ErrorAction SilentlyContinue).Status -notin 'Stopped', $null -and (Get-Date) -lt $until) {
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    $until = (Get-Date).AddSeconds(10)
+    while (($left = Get-UpdaterProcess) -and (Get-Date) -lt $until) {
+        $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Milliseconds 500
+    }
+    if (Get-Service -Name $updater -ErrorAction SilentlyContinue) {
+        & sc.exe delete $updater | Out-Null
+    }
+    # A virus scanner may hold a file for a moment. The word about a version
+    # that failed here stays, so it isn't tried again
+    for ($try = 0; $try -lt 20; $try++) {
+        $left = @(Get-ChildItem -Force -LiteralPath $updateDir -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'failed.json' })
+        if (-not $left) { return }
+        $left | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
+    }
+    Write-Warning "What is left of the update in $updateDir could not be removed."
+}
+
+# Windows makes some administrators' own account the owner of what they create,
+# with every right to it, also once that person is no administrator any more.
+# The service runs this program as SYSTEM, so it belongs to the group, and
+# NeoDesk only updates itself in a folder nobody else can change
+function Protect-Program {
+    foreach ($path in $dir, $exe) {
+        # Get-Acl doesn't load in a Windows PowerShell that PowerShell 7 started
+        $kind = if ($path -eq $dir) { 'DirectorySecurity' } else { 'FileSecurity' }
+        $rights = New-Object "Security.AccessControl.$kind" $path, 'Owner'
+        $owner = $rights.GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if ($owner -in 'S-1-5-18', 'S-1-5-32-544') { continue }
+        & icacls.exe $path /setowner '*S-1-5-32-544' /Q | Out-Null
+        $given = $LASTEXITCODE
+        # The rights of Program Files anew, now with the group as the owner
+        & icacls.exe $path /reset /Q | Out-Null
+        if ($given -ne 0 -or $LASTEXITCODE -ne 0) {
+            Write-Warning "$path still belongs to $owner, so NeoDesk won't update itself."
+        }
+    }
+}
+
 function Open-InstallRegistry {
     [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
 }
@@ -86,10 +154,23 @@ function Set-NeoDeskFirewallRules([bool]$Enable) {
             $rule | Remove-NetFirewallRule
         }
     }
+    # The updater asks the server from its own path, which only administrators
+    # can write to
+    $name = "$updater Outbound"
+    $rule = Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue
+    if ($Enable -and -not $rule) {
+        New-NetFirewallRule -Name $name -DisplayName $updater -Direction Outbound -Program (Join-Path $updateDir 'stage\old\neodesk.exe') -Action Allow | Out-Null
+    } elseif (-not $Enable -and $rule) {
+        $rule | Remove-NetFirewallRule
+    }
 }
 
 if ($Uninstall) {
+    # Before NeoDesk stops, or the updater starts it again, and once more after
+    # it: until then NeoDesk could begin an update
+    Remove-Updater
     Stop-NeoDesk
+    Remove-Updater
     # What the server's resource rules changed (policies, quotas, job
     # limits) goes back as it was, as the MSI's uninstall does
     if (Test-Path $exe) { & $exe --lift-resource-rules | Out-Null }
@@ -132,9 +213,20 @@ if (-not (Test-Path $source)) {
     exit 1
 }
 
+Remove-Updater
 Stop-NeoDesk
+Remove-Updater
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 Copy-Item -Force $source $exe
+Protect-Program
+# Says who updates this install: NeoDesk itself when its setting is on. A
+# package that is updated in another way writes another word there. Before the
+# service starts, which reads it
+$hklm = Open-InstallRegistry
+try {
+    $kindKey = $hklm.CreateSubKey($installKey)
+    try { $kindKey.SetValue('InstallKind', 'portable') } finally { $kindKey.Dispose() }
+} finally { $hklm.Dispose() }
 
 # Windows PowerShell passes quotes inside an argument to sc.exe unescaped,
 # so the service's command line (the quoted path, then --service) is set

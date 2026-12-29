@@ -52,16 +52,24 @@ enum OnboardingError {
   /// The service of this computer doesn't run. The invite is not used up.
   noService,
 
+  /// The join needs an administrator, and nobody gave those rights or the
+  /// administrator didn't allow the server. The invite can be tried again.
+  noRights,
+
   /// This computer didn't keep the settings of the join.
   notSaved,
   other;
 
   /// The same invite can be tried again.
   bool get inviteStillWorks =>
-      this == refused || this == unreachable || this == noService;
+      this == refused ||
+      this == unreachable ||
+      this == noService ||
+      this == noRights;
 
   /// The join failed on this computer, not at the server.
-  bool get onThisComputer => this == noService || this == notSaved;
+  bool get onThisComputer =>
+      this == noService || this == noRights || this == notSaved;
 }
 
 class OnboardingChatMessage {

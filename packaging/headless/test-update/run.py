@@ -55,9 +55,8 @@ def address(name):
 class Console:
     """The console's API, signed in as its first administrator."""
 
-    def __init__(self, password):
-        # Over HTTPS: the server vouches for a browser's shell only there
-        self.base, self.csrf, self.lock = f"https://{address(SERVER)}:5443", None, threading.Lock()
+    def __init__(self, base, password):
+        self.base, self.csrf, self.lock = base, None, threading.Lock()
         self.open = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
             urllib.request.HTTPSHandler(context=ssl._create_unverified_context())).open
@@ -289,7 +288,8 @@ class World:
                    for x in ("--network-alias", name)]
         sh("docker", "run", "-d", "--name", FRONT, "--network", NET, *aliases, "-v", f"{HERE}:/t:ro",
            "-v", f"{self.work}/releases:/releases:ro", "-v", f"{front}:/log", self.image, "python3", "/t/front.py", SERVER)
-        self.console = Console(password.read_text())
+        # Over HTTPS: the server vouches for a browser's shell only there
+        self.console = Console(f"https://{address(SERVER)}:5443", password.read_text())
         self.key = sh("docker", "exec", SERVER, "cat", "/opt/neodesk/data/id_ed25519.pub")
         made = self.console("POST", "/api/panel/tokens", {"name": f"update test {secrets.token_hex(3)}", "max_uses": 100, "kind": "rollout", "expires_in_seconds": 86400})
         self.token = made["data"]["token"]
@@ -298,6 +298,27 @@ class World:
         device = computer.server_took_it()
         heard = device and device.get("last_online")
         return heard and seconds(heard) >= stamp - 2
+
+    def database(self, query):
+        return sh("docker", "exec", SERVER, "sqlite3", "-cmd", ".timeout 9000", "/opt/neodesk/data/db_v2.sqlite3", query)
+
+    def update_now(self, computer, task=""):
+        """The command behind the console's "Update now", and the device's
+        answer. It goes straight into the queue: the published servers take
+        no such command over their API yet. The first heartbeat of the service
+        brings it, after `task`."""
+        computer("systemctl stop neodesk")
+        if task:
+            self.console("POST", "/api/automation/commands", {"device_id": computer.id, "command_type": "shell", "payload": task})
+        number = self.database(
+            "INSERT INTO device_telemetry_commands (device_id, command, args, status, expires_at) "
+            f"VALUES ('{computer.id}', 'update_now', '{{}}', 'pending', datetime('now', '+10 minutes')); SELECT last_insert_rowid()")
+        computer("systemctl start neodesk")
+        answer = lambda: self.database(
+            f"SELECT status || ' ' || result FROM device_telemetry_commands WHERE id = {number} AND status <> 'pending'")
+        status, result = computer.wait("the device answers", answer, 90).split(" ", 1)
+        computer.say(f"update_now: {status} {result}")
+        return status, json.loads(result)
 
     def asked(self):
         log = self.work / "front/front.log"
@@ -365,6 +386,43 @@ def mute(c):
     assert c.failed() == c.world.new
     c.watcher_said("the new version is not registered", f"{c.world.old} is back", f"Asked {c.world.old}: the new version could not register")
     c.say("rolled back first, then the old version registered: marked failed")
+
+
+@case("updater-cut-off")
+def cut_off(c):
+    """The service reaches the server and the updater's own program doesn't, as
+    behind a firewall that goes by the program: called off before the swap,
+    said once."""
+    dropin = f"/etc/systemd/system/{WATCHER}.service.d"
+    c(f"mkdir {dropin} && printf '[Service]\\nPrivateNetwork=yes\\n' > {dropin}/cut.conf")
+    pid, began = c("systemctl show neodesk -p MainPID --value"), time.time()
+    c.policy("Y")
+    c.wait("the update is called off", lambda: c.state()["state"] == "cannot_update", 90)
+    time.sleep(20)
+    said = lambda: int(c("cat /root/.local/share/logs/*/server/*.log | grep -c 'is called off'", check=False))
+    looks = [a["path"] for a in c.looked_for_releases(began)]
+    assert said() == 1 and sum(p.endswith(".tar.gz") for p in looks) == 1 and len(looks) > 5, f"said {said()} times, {looks}"
+    assert c("systemctl show neodesk -p MainPID --value") == pid and not c.failed(), c.standing()
+    c.ends(c.world.old, "cannot_update", reason=f"the firewall has to let {STAGE}/old/neodesk out")
+    c("systemctl restart neodesk")
+    time.sleep(14)
+    assert said() == 1, "said again after a restart of the service"
+    c.say(f"{len(looks)} requests, one of them the package; said once, also after a restart")
+    # A day later: tried again, which is no news for the log
+    note = f"{DATA}/called-off.json"
+    a_day_later = f"python3 -c 'import json; n = json.load(open(\"{note}\")); n[\"at\"] -= 86400; json.dump(n, open(\"{note}\", \"w\"))'"
+    c(a_day_later)
+    first = json.loads(c(f"cat {note}"))["at"]
+    c("systemctl restart neodesk")
+    c.wait("it is tried again and called off", lambda: json.loads(c(f"cat {note}"))["at"] > first, 90)
+    c.ends(c.world.old, "cannot_update", reason="the firewall has to let")
+    assert said() == 1, "said again a day later"
+    c.say("a day later: tried again and called off, not said again")
+    # Somebody opened the firewall meanwhile
+    c(f"rm -r {dropin} && systemctl daemon-reload")
+    c(a_day_later)
+    c("systemctl restart neodesk")
+    c.ends(c.world.new)
 
 
 @case("registration-down")
@@ -440,7 +498,7 @@ def away(c):
     c.policy("Y")
     c.stopped_at("watched")
     sh("docker", "network", "disconnect", NET, c.name)
-    c.settings(every=600, first=600)
+    c.settings(every=600, first=864000)
     c.wait("the new version is on trial", lambda: c.running() == c.world.new)
     c.wait("the old version is back", lambda: c.running() == c.world.old and c.state()["state"] == "rolled_back")
     assert not c.failed(), "the version was marked as failed"
@@ -526,7 +584,7 @@ def damaged(c):
     assert told["state"] == "failed" and f"{STAGE}/old" in told["reason"], told
     c.say(f"the backup is still there, console: {json.dumps(told)}")
     # What a person does with it. The next look comes later: nothing marked it
-    c.settings(first=600, every=600)
+    c.settings(first=864000, every=600)
     c(f"install -m 755 {STAGE}/old/neodesk /usr/bin/neodesk && rm {DATA}/trial.json && systemctl restart neodesk")
     c.ends(c.world.old, "failed", unit_new=True, within=90, reason="is damaged")
 
@@ -556,7 +614,7 @@ def cut(step, how, version, release="good", state="idle", unit="neodesk"):
         c.policy("Y")
         c.stopped_at(step)
         # No look of its own afterwards: what is left has to settle by itself
-        calm = {"first": 600, "every": 600}
+        calm = {"first": 864000, "every": 600}
         if how == "power":
             c.power_loss(**calm)
         else:
@@ -576,12 +634,12 @@ for way in ("power", "kill9"):
 
 @case("power-in-trial")
 def trial_power(c):
-    c.settings(settle=25, first=600)
+    c.settings(settle=25, first=864000)
     c.settings(settle=25)
     c.policy("Y")
     c.wait("the new version is accepted, not settled", lambda: c(f"cat {DATA}/accepted.json") and c(f"cat {DATA}/trial.json"))
     c.say(f"cut in the trial: version {c.version()}, accepted, no verdict yet")
-    c.power_loss(first=600, every=600)
+    c.power_loss(first=864000, every=600)
     c.ends(c.world.new)
 
 
@@ -591,8 +649,8 @@ def trial_kill(c):
     c.policy("Y")
     c.wait("the new version is accepted, not settled", lambda: c(f"cat {DATA}/accepted.json") and c(f"cat {DATA}/trial.json"))
     c.say(f"cut in the trial: version {c.version()}, accepted, no verdict yet")
-    c.kill_service(first=600, every=600)
-    c.kill_service(WATCHER, first=600, every=600)
+    c.kill_service(first=864000, every=600)
+    c.kill_service(WATCHER, first=864000, every=600)
     c.ends(c.world.new)
 
 
@@ -719,6 +777,35 @@ def fleet(c):
     c.say(f"a task runs: still {c.running()}, console: {json.dumps(c.state())}")
     c.wait("the task ended by itself", lambda: c("ls /tmp/ended"), 50)
     c.ends(c.world.new, within=80)
+
+
+@case("update-now")
+def update_now(c):
+    """The updates are off, and the server asks for one while a task runs."""
+    status, result = c.world.update_now(c, "touch /tmp/began; sleep 40; touch /tmp/ended")
+    assert (status, result["state"]) == ("queued", "waiting") and "task" in result["waits_for"], result
+    assert c("ls /tmp/began")
+    c.wait("the server knows that it takes update_now", lambda: "headless_update_now_v1" in c.world.database(
+        f"SELECT payload FROM device_telemetry_snapshots WHERE device_id = '{c.id}' AND kind = 'identity_verified'"))
+    c.wait("the update waits", lambda: c.state()["state"] == "waiting", 35)
+    assert not c("ls /tmp/ended", check=False), "the task was over before"
+    assert c.running() == c.world.old
+    c.wait("the task ended by itself", lambda: c("ls /tmp/ended"), 50)
+    c.ends(c.world.new, within=80)
+
+
+@case("update-now-without-a-release", "none")
+def update_now_fails(c):
+    """The updates are off. Why the one that was asked for didn't come stays."""
+    status, result = c.world.update_now(c)
+    assert (status, result["state"]) == ("queued", "started"), result
+    c.wait("the console hears why", lambda: c.state()["state"] == "cannot_update")
+    time.sleep(14)
+    c.ends(c.world.old, "cannot_update", reason="no source has the list of releases")
+    c.release = "good"
+    c.settings()
+    c.world.update_now(c)
+    c.ends(c.world.new)
 
 
 def browser(c, *args):
