@@ -53,6 +53,7 @@ use std::{
     os::unix::fs::MetadataExt,
     process::{Command, Stdio},
 };
+use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs,
@@ -65,6 +66,13 @@ use std::{
 };
 use trial::{Answer, Answered, Back, Live, NotInstalled, Place, State, Trial};
 
+/// The command behind the console's "Update now" ([`answer_update_now`]).
+pub(crate) const UPDATE_NOW: &str = "update_now";
+/// The ability of a device that takes [`UPDATE_NOW`].
+pub(crate) const UPDATE_NOW_CAPABILITY: &str = "headless_update_now_v1";
+
+/// Why an update waits.
+const WAITING_TEXT: &str = "a session or a task is open";
 /// What a caller hears while an update has the service.
 pub(crate) const UPDATING_TEXT: &str =
     "NeoDesk is being updated on this computer. Try again in a few minutes.";
@@ -104,6 +112,8 @@ static NOT_INSTALLED: Mutex<Option<NotInstalled>> = Mutex::new(None);
 /// The release that was called off ([`call_off`]), also when the disk takes no note.
 static CALLED_OFF: Mutex<Option<NotInstalled>> = Mutex::new(None);
 static ASKED: AtomicBool = AtomicBool::new(false);
+/// This process updates its install: the thread that looks at [`ASKED`] runs.
+static RUNS: AtomicBool = AtomicBool::new(false);
 
 fn unpoisoned<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(|err| err.into_inner())
@@ -151,10 +161,18 @@ impl Drop for Hold {
 /// Nobody has a session, no task runs, and no result or audit record of one
 /// would be lost.
 fn idle() -> bool {
-    super::has_no_active_conns()
-        && crate::terminal_service::get_terminal_session_count(true) == 0
-        && crate::fleet::idle()
-        && crate::server::audit_outbox::at_risk() == 0
+    waits_for().is_empty()
+}
+
+/// What an update waits for now, in the console's words for it.
+fn waits_for() -> Vec<&'static str> {
+    let over = [
+        ("session", super::has_no_active_conns()),
+        ("terminal", crate::terminal_service::get_terminal_session_count(true) == 0),
+        ("task", crate::fleet::idle()),
+        ("audit_record", crate::server::audit_outbox::at_risk() == 0),
+    ];
+    over.into_iter().filter(|(_, over)| !over).map(|(what, _)| what).collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -206,14 +224,39 @@ fn wanted<'a>(newest: &'a str, failed: Option<&str>, asked: bool) -> Option<&'a 
 /// "Update now": looks at once, whatever the setting says and also at a
 /// version that failed. Still waits for the sessions. Err is what the server
 /// hears when no administrator allowed it to manage this computer.
-// The console's button arrives with the server's part (#1340)
-#[allow(dead_code)]
-pub(crate) fn update_now() -> Result<(), &'static str> {
+fn update_now() -> Result<(), &'static str> {
     if crate::server_rights::withheld() {
         return Err(crate::server_rights::why_withheld());
     }
     ASKED.store(true, Ordering::SeqCst);
     Ok(())
+}
+
+/// The ability for the console's button: only where the updater runs, and only
+/// for a server that is allowed to ask for it.
+pub(crate) fn update_now_capability() -> Option<&'static str> {
+    (RUNS.load(Ordering::SeqCst) && crate::server_rights::granted()).then_some(UPDATE_NOW_CAPABILITY)
+}
+
+/// Takes [`UPDATE_NOW`] and says how it stands. How it goes on is in the
+/// heartbeat ([`report`]).
+pub(crate) fn answer_update_now() -> Value {
+    if !RUNS.load(Ordering::SeqCst) {
+        return json!({"status": "unsupported", "code": "no_self_update"});
+    }
+    if let Err(why) = update_now() {
+        return json!({"status": "permission_denied", "code": "not_elevated", "reason": why});
+    }
+    taken(&waits_for(), sessions_held())
+}
+
+/// The request counts from here on, so it is `queued` for every server: those
+/// before "Update now" take a status they don't know for an error.
+fn taken(waits_for: &[&str], updating: bool) -> Value {
+    if !waits_for.is_empty() {
+        return json!({"status": "queued", "state": "waiting", "reason": WAITING_TEXT, "waits_for": waits_for});
+    }
+    json!({"status": "queued", "state": if updating { "updating" } else { "started" }})
 }
 
 /// Whether the joined server answers that it is well, at the address and in
@@ -232,7 +275,7 @@ fn server_answers() -> bool {
             .timeout(Duration::from_secs(10))
             .send()?;
         Ok(answer.status().is_success()
-            && answer.json::<serde_json::Value>()?["status"] == "ok")
+            && answer.json::<Value>()?["status"] == "ok")
     };
     ask().unwrap_or_else(|err| {
         log::info!("The server doesn't answer: {err}");
@@ -246,8 +289,8 @@ fn registered() -> bool {
 }
 
 /// What the heartbeat tells the console.
-pub(crate) fn report() -> serde_json::Value {
-    serde_json::json!(trial::read_state(&Place::system()))
+pub(crate) fn report() -> Value {
+    json!(trial::read_state(&Place::system()))
 }
 
 fn tell_watcher(trial: &Trial, answer: Answer) -> bool {
@@ -342,6 +385,7 @@ fn run(place: &Place) {
         log::info!("This install doesn't update itself");
         return;
     }
+    RUNS.store(true, Ordering::SeqCst);
     let (first, every) = pace();
     let mut schedule = Every::new(Instant::now(), first, every);
     log::info!(
@@ -350,6 +394,8 @@ fn run(place: &Place) {
     );
     let mut stuck = false;
     let mut settled = false;
+    // How an update ended that the server asked for stays while updates are off
+    let mut was_asked = false;
     loop {
         std::thread::sleep(LOOK_EVERY);
         // One update at a time: the one before is still on trial
@@ -371,11 +417,18 @@ fn run(place: &Place) {
         }
         let asked = ASKED.swap(false, Ordering::SeqCst);
         if !may(place, asked) {
-            leave(place, &["waiting", "updating", "cannot_update"]);
+            leave(place, &["waiting", "updating"]);
+            if !was_asked {
+                leave(place, &["cannot_update"]);
+            }
             continue;
         }
         if !asked && (stuck || !registered() || !schedule.due(Instant::now())) {
             continue;
+        }
+        was_asked = asked;
+        if asked {
+            leave(place, &["cannot_update"]);
         }
         // Said once, and not tried again before the next start: that
         // doesn't change while the computer runs
@@ -390,8 +443,20 @@ fn run(place: &Place) {
         if let Err(err) = &done {
             log::error!("The update did not go through: {err:#}");
             leave(place, &["waiting", "updating"]);
+            // Whoever asked hears why, unless the request still stands
+            if asked && !ASKED.load(Ordering::SeqCst) {
+                say_why(place, err);
+            }
         }
         schedule.tried(Instant::now(), done.is_ok());
+    }
+}
+
+/// Tells the console why the update it asked for didn't come, unless a step of
+/// it has said so already.
+fn say_why(place: &Place, err: &hbb_common::anyhow::Error) {
+    if trial::read_state(place).state != "cannot_update" {
+        trial::write_state(place, &State::new("cannot_update", "", &err.root_cause().to_string()));
     }
 }
 
@@ -691,8 +756,12 @@ fn wait_and_swap(place: &Place, version: &str, asked: bool) -> ResultType<()> {
             }
             return Ok(());
         }
-        trial::write_state(place, &State::new("waiting", version, "a session or a task is open"));
+        trial::write_state(place, &State::new("waiting", version, WAITING_TEXT));
         if since.elapsed() >= WAIT_AT_MOST {
+            // The next look follows at once and goes on waiting
+            if asked {
+                ASKED.store(true, Ordering::SeqCst);
+            }
             bail!("sessions were open all the time, looking for a newer release first");
         }
         std::thread::sleep(SESSIONS_EVERY);
@@ -844,16 +913,87 @@ mod tests {
         assert!(switched_on(&options(&[(KEY, "Y")]), false));
     }
 
-    #[test]
-    fn a_server_that_is_not_allowed_cant_ask_for_an_update() {
-        {
-            let _open = crate::server_rights::test_granted(false);
-            assert!(update_now().is_err());
-            assert!(!ASKED.load(Ordering::SeqCst));
+    /// An updater that runs, for one test at a time.
+    struct Updater(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+    impl Updater {
+        fn runs() -> Self {
+            static TURN: Mutex<()> = Mutex::new(());
+            let turn = unpoisoned(&TURN);
+            ASKED.store(false, Ordering::SeqCst);
+            RUNS.store(true, Ordering::SeqCst);
+            Self(turn)
         }
+    }
+
+    impl Drop for Updater {
+        fn drop(&mut self) {
+            RUNS.store(false, Ordering::SeqCst);
+            ASKED.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// The answer to "Update now" as the heartbeat sends it.
+    fn sent(id: i64) -> Value {
+        let command = json!({"id": id, "command": "update_now", "args": {}});
+        let mut results = crate::telemetry::process_commands(&[command]);
+        assert_eq!(results.len(), 1);
+        results.remove(0)
+    }
+
+    #[test]
+    fn update_now_waits_for_an_open_session() {
+        let _updater = Updater::runs();
         let _allowed = crate::server_rights::test_granted(true);
-        assert!(update_now().is_ok());
-        assert!(ASKED.swap(false, Ordering::SeqCst));
+        let session = crate::server::ConnectionID::new(-1340);
+        let answer = sent(900_401);
+        assert!(crate::Connection::alive_conns().contains(&-1340), "the session goes on");
+        assert_eq!(answer["status"], "queued");
+        assert_eq!(answer["result"]["state"], "waiting");
+        assert_eq!(answer["result"]["reason"], "a session or a task is open");
+        assert!(answer["result"]["waits_for"].as_array().unwrap().contains(&json!("session")), "{answer}");
+        // Asked for all the same, and held back by the session
+        assert!(ASKED.load(Ordering::SeqCst));
+        assert!(Hold::take().is_none());
+        drop(session);
+        assert!(!waits_for().contains(&"session"));
+    }
+
+    #[test]
+    fn the_answer_says_whether_the_update_waits() {
+        assert_eq!(taken(&[], false), json!({"status": "queued", "state": "started"}));
+        assert_eq!(taken(&[], true), json!({"status": "queued", "state": "updating"}));
+        let waiting = taken(&["terminal", "task"], false);
+        assert_eq!(waiting["state"], "waiting");
+        assert_eq!(waiting["waits_for"], json!(["terminal", "task"]));
+    }
+
+    #[test]
+    fn only_an_allowed_server_and_an_install_that_updates_itself_have_update_now() {
+        let listed = || {
+            let listed = crate::hbbs_http::neodesk::device_capabilities();
+            listed.iter().any(|ability| ability == "headless_update_now_v1")
+        };
+        {
+            let _updater = Updater::runs();
+            {
+                let _open = crate::server_rights::test_granted(false);
+                assert!(!listed());
+                assert_eq!(answer_update_now()["code"], "not_elevated");
+                assert!(!ASKED.load(Ordering::SeqCst));
+            }
+            let _allowed = crate::server_rights::test_granted(true);
+            assert!(listed());
+        }
+        // apt's install, or a Desktop
+        let _updater = Updater::runs();
+        RUNS.store(false, Ordering::SeqCst);
+        let _allowed = crate::server_rights::test_granted(true);
+        assert!(!listed());
+        let answer = sent(900_402);
+        assert_eq!(answer["status"], "unsupported");
+        assert_eq!(answer["result"]["code"], "no_self_update");
+        assert!(!ASKED.load(Ordering::SeqCst));
     }
 
     #[test]

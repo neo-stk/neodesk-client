@@ -1542,6 +1542,8 @@ fn execute_command(command: &str, args: &Value) -> Value {
             }
             result
         }
+        #[cfg(any(target_os = "linux", windows))]
+        crate::updater::headless::UPDATE_NOW => crate::updater::headless::answer_update_now(),
         _ => json!({"status": "unsupported", "code": "command_not_supported", "data": {}}),
     }
 }
