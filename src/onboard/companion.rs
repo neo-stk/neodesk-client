@@ -61,6 +61,16 @@ static INSERTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// it, and applies it. Runs once at the start of every process, right after
 /// the signed config, whose settings win.
 pub fn load_install_file() {
+    let Some(text) = install_file_text() else {
+        return;
+    };
+    let file = InstallFile::parse(&text);
+    apply_install_file(&file);
+    *FILE.lock().unwrap() = Some(file);
+}
+
+/// The text of that file, when the app may take it.
+fn install_file_text() -> Option<String> {
     // NeoDesk Headless on Windows has its own file, which --enroll writes
     #[cfg(windows)]
     let text = if crate::headless::ENABLED {
@@ -74,12 +84,7 @@ pub fn load_install_file() {
     let text = crate::platform::macos::companion_install_file_text();
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let text: Option<String> = None;
-    let Some(text) = text else {
-        return;
-    };
-    let file = InstallFile::parse(&text);
-    apply_install_file(&file);
-    *FILE.lock().unwrap() = Some(file);
+    text
 }
 
 /// Makes this process the Companion of the file's server. A value the
@@ -111,6 +116,24 @@ pub(super) fn forget_install_file() {
     let mut fixed = config::OVERWRITE_SETTINGS.write().unwrap();
     for key in INSERTED.lock().unwrap().drain(..) {
         fixed.remove(&key);
+    }
+}
+
+/// `file` in the place of the one this process has.
+#[cfg(any(windows, test))]
+pub(super) fn adopt(file: InstallFile) {
+    forget_install_file();
+    apply_install_file(&file);
+    *FILE.lock().unwrap() = Some(file);
+}
+
+/// Follows the service, which writes the file anew when the Companion moves
+/// (companion_move.rs).
+#[cfg(windows)]
+pub(super) fn follow_move() {
+    let now = install_file_text().map(|text| InstallFile::parse(&text));
+    if let Some(now) = now.filter(|now| install_file().map_or(false, |file| file != *now)) {
+        adopt(now);
     }
 }
 
@@ -254,6 +277,12 @@ pub fn install_file() -> Option<InstallFile> {
     FILE.lock().unwrap().clone()
 }
 
+#[cfg(test)]
+pub(crate) fn set_test_install_file(file: Option<InstallFile>) {
+    forget_install_file();
+    *FILE.lock().unwrap() = file;
+}
+
 /// The fields the registration carries from the install-time file: the
 /// token with the group, or the admission. Empty once the server answered.
 pub fn enrollment_fields() -> Vec<(&'static str, String)> {
@@ -335,6 +364,9 @@ pub fn forwards_to_service() -> bool {
 /// Whether a support link of the console at `host` belongs to the server
 /// this Companion was installed for.
 pub fn takes_link_of(host: &str) -> bool {
+    // The tray runs since before the Companion moved
+    #[cfg(windows)]
+    follow_move();
     install_file().map_or(false, |file| file.takes_link_of(host))
 }
 
@@ -1017,6 +1049,7 @@ token=tok-1
 
     #[test]
     fn the_registration_carries_the_token_once() {
+        let _lock = crate::ipc::device_key_tests::DEVICE_KEY_TEST_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let file = InstallFile::parse(
             "receiver=Y
 server=rcv-test.example.com:21116

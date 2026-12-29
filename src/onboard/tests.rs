@@ -24,9 +24,9 @@ use super::{
 };
 
 #[derive(Debug, Clone)]
-struct Request {
+pub(super) struct Request {
     method: String,
-    path: String,
+    pub(super) path: String,
     query: String,
     headers: HashMap<String, String>,
     body: Value,
@@ -44,13 +44,13 @@ type Handler = dyn Fn(&Request) -> (u16, Value) + Send + Sync;
 
 /// An HTTP server on 127.0.0.1 that answers each request with `handler`
 /// and keeps every request it could read.
-struct FakeConsole {
+pub(super) struct FakeConsole {
     port: u16,
     requests: Arc<Mutex<Vec<Request>>>,
 }
 
 impl FakeConsole {
-    fn start(handler: impl Fn(&Request) -> (u16, Value) + Send + Sync + 'static) -> Self {
+    pub(super) fn start(handler: impl Fn(&Request) -> (u16, Value) + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -66,7 +66,7 @@ impl FakeConsole {
         Self { port, requests }
     }
 
-    fn console(&self) -> Console {
+    pub(super) fn console(&self) -> Console {
         Console {
             https: false,
             host: "127.0.0.1".to_owned(),
@@ -78,7 +78,7 @@ impl FakeConsole {
         self.requests.lock().unwrap().clone()
     }
 
-    fn requests_to(&self, path: &str) -> Vec<Request> {
+    pub(super) fn requests_to(&self, path: &str) -> Vec<Request> {
         self.requests()
             .into_iter()
             .filter(|r| r.path == path)
@@ -1557,6 +1557,51 @@ fn the_setup_screen_sees_each_join_and_can_leave_a_failed_one() {
     super::STATE.update(|s| *s = State::default());
 }
 
+/// The join runs in the installed Companion's window and a session in its
+/// service. The window shows both, a session first.
+#[test]
+fn the_companions_window_shows_its_join_and_the_services_session() {
+    let service = |phase: Phase| {
+        let mut state = serde_json::to_value(State { phase, ..Default::default() }).unwrap();
+        state["hasServer"] = json!(true);
+        state["unattended"] = json!({ "schedule": null });
+        state
+    };
+    let own = |phase: Phase| {
+        let mut state = State { phase, link: Some("the link".to_owned()), ..Default::default() };
+        if phase == Phase::JoinFailed {
+            state.fail(&OnboardError::NoRights);
+        }
+        state
+    };
+    let idle = service(Phase::NotSetUp);
+    for (phase, name) in [
+        (Phase::Joining, "joining"),
+        (Phase::Joined, "joined"),
+        (Phase::JoinFailed, "joinFailed"),
+    ] {
+        let shown = super::shown_in_window(idle.clone(), &own(phase));
+        assert_eq!(shown["phase"], name);
+        assert_eq!(shown["link"], "the link");
+        // Get help reads these, which only the service knows
+        assert_eq!(shown["hasServer"], true);
+        assert_eq!(shown["unattended"], idle["unattended"]);
+        for session in [Phase::SupportConsent, Phase::SupportInSession, Phase::SupportEnded] {
+            let session = service(session);
+            assert_eq!(super::shown_in_window(session.clone(), &own(phase)), session);
+        }
+    }
+    let failed = super::shown_in_window(idle.clone(), &own(Phase::JoinFailed));
+    assert_eq!(failed["error"], OnboardError::NoRights.code());
+    // Before a join, after leaving a failed one, and after a session that
+    // this window started
+    for phase in [Phase::NotSetUp, Phase::SupportConnecting] {
+        assert_eq!(super::shown_in_window(idle.clone(), &own(phase)), idle);
+    }
+    let refused = json!({ "ok": false });
+    assert_eq!(super::shown_in_window(refused.clone(), &own(Phase::Joined)), refused);
+}
+
 #[test]
 fn quick_support_chat_keeps_the_lines_of_both_sides() {
     let state = SharedState::default();
@@ -1800,7 +1845,7 @@ fn a_join_without_the_service_fails_before_its_code_is_used() {
     let _files = ConfigFilesGuard::new();
     let _not_holder = NotSecretsHolder::new();
     let console = FakeConsole::start(|_| (500, Value::Null));
-    let result = super::join_with(Some(console.console()), "ABCDEF23");
+    let result = super::join_with(Some(console.console()), "ABCDEF23", &|_| Ok(()));
     assert_eq!(result.err(), Some(OnboardError::NoService));
     assert!(console.requests_to("/api/onboard/join").is_empty(), "the code was sent");
 }

@@ -1004,6 +1004,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-link-title", "Batu {} zerbitzarira?"),
         ("nd-join-link-text", "Ordenagailu hau {} zerbitzarira batuko da. Zerbitzaria kudeatzen dutenek ordenagailu honetan lagundu ahal izango dizute."),
         ("nd-join-link-unlock", "Ordenagailu hau {} zerbitzarian dago. Horren ordez {} zerbitzarira batzeko, administratzaile-eskubideak edo zure PINa behar dira."),
+        ("nd-join-link-now", "Ordenagailu hau {} zerbitzarian dago."),
         ("nd-tb-keyboard", "Teklatua"),
         ("nd-tb-files", "Fitxategiak"),
         ("nd-tb-full-screen", "Pantaila osoa"),

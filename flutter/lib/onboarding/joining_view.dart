@@ -210,7 +210,10 @@ String joinFailedNotice(OnboardingState state) {
 /// says it already: the core's sentence for an unknown, expired or used
 /// code asks for a new invite, the one for too many tries says to wait.
 String? joinFailedNext(OnboardingState state) {
-  if (state.errorKind == OnboardingError.noService) return null;
+  if (state.errorKind == OnboardingError.noService ||
+      state.errorKind == OnboardingError.noRights) {
+    return null;
+  }
   final saysWhatToDo = (state.error ?? '').trim().isNotEmpty &&
       (state.errorKind == OnboardingError.expired ||
           state.errorKind == OnboardingError.tooManyTries);

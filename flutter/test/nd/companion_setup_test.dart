@@ -4,6 +4,8 @@
 // server never sees it. With ND_SHOTS_DIR set it writes the screenshots of
 // the pull request.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show translate;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart'
@@ -63,6 +65,18 @@ extension on FakeOnboardingService {
   /// Emits once the screen listens.
   void emitLater(OnboardingState s) =>
       WidgetsBinding.instance.addPostFrameCallback((_) => emit(s));
+}
+
+/// The core of a computer that has a server: it still has it after a join
+/// that failed.
+class _OnServer extends FakeOnboardingService {
+  _OnServer() : super(_joined);
+
+  @override
+  void dismissFailedJoin() {
+    calls.add('dismissFailedJoin');
+    emit(_joined);
+  }
 }
 
 Future<void> _type(WidgetTester tester, Key field, String text) async {
@@ -199,6 +213,30 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('rcv-setup-try-again')));
     await _join(tester);
     expect(service.current.phase, OnboardingPhase.joined);
+  });
+
+  testWidgets('a move that fails leads back to the home', (tester) async {
+    final service = _OnServer()..nextJoinError = OnboardingError.noRights;
+    await pumpScreen(tester, companionSetupScreen(service),
+        size: companionSetupSize);
+    await tester.pump();
+    expect(find.byKey(_home), findsOneWidget);
+    unawaited(service.redeemJoin(_link));
+    await _join(tester);
+    expect(
+        find.text("Couldn't get administrator rights. Try again, and choose Yes "
+            'when Windows asks.'),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey('rcv-setup-try-again')), findsOneWidget);
+
+    // Also from Try another code
+    await tester.tap(find.byKey(const ValueKey('rcv-setup-try-another')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(_invite), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('rcv-setup-leave')));
+    await tester.pumpAndSettle();
+    expect(service.calls.last, 'dismissFailedJoin');
+    expect(find.byKey(_home), findsOneWidget);
   });
 
   testWidgets('the end of the setup shows no ID', (tester) async {

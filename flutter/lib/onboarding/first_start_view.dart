@@ -28,6 +28,8 @@ String onboardingErrorText(OnboardingError kind, String? server) {
       return tr('nd-join-failed-lead-refused');
     case OnboardingError.noService:
       return tr('nd-home-status-no-service');
+    case OnboardingError.noRights:
+      return tr('nd-cm-elevate-failed');
     case OnboardingError.notSaved:
     case OnboardingError.other:
       return tr('nd-invite-error-other');
