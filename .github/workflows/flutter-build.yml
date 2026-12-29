@@ -1772,6 +1772,16 @@ jobs:
                 mv "$name" /workspace/"${name%%.rpm}-suse.rpm"
             done
 
+      # build.py checks the build kind inside the container, where cargo and
+      # build.py read the same environment; if the job's variables never reach
+      # it both say Desktop and that check passes. This one runs on the runner,
+      # where the job's own inputs are, and reads the marker in the shipped
+      # library, so it catches a Companion job whose library came out Desktop.
+      - name: Check the build kind on the runner
+        if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true'
+        shell: bash
+        run: python3 scripts/check_build_kind.py flutter/build/linux/*/release/bundle/lib/librustdesk.so
+
       # Saved only by a build of the default branch that got through, as on
       # Windows and macOS, and only when no entry has this key yet.
       - name: Save the Rust build

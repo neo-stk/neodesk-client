@@ -257,6 +257,7 @@ jobs:
           python3 scripts/validate_desktop_packaging.py
           python3 scripts/validate_release_metadata.py --version "$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
           python3 scripts/test_build_steps.py
+          python3 scripts/test_check_build_kind.py
           python3 scripts/test_check_drm_package.py
           python3 scripts/test_check_linux_runpath.py
           python3 scripts/test_collect_desktop_dist.py
