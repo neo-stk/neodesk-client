@@ -231,7 +231,8 @@ pub fn settle_before_join() {
 
 /// A setup file's invite installed the Companion here: no server is allowed
 /// yet, also when the settings are still there of an app that was removed, with
-/// the word it had. Once for each such install.
+/// the word it had. What the server had set with that word goes back to the
+/// computer's own values. Once for each such install.
 fn start_anew() {
     let Some(number) = crate::onboard::companion::invited() else {
         return;
@@ -239,6 +240,7 @@ fn start_anew() {
     if Config::get_option(INVITED_TAKEN) != number {
         Config::set_option(OPTION.to_owned(), OPEN.to_owned());
         Config::set_option(INVITED_TAKEN.to_owned(), number);
+        crate::hbbs_http::sync::handle_no_strategy();
     }
 }
 

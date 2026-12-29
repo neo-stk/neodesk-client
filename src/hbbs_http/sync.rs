@@ -1249,7 +1249,7 @@ fn store_strategy_options(config_options: HashMap<String, String>, meanwhile: im
 /// sealed heartbeat answer has no strategy: while its update policy sets
 /// one, the server sends it in every sealed answer. Hands them back to the
 /// device then.
-fn handle_no_strategy() {
+pub(crate) fn handle_no_strategy() {
     if Config::get_option(OPTION_SERVER_MANAGED).is_empty() {
         return;
     }
