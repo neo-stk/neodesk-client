@@ -71,6 +71,25 @@ case "$1" in
 esac
 
 %post
+# One copy of packaging/restore-system-folders.sh (GHSA-fj22-xvv8-4863),
+# checked equal by scripts/validate_desktop_packaging.py.
+neodesk_restore_system_folders() {
+	folders="/ /usr /usr/bin /usr/lib /usr/share /usr/share/applications /usr/share/fonts /usr/share/fonts/truetype /usr/share/icons /usr/share/icons/hicolor /usr/share/icons/hicolor/256x256 /usr/share/icons/hicolor/256x256/apps /usr/share/icons/hicolor/scalable /usr/share/icons/hicolor/scalable/apps /usr/share/polkit-1 /usr/share/polkit-1/actions"
+	files="/usr/bin/neodesk /usr/share/applications/neodesk.desktop /usr/share/applications/neodesk-link.desktop /usr/share/icons/hicolor/256x256/apps/neodesk.png /usr/share/icons/hicolor/scalable/apps/neodesk.svg"
+	own="/usr/share/neodesk /usr/lib/neodesk /usr/share/fonts/truetype/neodesk"
+	mine="-uid 1001"
+	runner_uid=$(id -u runner 2>/dev/null || true)
+	[ -n "$runner_uid" ] && mine="$mine -o -uid $runner_uid"
+	find $folders -maxdepth 0 -type d \( $mine \) -exec chown -h root:root {} + 2>/dev/null || true
+	find $files -maxdepth 0 \( $mine \) -exec chown -h root:root {} + 2>/dev/null || true
+	find $own \( $mine \) -exec chown -h root:root {} + 2>/dev/null || true
+	if command -v restorecon >/dev/null 2>&1; then
+		find $folders -maxdepth 0 -type d -exec restorecon -F {} + 2>/dev/null || true
+		find $files -maxdepth 0 -exec restorecon -F {} + 2>/dev/null || true
+		find $own -exec restorecon -F {} + 2>/dev/null || true
+	fi
+}
+neodesk_restore_system_folders
 # Where packages keep their units. The copy older packages left in /etc
 # would override it, and its enable link would point at nothing.
 if [ -f /etc/systemd/system/neodesk.service ]; then
@@ -84,7 +103,7 @@ cp /usr/share/neodesk/files/neodesk-link.desktop /usr/share/applications/
 ln -sf /usr/share/neodesk/neodesk /usr/bin/neodesk
 # $1 is how many versions are installed now: 1 on a new install
 if [ "$1" = 1 ]; then
-  /usr/bin/neodesk --new-install || :
+  /usr/bin/neodesk --new-install || { failed="neodesk: the new install was not noted, it counts as an update"; echo "$failed" >&2; logger -t neodesk "$failed" >/dev/null 2>&1 || :; }
 fi
 systemctl daemon-reload >/dev/null 2>&1 || :
 systemctl enable neodesk >/dev/null 2>&1 || :

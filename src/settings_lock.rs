@@ -111,14 +111,16 @@ pub const SERVER_OPTIONS: &[&str] = &[
 ];
 
 /// What of a locked option comes from everybody's profile on an install.
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Copy, Debug)]
 pub enum Narrowing {
     /// This value.
     Value(&'static str),
-    /// A list with an entry in it, unless one is the entry named here, which
-    /// lets everybody in.
-    AllowList(&'static str),
+    /// A list with a valid address or network in it, unless an entry lets
+    /// everybody in.
+    AllowedAddresses,
+    /// The same for IDs and patterns of them.
+    AllowedIds,
     /// A list with an entry in it.
     BlockList,
 }
@@ -128,7 +130,7 @@ pub enum Narrowing {
 /// takes an open setting; any other value comes from an administrator's
 /// ([`leave_locked`]). "auto-disconnect-timeout" goes with
 /// "allow-auto-disconnect".
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub const NARROWING: &[(&str, Narrowing)] = &[
     ("access-mode", Narrowing::Value("view")),
     ("enable-keyboard", Narrowing::Value("N")),
@@ -146,26 +148,35 @@ pub const NARROWING: &[(&str, Narrowing)] = &[
     ("enable-lan-discovery", Narrowing::Value("N")),
     ("approve-mode", Narrowing::Value("click")),
     ("verification-method", Narrowing::Value("use-permanent-password")),
+    ("allow-numeric-one-time-password", Narrowing::Value("N")),
     ("direct-server", Narrowing::Value("N")),
-    ("whitelist", Narrowing::AllowList("0.0.0.0")),
-    ("id-whitelist", Narrowing::AllowList("*")),
+    ("whitelist", Narrowing::AllowedAddresses),
+    ("id-whitelist", Narrowing::AllowedIds),
     ("ip-blacklist", Narrowing::BlockList),
     (AUTO_DISCONNECT, Narrowing::Value("Y")),
     ("allow-only-conn-window-open", Narrowing::Value("Y")),
 ];
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const AUTO_DISCONNECT: &str = "allow-auto-disconnect";
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const AUTO_DISCONNECT_TIMEOUT: &str = "auto-disconnect-timeout";
 
 /// Whether `value` is the one of the option `name` that only narrows.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn narrows(name: &str, value: &str) -> bool {
-    let mut entries = value.split(',').map(str::trim).filter(|entry| !entry.is_empty()).peekable();
+    use crate::server::{ip_lists, is_id_rule, is_id_rule_for_everybody};
+    let entries: Vec<_> = value.split(',').map(str::trim).filter(|entry| !entry.is_empty()).collect();
+    let allows_some = |is_rule: fn(&str) -> bool, for_everybody: fn(&str) -> bool| {
+        entries.iter().any(|entry| is_rule(entry)) && !entries.iter().any(|entry| for_everybody(entry))
+    };
     NARROWING.iter().any(|(option, narrowing)| {
         *option == name
             && match narrowing {
                 Narrowing::Value(narrow) => value == *narrow,
-                Narrowing::AllowList(everybody) => entries.peek().is_some() && entries.all(|entry| entry != *everybody && entry.strip_suffix("/0") != Some(*everybody)),
-                Narrowing::BlockList => entries.peek().is_some(),
+                Narrowing::AllowedAddresses => allows_some(ip_lists::is_rule, ip_lists::is_for_everybody),
+                Narrowing::AllowedIds => allows_some(is_id_rule, is_id_rule_for_everybody),
+                Narrowing::BlockList => !entries.is_empty(),
             }
     })
 }
@@ -174,7 +185,7 @@ fn narrows(name: &str, value: &str) -> bool {
 /// service that has the options `own`. What only narrows stays in
 /// ([`NARROWING`]). Whether something was taken out that the service has no
 /// value for.
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn leave_locked(options: &mut HashMap<String, String>, own: &HashMap<String, String>) -> bool {
     // The time counts only with the switch it belongs to
     let disconnects = !own.contains_key(AUTO_DISCONNECT)
@@ -188,6 +199,72 @@ pub fn leave_locked(options: &mut HashMap<String, String>, own: &HashMap<String,
         comes
     });
     left
+}
+
+/// What an install does with the proxy of a person's profile.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileProxy {
+    /// There is none.
+    Unset,
+    /// It comes over. Its host and port.
+    Comes(String),
+    /// It stays behind.
+    Stays,
+}
+
+/// What a new install does with `proxy`, from the profile of a person who is no
+/// administrator, for a service that has the options `options` then. It comes
+/// over when the API address in effect is https, or there is no server.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn profile_proxy(proxy: &str, options: &HashMap<String, String>) -> ProfileProxy {
+    if proxy.trim().is_empty() {
+        return ProfileProxy::Unset;
+    }
+    match proxy_host_and_port(proxy) {
+        Some(place) if api_takes_proxy(options) => ProfileProxy::Comes(place),
+        _ => ProfileProxy::Stays,
+    }
+}
+
+/// Whether the API address in effect with `options` is https, or there is no
+/// server at all. The address is the one the app uses ([`crate::get_api_server`]).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn api_takes_proxy(options: &HashMap<String, String>) -> bool {
+    use hbb_common::config::{DEFAULT_SETTINGS, OVERWRITE_SETTINGS};
+    // As Config::get_option reads them
+    let get = |name: &str| {
+        let fixed = OVERWRITE_SETTINGS.read().unwrap().get(name).cloned();
+        fixed
+            .or_else(|| options.get(name).cloned())
+            .or_else(|| DEFAULT_SETTINGS.read().unwrap().get(name).cloned())
+            .unwrap_or_default()
+    };
+    let (api, id_server) = (get("api-server"), get("custom-rendezvous-server"));
+    if api.is_empty() && crate::get_custom_rendezvous_server(id_server.clone()).is_empty() {
+        return true;
+    }
+    url::Url::parse(&crate::get_api_server(api, id_server))
+        .is_ok_and(|address| address.scheme() == "https" && address.has_host())
+}
+
+/// The host and the port of a proxy as the settings hold it: a URL, or
+/// `host:port` for SOCKS5. None for one that can't be read so.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn proxy_host_and_port(proxy: &str) -> Option<String> {
+    let proxy = proxy.trim();
+    let url = if proxy.contains("://") { proxy.to_owned() } else { format!("socks5://{proxy}") };
+    let url = url::Url::parse(&url).ok()?;
+    let port = match url.scheme() {
+        "http" => 80,
+        "https" => 443,
+        "socks5" => 1080,
+        _ => return None,
+    };
+    let host = url.host_str().filter(|host| !host.is_empty())?;
+    // Nothing but the user and the password has an @ before the host
+    let rest = &url[url::Position::BeforePath..];
+    (!rest.contains('@')).then(|| format!("{host}:{}", url.port().unwrap_or(port)))
 }
 
 /// The names of [`crate::ipc::Data::Config`] writes that change a locked
@@ -381,6 +458,7 @@ mod tests {
 
     /// Each option of the table comes with the value that narrows and stays
     /// behind with the one that opens.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn what_only_narrows_comes_from_everybody() {
         let cases = [
@@ -400,6 +478,7 @@ mod tests {
             ("enable-lan-discovery", "N", "Y"),
             ("approve-mode", "click", "password"),
             ("verification-method", "use-permanent-password", "use-both-passwords"),
+            ("allow-numeric-one-time-password", "N", "Y"),
             ("direct-server", "N", "Y"),
             ("whitelist", "10.0.0.0/8, 192.0.2.7", "10.0.0.0/8, 0.0.0.0"),
             ("id-whitelist", "123456789,9*", "123456789, *"),
@@ -421,13 +500,93 @@ mod tests {
             let mut sent = options(&[(name, value)]);
             assert!(leave_locked(&mut sent, &HashMap::new()) && sent.is_empty(), "{name} = {value}");
         }
-        // An allow-all whitelist, written as a CIDR, stays behind too
-        let mut all = options(&[("whitelist", "0.0.0.0/0")]);
-        assert!(leave_locked(&mut all, &HashMap::new()) && all.is_empty());
+    }
+
+    /// A list of who may connect comes with a valid entry in it. One without,
+    /// or with an entry for everybody, stays behind, and the notice says so.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_list_of_who_may_connect_comes_only_when_it_lets_some_in() {
+        for (name, comes, lists) in [
+            ("whitelist", true, ["192.0.2.7", "2001:db8::/32", "192.0.2.7-9, nonsense, 10.0.0.0/8"]),
+            ("whitelist", false, ["nonsense", "192.0.2.300, 10.0.0.0/33", "desk.example.com,192.0.2.7-9"]),
+            ("whitelist", false, ["0.0.0.0/0", "10.0.0.1, 10.0.0.0/0", "10.0.0.1, ::/0"]),
+            ("whitelist", false, ["::ffff:0.0.0.0/96", " , ", ","]),
+            ("id-whitelist", true, ["123456789", "anna-pc*", "12345????@desk.example.com, !"]),
+            ("id-whitelist", false, ["!", "12/34, a b", "--install,@desk.example.com"]),
+            ("id-whitelist", false, ["**", "123456789, ?*", "*@desk.example.com"]),
+        ] {
+            for list in lists {
+                let mut sent = options(&[(name, list)]);
+                assert_eq!(leave_locked(&mut sent, &HashMap::new()), !comes, "{name} = {list}: the notice");
+                assert_eq!(sent.contains_key(name), comes, "{name} = {list}");
+            }
+        }
+    }
+
+    /// The proxy comes with an https API address in effect, or without a server.
+    /// An address that is made from the ID server is http.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_proxy_comes_with_an_https_api_or_no_server() {
+        let comes = ProfileProxy::Comes("192.0.2.7:1080".to_owned());
+        for (api, id_server, takes) in [
+            ("https://desk.example.com", "desk.example.com", true),
+            ("HTTPS://desk.example.com:21114/", "", true),
+            ("http://desk.example.com", "desk.example.com", false),
+            ("http://desk.example.com:443", "", false),
+            ("desk.example.com", "", false),
+            ("https://", "desk.example.com", false),
+            ("httpsx://desk.example.com", "", false),
+            (" ", "", false),
+            ("", "desk.example.com", false),
+            ("", "desk.example.com:443", false),
+            ("", "https://desk.example.com", false),
+            ("", "", true),
+        ] {
+            let options = options(&[("api-server", api), ("custom-rendezvous-server", id_server)]);
+            let expected = if takes { &comes } else { &ProfileProxy::Stays };
+            assert_eq!(&profile_proxy("192.0.2.7:1080", &options), expected, "{api:?}, {id_server:?}");
+        }
+        assert_eq!(profile_proxy("192.0.2.7:1080", &HashMap::new()), comes);
+        assert_eq!(profile_proxy(" ", &HashMap::new()), ProfileProxy::Unset);
+    }
+
+    /// Host and port, and nothing of the user and the password.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_proxy_is_named_by_its_host_and_port() {
+        for (proxy, place) in [
+            ("192.0.2.7:1080", "192.0.2.7:1080"),
+            ("proxy.example.com", "proxy.example.com:1080"),
+            ("proxy.example.com:3128", "proxy.example.com:3128"),
+            ("anna:hidden@proxy.example.com:3128", "proxy.example.com:3128"),
+            ("socks5://anna:hidden@192.0.2.7", "192.0.2.7:1080"),
+            ("http://anna:hidden@proxy.example.com/hidden?hidden", "proxy.example.com:80"),
+            ("https://anna:hid@den@proxy.example.com:443", "proxy.example.com:443"),
+            ("socks5://[2001:db8::1]:1080", "[2001:db8::1]:1080"),
+        ] {
+            assert_eq!(profile_proxy(proxy, &HashMap::new()), ProfileProxy::Comes(place.to_owned()), "{proxy}");
+        }
+        for proxy in ["socks5://anna:12/hidden@proxy.example.com", "anna:12#hidden@proxy.example.com", "ftp://proxy.example.com", "socks5://", "a b"] {
+            assert_eq!(profile_proxy(proxy, &HashMap::new()), ProfileProxy::Stays, "{proxy}");
+        }
+    }
+
+    /// Accepting any certificate is a locked setting, whatever its value.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_insecure_tls_fallback_stays_behind() {
+        for value in ["Y", "N"] {
+            let mut sent = options(&[("allow-insecure-tls-fallback", value), ("api-server", "https://desk.example.com")]);
+            assert!(leave_locked(&mut sent, &HashMap::new()), "{value}: the notice");
+            assert_eq!(sent, options(&[("api-server", "https://desk.example.com")]), "{value}");
+        }
     }
 
     /// The time of the automatic disconnect comes with the switch, unless the
     /// service has its own.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_time_goes_with_the_automatic_disconnect() {
         let on = options(&[("allow-auto-disconnect", "Y")]);

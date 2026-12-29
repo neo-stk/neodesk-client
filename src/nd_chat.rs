@@ -17,9 +17,11 @@ use crate::hbbs_http::enrollment;
 use crate::ipc::{Connection, Data};
 use hbb_common::{
     bytes::Bytes,
-    config::Config,
-    futures::{SinkExt, StreamExt},
-    log, tokio,
+    config::{Config, Socks5Server},
+    futures::{future::Either, SinkExt, StreamExt},
+    log,
+    tcp::{DynTcpStream, FramedStream},
+    tokio, ResultType,
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -236,8 +238,10 @@ pub async fn serve(request: NdChat, stream: &mut Connection) {
     }
 }
 
-type Socket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type SocketOver<S> = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<S>>;
+
+/// The chat socket: without a proxy, or over the stream through one.
+type Socket = Either<SocketOver<tokio::net::TcpStream>, SocketOver<DynTcpStream>>;
 
 /// The TLS settings the HTTP client settled on for the server: rustls, with
 /// invalid certificates only where that client already accepts them.
@@ -272,8 +276,26 @@ fn refusal(response: &tokio_tungstenite::tungstenite::handshake::client::Respons
     NdChat::Closed(status)
 }
 
+/// A stream to `target` (host:port) through `proxy`. The proxy's name is
+/// looked up with a call that blocks, so this runs beside the IPC server's
+/// one thread.
+async fn dial_through(proxy: Socks5Server, target: String) -> ResultType<DynTcpStream> {
+    let runtime = tokio::runtime::Handle::current();
+    let stream = tokio::task::spawn_blocking(move || {
+        runtime.block_on(FramedStream::connect(
+            target.as_str(),
+            None,
+            &proxy,
+            CONNECT_TIMEOUT.as_millis() as u64,
+        ))
+    })
+    .await??;
+    Ok(stream.0.into_inner())
+}
+
 /// Opens the chat socket with the token as a bearer header, or answers why
 /// not: the refused upgrade's status (0 for no answer) or chat turned off.
+/// With a proxy configured it goes through the proxy or not at all.
 async fn open_socket(access: &Access) -> Result<Socket, NdChat> {
     use tokio_tungstenite::tungstenite::{
         client::IntoClientRequest, http::HeaderValue, Error,
@@ -286,14 +308,29 @@ async fn open_socket(access: &Access) -> Result<Socket, NdChat> {
     let bearer = HeaderValue::from_str(&format!("Bearer {}", access.token))
         .map_err(|_| NdChat::Closed(0))?;
     request.headers_mut().insert("Authorization", bearer);
-    let connecting = tokio_tungstenite::connect_async_tls_with_config(
-        request,
-        None,
-        false,
-        connector(&access.api),
-    );
+    let connector = connector(&access.api);
+    let connecting = async {
+        let Some(proxy) = Config::get_socks() else {
+            return tokio_tungstenite::connect_async_tls_with_config(
+                request, None, false, connector,
+            )
+            .await
+            .map(|(socket, _)| Either::Left(socket));
+        };
+        let failed = |err: String| Error::Io(std::io::Error::new(std::io::ErrorKind::Other, err));
+        let target = url::Url::parse(&url)
+            .ok()
+            .and_then(|url| Some(format!("{}:{}", url.host_str()?, url.port_or_known_default()?)))
+            .ok_or_else(|| failed("the server's address has no host".to_owned()))?;
+        let stream = dial_through(proxy, target)
+            .await
+            .map_err(|err| failed(format!("through the proxy: {err}")))?;
+        tokio_tungstenite::client_async_tls_with_config(request, stream, None, connector)
+            .await
+            .map(|(socket, _)| Either::Right(socket))
+    };
     match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
-        Ok(Ok((socket, _))) => Ok(socket),
+        Ok(Ok(socket)) => Ok(socket),
         Ok(Err(Error::Http(response))) => {
             log::info!("chat socket refused: HTTP {}", response.status().as_u16());
             Err(refusal(&response))
@@ -594,7 +631,7 @@ async fn hold_socket(generation: u64) {
     };
     let (out, mut from_members) = tokio::sync::mpsc::unbounded_channel::<String>();
     if !opened(generation, out) {
-        socket.close(None).await.ok();
+        socket.send(Message::Close(None)).await.ok();
         return;
     }
     // A close with 4403 token_refused: the computer's credential ended
@@ -628,7 +665,7 @@ async fn hold_socket(generation: u64) {
             },
         }
     };
-    socket.close(None).await.ok();
+    socket.send(Message::Close(None)).await.ok();
     ended(generation, why, access.token, refused);
 }
 
@@ -1401,6 +1438,144 @@ mod tests {
                 Data::NdChat(back) => assert_eq!(back, message),
                 other => panic!("came back as {other:?}"),
             }
+        }
+    }
+
+    /// What [`open_socket`] answers for the server `api` with `proxy`
+    /// configured, on one thread as in the IPC server.
+    async fn open_with(api: &str, proxy: Option<&str>) -> Result<Socket, NdChat> {
+        Config::set_socks(proxy.map(|proxy| Socks5Server {
+            proxy: proxy.to_owned(),
+            ..Default::default()
+        }));
+        open_socket(&Access {
+            api: api.to_owned(),
+            device_id: "900100001".to_owned(),
+            token: "chat-token".to_owned(),
+        })
+        .await
+    }
+
+    /// The chat server's name resolves nowhere, so only the proxy leads to
+    /// it: the upgrade, the frames and a refusal's status pass through it,
+    /// and TLS runs inside its tunnel.
+    #[tokio::test]
+    async fn the_chat_socket_goes_through_the_configured_proxy() {
+        use crate::ipc::device_key_tests::{lock, ConfigFilesGuard};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::{
+            handshake::server::{ErrorResponse, Request, Response},
+            http::StatusCode,
+            Message,
+        };
+
+        /// Takes one connection to the proxy and opens the tunnel to `target`.
+        async fn tunnel(proxy: &tokio::net::TcpListener, target: &str) -> tokio::net::TcpStream {
+            let (mut stream, _) = proxy.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            let head = String::from_utf8(head).unwrap();
+            assert!(head.starts_with(&format!("CONNECT {target} HTTP/1.1\r\n")), "{head}");
+            stream
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
+            stream
+        }
+
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", proxy.local_addr().unwrap());
+        let limit = Duration::from_secs(10);
+
+        for status in [StatusCode::SWITCHING_PROTOCOLS, StatusCode::FORBIDDEN] {
+            let server = async {
+                let stream = tunnel(&proxy, "chat.invalid:80").await;
+                let answer = |request: &Request, response: Response| {
+                    assert_eq!(request.uri().to_string(), "/ws/chat/900100001?v=3");
+                    assert_eq!(request.headers()["Authorization"], "Bearer chat-token");
+                    if status == StatusCode::FORBIDDEN {
+                        let mut refused = ErrorResponse::new(None);
+                        *refused.status_mut() = status;
+                        return Err(refused);
+                    }
+                    Ok(response)
+                };
+                if let Ok(mut socket) = tokio_tungstenite::accept_hdr_async(stream, answer).await {
+                    let frame = socket.next().await.unwrap().unwrap();
+                    socket.send(frame).await.unwrap();
+                }
+            };
+            let client = async {
+                match open_with("http://chat.invalid", Some(&address)).await {
+                    Ok(mut socket) => {
+                        socket.send(Message::text("hello")).await.unwrap();
+                        let frame = socket.next().await.unwrap().unwrap();
+                        assert_eq!(frame, Message::text("hello"));
+                        101
+                    }
+                    Err(NdChat::Closed(refused)) => refused,
+                    Err(other) => panic!("{other:?}"),
+                }
+            };
+            let (_, got) = tokio::time::timeout(limit, async { tokio::join!(server, client) })
+                .await
+                .expect("the chat socket did not reach the proxy");
+            assert_eq!(got, status.as_u16());
+        }
+
+        let server = async {
+            let mut stream = tunnel(&proxy, "chat.invalid:443").await;
+            // The first byte of a TLS handshake
+            assert_eq!(stream.read_u8().await.unwrap(), 0x16);
+        };
+        let client = open_with("https://chat.invalid", Some(&address));
+        let (_, got) = tokio::time::timeout(limit, async { tokio::join!(server, client) })
+            .await
+            .expect("the chat socket did not reach the proxy");
+        assert_eq!(got.err(), Some(NdChat::Closed(0)));
+    }
+
+    /// With a proxy that can't be used the chat stays closed, and nothing
+    /// arrives at the server.
+    #[tokio::test]
+    async fn the_chat_stays_closed_when_the_proxy_cannot_be_used() {
+        use crate::ipc::device_key_tests::{lock, ConfigFilesGuard};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        // Counts the connections and closes each one
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", server.local_addr().unwrap());
+        let arrived = Arc::new(AtomicUsize::new(0));
+        let counter = arrived.clone();
+        std::thread::spawn(move || {
+            for _stream in server.incoming() {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        // Without a proxy it arrives, so the check below can fail
+        assert_eq!(open_with(&api, None).await.err(), Some(NdChat::Closed(0)));
+        assert_eq!(arrived.swap(0, Ordering::SeqCst), 1);
+
+        for proxy in [
+            "socks5://doesnotresolve.invalid:1080",
+            "doesnotresolve.invalid:1080",
+            "http://doesnotresolve.invalid:3128",
+            "https://doesnotresolve.invalid:3128",
+            "socks4://127.0.0.1:1080",
+            "socks5://",
+        ] {
+            let got = open_with(&api, Some(proxy)).await.err();
+            assert_eq!(got, Some(NdChat::Closed(0)), "{proxy}");
+            assert_eq!(arrived.load(Ordering::SeqCst), 0, "{proxy}: the server was reached");
         }
     }
 

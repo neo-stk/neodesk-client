@@ -281,8 +281,13 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
               ),
               LocksLeftNotice(
                 read: () => bind.mainGetOptionSync(key: kOptionNdLocksLeft),
-                onClose: () =>
-                    bind.mainSetOption(key: kOptionNdLocksLeft, value: ''),
+                readProxy: () =>
+                    bind.mainGetOptionSync(key: kOptionNdInstallProxy),
+                onClose: () async {
+                  await bind.mainSetOption(key: kOptionNdLocksLeft, value: '');
+                  await bind.mainSetOption(
+                      key: kOptionNdInstallProxy, value: '');
+                },
                 translate: translate,
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
               ),

@@ -110,6 +110,14 @@ pub fn new_install_commands(plists: &[String], bundles: &[String]) -> String {
     )
 }
 
+/// What [`new_install_commands`] finds, for the app before it asks for the
+/// password.
+pub fn is_new_install(plists: &[String], bundles: &[String]) -> bool {
+    !plists.iter().filter_map(|plist| std::fs::read_to_string(plist).ok()).any(|plist| {
+        bundles.iter().any(|bundle| plist.contains(&format!("{bundle}/Contents/MacOS/")))
+    })
+}
+
 /// Paths an update leaves next to the bundle while it runs: no move then.
 pub fn update_leftovers(bundle: &str, siblings: &[&str]) -> bool {
     let name = bundle.rsplit('/').next().unwrap_or(bundle);
@@ -266,6 +274,7 @@ mod tests {
             let script = format!("{}printf %s \"$new_install\"", new_install_commands(&plists, &bundles));
             let out = std::process::Command::new("/bin/sh").args(["-c", &script]).output().unwrap();
             assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+            assert_eq!(is_new_install(&plists, &bundles), !out.stdout.is_empty(), "the app and the script");
             String::from_utf8(out.stdout).unwrap()
         };
         assert_eq!(new_install(0, None), "--new-install");

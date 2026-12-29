@@ -323,7 +323,7 @@ impl Client {
             }
         };
 
-        if crate::get_ipv6_punch_enabled() {
+        if crate::should_offer_ipv6() && !interface.is_force_relay() {
             crate::test_ipv6().await;
         }
 
@@ -470,7 +470,7 @@ impl Client {
         // Stop UDP NAT test task if still running
         stop_udp_tx.map(|tx| tx.send(()));
         let mut msg_out = RendezvousMessage::new();
-        let mut ipv6 = if crate::get_ipv6_punch_enabled() {
+        let mut ipv6 = if crate::should_offer_ipv6() && !interface.is_force_relay() {
             if let Some((socket, addr)) = crate::get_ipv6_socket().await {
                 (Some(socket), Some(addr))
             } else {

@@ -109,8 +109,12 @@ postinst = read("res/DEBIAN/postinst")
 require("res/DEBIAN/postinst", postinst, "ln -f -s /usr/share/neodesk/neodesk /usr/bin/neodesk")
 require("res/DEBIAN/postinst", postinst, "/usr/lib/systemd/system/neodesk.service")
 require("res/DEBIAN/postinst", postinst, "systemctl enable neodesk")
-# A new install is noted before the service starts, an upgrade isn't
-NEW_INSTALL = "/usr/bin/neodesk --new-install || :"
+# A new install is noted before the service starts, an upgrade isn't. When that
+# fails, the package's output and the system log say so, and the install goes on
+NEW_INSTALL = (
+    '/usr/bin/neodesk --new-install || { failed="neodesk: the new install was not noted, it counts as an update"; '
+    'echo "$failed" >&2; logger -t neodesk "$failed" >/dev/null 2>&1 || :; }'
+)
 for relative, condition in (
     ("res/DEBIAN/postinst", 'if [ -z "$2" ]; then'),
     ("res/rpm-flutter.spec", 'if [ "$1" = 1 ]; then'),
@@ -118,14 +122,54 @@ for relative, condition in (
     ("res/rpm.spec", 'if [ "$1" = 1 ]; then'),
     ("res/rpm-suse.spec", 'if [ "$1" = 1 ]; then'),
     ("res/pacman_install", "post_install() {"),
+    ("packaging/aur/make_pkgbuild.py", "post_install() {"),
 ):
     text = read(relative)
-    if not re.search(re.escape(condition) + r"\s+" + re.escape(NEW_INSTALL), text) or text.count(NEW_INSTALL) != 1:
+    # The restore-system-folders call may sit between the guard and --new-install.
+    if not re.search(re.escape(condition) + r"\s+(?:neodesk_restore_system_folders\s+)?" + re.escape(NEW_INSTALL), text) or text.count(NEW_INSTALL) != 1:
         failures.append(f"{relative}: a new install, and only that, runs {NEW_INSTALL}")
-    elif text.index(NEW_INSTALL) > text.index("systemctl start neodesk"):
+    elif text.index(NEW_INSTALL) > text.find("systemctl start neodesk") >= 0:
         failures.append(f"{relative}: the service starts before the new install is noted")
 require("res/DEBIAN/prerm", read("res/DEBIAN/prerm"), "systemctl stop neodesk")
 require("res/DEBIAN/postrm", read("res/DEBIAN/postrm"), "/root/.config/neodeskclient")
+
+# An old one-line install left the system's folders owned by the build user
+# (GHSA-fj22-xvv8-4863). Every package's install script gives them back to root
+# with the same snippet; packaging/restore-system-folders.sh is the one copy
+# and the others must match it word for word, on install and on update.
+restore_match = re.search(
+    r"neodesk_restore_system_folders\(\) \{.*?\n\}\n",
+    read("packaging/restore-system-folders.sh"),
+    re.S,
+)
+if not restore_match:
+    failures.append("packaging/restore-system-folders.sh: no neodesk_restore_system_folders function")
+else:
+    restore_fn = restore_match.group(0)
+    # relative, how many copies of the function the file holds, how many calls
+    for relative, defs, calls in (
+        ("res/DEBIAN/postinst", 1, 1),
+        ("res/pacman_install", 1, 2),
+        ("res/rpm-flutter.spec", 1, 1),
+        ("res/rpm-flutter-suse.spec", 1, 1),
+        ("res/rpm.spec", 1, 1),
+        ("res/rpm-suse.spec", 1, 1),
+        ("packaging/headless/build-packages.sh", 2, 2),
+    ):
+        text = read(relative)
+        if restore_fn not in text:
+            failures.append(f"{relative}: the restore-system-folders snippet does not match packaging/restore-system-folders.sh")
+        if text.count("neodesk_restore_system_folders() {") != defs or text.count("neodesk_restore_system_folders") != defs + calls:
+            failures.append(f"{relative}: restore-system-folders defined or called the wrong number of times")
+    # The AUR .install is generated in Python; check the text it writes.
+    import importlib.util
+    _aur_spec = importlib.util.spec_from_file_location("neodesk_aur", ROOT / "packaging/aur/make_pkgbuild.py")
+    _aur = importlib.util.module_from_spec(_aur_spec)
+    _aur_spec.loader.exec_module(_aur)
+    if restore_fn not in _aur.INSTALL:
+        failures.append("packaging/aur/make_pkgbuild.py: the generated .install does not match packaging/restore-system-folders.sh")
+    elif _aur.INSTALL.count("neodesk_restore_system_folders") != 3:
+        failures.append("packaging/aur/make_pkgbuild.py: restore-system-folders called the wrong number of times in the .install")
 
 desktop = read("res/neodesk.desktop")
 require("res/neodesk.desktop", desktop, "Exec=neodesk %u")

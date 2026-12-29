@@ -9469,6 +9469,27 @@ fn id_whitelist_allows(id_whitelist: &[String], my_id: &str) -> bool {
         .any(|x| wildcard_match(x, my_id) || wildcard_match(x, bare_id))
 }
 
+/// The ID in an entry of the allowed IDs, without the server it can name.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn id_of_rule(entry: &str) -> &str {
+    entry.split('@').next().unwrap_or(entry)
+}
+
+/// Whether an entry of the allowed IDs is an ID, or a pattern of one: with a
+/// character in place of each wildcard it is an ID ([`is_id_to_connect_to`]).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn is_id_rule(entry: &str) -> bool {
+    is_id_to_connect_to(&id_of_rule(entry).replace(['*', '?'], "0"))
+}
+
+/// Whether an entry of the allowed IDs lets everybody in: its ID has nothing but
+/// wildcards.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn is_id_rule_for_everybody(entry: &str) -> bool {
+    let id = id_of_rule(entry);
+    !id.is_empty() && id.chars().all(|c| matches!(c, '*' | '?'))
+}
+
 // Drop `keys` whose last failure (`.0`, in minutes) is at least `window` old. A backwards
 // clock gives a negative age and keeps the entry, so it never widens access.
 fn decay_stale_failures(
@@ -10827,6 +10848,63 @@ mod test {
         }
         assert_eq!(reasons, vec!["Timeout".to_owned()]);
         let _ = hbb_common::timeout(3000, connection).await;
+        assert_eq!(unauthorized_count(), 0);
+    }
+
+    /// Only the permanent password counts and the computer has none: a sign-in with an empty
+    /// password is refused, sent as no password or as the hash of an empty one.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn an_empty_password_is_refused_where_no_permanent_one_is_set() {
+        use crate::client::{LOGIN_MSG_NO_PASSWORD_ACCESS, LOGIN_MSG_PASSWORD_EMPTY, LOGIN_MSG_PASSWORD_WRONG};
+        let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _key = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        Config::set_permanent_password("");
+        Config::set_option("verification-method".to_owned(), "use-permanent-password".to_owned());
+        assert!(password::permanent_enabled() && !password::temporary_enabled());
+        assert!(!Config::has_permanent_password());
+        for (approve_mode, hashed, answer) in [
+            ("", false, LOGIN_MSG_NO_PASSWORD_ACCESS),
+            ("", true, LOGIN_MSG_NO_PASSWORD_ACCESS),
+            ("password", false, LOGIN_MSG_PASSWORD_EMPTY),
+            ("password", true, LOGIN_MSG_PASSWORD_WRONG),
+        ] {
+            Config::set_option("approve-mode".to_owned(), approve_mode.to_owned());
+            let server = crate::server::new_for_test();
+            let (served, mut controller, _) = stalled_incoming().await;
+            let addr: SocketAddr = "192.0.2.81:1".parse().unwrap();
+            let connection = tokio::spawn(async move {
+                crate::server::create_tcp_connection(server, served, addr, false, Default::default()).await
+            });
+            let mut answers = Vec::new();
+            // The deadline is 2 s in tests; read until the connection goes
+            while let Some(Ok(bytes)) = controller.next_timeout(10_000).await {
+                match Message::parse_from_bytes(&bytes).ok().and_then(|msg| msg.union) {
+                    Some(message::Union::Hash(hash)) => {
+                        let mut lr = LoginRequest::new();
+                        lr.my_id = "123456789".to_owned();
+                        lr.version = crate::VERSION.to_owned();
+                        lr.username = Config::get_id();
+                        if hashed {
+                            let salted = Sha256::digest(hash.salt.as_bytes());
+                            let login = Sha256::new().chain_update(salted).chain_update(hash.challenge.as_bytes());
+                            lr.password = login.finalize().to_vec().into();
+                        }
+                        let mut msg = Message::new();
+                        msg.set_login_request(lr);
+                        controller.send(&msg).await.unwrap();
+                    }
+                    Some(message::Union::LoginResponse(response)) => answers.push(match response.union {
+                        Some(login_response::Union::Error(why)) => why,
+                        other => panic!("{approve_mode:?}, hashed {hashed}: signed in, {other:?}"),
+                    }),
+                    _ => {}
+                }
+            }
+            assert_eq!(answers, vec![answer.to_owned()], "{approve_mode:?}, hashed {hashed}");
+            let _ = hbb_common::timeout(3000, connection).await;
+        }
         assert_eq!(unauthorized_count(), 0);
     }
 
