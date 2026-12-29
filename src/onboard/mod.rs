@@ -1526,10 +1526,11 @@ fn joined_line(answered: &Console, device_name: &str, id: &str) -> String {
 
 /// Takes over the server settings of a join that the console `answered`, in
 /// the server process when one runs, and hands it the device token. An
-/// administrator allows the server with it when it is [`vouched`] for.
+/// administrator allows the server with it when it is [`vouched`] for. How the key
+/// came is another question: over HTTPS also where the join allows nothing.
 fn apply_join(joined: &Joined, device_id: &str, answered: &Console, vouched: bool) -> Result<(), OnboardError> {
     let mut changes = join_changes(joined, answered);
-    let (name, value) = crate::server_rights::way(&joined.server.key, vouched);
+    let (name, value) = crate::server_rights::way(&joined.server.key, vouched || answered.https);
     changes.push((name.to_owned(), value));
     take_join_options(changes, vouched)?;
     #[cfg(windows)]

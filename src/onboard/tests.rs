@@ -2746,6 +2746,46 @@ fn the_window_of_an_invites_companion_allows_no_server() {
     assert!(!https);
 }
 
+/// That join says how the server's key came all the same, for whoever allows the
+/// server later: over plain HTTP nothing proved it.
+#[test]
+fn an_invites_companion_notes_only_a_join_over_plain_http() {
+    use super::{companion, install_file::InstallFile};
+    use crate::server_rights::{came_over_http, granted, test_installed, OPEN, OPTION};
+    use hbb_common::config::Config;
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    let _installed = test_installed(true);
+    // Also in a window with administrator rights
+    let _administrator = crate::core_main::test_administrator();
+    struct Forget;
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            companion::set_test_install_file(None);
+        }
+    }
+    let _forget = Forget;
+    companion::set_test_install_file(Some(InstallFile::parse("invited=17")));
+    let joined = super::Joined {
+        server: ServerSettings { id_server: "desk.example".to_owned(), key: KEY.to_owned(), ..Default::default() },
+        device_token: "token".to_owned(),
+        device_name: String::new(),
+        folder_id: None,
+        console: String::new(),
+    };
+    for link in ["https://desk.example", "http://desk.example:3375"] {
+        Config::set_options(HashMap::from([(OPTION.to_owned(), OPEN.to_owned())]));
+        let answered = Console::from_base(link).unwrap();
+        let vouched = super::accept_in_window(&joined, &answered).unwrap();
+        super::apply_join(&joined, "123456789", &answered, vouched).unwrap();
+        assert_eq!(Config::get_option("key"), KEY, "{link}");
+        assert_eq!(came_over_http(KEY), !answered.https, "{link}");
+        assert!(!granted(), "{link}");
+        assert_eq!(Config::get_option(OPTION), OPEN, "{link}");
+    }
+}
+
 /// The answer of `POST /api/nd/session/caller` as the server sends it for a
 /// caller let in with the device password (#673).
 fn named(device_id: &str, session: &str, helper: &str, via: &str) -> Value {
