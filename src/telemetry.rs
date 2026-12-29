@@ -118,46 +118,31 @@ struct DiskSpace {
     file_system: String,
 }
 
-/// Whether a file system lies on another computer. sysinfo leaves network
-/// drives out on Windows and macOS, and NFS on Linux, but lists the other
-/// ones there.
-fn is_network_file_system(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        "cifs"
-            | "smb"
-            | "smb2"
-            | "smb3"
-            | "smbfs"
-            | "nfs"
-            | "nfs4"
-            | "ncpfs"
-            | "afs"
-            | "9p"
-            | "ceph"
-            | "glusterfs"
-            | "davfs"
-            | "fuse.sshfs"
-            | "fuse.rclone"
-            | "fuse.glusterfs"
-            | "fuse.ceph"
-            | "fuse.davfs2"
-            | "fuse.curlftpfs"
-            | "fuse.s3fs"
-            | "fuse.gvfsd-fuse"
-    )
+/// Whether a mount says something about a disk of this computer. sysinfo leaves
+/// network drives out on Windows and macOS, and NFS and snap packages on Linux,
+/// but lists other shares there, and images that are always full: AppImages
+/// (FUSE), and the root of an image-based system (erofs, or an overlay without
+/// any room).
+fn is_own_disk(disk: &DiskSpace) -> bool {
+    let name = disk.file_system.to_ascii_lowercase();
+    let elsewhere = match name.as_str() {
+        "cifs" | "smb" | "smb2" | "smb3" | "smbfs" | "nfs" | "nfs4" | "ncpfs" | "afs" | "9p"
+        | "ceph" | "glusterfs" | "davfs" | "erofs" | "udf" => true,
+        "overlay" => disk.available == 0,
+        // One pool of the computer's own disks; NTFS is "fuseblk"
+        "fuse.mergerfs" => false,
+        fuse => fuse.starts_with("fuse."),
+    };
+    disk.total > 0 && !disk.removable && !elsewhere
 }
 
 /// The used part of the fullest disk in percent. A USB stick or a share
-/// says nothing about the computer's own disks, so removable disks and
-/// network file systems are left out.
+/// says nothing about the computer's own disks, so only those count
+/// ([`is_own_disk`]).
 fn fullest_disk_percent(disks: impl IntoIterator<Item = DiskSpace>) -> Option<f64> {
     disks
         .into_iter()
-        .filter(|disk| {
-            disk.total > 0 && !disk.removable && !is_network_file_system(&disk.file_system)
-        })
+        .filter(is_own_disk)
         .map(|disk| disk.total.saturating_sub(disk.available) as f64 / disk.total as f64 * 100.0)
         .reduce(f64::max)
 }
@@ -1976,7 +1961,15 @@ mod tests {
         for share in ["cifs", "smb3", "fuse.sshfs", "CIFS"] {
             all.push(disk(1000, 1, false, share));
         }
+        // Read-only images are always full
+        for image in ["fuse.Editor.AppImage", "fuse.snapfuse", "erofs", "overlay"] {
+            all.push(disk(100, 0, false, image));
+        }
         assert_eq!(fullest_disk_percent(all), Some(95.0));
+        // A container's root and a pool of disks are the computer's own
+        assert_eq!(fullest_disk_percent(vec![disk(100, 20, false, "overlay")]), Some(80.0));
+        assert_eq!(fullest_disk_percent(vec![disk(100, 0, false, "fuse.mergerfs")]), Some(100.0));
+        assert_eq!(fullest_disk_percent(vec![disk(100, 0, false, "fuseblk")]), Some(100.0));
         assert_eq!(fullest_disk_percent(vec![disk(64, 0, true, "vfat")]), None);
     }
 
