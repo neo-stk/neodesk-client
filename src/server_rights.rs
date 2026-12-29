@@ -331,6 +331,13 @@ pub fn keep_way(sent: &mut HashMap<String, String>, current: &HashMap<String, St
     };
 }
 
+/// Whether the service's settings, read from its file, allow the server in them:
+/// the note names its key, or there is none yet, as [`settle`] takes it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn allowed_by_note() -> bool {
+    import_allows(true, &Config::get_option(OPTION), &Config::get_option(OPTION_KEY))
+}
+
 /// The server an administrator is shown, as the settings name it. It is handed
 /// to the service as a whole, so what they saw is what they allow.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

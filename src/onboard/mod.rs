@@ -960,16 +960,24 @@ pub fn mac_managed_hosts(file: &install_file::InstallFile) -> Option<String> {
 
 /// The install-time file `--update` adds to an install folder that has
 /// none ([`install_file::for_update`]): the server compiled in, or the one in
-/// the service's own settings, which the service's update reads. Another
-/// account's settings don't say which server the computer has.
+/// the service's own settings, which the service's update reads, when it is
+/// allowed there. Another account's settings don't say which server the
+/// computer has.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn update_install_file(msi: bool, has_file: bool) -> Option<install_file::InstallFile> {
     #[cfg(windows)]
     let service = crate::platform::is_root();
     #[cfg(not(windows))]
     let service = false;
-    let own = built_in_install_file().or_else(|| service.then(own_install_file).flatten());
-    install_file::for_update(is_companion_package(), msi, has_file, own)
+    install_file::for_update(is_companion_package(), msi, has_file, update_server(service))
+}
+
+/// The server an update writes into the install-time file. `service`: the update
+/// runs with the service's settings.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn update_server(service: bool) -> Option<install_file::InstallFile> {
+    built_in_install_file()
+        .or_else(|| (service && crate::server_rights::allowed_by_note()).then(own_install_file).flatten())
 }
 
 /// [`setup_file_install_file`] for `invite`: the console's host as the ID

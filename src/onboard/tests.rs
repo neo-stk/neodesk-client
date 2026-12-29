@@ -3095,6 +3095,26 @@ fn install_takes_the_server_the_program_joined() {
     assert!(own_install_file_of("desk.example.com", "", "", "").is_none());
 }
 
+/// The service's update writes the server of the settings into the install-time
+/// file when the service's note allows it, or has nothing to say about one yet.
+#[test]
+fn an_update_writes_only_a_server_that_is_allowed() {
+    use super::update_server;
+    use crate::server_rights::{OPEN, OPTION};
+    use hbb_common::config::Config;
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    for (note, writes) in [(OPEN, false), ("b3RoZXI=", false), ("a2V5PQ==", true), ("", true)] {
+        Config::set_options(HashMap::from([
+            ("custom-rendezvous-server".to_owned(), "desk.example.com".to_owned()),
+            ("key".to_owned(), "a2V5PQ==".to_owned()),
+            (OPTION.to_owned(), note.to_owned()),
+        ]));
+        assert_eq!(update_server(true).is_some(), writes, "{note:?}");
+        assert!(update_server(false).is_none(), "another account's settings, {note:?}");
+    }
+}
+
 /// Resets the generic build of this thread when a test ends.
 struct GenericBuild;
 
