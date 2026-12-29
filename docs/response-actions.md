@@ -16,6 +16,7 @@ heartbeat and opens the sealed answer:
 | Windows Desktop, the installed Companion, Windows Headless | the service's, as LocalSystem | all six |
 | Linux Headless | root | nudge, end sessions, block, lock, isolate (with working nftables) |
 | Linux Desktop | the signed-in person's (root at the sign-in screen) | nudge, end sessions; message with zenity or kdialog installed; lock (the person's own session, or every session as root at the sign-in screen) |
+| a Linux Desktop its server manages | the signed-in person's, and the background service as root | nudge, end sessions and message with zenity or kdialog (the person's session); lock and isolate (the service, with working nftables) |
 | macOS Desktop | the signed-in person's | nudge, end sessions, message |
 | the Companion on a Mac its server manages | the signed-in person's, and the background service as root | nudge, end sessions and message (the app); lock and isolate (the service) |
 | Linux Companion, and any other incoming-only app that isn't an installed Companion | the person's | nudge only |
@@ -25,11 +26,13 @@ MSI with `SERVER` on Windows, the background service's install on a Mac
 (`docs/root-channel.md`). Nothing writes it on Linux.
 
 A lasting state (block, isolation) is taken only where the privileged
-process owns it. On Linux and macOS desktops the server process runs as the
-signed-in person, who could edit the state file, the servers and the
-ledger, and it changes between root and the person when someone signs in:
-they list neither the block nor the isolation, and the server blocks on its
-side alone and says so.
+process owns it. On an unmanaged Linux or macOS desktop the server process
+runs as the signed-in person, who could edit the state file, the servers
+and the ledger, and it changes between root and the person when someone
+signs in: they list neither the block nor the isolation, and the server
+blocks on its side alone and says so. The exception is a desktop its server
+manages, a Linux desktop (`docs/root-channel.md`) or a Mac: there the
+background service as root owns the isolation and lists it.
 
 On a Mac its server manages, the background service owns the isolation: it
 asks the server itself (`docs/root-channel.md`), keeps the state file and
@@ -184,12 +187,17 @@ exactly those:
   script are root's and nobody else can write them, through a new file
   opened with `O_NOFOLLOW | O_EXCL`. A failed write leaves the live table in
   force and is tried again at every tick; only a failed load of the rules
-  is a failed apply. The oneshot unit `neodesk-isolation.service` (enabled
-  by the Headless packages, ordered after `nftables.service` and
-  `firewalld.service`, whose start flushes the ruleset, and before
-  `network-pre.target`) loads it before any interface comes up, and only
-  when the folder and the script are root's alone; the service takes over
-  once it runs.
+  is a failed apply. The oneshot unit `neodesk-isolation.service` (ordered
+  after `nftables.service` and `firewalld.service`, whose start flushes the
+  ruleset, and before `network-pre.target`) loads it before any interface
+  comes up, and only when the folder and the script are root's alone; the
+  service takes over once it runs. The unit ships with the NeoDesk packages
+  (Headless and Desktop). Removing the package releases the isolation for
+  good (the prerm reports it released and the server takes its isolation
+  back), so a reinstall of the same product stays released and the console
+  shows it released, by whom. Replacing Headless with Desktop or the other
+  way round isolates again once the new installation is joined and its
+  service is approved, because the other product keeps its own state file.
 - Windows: Windows Firewall block rules named `NeoDesk-isolation-<n>-<i>`
   in the group "NeoDesk isolation".
   A block rule wins over every allow rule, so NeoDesk adds only block

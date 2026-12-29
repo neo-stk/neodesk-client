@@ -94,22 +94,6 @@ fn nftables_works() -> bool {
     works
 }
 
-/// Isolation on a Linux DESKTOP ships off until the isolation pull request
-/// turns it on: the root channel and the lock land first (a), the firewall
-/// rules, the package scripts that lift them and the restart behaviour come
-/// with (b). NeoDesk Headless, which has isolated as root since 1.6, is not
-/// touched. Until then an approved desktop neither lists nor takes isolation.
-#[cfg(target_os = "linux")]
-pub(crate) const LINUX_ISOLATION: bool = false;
-
-/// Whether Linux isolation is allowed for a process: Headless keeps it, a
-/// Desktop waits for [`LINUX_ISOLATION`]. Takes `headless` so a test covers
-/// both sides in one build.
-#[cfg(target_os = "linux")]
-pub(crate) fn isolation_allowed_for(headless: bool) -> bool {
-    headless || LINUX_ISOLATION
-}
-
 /// Whether this platform and these rights can isolate: the Windows
 /// service, and root on Linux with working nftables. iptables isn't used:
 /// a rule another product inserts above NeoDesk's jump would pass it.
@@ -118,11 +102,11 @@ pub fn available() -> bool {
 }
 
 /// This platform's isolation tool is present and allowed, without the rights
-/// check, so a test can read it as any user. On Linux a Desktop waits for
-/// [`LINUX_ISOLATION`]; Headless is unchanged.
+/// check, so a test can read it as any user. Linux needs working nftables, a
+/// Desktop as much as Headless.
 pub(crate) fn can_isolate_here() -> bool {
     #[cfg(target_os = "linux")]
-    let tool = isolation_allowed_for(crate::headless::ENABLED) && nftables_works();
+    let tool = nftables_works();
     #[cfg(windows)]
     let tool = true;
     // Only the background service of a Mac isolates; it owns the state
@@ -204,6 +188,22 @@ pub fn write_boot_script(dir: &std::path::Path, script: &str) -> Result<(), Stri
         owned_alone(&path, false)?;
     }
     super::write_private(&path, script.as_bytes()).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+/// Turns the boot unit `neodesk-isolation.service` on the first time the
+/// computer isolates, so a reboot reapplies the rules. It never turns it off:
+/// without the boot script the unit does nothing, so leaving it on does no
+/// harm, and the packages remove the unit and its link when the product goes.
+/// Enables only when it isn't on already, since each enable reloads systemd.
+#[cfg(target_os = "linux")]
+fn enable_boot_unit() {
+    let Some(systemctl) = find(&["systemctl"]) else { return };
+    if run(&systemctl, &["is-enabled", "neodesk-isolation"], None).map_or(false, |s| s.trim() == "enabled") {
+        return;
+    }
+    if let Err(err) = run(&systemctl, &["enable", "neodesk-isolation"], None) {
+        log::warn!("response: systemctl enable neodesk-isolation: {err}");
+    }
 }
 
 /// The ports of a role in the server's list; what the device's own
@@ -544,7 +544,14 @@ impl System {
     fn write_pending_boot_script(&mut self) {
         let Some(script) = self.boot_pending.as_deref() else { return };
         match write_boot_script(std::path::Path::new(BOOT_DIR), script) {
-            Ok(()) => self.boot_pending = None,
+            Ok(()) => {
+                self.boot_pending = None;
+                // The root process that owns the isolation turns the boot unit
+                // on, so a reboot reapplies it. This covers the AUR build,
+                // which enables no services, and a managed desktop updated from
+                // a version without the unit; the packages turn it off again.
+                enable_boot_unit();
+            }
             Err(err) => log::error!("response: the isolation for the next boot was not saved: {err}"),
         }
     }
@@ -939,18 +946,6 @@ mod tests {
         assert_eq!(find(&entries, "192.0.2.31"), Some(vec![Port { port: 1514, tcp: true }]));
         assert_eq!(find(&entries, "wazuh-2.example.com"), Some(vec![Port { port: 1515, tcp: false }]));
         assert_eq!(find(&own_entries_with(&allow, &[]), "192.0.2.31"), None);
-    }
-
-    /// A Linux Desktop's isolation stays behind its switch until the isolation
-    /// pull request, while NeoDesk Headless, which has isolated since 1.6, is
-    /// not touched. The Desktop line flips when (b) turns LINUX_ISOLATION on.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn only_a_desktops_isolation_waits_for_its_switch() {
-        assert!(!LINUX_ISOLATION, "a Desktop's isolation ships off until the isolation PR");
-        // Headless keeps isolation; a Desktop does not, until (b).
-        assert!(isolation_allowed_for(true), "Headless isolation must not change");
-        assert!(!isolation_allowed_for(false), "a Desktop takes no isolation in part (a)");
     }
 
     #[cfg(unix)]

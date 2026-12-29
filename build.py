@@ -836,6 +836,8 @@ def build_flutter_deb(version, features):
     system2(
         'cp ../res/neodesk.service tmpdeb/usr/share/neodesk/files/systemd/')
     system2(
+        'cp ../res/neodesk-isolation.service tmpdeb/usr/share/neodesk/files/systemd/')
+    system2(
         'cp ../res/128x128@2x.png tmpdeb/usr/share/icons/hicolor/256x256/apps/neodesk.png')
     system2(
         'cp ../res/scalable.svg tmpdeb/usr/share/icons/hicolor/scalable/apps/neodesk.svg')
@@ -932,6 +934,8 @@ def build_deb_from_folder(version, binary_folder):
         f'cp -r ../{binary_folder}/* tmpdeb/usr/share/neodesk/')
     system2(
         'cp ../res/neodesk.service tmpdeb/usr/share/neodesk/files/systemd/')
+    system2(
+        'cp ../res/neodesk-isolation.service tmpdeb/usr/share/neodesk/files/systemd/')
     system2(
         'cp ../res/128x128@2x.png tmpdeb/usr/share/icons/hicolor/256x256/apps/neodesk.png')
     system2(

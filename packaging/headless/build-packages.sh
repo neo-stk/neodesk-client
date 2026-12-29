@@ -158,6 +158,23 @@ cat > "$DEB/DEBIAN/postrm" <<'EOF'
 #!/bin/sh
 set -e
 if [ -d /run/systemd/system ]; then systemctl daemon-reload >/dev/null 2>&1 || :; fi
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+  # Lift the isolation when no NeoDesk product is left, so the computer gets
+  # its network back at once and after a restart. This runs only when neither
+  # binary is present (Headless and Desktop share the table and the boot
+  # script). A switch between the two lifts it here, and the server sets it
+  # again once the new service is joined and approved; a later purge of the
+  # gone product does not touch the installed one. Safe with the service dead,
+  # nft missing, or the table already gone; an upgrade keeps it.
+  if [ ! -x /usr/bin/neodesk ] && [ ! -x /usr/share/neodesk/neodesk ]; then
+    command -v nft >/dev/null 2>&1 && nft delete table inet neodesk_isolation 2>/dev/null || true
+    rm -f /var/lib/neodesk-isolation/isolation.nft || true
+    rmdir /var/lib/neodesk-isolation 2>/dev/null || true
+    if [ -d /run/systemd/system ]; then systemctl disable neodesk-isolation >/dev/null 2>&1 || true; fi
+    rm -f /usr/lib/systemd/system/neodesk-isolation.service || true
+    [ -d /run/systemd/system ] && systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+fi
 if [ "$1" = purge ]; then
   # Delete the install file only when it is Headless's own (no product=desktop
   # line); a Desktop file this computer carried before or after is left alone
@@ -245,6 +262,20 @@ fi
 systemctl daemon-reload >/dev/null 2>&1 || :
 if [ $1 -eq 0 ]; then
   rm -f /etc/neodesk/install-kind
+  # Lift the isolation when no NeoDesk product is left, so the computer gets
+  # its network back at once and after a restart. This runs only when neither
+  # binary is present (Headless and Desktop share the table and the boot
+  # script). A switch between the two lifts it here, and the server sets it
+  # again once the new service is joined and approved. Safe with the service
+  # dead, nft missing, or the table already gone. An upgrade keeps it.
+  if [ ! -x /usr/bin/neodesk ] && [ ! -x /usr/share/neodesk/neodesk ]; then
+    command -v nft >/dev/null 2>&1 && nft delete table inet neodesk_isolation 2>/dev/null || true
+    rm -f /var/lib/neodesk-isolation/isolation.nft || true
+    rmdir /var/lib/neodesk-isolation 2>/dev/null || true
+    systemctl disable neodesk-isolation >/dev/null 2>&1 || true
+    rm -f /usr/lib/systemd/system/neodesk-isolation.service || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
 fi
 EOF
   rpmbuild --define "_topdir $RPM" --target "$ARCH" -bb "$RPM/SPECS/neodesk-headless.spec" >/dev/null

@@ -1,0 +1,29 @@
+# A change to this unit must also work with the version before it: an update
+# that fails goes back to the previous program, which then runs under this unit.
+#
+# NeoDesk's isolation at boot: while the device's IT isolates this computer,
+# the service saves its nftables rules to the script below on every change and
+# removes it on the release. This unit loads them before any network interface
+# comes up; the service takes over once it runs. It is shared by NeoDesk
+# Headless and by a managed NeoDesk Desktop, which isolate the same way.
+#
+# The folder and the script are root's alone (another account on the host,
+# such as the NeoDesk server's, can't put a script there); the unit loads
+# nothing when either is a link, isn't root's or can be written by anyone
+# else. It runs after nftables.service and firewalld.service, whose start
+# flushes the ruleset.
+[Unit]
+Description=NeoDesk isolation before the network
+Documentation=https://neode.sk/docs/console/servers-without-a-desktop
+DefaultDependencies=no
+Before=network-pre.target
+Wants=network-pre.target
+After=local-fs.target nftables.service firewalld.service
+ConditionPathExists=/var/lib/neodesk-isolation/isolation.nft
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'd=/var/lib/neodesk-isolation; f=$$d/isolation.nft; for p in $$d $$f; do if [ -L "$$p" ] || [ "$$(stat -c %%u "$$p")" != 0 ] || [ $$(( 0$$(stat -c %%a "$$p") & 022 )) -ne 0 ]; then echo "$$p is not root-only: the isolation is not loaded" >&2; exit 1; fi; done; [ -d "$$d" ] && [ -f "$$f" ] || exit 1; exec nft -f "$$f"'
+
+[Install]
+WantedBy=sysinit.target

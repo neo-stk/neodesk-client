@@ -35,6 +35,7 @@ Mit NeoDesk Desktop verbindest du dich über deinen eigenen NeoDesk-Server mit a
 mkdir -p "%{buildroot}/usr/share/neodesk" && cp -r ${HBB}/flutter/build/linux/x64/release/bundle/* -t "%{buildroot}/usr/share/neodesk"
 mkdir -p "%{buildroot}/usr/bin"
 install -Dm 644 $HBB/res/neodesk.service -t "%{buildroot}/usr/share/neodesk/files"
+install -Dm 644 $HBB/res/neodesk-isolation.service -t "%{buildroot}/usr/share/neodesk/files"
 install -Dm 644 $HBB/res/neodesk.desktop -t "%{buildroot}/usr/share/neodesk/files"
 install -Dm 644 $HBB/res/neodesk-link.desktop -t "%{buildroot}/usr/share/neodesk/files"
 install -Dm 644 $HBB/res/128x128@2x.png "%{buildroot}/usr/share/icons/hicolor/256x256/apps/neodesk.png"
@@ -48,6 +49,7 @@ if [ -n "$so" ]; then install -Dm 755 "$so" -t "%{buildroot}/usr/lib/neodesk"; l
 /usr/share/neodesk/*
 /usr/lib/neodesk
 /usr/share/neodesk/files/neodesk.service
+/usr/share/neodesk/files/neodesk-isolation.service
 /usr/share/icons/hicolor/256x256/apps/neodesk.png
 /usr/share/icons/hicolor/scalable/apps/neodesk.svg
 %dir /usr/share/fonts/truetype/neodesk
@@ -98,6 +100,9 @@ if [ -f /etc/systemd/system/neodesk.service ]; then
 fi
 mkdir -p /usr/lib/systemd/system
 cp /usr/share/neodesk/files/neodesk.service /usr/lib/systemd/system/neodesk.service
+# The isolation unit reapplies a managed desktop's isolation before the
+# network at boot; it does nothing and adds no delay while not isolated.
+cp /usr/share/neodesk/files/neodesk-isolation.service /usr/lib/systemd/system/neodesk-isolation.service
 cp /usr/share/neodesk/files/neodesk.desktop /usr/share/applications/
 cp /usr/share/neodesk/files/neodesk-link.desktop /usr/share/applications/
 ln -sf /usr/share/neodesk/neodesk /usr/bin/neodesk
@@ -149,6 +154,21 @@ case "$1" in
     fi
     rm -f /etc/neodesk/service-key || true
     rmdir /etc/neodesk 2>/dev/null || true
+    # Lift the isolation when no NeoDesk product is left, so the computer gets
+    # its network back at once and after a restart. This runs only when neither
+    # binary is present (Headless and Desktop share the table and the boot
+    # script). A switch between the two lifts it here, and the server sets it
+    # again once the new service is joined and approved; a later uninstall of
+    # the gone product does not touch the installed one. Safe with the service
+    # dead, nft missing, or the table already gone. An upgrade (case 1) keeps it.
+    if [ ! -x /usr/share/neodesk/neodesk ] && [ ! -x /usr/bin/neodesk ]; then
+      command -v nft >/dev/null 2>&1 && nft delete table inet neodesk_isolation 2>/dev/null || true
+      rm -f /var/lib/neodesk-isolation/isolation.nft || true
+      rmdir /var/lib/neodesk-isolation 2>/dev/null || true
+      systemctl disable neodesk-isolation >/dev/null 2>&1 || true
+      rm -f /usr/lib/systemd/system/neodesk-isolation.service || true
+      systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
     update-desktop-database >/dev/null 2>&1 || :
     fc-cache >/dev/null 2>&1 || :
   ;;
