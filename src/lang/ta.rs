@@ -1236,6 +1236,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:nd-set-row-share-app-activity-with-the-server", "கன்சோலில் அறிக்கைகளுக்காக, எந்த நிரல்கள் பயன்பாட்டில் உள்ளன என்பதை சர்வருக்குத் தெரிவிக்கும்."),
         ("nd-set-row-share-idle-time-with-the-server", "செயலற்ற நேரத்தை சர்வருடன் பகிர்"),
         ("nd-desc:nd-set-row-share-idle-time-with-the-server", "கன்சோலில் எச்சரிக்கைகளுக்காக, விசைப்பலகை அல்லது மவுஸ் கடைசியாக எவ்வளவு நேரத்திற்கு முன் பயன்படுத்தப்பட்டது என்பதை சர்வருக்குத் தெரிவிக்கும்."),
+        ("nd-set-idle-moved", "இந்தக் கணினி வேறு சர்வருக்கு மாறியதால் அணைக்கப்பட்டது."),
         ("nd-install-title", "NeoDesk ஐ நிறுவு"),
         ("nd-install-lead-join", "நிறுவிய பிறகு, இந்தக் கணினி {} ({}) இல் சேரும். பிறகு NeoDesk, Windows உடன் சேர்ந்து தொடங்கும்."),
         ("nd-install-lead", "பிறகு NeoDesk, Windows உடன் சேர்ந்து தொடங்கும், எனவே நீங்கள் அனுமதிக்கும்போது மற்றவர்கள் இந்தக் கணினியை அடைய முடியும்."),

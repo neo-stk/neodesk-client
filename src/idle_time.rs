@@ -10,9 +10,12 @@
 //! person's own "on" is for the server the computer had then: after a move
 //! to another one it is off ([`end_after_move`]).
 
-use hbb_common::{config::Config, log};
+use hbb_common::{
+    config::{keys::OPTION_KEY, Config},
+    log,
+};
 use serde_json::{json, Value};
-use std::sync::Mutex;
+use std::{collections::HashMap, time::Duration};
 
 /// The switch. A server sets and locks it through its policy
 /// (hbbs_http::sync::SERVER_MANAGED_OPTIONS).
@@ -54,32 +57,75 @@ fn add(report: &mut Value, shared: bool, read: impl FnOnce() -> Option<u64>) {
     }
 }
 
-/// Turns the switch off once the computer has another server than the one it
-/// was on for. `former` says that the last sealed answer came from another
-/// server than the settings name, `server` is the one they name. What the
-/// former server's policy had set is handed back before.
-pub fn end_after_move(former: bool, server: &str) {
-    lazy_static::lazy_static! {
-        static ref ENDED_FOR: Mutex<Option<String>> = Mutex::new(None);
-    }
-    if ends(former, server, &mut ENDED_FOR.lock().unwrap()) && Config::get_option(OPTION) == "Y" {
+/// Which server a person's own "on" is for: the public key of the one the
+/// computer had then, [`NO_SERVER`] without one, [`MOVED`] after a move
+/// turned the switch off, empty while it is off. Only the service writes it
+/// ([`keep`]).
+pub const SERVER_OPTION: &str = "nd-idle-server";
+const NO_SERVER: &str = "none";
+pub const MOVED: &str = "moved";
+
+/// Turns a person's own "on" off once the computer has another server than
+/// it was given to, or its first one. What the former server's policy had
+/// set is handed back before.
+pub fn end_after_move(options: &HashMap<String, String>, managed: bool) {
+    let get = |key: &str| options.get(key).map_or("", |value| value.trim());
+    let (off, server) = settle(get(OPTION) == "Y", managed, get(SERVER_OPTION), get(OPTION_KEY));
+    if off {
         log::info!("sharing idle time ends with the move to another server");
         Config::set_option(OPTION.to_owned(), String::new());
     }
+    if server != get(SERVER_OPTION) {
+        Config::set_option(SERVER_OPTION.to_owned(), server);
+    }
 }
 
-/// Once per move: a person can turn it on for the new server before that one
-/// has answered.
-fn ends(former: bool, server: &str, ended_for: &mut Option<String>) -> bool {
-    if !former {
-        *ended_for = None;
-        return false;
+/// Whether the switch goes off, and what [`SERVER_OPTION`] is then. While a
+/// policy manages the switch its value isn't the person's.
+fn settle(on: bool, managed: bool, given_to: &str, server: &str) -> (bool, String) {
+    let now = if server.is_empty() { NO_SERVER } else { server };
+    match given_to {
+        _ if managed => (false, given_to.to_owned()),
+        MOVED if !on => (false, MOVED.to_owned()),
+        _ if !on => (false, String::new()),
+        "" | MOVED => (false, now.to_owned()),
+        _ if given_to == now => (false, now.to_owned()),
+        _ => (true, MOVED.to_owned()),
     }
-    if ended_for.as_deref() == Some(server) {
-        return false;
+}
+
+/// Keeps [`SERVER_OPTION`] as the service has it in options another process
+/// hands it.
+pub fn keep(incoming: &mut HashMap<String, String>, current: &HashMap<String, String>) {
+    match current.get(SERVER_OPTION) {
+        Some(value) => incoming.insert(SERVER_OPTION.to_owned(), value.clone()),
+        None => incoming.remove(SERVER_OPTION),
+    };
+}
+
+/// The server that takes the value, by the address and the key it answered
+/// under. Not kept over a restart: the next sealed answer says it again.
+#[derive(Default)]
+pub struct Taken(Option<(String, String)>);
+
+impl Taken {
+    /// `sealed` are the fields of a sealed answer, None for any other one.
+    pub fn note(&mut self, sealed: Option<&HashMap<String, Value>>, url: &str, key: &str) {
+        let taken = sealed.map_or(false, |fields| {
+            fields.get(TAKEN_FIELD) == Some(&Value::Bool(true))
+        });
+        self.0 = (taken && !key.is_empty()).then(|| (url.to_owned(), key.to_owned()));
     }
-    *ended_for = Some(server.to_owned());
-    true
+
+    pub fn by(&self, url: &str, key: &str) -> bool {
+        matches!(&self.0, Some((u, k)) if u == url && k == key)
+    }
+}
+
+/// Whether a report is the regular one: nothing `asked_for` it (a nudge, a
+/// result, a response action), and the last regular one is `interval` ago.
+pub fn is_regular(asked_for: bool, last: Option<Duration>, interval: Duration) -> bool {
+    !asked_for && last.map_or(true, |ago| ago >= interval)
 }
 
 fn report_of(shared: bool, read: impl FnOnce() -> Option<u64>) -> (&'static str, Option<u64>) {
@@ -212,14 +258,55 @@ mod tests {
     }
 
     #[test]
-    fn a_move_to_another_server_ends_it_once() {
-        let mut ended_for = None;
-        assert!(!ends(false, "A", &mut ended_for), "the same server");
-        assert!(ends(true, "B", &mut ended_for), "moved");
-        assert!(!ends(true, "B", &mut ended_for), "on again for B before it answers");
-        assert!(ends(true, "C", &mut ended_for), "and on to the next one");
-        assert!(!ends(false, "C", &mut ended_for));
-        assert!(ends(true, "B", &mut ended_for), "and back");
+    fn a_yes_is_for_the_server_the_computer_had_then() {
+        // (on, managed, given to, server now) -> (goes off, given to)
+        for (state, off, given_to) in [
+            ((true, false, "", "A"), false, "A"),
+            ((true, false, "A", "A"), false, "A"),
+            ((true, false, "A", "B"), true, "moved"),
+            ((false, false, "moved", "B"), false, "moved"),
+            // On again for B, also after a restart before B has answered
+            ((true, false, "moved", "B"), false, "B"),
+            ((true, false, "B", "B"), false, "B"),
+            // Without a server, and then the first one
+            ((true, false, "", ""), false, "none"),
+            ((true, false, "none", ""), false, "none"),
+            ((true, false, "none", "A"), true, "moved"),
+            ((false, false, "A", "A"), false, ""),
+            // A policy's yes is nobody's, and the person's own waits
+            ((true, true, "", "A"), false, ""),
+            ((false, true, "A", "A"), false, "A"),
+        ] {
+            let (on, managed, before, server) = state;
+            assert_eq!(settle(on, managed, before, server), (off, given_to.to_owned()), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_server_that_said_it_takes_the_value() {
+        let sealed = |value: Value| HashMap::from([(TAKEN_FIELD.to_owned(), value)]);
+        let mut taken = Taken::default();
+        assert!(!taken.by("https://a/api/heartbeat", "A"));
+        taken.note(Some(&sealed(json!(true))), "https://a/api/heartbeat", "A");
+        assert!(taken.by("https://a/api/heartbeat", "A"));
+        assert!(!taken.by("https://b/api/heartbeat", "A"), "another address");
+        assert!(!taken.by("https://a/api/heartbeat", "B"), "another server");
+        taken.note(None, "https://a/api/heartbeat", "A");
+        assert!(!taken.by("https://a/api/heartbeat", "A"), "an answer that isn't sealed");
+        for not in [Some(sealed(json!("true"))), Some(HashMap::new())] {
+            taken.note(not.as_ref(), "https://a/api/heartbeat", "A");
+            assert!(!taken.by("https://a/api/heartbeat", "A"));
+        }
+    }
+
+    #[test]
+    fn a_report_somebody_asked_for_is_not_the_regular_one() {
+        let minute = Duration::from_secs(60);
+        assert!(is_regular(false, None, minute));
+        assert!(is_regular(false, Some(minute), minute));
+        assert!(!is_regular(false, Some(minute / 2), minute));
+        assert!(!is_regular(true, None, minute));
+        assert!(!is_regular(true, Some(minute * 5), minute));
     }
 
     /// The tests run on a display of their own (tests.yml).

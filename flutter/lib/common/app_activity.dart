@@ -7,8 +7,16 @@
 const String kOptionShareAppActivity = 'telemetry-activity-enabled';
 const String kOptionShareIdleTime = 'telemetry-idle-enabled';
 
+/// Whose server the person's yes to idle time is for, or "moved" once a move
+/// to another server ended it (src/idle_time.rs SERVER_OPTION).
+const String kOptionIdleTimeServer = 'nd-idle-server';
+
 /// Whether the switch shows on for the option's [value].
 bool appActivityShownOn(String value) => value == 'Y';
 
 /// What the switch stores.
 String appActivityValue(bool on) => on ? 'Y' : 'N';
+
+/// Whether the switch for idle time is off because the computer moved.
+bool idleTimeEndedByMove({required String on, required String server}) =>
+    !appActivityShownOn(on) && server == 'moved';

@@ -1236,6 +1236,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:nd-set-row-share-app-activity-with-the-server", "სერვერს აცნობებს, რომელი პროგრამები გამოიყენება, კონსოლის ანგარიშგებისთვის."),
         ("nd-set-row-share-idle-time-with-the-server", "უმოქმედობის დროის გაზიარება სერვერთან"),
         ("nd-desc:nd-set-row-share-idle-time-with-the-server", "სერვერს აცნობებს, რამდენი ხნის წინ გამოიყენეს ბოლოს კლავიატურა ან მაუსი, კონსოლის გაფრთხილებებისთვის."),
+        ("nd-set-idle-moved", "გამორთულია, რადგან ეს კომპიუტერი სხვა სერვერზე გადავიდა."),
         ("nd-install-title", "NeoDesk-ის ინსტალაცია"),
         ("nd-install-lead-join", "ინსტალაციის შემდეგ ეს კომპიუტერი მიუერთდება {}-ს ({}). შემდეგ NeoDesk Windows-თან ერთად გაეშვება."),
         ("nd-install-lead", "შემდეგ NeoDesk Windows-თან ერთად გაეშვება, ასე რომ, სხვები ამ კომპიუტერს მიწვდებიან, როცა ამას დაუშვებთ."),

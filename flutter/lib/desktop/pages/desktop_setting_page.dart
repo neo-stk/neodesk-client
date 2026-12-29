@@ -1136,6 +1136,11 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           enabled: enabled,
           fakeValue: fakeValue,
           describeManaged: true,
+          note: () => idleTimeEndedByMove(
+                  on: bind.mainGetOptionSync(key: kOptionShareIdleTime),
+                  server: bind.mainGetOptionSync(key: kOptionIdleTimeServer))
+              ? translate('nd-set-idle-moved')
+              : null,
           optGetter: () => appActivityShownOn(
               bind.mainGetOptionSync(key: kOptionShareIdleTime)),
           optSetter: (key, on) =>
@@ -2634,6 +2639,8 @@ Widget _OptionCheckBox(
   Widget? extra,
   // Says what the setting does also while the administrator manages it
   bool describeManaged = false,
+  // A line before the description, null for none; read on every build
+  String? Function()? note,
 }) {
   getOpt() => optGetter != null
       ? optGetter()
@@ -2677,7 +2684,9 @@ Widget _OptionCheckBox(
             : isOptFixed && BrandingModel.current.hasCompanyName
                 ? tr('nd-set-fixed-by',
                     [BrandingModel.current.companyName.value.trim()])
-                : translateOrNull('nd-desc:$label'),
+                : [note?.call(), translateOrNull('nd-desc:$label')]
+                    .nonNulls
+                    .join('\n'),
         enabled: canChange || !enabled,
         control: Row(mainAxisSize: MainAxisSize.min, children: [
           if (extra != null) ...[extra, const SizedBox(width: 12)],

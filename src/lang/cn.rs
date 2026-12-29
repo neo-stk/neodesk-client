@@ -1236,6 +1236,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:nd-set-row-share-app-activity-with-the-server", "告诉服务器正在使用哪些程序，用于控制台中的报告。"),
         ("nd-set-row-share-idle-time-with-the-server", "与服务器共享空闲时间"),
         ("nd-desc:nd-set-row-share-idle-time-with-the-server", "告诉服务器距离上次使用键盘或鼠标已过去多久，用于控制台中的警报。"),
+        ("nd-set-idle-moved", "已关闭，因为此电脑已转到另一台服务器。"),
         ("nd-install-title", "安装 NeoDesk"),
         ("nd-install-lead-join", "安装后，此电脑将加入 {}（{}）。之后 NeoDesk 会随 Windows 启动。"),
         ("nd-install-lead", "之后 NeoDesk 会随 Windows 启动，在你允许时，其他人就能访问此电脑。"),

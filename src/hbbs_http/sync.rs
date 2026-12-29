@@ -178,8 +178,8 @@ async fn start_hbbs_sync_async() {
     let mut last_telemetry_sent: Option<Instant> = None;
     // The regular report, which nothing the server asks for makes earlier
     let mut last_regular_report: Option<Instant> = None;
-    // The key of the server that takes the idle time (idle_time.rs)
-    let mut idle_time_taken_by: Option<String> = None;
+    // The server that takes the idle time (idle_time.rs)
+    let mut idle_time_taken = crate::idle_time::Taken::default();
     let mut key_refused = false;
     let mut info_uploaded = InfoUploaded::default();
     let mut sysinfo_ver = "".to_owned();
@@ -453,10 +453,11 @@ async fn start_hbbs_sync_async() {
                     v["response_report"] = report;
                 }
                 let asked_for = !results.is_empty() || nudged || response_due;
-                let regular = !asked_for
-                    && last_regular_report
-                        .map(|sent| sent.elapsed() >= telemetry_interval(&id))
-                        .unwrap_or(true);
+                let regular = crate::idle_time::is_regular(
+                    asked_for,
+                    last_regular_report.map(|sent| sent.elapsed()),
+                    telemetry_interval(&id),
+                );
                 let telemetry_due = asked_for
                     || regular
                     || last_telemetry_sent
@@ -471,7 +472,7 @@ async fn start_hbbs_sync_async() {
                     }
                     if regular {
                         last_regular_report = Some(Instant::now());
-                        if idle_time_taken_by.as_deref() == Some(server_key.as_str()) {
+                        if idle_time_taken.by(&url, &server_key) {
                             crate::idle_time::add_to(&mut telemetry_payload);
                         }
                     }
@@ -561,6 +562,8 @@ async fn start_hbbs_sync_async() {
                     telemetry_results.splice(0..0, again);
                 }
                 if text.is_some() {
+                    let sealed = answer.as_ref().filter(|answer| answer.sealed);
+                    idle_time_taken.note(sealed.map(|answer| &answer.sealed_only), &url, &server_key);
                     // A command's expiry counts from here
                     let arrived = std::time::Instant::now();
                     if let Some(answer) = answer {
@@ -641,11 +644,6 @@ async fn start_hbbs_sync_async() {
                                 sealed_only.get(crate::kx_minimum::FIELD),
                                 &server_key,
                             );
-                        }
-                        if secure_response {
-                            idle_time_taken_by = (sealed_only.get(crate::idle_time::TAKEN_FIELD)
-                                == Some(&Value::Bool(true)))
-                            .then(|| server_key.clone());
                         }
                         // How old an audit record it takes; only a sealed
                         // answer says it
@@ -1133,6 +1131,10 @@ fn strategy_option_locked(key: &str) -> bool {
     if key == crate::kx_minimum::OPTION || key == crate::kx_minimum::SERVER_OPTION {
         return true;
     }
+    // Whose server the person's own yes to idle time is for as well
+    if key == crate::idle_time::SERVER_OPTION {
+        return true;
+    }
     // How it stands with the console's password is the device's own record
     if key == crate::nd_device_password::OPTION {
         return true;
@@ -1256,14 +1258,12 @@ fn handle_no_strategy() {
 /// isn't NeoDesk's never says so, and the window would keep them locked.
 /// They go back to the device; the new server's strategy sets its own.
 fn hand_back_after_move() {
-    let options = Config::get_options();
-    if managed_by_former_server(&options) {
+    if managed_by_former_server(&Config::get_options()) {
         handle_no_strategy();
     }
-    crate::idle_time::end_after_move(
-        crate::kx_minimum::from_former_server(&options),
-        options.get(keys::OPTION_KEY).map_or("", |key| key.trim()),
-    );
+    let options = Config::get_options();
+    let managed = is_server_managed(&options, crate::idle_time::OPTION);
+    crate::idle_time::end_after_move(&options, managed);
 }
 
 fn managed_by_former_server(options: &HashMap<String, String>) -> bool {

@@ -1300,6 +1300,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:nd-set-row-share-app-activity-with-the-server", "콘솔의 보고서를 위해 사용 중인 프로그램을 서버에 알립니다."),
         ("nd-set-row-share-idle-time-with-the-server", "서버와 유휴 시간 공유"),
         ("nd-desc:nd-set-row-share-idle-time-with-the-server", "콘솔의 알림을 위해 키보드나 마우스를 마지막으로 사용한 지 얼마나 지났는지 서버에 알립니다."),
+        ("nd-set-idle-moved", "이 컴퓨터가 다른 서버로 옮겨져 꺼졌습니다."),
         ("nd-install-title", "NeoDesk 설치"),
         ("nd-install-lead-join", "설치하면 이 컴퓨터가 {}({})에 가입합니다. 이후 NeoDesk가 Windows와 함께 시작됩니다."),
         ("nd-install-lead", "설치하면 NeoDesk가 Windows와 함께 시작되어, 내가 허용할 때 다른 사람이 이 컴퓨터에 연결할 수 있습니다."),

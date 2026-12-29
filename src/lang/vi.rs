@@ -1236,6 +1236,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:nd-set-row-share-app-activity-with-the-server", "Cho máy chủ biết chương trình nào đang được dùng, để làm báo cáo trong trang quản trị."),
         ("nd-set-row-share-idle-time-with-the-server", "Chia sẻ thời gian không hoạt động với máy chủ"),
         ("nd-desc:nd-set-row-share-idle-time-with-the-server", "Cho máy chủ biết bàn phím hoặc chuột được dùng lần cuối cách đây bao lâu, để gửi cảnh báo trong trang quản trị."),
+        ("nd-set-idle-moved", "Đã tắt vì máy tính này chuyển sang máy chủ khác."),
         ("Pair with code", "Ghép nối bằng mã"),
         ("Code", "Mã"),
         ("Pair", "Ghép nối"),

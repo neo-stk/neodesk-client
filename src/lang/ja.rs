@@ -1300,6 +1300,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:nd-set-row-share-app-activity-with-the-server", "コンソールのレポート用に、使用中のプログラムをサーバーに送ります。"),
         ("nd-set-row-share-idle-time-with-the-server", "アイドル時間をサーバーと共有"),
         ("nd-desc:nd-set-row-share-idle-time-with-the-server", "コンソールのアラート用に、キーボードやマウスが最後に使われてからの時間をサーバーに送ります。"),
+        ("nd-set-idle-moved", "このコンピューターが別のサーバーに移ったため、オフになりました。"),
         ("nd-install-title", "NeoDesk をインストール"),
         ("nd-install-lead-join", "インストール後、このコンピューターは {}（{}）に参加します。その後、NeoDesk は Windows と一緒に起動します。"),
         ("nd-install-lead", "インストールすると NeoDesk は Windows と一緒に起動し、あなたが許可したときに他の人がこのコンピューターに接続できるようになります。"),
