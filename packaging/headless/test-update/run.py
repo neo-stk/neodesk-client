@@ -302,13 +302,18 @@ class World:
     def database(self, query):
         return sh("docker", "exec", SERVER, "sqlite3", "-cmd", ".timeout 9000", "/opt/neodesk/data/db_v2.sqlite3", query)
 
-    def update_now(self, computer):
+    def update_now(self, computer, task=""):
         """The command behind the console's "Update now", and the device's
         answer. It goes straight into the queue: the published servers take
-        no such command over their API yet."""
+        no such command over their API yet. The first heartbeat of the service
+        brings it, after `task`."""
+        computer("systemctl stop neodesk")
+        if task:
+            self.console("POST", "/api/automation/commands", {"device_id": computer.id, "command_type": "shell", "payload": task})
         number = self.database(
             "INSERT INTO device_telemetry_commands (device_id, command, args, status, expires_at) "
             f"VALUES ('{computer.id}', 'update_now', '{{}}', 'pending', datetime('now', '+10 minutes')); SELECT last_insert_rowid()")
+        computer("systemctl start neodesk")
         answer = lambda: self.database(
             f"SELECT status || ' ' || result FROM device_telemetry_commands WHERE id = {number} AND status <> 'pending'")
         status, result = computer.wait("the device answers", answer, 90).split(" ", 1)
@@ -777,19 +782,15 @@ def fleet(c):
 @case("update-now")
 def update_now(c):
     """The updates are off, and the server asks for one while a task runs."""
-    c("systemctl restart neodesk")
-    c.wait("the server hears from it", c.server_took_it)
-    c.wait("the server knows that it takes update_now", lambda: "headless_update_now_v1" in c.world.database(
-        f"SELECT payload FROM device_telemetry_snapshots WHERE device_id = '{c.id}' AND kind = 'identity_verified'"), 90)
-    c.world.console("POST", "/api/automation/commands", {
-        "device_id": c.id, "command_type": "shell", "payload": "touch /tmp/began; sleep 60; touch /tmp/ended"})
-    c.wait("the task runs", lambda: c("ls /tmp/began"))
-    status, result = c.world.update_now(c)
+    status, result = c.world.update_now(c, "touch /tmp/began; sleep 40; touch /tmp/ended")
     assert (status, result["state"]) == ("queued", "waiting") and "task" in result["waits_for"], result
+    assert c("ls /tmp/began")
+    c.wait("the server knows that it takes update_now", lambda: "headless_update_now_v1" in c.world.database(
+        f"SELECT payload FROM device_telemetry_snapshots WHERE device_id = '{c.id}' AND kind = 'identity_verified'"))
     c.wait("the update waits", lambda: c.state()["state"] == "waiting", 35)
     assert not c("ls /tmp/ended", check=False), "the task was over before"
     assert c.running() == c.world.old
-    c.wait("the task ended by itself", lambda: c("ls /tmp/ended"), 70)
+    c.wait("the task ended by itself", lambda: c("ls /tmp/ended"), 50)
     c.ends(c.world.new, within=80)
 
 
@@ -800,7 +801,7 @@ def update_now_fails(c):
     assert (status, result["state"]) == ("queued", "started"), result
     c.wait("the console hears why", lambda: c.state()["state"] == "cannot_update")
     time.sleep(14)
-    c.ends(c.world.old, "cannot_update", reason="HTTP")
+    c.ends(c.world.old, "cannot_update", reason="no source has the list of releases")
     c.release = "good"
     c.settings()
     c.world.update_now(c)
