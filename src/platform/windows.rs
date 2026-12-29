@@ -2240,9 +2240,7 @@ pub fn install_me(
     // Install in its window does (neodeskapp/neodesk#805); a setup file with
     // a join invite hands on the invite's server as the MSI's SERVER= does
     // (neodeskapp/neodesk#437). An installed Companion keeps the file it has
-    let installed = installed_companion_file()?;
-    let here = installed.is_some();
-    let file = crate::onboard::install_time_file(installed);
+    let (file, here) = file_of_this_install()?;
     // Nobody would see the question of a silent install
     let asks = !silent
         && file.as_ref().is_some_and(|file| crate::onboard::install_asks_about_server(&file.key, here));
@@ -2251,6 +2249,34 @@ pub fn install_me(
         .into_iter()
         .collect();
     install_me_with(options, path, silent, debug, firewall_rules, &files, asks)
+}
+
+/// The install-time file that an install of this program writes now, and
+/// whether a Companion is installed already.
+fn file_of_this_install() -> ResultType<(Option<crate::onboard::install_file::InstallFile>, bool)> {
+    let installed = installed_companion_file()?;
+    let here = installed.is_some();
+    Ok((crate::onboard::install_time_file(installed, here && is_left_over()), here))
+}
+
+/// Whether the Companion that this install makes waits for an administrator
+/// (onboard/mod.rs waits_for_administrator), for the page before it.
+pub fn install_makes_it_wait() -> bool {
+    file_of_this_install().is_ok_and(|(file, _)| file.is_some_and(|file| !file.invited.is_empty()))
+}
+
+/// Whether only the folder of the app is there, under its name or the one
+/// before the rename: no service, and no entry in the list of apps.
+fn is_left_over() -> bool {
+    let app = crate::get_app_name();
+    let old = hbb_common::config::app_rename::old_app_name(&app);
+    !std::iter::once(app.as_str()).chain(old).any(|name| {
+        service_exists(name)
+            || [get_subkey(name, false), get_subkey(name, true)]
+                .iter()
+                .any(|subkey| !get_reg_of(subkey, "UninstallString").is_empty())
+            || !matches!(msi_registry::find_product_code(name), Ok(None))
+    })
 }
 
 /// The commands that write `files` (name and text) into the install folder

@@ -86,6 +86,10 @@ class _InstallPageBodyState extends State<_InstallPageBody>
   final InstalledStanding? _installed = InstalledStanding.parse(
       bind.mainGetCommonSync(key: 'nd-installed-standing'));
 
+  /// The install makes a Companion whose server waits for an administrator.
+  final bool _waits =
+      bind.mainGetCommonSync(key: 'nd-install-waits') == 'true';
+
   _InstallPageBodyState() {
     controller = TextEditingController(text: bind.installInstallPath());
     final installOptions = jsonDecode(bind.installInstallOptions());
@@ -136,9 +140,9 @@ class _InstallPageBodyState extends State<_InstallPageBody>
     final company = (st.company ?? '').trim();
     final server = (st.server ?? '').trim();
     if (server.isNotEmpty && st.phase != OnboardingPhase.joined) {
-      // The Companion of an invite: that server manages it. One that is
-      // installed already stays as it is.
-      if (bind.mainOnboardIsCompanion() && _installed == null) {
+      // The Companion of an invite. One that is installed already, or a
+      // package with a server of its own, doesn't wait.
+      if (_waits) {
         return tr('nd-install-lead-managed', [server]);
       }
       // Without a company name the server is named once.

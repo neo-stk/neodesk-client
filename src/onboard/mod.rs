@@ -799,9 +799,11 @@ pub fn setup_file_install_file() -> Option<install_file::InstallFile> {
 /// of an embedded build makes the managed Companion; otherwise a setup
 /// file's join invite ([`setup_file_install_file`]). `installed`: the file of
 /// the app that is installed already, Some(None) when it has none.
+/// `left_over`: only its folder is there.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn install_time_file(
     installed: Option<Option<install_file::InstallFile>>,
+    left_over: bool,
 ) -> Option<install_file::InstallFile> {
     install_file::for_install(
         is_companion_package(),
@@ -809,6 +811,7 @@ pub fn install_time_file(
             built_in: built_in_install_file(),
             invite: setup_file_install_file(),
             installed,
+            left_over,
             own: own_install_file(),
         },
     )

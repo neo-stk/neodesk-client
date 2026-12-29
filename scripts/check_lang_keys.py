@@ -75,6 +75,7 @@ NOT_TEXT = {
     "nd-chat-front": "Flutter tells Rust the chat window is in front",
     "nd-chat-notify": "chat notification switch",
     "nd-mac-unmanaged": "whether the Mac Companion waits for an administrator",
+    "nd-install-waits": "whether the server waits for an administrator after the install",
     "nd-installed-standing": "install page asks for the installed client",
     "nd-companion-install": "onboarding installs the Companion",
     "nd-device-managed": "whether an organization manages the computer",

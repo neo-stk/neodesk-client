@@ -2933,6 +2933,12 @@ pub fn main_get_common(key: String) -> String {
         return crate::platform::macos::waits_for_manager().to_string();
         #[cfg(not(target_os = "macos"))]
         return false.to_string();
+    } else if key == "nd-install-waits" {
+        // Whether the server waits for an administrator after this install
+        #[cfg(target_os = "windows")]
+        return crate::platform::windows::install_makes_it_wait().to_string();
+        #[cfg(not(target_os = "windows"))]
+        return false.to_string();
     } else if key == "nd-installed-standing" {
         #[cfg(target_os = "windows")]
         return crate::platform::windows::installed_standing_json();
