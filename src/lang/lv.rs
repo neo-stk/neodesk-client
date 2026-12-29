@@ -1603,6 +1603,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-unattended-off", "Jūsu IT ir izslēgusi šī datora piekļuvi bez uzraudzības, tāpēc tā pastāvīgā parole nevienu neielaiž. Vienreizējā parole un katras sesijas pieņemšana šeit joprojām darbojas."),
         ("nd-rcv-unattended", "Jūsu atbalsta komanda var izveidot savienojumu ar šo datoru, jums nejautājot."),
         ("nd-rcv-unattended-when", "Jūsu atbalsta komanda var izveidot savienojumu ar šo datoru, jums nejautājot, {}."),
+        ("nd-rcv-shares-idle", "Šis dators paziņo jūsu atbalsta komandai, cik ilgi neviens to nav lietojis."),
+        ("nd-rcv-shares-apps", "Šis dators paziņo jūsu atbalsta komandai, kuras programmas tiek lietotas."),
         ("nd-rcv-range", "{}–{}"),
         ("nd-day-mon", "pirmd."),
         ("nd-day-tue", "otrd."),

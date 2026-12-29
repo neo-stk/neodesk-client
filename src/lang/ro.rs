@@ -1603,6 +1603,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-unattended-off", "IT-ul tău a dezactivat accesul nesupravegheat pentru acest computer, așa că parola lui permanentă nu lasă pe nimeni să intre. Parola de unică folosință și acceptarea fiecărei sesiuni aici funcționează în continuare."),
         ("nd-rcv-unattended", "Echipa de asistență se poate conecta la acest computer fără să te întrebe."),
         ("nd-rcv-unattended-when", "Echipa de asistență se poate conecta la acest computer fără să te întrebe, {}."),
+        ("nd-rcv-shares-idle", "Acest computer îi spune echipei de asistență de cât timp nu l-a folosit nimeni."),
+        ("nd-rcv-shares-apps", "Acest computer îi spune echipei de asistență ce programe sunt folosite."),
         ("nd-rcv-range", "{}–{}"),
         ("nd-day-mon", "lun."),
         ("nd-day-tue", "mar."),

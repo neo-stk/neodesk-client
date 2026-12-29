@@ -1603,6 +1603,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-unattended-off", "Bộ phận IT của bạn đã tắt truy cập không giám sát cho máy tính này, vì vậy mật khẩu cố định của máy không cho ai vào. Mật khẩu dùng một lần và việc chấp nhận từng phiên tại đây vẫn hoạt động."),
         ("nd-rcv-unattended", "Đội hỗ trợ có thể kết nối tới máy tính này mà không cần hỏi bạn."),
         ("nd-rcv-unattended-when", "Đội hỗ trợ có thể kết nối tới máy tính này mà không cần hỏi bạn, vào {}."),
+        ("nd-rcv-shares-idle", "Máy tính này cho đội hỗ trợ của bạn biết đã bao lâu không có ai dùng nó."),
+        ("nd-rcv-shares-apps", "Máy tính này cho đội hỗ trợ của bạn biết chương trình nào đang được dùng."),
         ("nd-rcv-range", "{} đến {}"),
         ("nd-day-mon", "Th 2"),
         ("nd-day-tue", "Th 3"),

@@ -1603,6 +1603,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-unattended-off", "Tu departamento de TI desactivó el acceso desatendido para este equipo, así que su contraseña permanente no deja entrar a nadie. La contraseña de un solo uso y aceptar cada sesión aquí siguen funcionando."),
         ("nd-rcv-unattended", "Tu servicio de soporte puede conectarse a este equipo sin preguntarte."),
         ("nd-rcv-unattended-when", "Tu servicio de soporte puede conectarse a este equipo sin preguntarte, {}."),
+        ("nd-rcv-shares-idle", "Este equipo indica a tu servicio de soporte cuánto tiempo lleva sin que nadie lo use."),
+        ("nd-rcv-shares-apps", "Este equipo indica a tu servicio de soporte qué programas se están usando."),
         ("nd-rcv-range", "{}–{}"),
         ("nd-day-mon", "lun"),
         ("nd-day-tue", "mar"),

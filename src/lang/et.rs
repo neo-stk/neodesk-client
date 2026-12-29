@@ -1603,6 +1603,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-unattended-off", "Sinu IT lülitas selle arvuti järelevalveta juurdepääsu välja, seega ei lase selle püsiparool kedagi sisse. Ühekordne parool ja iga seansi siin vastuvõtmine töötavad edasi."),
         ("nd-rcv-unattended", "Sinu tugimeeskond saab selle arvutiga ühenduse luua sinult küsimata."),
         ("nd-rcv-unattended-when", "Sinu tugimeeskond saab selle arvutiga ühenduse luua sinult küsimata, {}."),
+        ("nd-rcv-shares-idle", "See arvuti annab sinu tugimeeskonnale teada, kui kaua pole keegi seda kasutanud."),
+        ("nd-rcv-shares-apps", "See arvuti annab sinu tugimeeskonnale teada, milliseid programme kasutatakse."),
         ("nd-rcv-range", "{}–{}"),
         ("nd-day-mon", "E"),
         ("nd-day-tue", "T"),

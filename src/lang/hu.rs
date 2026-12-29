@@ -1603,6 +1603,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-unattended-off", "Az informatikusai kikapcsolták a felügyelet nélküli hozzáférést ehhez a számítógéphez, ezért az állandó jelszava senkit sem enged be. Az egyszer használatos jelszó és az egyes munkamenetek itt történő elfogadása továbbra is működik."),
         ("nd-rcv-unattended", "Az ügyfélszolgálat az Ön megkérdezése nélkül is kapcsolódhat ehhez a számítógéphez."),
         ("nd-rcv-unattended-when", "Az ügyfélszolgálat az Ön megkérdezése nélkül is kapcsolódhat ehhez a számítógéphez, {}."),
+        ("nd-rcv-shares-idle", "Ez a számítógép közli az ügyfélszolgálattal, mennyi ideje nem használta senki."),
+        ("nd-rcv-shares-apps", "Ez a számítógép közli az ügyfélszolgálattal, mely programok vannak használatban."),
         ("nd-rcv-range", "{}–{}"),
         ("nd-day-mon", "H"),
         ("nd-day-tue", "K"),

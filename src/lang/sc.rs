@@ -1603,6 +1603,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-unattended-off", "S'IT tua at istudadu s'atzessu sena controllu pro custu elaboradore, duncas sa crae permanente sua non faghet intrare a nemos. Sa crae de unu solu impreu e atzetare cada sessione inoghe funtzionant galu."),
         ("nd-rcv-unattended", "S'assistèntzia tua si podet connètere a custu elaboradore chene ti preguntare."),
         ("nd-rcv-unattended-when", "S'assistèntzia tua si podet connètere a custu elaboradore chene ti preguntare, {}."),
+        ("nd-rcv-shares-idle", "Custu elaboradore narat a s'assistèntzia tua dae cantu tempus non l'impreat nemos."),
+        ("nd-rcv-shares-apps", "Custu elaboradore narat a s'assistèntzia tua cales programmas sunt in impreu."),
         ("nd-rcv-range", "{}–{}"),
         ("nd-day-mon", "lun"),
         ("nd-day-tue", "mar"),

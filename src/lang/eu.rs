@@ -1603,6 +1603,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-unattended-off", "Zure IT sailak ordenagailu honetarako arretarik gabeko sarbidea desaktibatu du, beraz, pasahitz iraunkorrak ez du inor sartzen uzten. Behin erabiltzeko pasahitzak eta saio bakoitza hemen onartzeak funtzionatzen jarraitzen dute."),
         ("nd-rcv-unattended", "Zure laguntza-taldea ordenagailu honetara konekta daiteke zuri galdetu gabe."),
         ("nd-rcv-unattended-when", "Zure laguntza-taldea ordenagailu honetara konekta daiteke zuri galdetu gabe, {}."),
+        ("nd-rcv-shares-idle", "Ordenagailu honek zure laguntza-taldeari jakinarazten dio zenbat denbora daraman inork erabili gabe."),
+        ("nd-rcv-shares-apps", "Ordenagailu honek zure laguntza-taldeari jakinarazten dio zein programa erabiltzen ari diren."),
         ("nd-rcv-range", "{}–{}"),
         ("nd-day-mon", "al."),
         ("nd-day-tue", "ar."),

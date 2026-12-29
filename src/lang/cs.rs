@@ -1603,6 +1603,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-unattended-off", "Vaše IT vypnulo pro tento počítač bezobslužný přístup, takže jeho trvalé heslo nikoho nepustí. Jednorázové heslo a přijetí každé relace zde fungují dál."),
         ("nd-rcv-unattended", "Váš tým podpory se může připojit k tomuto počítači, aniž by se vás ptal."),
         ("nd-rcv-unattended-when", "Váš tým podpory se může {} připojit k tomuto počítači, aniž by se vás ptal."),
+        ("nd-rcv-shares-idle", "Tento počítač sděluje vašemu týmu podpory, jak dlouho ho nikdo nepoužil."),
+        ("nd-rcv-shares-apps", "Tento počítač sděluje vašemu týmu podpory, které programy se používají."),
         ("nd-rcv-range", "{}–{}"),
         ("nd-day-mon", "po"),
         ("nd-day-tue", "út"),

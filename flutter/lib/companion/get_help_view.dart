@@ -62,6 +62,20 @@ String unattendedLineText(UnattendedAccess access) {
   return tr('nd-rcv-unattended-when', [when]);
 }
 
+/// What this computer tells its server about how it is used, while the
+/// policy (or whoever set the Companion up) has it on.
+typedef SharedUse = ({bool idle, bool apps});
+
+/// The line that says so, null when it shares neither. The Companion has no
+/// settings page, so this is where the person learns of it.
+String? sharedUseText(SharedUse use) {
+  final parts = [
+    if (use.idle) tr('nd-rcv-shares-idle'),
+    if (use.apps) tr('nd-rcv-shares-apps'),
+  ];
+  return parts.isEmpty ? null : parts.join(' ');
+}
+
 /// The lead under Get help. With the unattended access line under it, the
 /// lead leaves out "They can see your screen only after you allow it",
 /// which that line contradicts.
@@ -83,6 +97,8 @@ class GetHelpView extends StatefulWidget {
     required this.service,
     required this.onMessages,
     this.company = '',
+    this.sharedUse,
+    this.poll = const Duration(seconds: 5),
   });
 
   final OnboardingService service;
@@ -90,6 +106,12 @@ class GetHelpView extends StatefulWidget {
   /// Opens Messages.
   final VoidCallback onMessages;
   final String company;
+
+  /// Reads what the computer shares; null says nothing about it.
+  final SharedUse Function()? sharedUse;
+
+  /// How often [sharedUse] is read again.
+  final Duration poll;
 
   @override
   State<GetHelpView> createState() => _GetHelpViewState();
@@ -102,11 +124,19 @@ class _GetHelpViewState extends State<GetHelpView> {
   bool _started = false;
   Timer? _startedTimer;
   UnattendedAccess? _unattended;
+  late SharedUse? _use = widget.sharedUse?.call();
+  Timer? _useTimer;
 
   @override
   void initState() {
     super.initState();
     _unattended = widget.service.current.unattended;
+    if (widget.sharedUse != null) {
+      _useTimer = Timer.periodic(widget.poll, (_) {
+        final use = widget.sharedUse?.call();
+        if (use != _use && mounted) setState(() => _use = use);
+      });
+    }
     _input.addListener(() {
       if (_error != null) setState(() => _error = null);
       setState(() {});
@@ -132,6 +162,7 @@ class _GetHelpViewState extends State<GetHelpView> {
 
   @override
   void dispose() {
+    _useTimer?.cancel();
     _sub?.cancel();
     _startedTimer?.cancel();
     _input.dispose();
@@ -166,6 +197,8 @@ class _GetHelpViewState extends State<GetHelpView> {
     final c = context.nd;
     final t = context.ndText;
     final company = widget.company.trim();
+    final use = _use;
+    final shared = use == null ? null : sharedUseText(use);
     final lead = t.body.copyWith(fontSize: 15, height: 22 / 15, color: c.text);
     return SingleChildScrollView(
       padding: companionPagePadding(context),
@@ -186,6 +219,12 @@ class _GetHelpViewState extends State<GetHelpView> {
               const SizedBox(height: 12),
               Text(unattendedLineText(_unattended!),
                   key: const ValueKey('rcv-help-unattended'),
+                  style: t.body.copyWith(color: c.textMuted)),
+            ],
+            if (shared != null) ...[
+              const SizedBox(height: 12),
+              Text(shared,
+                  key: const ValueKey('rcv-help-shared'),
                   style: t.body.copyWith(color: c.textMuted)),
             ],
             const SizedBox(height: 24),

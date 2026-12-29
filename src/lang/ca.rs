@@ -1603,6 +1603,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-unattended-off", "El vostre equip informàtic ha desactivat l'accés desatès per a aquest ordinador, de manera que la contrasenya permanent no deixa entrar ningú. La contrasenya d'un sol ús i acceptar cada sessió aquí continuen funcionant."),
         ("nd-rcv-unattended", "El vostre equip d'assistència es pot connectar a aquest ordinador sense preguntar-vos."),
         ("nd-rcv-unattended-when", "El vostre equip d'assistència es pot connectar a aquest ordinador sense preguntar-vos, {}."),
+        ("nd-rcv-shares-idle", "Aquest ordinador indica al vostre equip d'assistència quant fa que ningú no l'utilitza."),
+        ("nd-rcv-shares-apps", "Aquest ordinador indica al vostre equip d'assistència quins programes s'utilitzen."),
         ("nd-rcv-range", "{}–{}"),
         ("nd-day-mon", "dl."),
         ("nd-day-tue", "dt."),

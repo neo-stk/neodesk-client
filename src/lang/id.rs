@@ -1603,6 +1603,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-unattended-off", "TI Anda mematikan akses tanpa pengawasan untuk komputer ini, jadi kata sandi permanennya tidak mengizinkan siapa pun masuk. Kata sandi sekali pakai dan menerima setiap sesi di sini tetap berfungsi."),
         ("nd-rcv-unattended", "Tim dukungan Anda dapat terhubung ke komputer ini tanpa bertanya kepada Anda."),
         ("nd-rcv-unattended-when", "Tim dukungan Anda dapat terhubung ke komputer ini tanpa bertanya kepada Anda pada {}."),
+        ("nd-rcv-shares-idle", "Komputer ini memberi tahu tim dukungan Anda sudah berapa lama tidak ada yang memakainya."),
+        ("nd-rcv-shares-apps", "Komputer ini memberi tahu tim dukungan Anda program mana yang sedang dipakai."),
         ("nd-rcv-range", "{}–{}"),
         ("nd-day-mon", "Sen"),
         ("nd-day-tue", "Sel"),

@@ -1460,6 +1460,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Session ended: unattended access to this computer is not allowed any more.", "Diese Sitzung wurde beendet: Die IT dieses Computers hat den Zugriff ohne Nachfrage ausgeschaltet. Verbinde dich erneut mit dem Einmalpasswort oder warte, bis die Person am Computer annimmt."),
         ("nd-rcv-unattended", "Dein Support-Team kann sich ohne Nachfrage mit diesem Computer verbinden."),
         ("nd-rcv-unattended-when", "Dein Support-Team kann sich ohne Nachfrage mit diesem Computer verbinden, {}."),
+        ("nd-rcv-shares-idle", "Dieser Computer teilt deinem Support-Team mit, wie lange ihn niemand benutzt hat."),
+        ("nd-rcv-shares-apps", "Dieser Computer teilt deinem Support-Team mit, welche Programme laufen."),
         ("nd-rcv-range", "{} bis {}"),
         ("nd-day-mon", "Mo"),
         ("nd-day-tue", "Di"),

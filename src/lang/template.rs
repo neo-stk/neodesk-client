@@ -1513,6 +1513,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Session ended: unattended access to this computer is not allowed any more.", ""),
         ("nd-rcv-unattended", ""),
         ("nd-rcv-unattended-when", ""),
+        ("nd-rcv-shares-idle", ""),
+        ("nd-rcv-shares-apps", ""),
         ("nd-rcv-range", ""),
         ("nd-day-mon", ""),
         ("nd-day-tue", ""),

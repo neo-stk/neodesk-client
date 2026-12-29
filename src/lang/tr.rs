@@ -1603,6 +1603,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-set-unattended-off", "BT ekibiniz bu bilgisayar için gözetimsiz erişimi kapattı, bu yüzden kalıcı parolası kimseyi içeri almıyor. Tek kullanımlık parola ve her oturumu burada kabul etmek çalışmaya devam ediyor."),
         ("nd-rcv-unattended", "Destek ekibiniz size sormadan bu bilgisayara bağlanabilir."),
         ("nd-rcv-unattended-when", "Destek ekibiniz şu zamanlarda size sormadan bu bilgisayara bağlanabilir: {}."),
+        ("nd-rcv-shares-idle", "Bu bilgisayar, ne kadar süredir kimsenin kullanmadığını destek ekibinize bildirir."),
+        ("nd-rcv-shares-apps", "Bu bilgisayar, hangi programların kullanıldığını destek ekibinize bildirir."),
         ("nd-rcv-range", "{}–{}"),
         ("nd-day-mon", "Pzt"),
         ("nd-day-tue", "Sal"),

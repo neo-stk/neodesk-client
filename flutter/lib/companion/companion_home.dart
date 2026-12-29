@@ -85,6 +85,7 @@ class CompanionHome extends StatefulWidget {
     this.poweredBy,
     this.poweredByCompact,
     this.notice,
+    this.sharedUse,
   });
 
   final CompanionRouter router;
@@ -113,6 +114,9 @@ class CompanionHome extends StatefulWidget {
 
   /// A notice above every page (CompanionServiceNotice on macOS).
   final Widget? notice;
+
+  /// Reads what the computer tells its server about its use (GetHelpView).
+  final SharedUse Function()? sharedUse;
 
   @override
   State<CompanionHome> createState() => _CompanionHomeState();
@@ -162,6 +166,7 @@ class _CompanionHomeState extends State<CompanionHome> {
           key: const ValueKey('rcv-help'),
           service: widget.onboarding,
           company: widget.company,
+          sharedUse: widget.sharedUse,
           onMessages: () => widget.router.go(CompanionArea.messages),
         );
         break;
