@@ -176,6 +176,10 @@ async fn start_hbbs_sync_async() {
     let mut last_sent: Option<Instant> = None;
     let mut last_paused_sent: Option<Instant> = None;
     let mut last_telemetry_sent: Option<Instant> = None;
+    // The regular report, which nothing the server asks for makes earlier
+    let mut last_regular_report: Option<Instant> = None;
+    // The server that takes the idle time (idle_time.rs)
+    let mut idle_time_taken = crate::idle_time::Taken::default();
     let mut key_refused = false;
     let mut info_uploaded = InfoUploaded::default();
     let mut sysinfo_ver = "".to_owned();
@@ -448,9 +452,14 @@ async fn start_hbbs_sync_async() {
                 if let Some(report) = crate::response::report() {
                     v["response_report"] = report;
                 }
-                let telemetry_due = !results.is_empty()
-                    || nudged
-                    || response_due
+                let asked_for = !results.is_empty() || nudged || response_due;
+                let regular = crate::idle_time::is_regular(
+                    asked_for,
+                    last_regular_report.map(|sent| sent.elapsed()),
+                    telemetry_interval(&id),
+                );
+                let telemetry_due = asked_for
+                    || regular
                     || last_telemetry_sent
                         .map(|sent| sent.elapsed() >= telemetry_interval(&id))
                         .unwrap_or(true);
@@ -460,6 +469,12 @@ async fn start_hbbs_sync_async() {
                     let mut telemetry_payload = telemetry::heartbeat();
                     if !results.is_empty() {
                         telemetry_payload["results"] = Value::Array(results.clone());
+                    }
+                    if regular {
+                        last_regular_report = Some(Instant::now());
+                        if idle_time_taken.by(&url, &server_key) {
+                            crate::idle_time::add_to(&mut telemetry_payload);
+                        }
                     }
                     v["telemetry"] = telemetry_payload;
                     last_telemetry_sent = Some(Instant::now());
@@ -547,6 +562,8 @@ async fn start_hbbs_sync_async() {
                     telemetry_results.splice(0..0, again);
                 }
                 if text.is_some() {
+                    let sealed = answer.as_ref().filter(|answer| answer.sealed);
+                    idle_time_taken.note(use_secure_request, sealed.map(|answer| &answer.sealed_only), &url, &server_key);
                     // A command's expiry counts from here
                     let arrived = std::time::Instant::now();
                     if let Some(answer) = answer {
@@ -808,6 +825,7 @@ const SEALED_ONLY: &[&str] = &[
     "unattended_access",
     crate::nd_packet::WANTED_FIELD,
     crate::hbbs_http::record_age::FIELD,
+    crate::idle_time::TAKEN_FIELD,
 ];
 
 /// Status key with the heartbeat URL whose server said, in its last sealed
@@ -1024,17 +1042,18 @@ pub const OPTION_AUDIT_FILE_NAMES: &str = "nd-audit-file-names";
 
 /// Settings a NeoDesk server may set on a managed computer through its
 /// strategy options (A267): Install updates automatically, the same for
-/// NeoDesk Headless, the update channel and the two switches of the device
-/// audit file. While the last
+/// NeoDesk Headless, the update channel, the two switches of the device
+/// audit file and Share idle time with the server. While the last
 /// strategy sets one, its value is the server's, the window shows it as
 /// managed by the administrator, and neither the window nor another
 /// process changes it through the service.
-pub const SERVER_MANAGED_OPTIONS: [&str; 5] = [
+pub const SERVER_MANAGED_OPTIONS: [&str; 6] = [
     keys::OPTION_ALLOW_AUTO_UPDATE,
     keys::OPTION_ALLOW_HEADLESS_AUTO_UPDATE,
     OPTION_UPDATE_CHANNEL,
     OPTION_AUDIT_FILE,
     OPTION_AUDIT_FILE_NAMES,
+    crate::idle_time::OPTION,
 ];
 
 /// Config option with the keys of [`SERVER_MANAGED_OPTIONS`] the last
@@ -1054,7 +1073,8 @@ fn managed_value_valid(key: &str, value: &str) -> bool {
         keys::OPTION_ALLOW_AUTO_UPDATE
         | keys::OPTION_ALLOW_HEADLESS_AUTO_UPDATE
         | OPTION_AUDIT_FILE
-        | OPTION_AUDIT_FILE_NAMES => matches!(value, "Y" | "N"),
+        | OPTION_AUDIT_FILE_NAMES
+        | crate::idle_time::OPTION => matches!(value, "Y" | "N"),
         OPTION_UPDATE_CHANNEL => matches!(value, "stable" | "beta"),
         _ => false,
     }
@@ -1111,6 +1131,10 @@ fn strategy_option_locked(key: &str) -> bool {
     if key == crate::kx_minimum::OPTION || key == crate::kx_minimum::SERVER_OPTION {
         return true;
     }
+    // Whose server the person's own yes to idle time is for as well
+    if key == crate::idle_time::SERVER_OPTION {
+        return true;
+    }
     // How it stands with the console's password is the device's own record
     if key == crate::nd_device_password::OPTION {
         return true;
@@ -1124,7 +1148,11 @@ fn strategy_option_locked(key: &str) -> bool {
     // person needs an administrator for
     if matches!(
         key,
-        crate::server_rights::OPTION | crate::server_rights::SET_KEY | crate::server_rights::PRESET_TAKEN
+        crate::server_rights::OPTION
+            | crate::server_rights::SET_KEY
+            | crate::server_rights::PRESET_TAKEN
+            | crate::server_rights::INVITED_TAKEN
+            | crate::server_rights::OVER_HTTP
     ) {
         return true;
     }
@@ -1221,11 +1249,11 @@ fn store_strategy_options(config_options: HashMap<String, String>, meanwhile: im
 /// sealed heartbeat answer has no strategy: while its update policy sets
 /// one, the server sends it in every sealed answer. Hands them back to the
 /// device then.
-fn handle_no_strategy() {
+pub(crate) fn handle_no_strategy() {
     if Config::get_option(OPTION_SERVER_MANAGED).is_empty() {
         return;
     }
-    log::info!("the server no longer manages the update settings");
+    log::info!("the server no longer manages settings of this computer");
     handle_config_options(HashMap::new());
 }
 
@@ -1237,6 +1265,9 @@ fn hand_back_after_move() {
     if managed_by_former_server(&Config::get_options()) {
         handle_no_strategy();
     }
+    let options = Config::get_options();
+    let managed = is_server_managed(&options, crate::idle_time::OPTION);
+    crate::idle_time::end_after_move(&options, managed);
 }
 
 fn managed_by_former_server(options: &HashMap<String, String>) -> bool {
@@ -1413,6 +1444,28 @@ mod tests {
         apply_strategy_options(&mut options, &strategy, &HashMap::new(), |_| false);
         assert!(!options.contains_key(OPTION_SERVER_MANAGED));
         assert!(!is_server_managed(&options, "update-channel"));
+    }
+
+    /// A policy sets the idle time's switch and hands it back; a server
+    /// nobody allowed full rights doesn't turn it on.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn only_an_allowed_server_turns_the_idle_time_on() {
+        use super::strategy_option_locked;
+        let key = crate::idle_time::OPTION;
+        let policy = map(&[(key, "Y")]);
+        let mut options = HashMap::new();
+        {
+            let _open = crate::server_rights::test_granted(false);
+            apply_strategy_options(&mut options, &policy, &HashMap::new(), strategy_option_locked);
+            assert!(options.is_empty(), "{options:?}");
+        }
+        let _allowed = crate::server_rights::test_granted(true);
+        apply_strategy_options(&mut options, &policy, &HashMap::new(), strategy_option_locked);
+        assert_eq!(options[key], "Y");
+        assert!(is_server_managed(&options, key));
+        apply_strategy_options(&mut options, &HashMap::new(), &HashMap::new(), strategy_option_locked);
+        assert!(options.is_empty(), "off again without the policy: {options:?}");
     }
 
     /// The update channel is a locked setting too: a server without permission
@@ -2055,6 +2108,7 @@ mod nudge_tests {
         assert!(strategy_option_locked(crate::onboard::unattended_off::OPTION));
         assert!(strategy_option_locked(crate::kx_minimum::OPTION));
         assert!(strategy_option_locked(crate::server_rights::OPTION));
+        assert!(strategy_option_locked(crate::server_rights::OVER_HTTP));
         assert!(strategy_option_locked(crate::kx_minimum::SERVER_OPTION));
     }
 

@@ -1845,7 +1845,7 @@ fn a_join_without_the_service_fails_before_its_code_is_used() {
     let _files = ConfigFilesGuard::new();
     let _not_holder = NotSecretsHolder::new();
     let console = FakeConsole::start(|_| (500, Value::Null));
-    let result = super::join_with(Some(console.console()), "ABCDEF23", &|_| Ok(()));
+    let result = super::join_with(Some(console.console()), "ABCDEF23", &|_, _| Ok(true));
     assert_eq!(result.err(), Some(OnboardError::NoService));
     assert!(console.requests_to("/api/onboard/join").is_empty(), "the code was sent");
 }
@@ -2133,7 +2133,9 @@ fn the_offer_installs_the_companion_with_the_sessions_admission() {
     ))
     .unwrap();
     super::AppHost.redeemed(&console, &redeemed);
-    let file = super::OFFER.lock().unwrap().clone().expect("an offer");
+    let offer = super::OFFER.lock().unwrap().clone().expect("an offer");
+    assert!(!offer.over_http);
+    let file = offer.file;
     assert!(file.companion);
     assert_eq!(file.server, "desk.example.com");
     assert_eq!(file.key, "a2V5");
@@ -2572,8 +2574,8 @@ fn a_setup_file_with_a_join_invite_hands_its_server_on() {
     // administrator, presets the invite's server as SERVER= does, so the
     // join that follows asks for no Unlock
     let invite = super::link::parse_file_name("NeoDesk-Setup-desk.example.com_8443-ABCDEF23.exe").unwrap();
-    let file = super::invite_install_file(&invite).expect("an install-time file");
-    assert!(!file.companion, "the setup file makes a Companion");
+    let file = super::invite_install_file(&invite, false).expect("an install-time file");
+    assert!(!file.companion, "Desktop's setup file makes a Companion");
     assert_eq!(file.server, "desk.example.com");
     assert_eq!(file.console, "https://desk.example.com:8443");
     assert!(!file.has_secrets());
@@ -2595,7 +2597,202 @@ fn a_setup_file_with_a_join_invite_hands_its_server_on() {
 
     // A quick support file hands nothing on
     let support = super::link::parse_file_name("NeoDesk-QuickSupport-desk.example.com-ABCDEF23.exe").unwrap();
-    assert_eq!(super::invite_install_file(&support), None);
+    assert_eq!(super::invite_install_file(&support, false), None);
+    assert_eq!(super::invite_install_file(&support, true), None);
+}
+
+/// The Companion of a setup file's invite is the managed one: it has the
+/// rules and runs its server's support links. What the server may do without the
+/// person waits until an administrator allows it on this computer, however the
+/// settings came about.
+#[test]
+fn the_companion_of_an_invite_waits_for_an_administrator() {
+    use super::{companion, install_file::InstallFile, unattended};
+    use crate::server_rights::{allow, granted, settle_before_ipc, test_installed, Shown, OPEN, OPTION};
+    use hbb_common::config::{Config, HARD_SETTINGS};
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const OTHER_KEY: &str = "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
+    // As the tests of the policy take them
+    let _policy = companion::tests::POLICY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    let _service = test_installed(true);
+    let _here = companion::test_installed();
+    struct Forget;
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            companion::set_test_install_file(None);
+            HARD_SETTINGS.write().unwrap().remove("companion");
+        }
+    }
+    let _forget = Forget;
+    let set = |name: &str, value: &str| Config::set_option(name.to_owned(), value.to_owned());
+    let invite = super::link::parse_file_name("NeoDesk-Setup-desk.example.com-ABCDEF23.exe").unwrap();
+    let made = || InstallFile::parse(&super::invite_install_file(&invite, true).unwrap().render());
+    // The settings of an app that was removed: the server with an administrator's word
+    set("custom-rendezvous-server", "desk.example.com");
+    set("key", KEY);
+    set(OPTION, KEY);
+    // What that server had set with it, over the computer's own values
+    use crate::hbbs_http::sync::{OPTION_SERVER_MANAGED, OPTION_SERVER_MANAGED_OWN, OPTION_UPDATE_CHANNEL};
+    set("allow-auto-update", "N");
+    set(OPTION_UPDATE_CHANNEL, "beta");
+    set(crate::idle_time::OPTION, "Y");
+    set(OPTION_SERVER_MANAGED, &format!("allow-auto-update,{},{OPTION_UPDATE_CHANNEL}", crate::idle_time::OPTION));
+    set(OPTION_SERVER_MANAGED_OWN, r#"{"allow-auto-update":"Y"}"#);
+    companion::adopt(made());
+    assert!(super::is_installed_companion() && super::relay_only());
+    // An install takes over an administrator's profile
+    crate::server_rights::note_import(true);
+    let start = || settle_before_ipc(crate::POSTFIX_SERVICE);
+    let waits = |why: &str| {
+        assert!(super::waits_for_administrator() && !granted(), "{why}");
+        assert!(super::waits_in(&Config::get_options()), "{why}");
+        assert!(!unattended::vouches_here(), "{why}: unattended access");
+        assert!(!super::is_allowed_companion(), "{why}: tasks and commands");
+        assert!(!crate::fleet::device_identity().companion, "{why}: scheduled tasks");
+        assert!(crate::telemetry::refused_in(true, "collect.processes"), "{why}: commands");
+        assert!(!crate::telemetry::refused_in(true, "collect.metrics"), "{why}");
+        assert!(crate::telemetry::fleet_refused_in(true), "{why}: tasks");
+        assert!(!crate::response::takes_actions_in(true), "{why}: response actions");
+        assert!(super::unattended_line().is_null(), "{why}: Get help");
+        assert!(!super::server_stands_for_callers(), "{why}");
+        assert!(!super::server_stands_for_callers_in(&Config::get_options()), "{why}");
+        assert!(super::click_only(), "{why}: a password");
+        let told = crate::hbbs_http::neodesk::device_identity_fields();
+        assert_eq!((&told["companion"], &told["waits_for_administrator"]), (&json!(false), &json!(true)), "{why}");
+    };
+    start();
+    assert_eq!(Config::get_option(OPTION), OPEN);
+    let own = ["allow-auto-update", OPTION_UPDATE_CHANNEL, crate::idle_time::OPTION, OPTION_SERVER_MANAGED].map(Config::get_option);
+    assert_eq!(own, ["Y", "", "", ""], "what the server had set stays without its word");
+    waits("the first start");
+    // Its own server's support links, once the file follows the join
+    assert!(!companion::takes_link_of("desk.example.com"));
+    set("neodesk-console", "https://desk.example.com");
+    companion::follow_server();
+    assert!(companion::takes_link_of("desk.example.com"));
+    assert!(!companion::takes_link_of("other.example.com"));
+    let file = companion::install_file().unwrap();
+    assert!(file.key.is_empty() && !file.invited.is_empty(), "{file:?}");
+    // Read again, as after a restart or an update
+    companion::adopt(InstallFile::parse(&file.render()));
+    start();
+    waits("a restart");
+    // A key in there is no administrator's word either, nor is the server fixed
+    companion::adopt(InstallFile { key: KEY.to_owned(), ..file.clone() });
+    waits("a file with a key");
+    assert_eq!(companion::fixed_by_joining("custom-rendezvous-server"), None);
+    companion::adopt(file.clone());
+    // The person's window can neither say it nor take the number away
+    let current = Config::get_options();
+    let mut sent = current.clone();
+    sent.insert(OPTION.to_owned(), KEY.to_owned());
+    sent.remove(crate::server_rights::INVITED_TAKEN);
+    crate::ipc::keep_service_owned(&mut sent, &current);
+    assert_eq!(sent, current);
+
+    // The policy blocks removing the app from the yes on, not before
+    let policy = |removing: bool| {
+        companion::apply_policy(&json!({"policies": {"security": {"allow_uninstall": removing}}}));
+        companion::removing_allowed()
+    };
+    assert_eq!(policy(false), Some(true));
+    assert!(allow(&Shown::of(&Config::get_options()).unwrap().to_text()));
+    assert_eq!(companion::removing_allowed(), Some(false));
+    let allowed = || {
+        assert!(!super::waits_for_administrator() && granted());
+        assert!(unattended::vouches_here() && super::is_allowed_companion());
+        assert!(crate::fleet::device_identity().companion);
+        assert!(!crate::telemetry::refused_in(true, "collect.processes"));
+        assert!(!crate::telemetry::fleet_refused_in(true) && crate::response::takes_actions_in(true));
+        assert!(super::server_stands_for_callers());
+        let told = crate::hbbs_http::neodesk::device_identity_fields();
+        assert!(told["companion"] == json!(true) && told.get("waits_for_administrator").is_none(), "{told}");
+    };
+    allowed();
+    companion::adopt(InstallFile::parse(&file.render()));
+    start();
+    allowed();
+    // Another server waits again, and so does a new install with an invite
+    set("key", OTHER_KEY);
+    waits("another server");
+    companion::follow_server();
+    assert_eq!(companion::removing_allowed(), Some(true), "another server blocks removing the app");
+    set("key", KEY);
+    allowed();
+    companion::adopt(made());
+    start();
+    waits("a new install");
+    // One that brings its own yes takes the place of the invite
+    companion::adopt(InstallFile::parse(&format!("companion=Y\nserver=desk.example.com\nkey={KEY}")));
+    allowed();
+    assert_eq!(policy(false), Some(false));
+    assert_eq!(policy(true), Some(true));
+}
+
+/// A join in the window is the person's, also in a window with administrator
+/// rights: it doesn't allow the server of an invite's Companion.
+#[test]
+fn the_window_of_an_invites_companion_allows_no_server() {
+    use super::{companion, install_file::InstallFile};
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    let joined = super::Joined {
+        server: ServerSettings::default(),
+        device_token: "token".to_owned(),
+        device_name: String::new(),
+        folder_id: None,
+        console: String::new(),
+    };
+    let accepts = |console: &str| {
+        super::accept_in_window(&joined, &Console::from_base(console).unwrap()).unwrap()
+    };
+    assert!(accepts("https://desk.example") && !accepts("http://desk.example"));
+    companion::set_test_install_file(Some(InstallFile::parse("invited=17")));
+    let https = accepts("https://desk.example");
+    companion::set_test_install_file(None);
+    assert!(!https);
+}
+
+/// That join says how the server's key came all the same, for whoever allows the
+/// server later: over plain HTTP nothing proved it.
+#[test]
+fn an_invites_companion_notes_only_a_join_over_plain_http() {
+    use super::{companion, install_file::InstallFile};
+    use crate::server_rights::{came_over_http, granted, test_installed, OPEN, OPTION};
+    use hbb_common::config::Config;
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    let _installed = test_installed(true);
+    // Also in a window with administrator rights
+    let _administrator = crate::core_main::test_administrator();
+    struct Forget;
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            companion::set_test_install_file(None);
+        }
+    }
+    let _forget = Forget;
+    companion::set_test_install_file(Some(InstallFile::parse("invited=17")));
+    let joined = super::Joined {
+        server: ServerSettings { id_server: "desk.example".to_owned(), key: KEY.to_owned(), ..Default::default() },
+        device_token: "token".to_owned(),
+        device_name: String::new(),
+        folder_id: None,
+        console: String::new(),
+    };
+    for link in ["https://desk.example", "http://desk.example:3375"] {
+        Config::set_options(HashMap::from([(OPTION.to_owned(), OPEN.to_owned())]));
+        let answered = Console::from_base(link).unwrap();
+        let vouched = super::accept_in_window(&joined, &answered).unwrap();
+        super::apply_join(&joined, "123456789", &answered, vouched).unwrap();
+        assert_eq!(Config::get_option("key"), KEY, "{link}");
+        assert_eq!(came_over_http(KEY), !answered.https, "{link}");
+        assert!(!granted(), "{link}");
+        assert_eq!(Config::get_option(OPTION), OPEN, "{link}");
+    }
 }
 
 /// The answer of `POST /api/nd/session/caller` as the server sends it for a
@@ -2991,11 +3188,491 @@ fn a_join_allows_no_server_and_keeps_the_one_from_before() {
         options.remove(OPTION);
         options.insert("key".to_owned(), had.to_owned());
         Config::set_options(options);
-        super::take_join_options(vec![("key".to_owned(), joined.to_owned())]).unwrap();
+        super::take_join_options(vec![("key".to_owned(), joined.to_owned())], true).unwrap();
         assert_eq!(Config::get_option("key"), joined);
         assert_eq!(Config::get_option(OPTION), noted, "{had:?} {joined}");
         // What an administrator's install makes of these settings
         assert_eq!(import_allows(true, &Config::get_option(OPTION), joined), allowed, "{had:?} {joined}");
+    }
+}
+
+/// An administrator's join: the console's answer over plain HTTP sets the
+/// server, and `--allow-server` allows it. A server that is allowed already
+/// stays so with its key and API address.
+#[test]
+fn a_join_over_plain_http_leaves_the_server_to_the_administrators_word() {
+    use crate::server_rights::{allow, granted, test_installed, Shown, OPEN, OPTION};
+    use hbb_common::config::Config;
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const OTHER: &str = "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
+    const API: &str = "http://desk.example:21121";
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    let _installed = test_installed(true);
+    let _administrator = crate::core_main::test_administrator();
+    let console = FakeConsole::start(|_| {
+        let server = json!({"id_server": "desk.example", "api_server": API, "key": KEY});
+        (200, json!({"success": true, "server": server, "device_token": "t0k"}))
+    });
+    let joined = block_on(async {
+        let http = Http::new(console.console()).await?;
+        redeem_join(&http, "ABCDEF23", &device(), &[]).await
+    })
+    .unwrap();
+    for (noted, key, api, https, allowed) in [
+        (OPEN, "", "", false, false),
+        (OPEN, "", "", true, true),
+        (KEY, KEY, API, false, true),
+        (OTHER, OTHER, API, false, false),
+        (KEY, KEY, "http://other.example:21121", false, false),
+        (OTHER, OTHER, API, true, true),
+        // Before the service started for the first time
+        ("", "", "", false, false),
+        ("", KEY, API, false, true),
+    ] {
+        let mut options = Config::get_options();
+        for (name, value) in [
+            ("custom-rendezvous-server", "desk.example"),
+            ("key", key),
+            ("api-server", api),
+            (OPTION, noted),
+        ] {
+            options.insert(name.to_owned(), value.to_owned());
+        }
+        Config::set_options(options);
+        let answered = Console { https, ..console.console() };
+        super::apply_join(&joined, "123456789", &answered, https).unwrap();
+        assert_eq!(Config::get_option("key"), KEY);
+        crate::server_rights::settle_before_ipc(crate::POSTFIX_SERVICE);
+        assert_eq!(granted(), allowed, "{noted:?} {key:?} {api} {https}");
+        assert_eq!(Config::get_option(OPTION), if allowed { KEY } else { OPEN });
+        assert!(super::server_to_compare(&Config::get_options()).starts_with(&format!("Server: {API}\nKey: {KEY}\n")));
+        assert!(allow(&Shown::of(&Config::get_options()).unwrap().to_text()));
+        assert!(granted());
+    }
+    assert_eq!(super::server_to_compare(&HashMap::new()), "");
+}
+
+/// Where a code without a link goes after a join: to the console the answer
+/// named, but over plain HTTP to none that says https.
+#[test]
+fn a_later_code_goes_to_the_console_as_it_answered() {
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    const LINK: &str = "http://10.0.0.5:3375";
+    for (link, named, known) in [
+        (LINK, "https://desk.example", Some(LINK)),
+        (LINK, "https://10.0.0.5:5443", Some(LINK)),
+        (LINK, "http://desk.example:3375", Some("http://desk.example:3375")),
+        (LINK, "HTTPS://desk.example", Some(LINK)),
+        (LINK, "desk.example", Some(LINK)),
+        (LINK, "", None),
+        ("https://desk.example", "https://desk.example:8443", Some("https://desk.example:8443")),
+        ("https://desk.example", "http://desk.example", Some("http://desk.example")),
+        ("https://desk.example", "", None),
+    ] {
+        let joined = super::Joined {
+            server: ServerSettings { id_server: "desk.example".to_owned(), ..Default::default() },
+            device_token: "t0k".to_owned(),
+            device_name: String::new(),
+            folder_id: None,
+            console: named.to_owned(),
+        };
+        hbb_common::config::Config::set_options(HashMap::new());
+        let answered = Console::from_base(link).unwrap();
+        super::apply_join(&joined, "123456789", &answered, answered.https).unwrap();
+        assert_eq!(super::known_console().map(|console| console.base()).as_deref(), known, "{link} {named}");
+    }
+}
+
+/// The question after a join over plain HTTP ends by itself.
+#[test]
+fn only_a_yes_in_time_allows_the_joined_server() {
+    let soon = Duration::from_secs(20);
+    let says = |line: Option<&'static str>| super::said_yes(soon, move || line.map(str::to_owned));
+    assert!(says(Some("y\n")) && says(Some(" Yes\r\n")));
+    assert!(!says(Some("n\n")) && !says(Some("\n")) && !says(Some("")) && !says(None));
+    let (_open, never) = std::sync::mpsc::channel::<String>();
+    assert!(!super::said_yes(Duration::from_millis(50), move || never.recv().ok()));
+}
+
+/// `--join <link> --key <key>`: the key is compared before anything is stored,
+/// and a key that is none before the code is used.
+#[test]
+fn a_join_with_a_key_counts_only_at_the_server_that_has_it() {
+    use hbb_common::config::Config;
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const OTHER: &str = "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    Config::set_id("123456789");
+    // All settings, the account of the Headless shell among them, and how the last join came
+    let stored = || (Config::get_options(), [KEY, OTHER].map(crate::server_rights::came_over_http));
+    let console = FakeConsole::start(|_| {
+        let server = json!({"id_server": "127.0.0.1", "api_server": "http://127.0.0.1:21121", "key": KEY});
+        (200, json!({"success": true, "server": server, "device_token": "t0k"}))
+    });
+    let join = |key: &str, api: Option<&str>| {
+        let asked = super::Asked {
+            key: Some(key.to_owned()),
+            api: api.and_then(crate::server_rights::plain_address),
+            shell: Some(crate::headless::JoinShell { user: "ops".to_owned(), root: true }),
+        };
+        super::join_with(Some(console.console()), "ABCDEF23", &|joined, answered| {
+            super::accept_asked(joined, answered, &asked, None)
+        })
+    };
+    const API: &str = "http://10.0.0.5:21121";
+    // Without what a test before this one left there
+    Config::set_option(crate::server_rights::OVER_HTTP.to_owned(), String::new());
+    let before = stored();
+    for (key, api, both) in [(OTHER, None, [KEY, OTHER]), (KEY, Some(API), ["http://127.0.0.1:21121", API])] {
+        let why = match join(key, api) {
+            Err(OnboardError::NotSaved(why)) => why,
+            other => panic!("another server was taken: {:?}", other.map(|_| ())),
+        };
+        assert!(both.iter().all(|one| why.contains(one)), "{why}");
+        assert!(why.contains(&console.console().host_port()), "{why}");
+        assert_eq!(stored(), before);
+    }
+    assert_eq!(super::printable("\u{1b}[2J\u{202e}\n"), r"\u{1b}[2J\u{202e}\n");
+    assert!(join(KEY, None).is_ok());
+    assert_eq!(Config::get_option("key"), KEY);
+    // An administrator's join allows the server with its key, and not without it
+    let _administrator = crate::core_main::test_administrator();
+    for (key, allowed) in [(None, crate::server_rights::OPEN), (Some(KEY.to_owned()), KEY)] {
+        let asked = super::Asked { key, ..Default::default() };
+        super::join_with(Some(console.console()), "ABCDEF23", &|joined, answered| {
+            super::accept_asked(joined, answered, &asked, None)
+        }).unwrap();
+        assert_eq!(Config::get_option(crate::server_rights::OPTION), allowed);
+        // Kept with the server's settings: whoever allows it later is told
+        assert_eq!(crate::server_rights::came_over_http(KEY), allowed != KEY);
+    }
+
+    let with = |args: &[&str], link: bool| {
+        let args: Vec<_> = ["--join", "INVITE"].iter().chain(args).map(|arg| arg.to_string()).collect();
+        super::join_server(&args, link).map(|asked| (asked.key, asked.api))
+    };
+    let of = |args: &[&str]| with(args, true);
+    let key = Some(KEY.to_owned());
+    assert_eq!(of(&[]), Ok((None, None)));
+    assert_eq!(of(&["--key", KEY]), Ok((key.clone(), None)));
+    assert_eq!(of(&["--shell-user", "ops", "--key", KEY]), Ok((key.clone(), None)));
+    assert_eq!(of(&["--key", KEY, "--shell-user", "ops"]), Ok((key.clone(), None)));
+    assert_eq!(of(&["--api", &format!("{API}/"), "--key", KEY]), Ok((key, Some(API.to_owned()))));
+    for wrong in [
+        &["--key"][..],
+        &["--key", "--shell-user", "ops"],
+        &["--key", "abc"],
+        &["--key", &KEY[..43]],
+        &["--key", KEY, "--api"],
+        &["--key", KEY, "--api", "10.0.0.5:21121"],
+        &["--key", KEY, "--api", "http://10.0.0.5:21121/client-api"],
+        &["--api", API],
+        &["--key", KEY, "--key", KEY],
+        &["--key", KEY, "--api", API, "--api", API],
+    ] {
+        assert!(of(wrong).is_err(), "{wrong:?}");
+    }
+    assert!(of(&["--api", API]).unwrap_err().contains("--key"));
+    // A code alone goes to the console of an earlier join, whatever that is
+    assert!(with(&["--key", KEY], false).unwrap_err().contains("join link"));
+    assert_eq!(with(&[], false), Ok((None, None)));
+}
+
+/// A `--join` that may move the installed Companion asks when nothing vouches for
+/// the server, and what the administrator says counts.
+#[test]
+fn a_command_asks_about_a_server_that_nothing_vouches_for() {
+    let joined = super::Joined {
+        server: ServerSettings {
+            id_server: "desk.example".to_owned(),
+            key: "KEY".to_owned(),
+            ..Default::default()
+        },
+        device_token: "t0k".to_owned(),
+        device_name: String::new(),
+        folder_id: None,
+        console: String::new(),
+    };
+    for (link, key, asks) in [
+        ("http://desk.example:3375", None, true),
+        ("http://desk.example:3375", Some("KEY"), false),
+        ("http://10.0.0.5:3375", Some("KEY"), true),
+        ("https://desk.example", None, false),
+        ("http://desk.example:3375", Some("OTHER"), false),
+    ] {
+        let asked = super::Asked { key: key.map(str::to_owned), ..Default::default() };
+        let answered = Console::from_base(link).unwrap();
+        for yes in [true, false] {
+            let count = std::cell::Cell::new(0);
+            let question = |_: &super::Joined, why: &str, _: &str| {
+                assert!(!why.is_empty());
+                count.set(count.get() + 1);
+                if yes { Ok(true) } else { Err(OnboardError::NotAllowed) }
+            };
+            let word = super::accept_asked(&joined, &answered, &asked, Some(&question));
+            assert_eq!(count.get(), usize::from(asks), "{link} {key:?}");
+            assert_eq!(word.is_ok(), key != Some("OTHER") && (yes || !asks), "{link} {key:?} {yes}");
+            assert!(word.map_or(true, |allows| allows));
+        }
+    }
+}
+
+/// The right key over plain HTTP allows the server when its answer stays on the
+/// link's host or names the API address after `--api`. Over HTTPS both are
+/// compared, and the addresses are the server's.
+#[test]
+fn the_key_vouches_for_a_server_on_the_links_host() {
+    let vouched_at = |link: &str, api: &str, console: &str, key: Option<&str>, asked_api: Option<&str>| {
+        let joined = super::Joined {
+            server: ServerSettings {
+                id_server: "desk.example:21116".to_owned(),
+                api_server: api.to_owned(),
+                key: "KEY".to_owned(),
+                ..Default::default()
+            },
+            device_token: "t0k".to_owned(),
+            device_name: String::new(),
+            folder_id: None,
+            console: console.to_owned(),
+        };
+        let asked = super::Asked {
+            key: key.map(str::to_owned),
+            api: asked_api.map(|api| crate::server_rights::plain_address(api).unwrap()),
+            shell: None,
+        };
+        super::vouched(&joined, &Console::from_base(link).unwrap(), &asked)
+    };
+    let vouched = |link: &str, api: &str, console: &str, key: Option<&str>| vouched_at(link, api, console, key, None);
+    const LINK: &str = "http://desk.example:3375";
+    for (api, console, right) in [
+        ("http://desk.example:21121", "http://desk.example:3375", true),
+        // Without an API address the ID server's host has it
+        ("", "", true),
+        ("https://DESK.example", LINK, true),
+        ("https://desk.example/client-api", LINK, false),
+        ("https://other.example", LINK, false),
+        ("http://desk.example:21121", "https://other.example", false),
+        ("http://desk.example.other.example", LINK, false),
+        ("http://desk.example@other.example", LINK, false),
+        (r"http://other.example\@desk.example", LINK, false),
+        ("desk.example:21121", LINK, false),
+    ] {
+        assert_eq!(vouched(LINK, api, console, Some("KEY")), Ok(right), "{api} {console}");
+        assert_eq!(vouched(LINK, api, console, None), Ok(false));
+        assert_eq!(vouched("https://desk.example", api, console, Some("KEY")), Ok(true));
+        assert_eq!(vouched("https://desk.example", api, console, None), Ok(true));
+        for link in [LINK, "https://desk.example"] {
+            assert!(vouched(link, api, console, Some("OTHER")).is_err());
+        }
+    }
+    // The ID server and the relay as well, with and without `--api`
+    const API: &str = "http://10.0.0.5:21121";
+    let answer = |link: &str, id_server: &str, relay: &str, api: &str, given: Option<&str>| {
+        let server = ServerSettings {
+            id_server: id_server.to_owned(),
+            relay_server: relay.to_owned(),
+            api_server: api.to_owned(),
+            key: "KEY".to_owned(),
+        };
+        let joined = super::Joined {
+            server,
+            device_token: "t0k".to_owned(),
+            device_name: String::new(),
+            folder_id: None,
+            console: String::new(),
+        };
+        let asked = super::Asked { key: Some("KEY".to_owned()), api: given.map(str::to_owned), shell: None };
+        super::vouched(&joined, &Console::from_base(link).unwrap(), &asked)
+    };
+    for (id_server, relay, given, right) in [
+        ("desk.example:21116", "desk.example:21117", None, true),
+        ("DESK.example", "", None, true),
+        ("other.example", "", None, false),
+        ("other.example", "", Some(API), false),
+        ("desk.example", "other.example:21117", None, false),
+        ("desk.example", "other.example:21117", Some(API), false),
+        ("10.0.0.5:21116", "10.0.0.5:21117", None, false),
+        ("10.0.0.5:21116", "10.0.0.5:21117", Some(API), true),
+        ("10.0.0.5", "desk.example", Some(API), true),
+        ("other@desk.example", "", None, false),
+        ("desk.example/x", "", None, false),
+        ("", "", None, false),
+    ] {
+        let api = given.unwrap_or("http://desk.example:21121");
+        assert_eq!(answer(LINK, id_server, relay, api, given), Ok(right), "{id_server} {relay} {given:?}");
+        assert_eq!(answer("https://desk.example", id_server, relay, api, given), Ok(true));
+    }
+    // An address in brackets, and another one of the same server
+    for (api, right) in [("http://[fd00::5]:21121", true), (API, false)] {
+        for id_server in ["fd00::5", "[FD00:0::5]:21116"] {
+            assert_eq!(answer("http://[fd00::5]:3375", id_server, "[fd00::5]:21117", api, None), Ok(right), "{id_server} {api}");
+        }
+    }
+
+    let named = |link: &str, api: &str, console: &str| vouched_at(link, api, console, Some("KEY"), Some(API));
+    assert_eq!(named(LINK, API, LINK), Ok(true));
+    assert_eq!(named(LINK, &format!("{API}/"), LINK), Ok(true));
+    assert_eq!(named(LINK, "HTTP://10.0.0.5:21121", LINK), Ok(true));
+    assert!(named(LINK, &format!("{API}/client-api"), LINK).is_err());
+    assert_eq!(named(LINK, API, "http://10.0.0.6:3375"), Ok(false));
+    for link in [LINK, "https://desk.example"] {
+        for api in ["http://10.0.0.5:21122", "https://10.0.0.5:21121", "http://desk.example:21121", ""] {
+            let Err(OnboardError::NotSaved(why)) = named(link, api, LINK) else {
+                panic!("{link} with {api}");
+            };
+            assert!(why.contains("another API address"), "{why}");
+        }
+    }
+}
+
+/// `--join` names the address that kept the server waiting, and `--api` where that
+/// would help, without the address of the answer.
+#[test]
+fn a_join_that_waits_names_the_address() {
+    let because = |key: Option<&str>, given: Option<&str>, [api, id_server, relay, console]: [&str; 4]| {
+        let joined = super::Joined {
+            server: ServerSettings {
+                id_server: id_server.to_owned(),
+                relay_server: relay.to_owned(),
+                api_server: api.to_owned(),
+                key: "KEY".to_owned(),
+            },
+            device_token: String::new(),
+            device_name: String::new(),
+            folder_id: None,
+            console: console.to_owned(),
+        };
+        let asked = super::Asked {
+            key: key.map(str::to_owned),
+            api: given.map(str::to_owned),
+            shell: None,
+        };
+        super::waits_because(&joined, &Console::from_base("http://desk.example:3375").unwrap(), &asked)
+    };
+    const API: &str = "http://10.0.0.5:21121";
+    const HERE: &str = "http://desk.example:21121";
+    const KEY: Option<&str> = Some("KEY");
+    for (key, given, answer, why, api_helps) in [
+        (None, None, [API, "10.0.0.5", "", ""], "The join went over plain HTTP", false),
+        (KEY, None, [API, "10.0.0.5", "", ""], "API address http://10.0.0.5:21121 is on another host than the link", true),
+        (KEY, None, ["http://desk.example/api", "desk.example", "", ""], "API address http://desk.example/api has more", false),
+        (KEY, None, ["http://$(id).example", "desk.example", "", ""], "API address http://$(id).example is on another", false),
+        (KEY, None, [HERE, "other.example", "", ""], "ID server other.example is on another host than the link", false),
+        (KEY, Some(API), [API, "10.0.0.5", "a\u{1b}[2J", ""], r"relay server a\u{1b}[2J is on another host", false),
+        (KEY, Some(API), [API, "10.0.0.5", "", "http://10.0.0.6"], "console http://10.0.0.6 is on another host", false),
+    ] {
+        let (said, helps) = because(key, given, answer);
+        assert!(said.contains(why), "{said}");
+        assert_eq!(helps, api_helps, "{said}");
+    }
+}
+
+/// The Companion that is offered after quick support: the install asks about a
+/// server whose console was reached over plain HTTP.
+#[test]
+fn the_offer_after_quick_support_knows_how_its_server_was_reached() {
+    let answer = |admission: &str| support::Redeemed {
+        token: "t0k".to_owned(),
+        session_id: "7".to_owned(),
+        supporter: "Mara".to_owned(),
+        company: String::new(),
+        server: ServerSettings {
+            id_server: "desk.example".to_owned(),
+            // Whatever the answer names doesn't count
+            api_server: "https://desk.example".to_owned(),
+            key: "a2V5PQ==".to_owned(),
+            ..Default::default()
+        },
+        console: "https://desk.example".to_owned(),
+        offer_admission: admission.to_owned(),
+    };
+    for https in [true, false] {
+        let console = Console { https, host: "desk.example".to_owned(), port: None };
+        let offer = super::Offer::of(&console, &answer("adm1t")).unwrap();
+        assert_eq!(offer.over_http, !https);
+        assert_eq!(offer.file.console, console.base());
+        assert_eq!((offer.file.key.as_str(), offer.file.admission.as_str()), ("a2V5PQ==", "adm1t"));
+        assert!(super::Offer::of(&console, &answer("")).is_none());
+    }
+}
+
+/// The Companion's own package asks about a server this person joined over
+/// plain HTTP, and about no other: not about one over HTTPS, one whose key came
+/// another way, or the one of a Companion that is installed.
+#[test]
+fn the_companions_package_asks_about_a_server_joined_over_plain_http() {
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    let joined = |https: bool| {
+        let (name, value) = crate::server_rights::way("MINE", https);
+        hbb_common::config::Config::set_option(name.to_owned(), value);
+    };
+    joined(false);
+    assert!(super::install_asks_about_server("MINE", false));
+    assert!(!super::install_asks_about_server("MINE", true));
+    assert!(!super::install_asks_about_server("GIVEN", false));
+    joined(true);
+    assert!(!super::install_asks_about_server("MINE", false));
+}
+
+/// The Companion on a Mac offers to let its server manage the computer when the
+/// server came over HTTPS, whatever API address it names.
+#[test]
+fn the_offer_on_a_mac_leaves_out_a_server_joined_over_plain_http() {
+    use hbb_common::config::Config;
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    let _companion = GenericBuild::set(true);
+    for (name, value) in [("custom-rendezvous-server", "desk.example"), ("key", KEY), ("api-server", "https://desk.example")] {
+        Config::set_option(name.to_owned(), value.to_owned());
+    }
+    for https in [false, true] {
+        let (name, value) = crate::server_rights::way(KEY, https);
+        Config::set_option(name.to_owned(), value);
+        assert_eq!(super::mac_managed_file(false).is_some(), https);
+    }
+}
+
+/// The offer's install asks about its server when that was reached over plain HTTP.
+#[test]
+fn the_install_after_quick_support_is_told_to_ask() {
+    let request = std::path::Path::new("request.txt");
+    let told = |over_http: bool| {
+        let arguments = super::install_companion_arguments(request, over_http);
+        assert_eq!(arguments[..2], [super::INSTALL_COMPANION_ARG, "request.txt"]);
+        arguments.get(2).cloned()
+    };
+    assert_eq!(told(true), Some(super::ASK_ARG.into()));
+    assert_eq!(told(false), None);
+}
+
+/// The question of the elevated install, from the file it installs.
+#[test]
+fn the_install_asks_about_the_server_in_its_file() {
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    let ask = |text: String, answer: bool| {
+        let mut asked = None;
+        let agreed = super::ask_about_server(&text, |hosts, key, confirmed| {
+            asked = Some((hosts.to_owned(), key.to_owned(), confirmed));
+            answer
+        });
+        (agreed, asked)
+    };
+    let file = format!("companion=Y\nserver=desk.example\nkey={KEY}\napi=http://desk.example:21121\n");
+    let question = Some(("http://desk.example:21121".to_owned(), KEY.to_owned(), false));
+    assert_eq!(ask(file.clone(), true), (true, question.clone()));
+    assert_eq!(ask(file.clone(), false), (false, question));
+    // The same with an address on https, which came the same way
+    let secure = file.replace("http://", "https://");
+    let question = Some(("desk.example:21121".to_owned(), KEY.to_owned(), false));
+    assert_eq!(ask(secure, true), (true, question));
+    // Nothing the administrator could read, so nothing is installed
+    for unclear in [String::new(), file.replace(KEY, "a2V5"), file.replace("http://", "http://desk@")] {
+        assert_eq!(ask(unclear, true), (false, None));
     }
 }
 
@@ -3184,4 +3861,20 @@ fn a_desktop_join_as_root_marks_the_managed_file_its_own() {
     assert!(text.contains("product=desktop\n"), "{text}");
     assert!(text.contains("server=desk.example.com:21116\n"), "{text}");
     assert!(!text.contains("tok-secret"), "{text}");
+}
+
+/// One message on a Linux desktop that isn't managed: why at most once, and the
+/// link that manages it only where one can.
+#[test]
+fn an_unmanaged_desktop_reads_one_message() {
+    let elsewhere = "The key is right, but the server's API address http://10.0.0.6:21121 is on another host than the link";
+    for (why, right_key) in [(Some("The join went over plain HTTP"), false), (Some(elsewhere), true), (None, true), (None, false)] {
+        let waits = why.is_some();
+        let desktop = super::unmanaged_notice(why, right_key, false);
+        assert_eq!(desktop.matches("https://").count(), 1, "{desktop}");
+        assert_eq!(desktop.matches("plain HTTP").count(), usize::from(waits && !right_key), "{desktop}");
+        assert_eq!(desktop.contains("may not run tasks"), waits, "{desktop}");
+        assert_eq!(desktop.contains("The key is right"), right_key, "{desktop}");
+        assert!(!super::unmanaged_notice(why, right_key, true).contains("https://"));
+    }
 }

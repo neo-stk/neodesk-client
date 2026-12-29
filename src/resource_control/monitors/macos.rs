@@ -91,6 +91,16 @@ pub fn idle_of(ioreg: &str) -> Option<u64> {
     })
 }
 
+/// Seconds since the last input on this computer.
+pub fn idle_seconds() -> Result<u64, String> {
+    let out = Command::new("/usr/sbin/ioreg")
+        .args(["-c", "IOHIDSystem", "-d", "4"])
+        .output()
+        .map_err(|err| format!("ioreg: {err}"))?;
+    idle_of(&String::from_utf8_lossy(&out.stdout))
+        .ok_or_else(|| "ioreg shows no HIDIdleTime".to_owned())
+}
+
 impl Screens for Mac {
     fn cannot(&mut self, part: Part) -> Option<String> {
         match part {
@@ -121,12 +131,7 @@ impl Screens for Mac {
     }
 
     fn idle_seconds(&mut self) -> Result<u64, String> {
-        let out = Command::new("/usr/sbin/ioreg")
-            .args(["-c", "IOHIDSystem", "-d", "4"])
-            .output()
-            .map_err(|err| format!("ioreg: {err}"))?;
-        idle_of(&String::from_utf8_lossy(&out.stdout))
-            .ok_or_else(|| "ioreg shows no HIDIdleTime".to_owned())
+        idle_seconds()
     }
 
     fn switch_off(&mut self) -> Result<(), String> {

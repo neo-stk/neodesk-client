@@ -104,6 +104,14 @@ final Map<String, _Show> _screens = {
     await tester.pump();
     await inspect();
   },
+  'companion-setup-waits': (tester, lang, inspect) async {
+    await pumpScreen(tester, companionSetupDoneScreen(waits: true),
+        size: companionSetupSize, lang: lang, accent: fernAccent);
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const ValueKey('rcv-waits')), findsOneWidget);
+    await inspect();
+  },
   for (final s in ['consent', 'ended-feedback'])
     'quick-support-$s': _plain(
         () => quickSupportScreen(quickSupportStates[s]!), qsSize,

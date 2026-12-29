@@ -251,6 +251,7 @@ class Home {
   Widget widget() => CompanionHome(
         router: router,
         onboarding: onboarding,
+        onAllow: () async {},
         notice: notice,
         chat: chatModel,
         company: 'Fernhill Dental',
@@ -980,6 +981,16 @@ void main() {
       await settle(tester);
       expect(find.textContaining('Mon to Fri 08:00 to 18:00'), findsOneWidget);
       await shot(tester, 'companion-home-unattended', b);
+      await takeDown(tester);
+    });
+
+    forBothThemes('home window while the server waits', (tester, b) async {
+      final home = await pumpHome(tester, brightness: b, framed: true);
+      home.onboarding.emit(
+          home.onboarding.current.copyWith(waitsForAdministrator: true));
+      await settle(tester);
+      expect(find.text(tr('nd-rcv-waits')), findsOneWidget);
+      await shot(tester, 'companion-home-waits', b);
       await takeDown(tester);
     });
 

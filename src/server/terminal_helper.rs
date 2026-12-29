@@ -52,8 +52,9 @@ use windows::{
                 TRUSTEE_W,
             },
             CreateWellKnownSid, GetLengthSid, GetTokenInformation, InitializeSecurityDescriptor,
-            SetSecurityDescriptorDacl, TokenUser, WinLocalSystemSid, ACE_FLAGS, ACL,
-            PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_USER,
+            SetSecurityDescriptorDacl, SetTokenInformation, TokenSessionId, TokenUser,
+            WinLocalSystemSid, ACE_FLAGS, ACL, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+            TOKEN_USER,
         },
         Storage::FileSystem::{
             CreateFileW, FILE_ALL_ACCESS, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_OVERLAPPED,
@@ -732,6 +733,22 @@ pub fn launch_terminal_helper_with_token(
     launch_with_token(user_token, &cmd_args)
 }
 
+/// Puts what starts with the token into session 0, where services run. A token
+/// takes the session of the process that logged it on, and the server process
+/// runs in the console's. Needs the TCB privilege (SYSTEM).
+fn move_to_session_zero(token: UserToken) -> Result<()> {
+    let session = 0u32;
+    unsafe {
+        SetTokenInformation(
+            HANDLE(token.as_raw() as _),
+            TokenSessionId,
+            &session as *const u32 as *const c_void,
+            std::mem::size_of::<u32>() as u32,
+        )
+    }
+    .map_err(|e| anyhow!("Failed to move the helper to session 0: {}", e))
+}
+
 /// Starts this program with `cmd_args` as the token's account, with the
 /// account's environment and no window.
 pub fn launch_with_token(user_token: UserToken, cmd_args: &str) -> Result<HelperProcessInfo> {
@@ -756,8 +773,10 @@ pub fn launch_with_token(user_token: UserToken, cmd_args: &str) -> Result<Helper
     // NeoDesk Headless: the shell account's S4U token belongs to no signed-in
     // session, so the helper can't use the console's desktop. An empty name
     // gives it the non-interactive window station of its own logon session.
+    // Windows makes that station in session 0 only.
     let mut no_desktop: [u16; 1] = [0];
     if crate::headless::ENABLED {
+        move_to_session_zero(user_token)?;
         si.lpDesktop = PWSTR::from_raw(no_desktop.as_mut_ptr());
     }
 

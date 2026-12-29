@@ -1737,6 +1737,9 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                 if allowed {
                     crate::server_rights::note_allowed();
                 }
+                // Before the window hears that its join went through
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                crate::onboard::companion::follow_server();
                 allow_err!(stream.send(&Data::Options(None)).await);
                 // Not from a UI that hosts this IPC itself: its copy of the config can be older
                 // than the service's, and the sync sends all of it.
@@ -2575,6 +2578,7 @@ pub(crate) fn keep_service_owned(
 ) {
     crate::kx_minimum::keep(incoming, current);
     crate::server_rights::keep(incoming, current);
+    crate::idle_time::keep(incoming, current);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     crate::onboard::keep_service_options(incoming, current);
 }
