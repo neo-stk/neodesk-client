@@ -1232,6 +1232,28 @@ pub fn run_exe_direct(
     }
 }
 
+// Like [`run_exe_direct`], but starts the program without the portable
+// launcher's app name in the environment, so it does not take that name for
+// its own and open as the install page.
+fn run_installed_exe_direct(
+    exe: &str,
+    arg: Vec<&str>,
+    show: bool,
+) -> ResultType<Option<std::process::Child>> {
+    let mut cmd = std::process::Command::new(exe);
+    for a in arg {
+        cmd.arg(a);
+    }
+    cmd.env_remove(PORTABLE_APPNAME_RUNTIME_ENV_KEY);
+    if !show {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    match cmd.spawn() {
+        Ok(child) => Ok(Some(child)),
+        Err(e) => bail!("Failed to start process: {}", e),
+    }
+}
+
 pub fn run_exe_in_cur_session(
     exe: &str,
     arg: Vec<&str>,
@@ -5099,7 +5121,7 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
                             allow_err!(run_exe_in_session(&exe, vec!["--tray"], s, true));
                         } else if !spawned_non_root_tray {
                             // Only spawn once for non-root since run_exe_direct doesn't take session parameter
-                            allow_err!(run_exe_direct(&exe, vec!["--tray"], false));
+                            allow_err!(run_installed_exe_direct(&exe, vec!["--tray"], false));
                             spawned_non_root_tray = true;
                         }
                     }
@@ -5119,7 +5141,7 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
                             allow_err!(run_exe_in_session(&exe, vec![], s, true));
                         } else if !spawned_non_root_main {
                             // Only spawn once for non-root since run_exe_direct doesn't take session parameter
-                            allow_err!(run_exe_direct(&exe, vec![], false));
+                            allow_err!(run_installed_exe_direct(&exe, vec![], false));
                             spawned_non_root_main = true;
                         }
                     }
