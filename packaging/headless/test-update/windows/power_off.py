@@ -105,8 +105,8 @@ def log_lines(process, since):
     found = []
     for file in (run.DATA / "log" / process).rglob("*.log"):
         for line in file.read_text(errors="replace").splitlines():
-            at = re.match(r"\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", line)
-            if at and datetime.datetime.fromisoformat(at[1] + "+00:00").timestamp() >= since - 1:
+            at = re.match(r"\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)(?:\.\d+)? ?([+-]\d\d:\d\d)?", line)
+            if at and datetime.datetime.fromisoformat(at[1] + (at[2] or "+00:00")).timestamp() >= since - 1:
                 found.append(line)
     return sorted(found)
 
