@@ -104,6 +104,16 @@ ln -sf /usr/share/neodesk/neodesk /usr/bin/neodesk
 # $1 is how many versions are installed now: 1 on a new install
 if [ "$1" = 1 ]; then
   /usr/bin/neodesk --new-install || { failed="neodesk: the new install was not noted, it counts as an update"; echo "$failed" >&2; logger -t neodesk "$failed" >/dev/null 2>&1 || :; }
+  # A new install starts unmanaged: a leftover managed file, service key or
+  # allowed server would otherwise manage it, or let the old server in, from the
+  # first start. An upgrade keeps them.
+  if grep -qi '^product=desktop$' /etc/neodesk/neodesk-install.txt 2>/dev/null; then
+    rm -f /etc/neodesk/neodesk-install.txt
+  fi
+  rm -f /etc/neodesk/service-key
+  for cfg in /root/.config/neodeskdesktop/*2.toml; do
+    [ -f "$cfg" ] && sed -i '/^nd-allowed-server = /d' "$cfg" || true
+  done
 fi
 systemctl daemon-reload >/dev/null 2>&1 || :
 systemctl enable neodesk >/dev/null 2>&1 || :
