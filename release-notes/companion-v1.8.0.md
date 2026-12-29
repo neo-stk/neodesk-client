@@ -25,12 +25,12 @@ NeoDesk Companion 1.8.0 makes a computer that was set up with an invite's setup 
 - Quick support shows the branding of its own server from the start.
 - The person at the computer can type again in the chat under the session bar.
 - Text, files, links and pictures in chats and tickets are no longer lost.
+- **Windows:** an update with a setup file no longer leaves an install window open beside the app (#577).
 
 ## Known issues
 
 - After a support session the page of a finished join can show again (#569).
 - A password set in the console can take up to five minutes until it counts (#576).
-- Windows: after an update with a setup file while the app is open, an **Install NeoDesk** window can stay open. You can close it (#577).
 
 > [!WARNING]
 > **Beware of support scams.** Only install NeoDesk if you asked for help yourself, from your own IT team or a company you already work with. If someone calls or messages you out of the blue and asks you to install it, for example claiming to be from Microsoft, your bank or the police, hang up and don't give them your ID or password.

@@ -30,6 +30,7 @@ In NeoDesk Desktop 1.8.0 the chat under the session bar takes text again, joinin
 - The app stays open when a connection breaks while it sends, and the service keeps running when an install, update or join fails.
 - **Windows and macOS:** removing a **DNS** entry from the console gives the computer its own DNS servers back (#514).
 - A shared printer from the console that couldn't be added or removed is reported with the reason.
+- **Windows:** an update with a setup file no longer leaves an install window open beside the app (#577).
 
 ## NeoDesk Headless
 
@@ -42,7 +43,6 @@ In NeoDesk Desktop 1.8.0 the chat under the session bar takes text again, joinin
 ## Known issues
 
 - Linux: video is decoded in software on computers with an NVIDIA card (neo-stk/neodesk#1273).
-- Windows: after an update with a setup file while the app is open, an **Install NeoDesk** window can stay open. You can close it (#577).
 
 > [!WARNING]
 > **Beware of support scams.** Only install NeoDesk if you asked for help yourself, from your own IT team or a company you already work with. If someone calls or messages you out of the blue and asks you to install it, for example claiming to be from Microsoft, your bank or the police, hang up and don't give them your ID or password.
