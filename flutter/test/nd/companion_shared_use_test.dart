@@ -43,6 +43,38 @@ void main() {
     }
   });
 
+  testWidgets('what it shares and what waits for an administrator show each on its own',
+      (tester) async {
+    SharedUse use = (idle: false, apps: false);
+    final service = FakeOnboardingService(
+        const OnboardingState(phase: OnboardingPhase.joined));
+    await pumpScreen(
+        tester,
+        GetHelpView(
+            service: service,
+            onMessages: () {},
+            onAllow: () async {},
+            company: 'Fernhill Dental',
+            sharedUse: () => use),
+        size: const Size(720, 720));
+    final waiting = find.byKey(const ValueKey('rcv-waits'));
+    for (final (idle, waits) in [
+      (true, true),
+      (true, false),
+      (false, false),
+      (false, true),
+    ]) {
+      use = (idle: idle, apps: false);
+      service.emit(service.current.copyWith(waitsForAdministrator: waits));
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(seconds: 6));
+      expect(_line(tester) != null, idle, reason: 'idle $idle, waits $waits');
+      expect(waiting.evaluate().isNotEmpty, waits,
+          reason: 'idle $idle, waits $waits');
+    }
+  });
+
   forBothThemes('companion says it shares idle time', (tester, b) async {
     await pumpScreen(
         tester,

@@ -81,6 +81,7 @@ class CompanionHome extends StatefulWidget {
     required this.messages,
     required this.tickets,
     required this.ticketActions,
+    this.onAllow,
     this.company = '',
     this.poweredBy,
     this.poweredByCompact,
@@ -89,6 +90,9 @@ class CompanionHome extends StatefulWidget {
   });
 
   final CompanionRouter router;
+
+  /// See [GetHelpView.onAllow].
+  final Future<void> Function()? onAllow;
 
   /// Get help starts quick support with the code through it.
   final OnboardingService onboarding;
@@ -167,6 +171,7 @@ class _CompanionHomeState extends State<CompanionHome> {
           service: widget.onboarding,
           company: widget.company,
           sharedUse: widget.sharedUse,
+          onAllow: widget.onAllow,
           onMessages: () => widget.router.go(CompanionArea.messages),
         );
         break;

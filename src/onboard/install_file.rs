@@ -22,6 +22,12 @@
 //! group=12
 //! ```
 //!
+//! A setup file with a join invite installs the managed Companion too, but
+//! nobody has said there which server may act without the person. Its file has
+//! `invited=<number>` in the place of companion=Y ([`InstallFile::invited`]):
+//! the server follows from the join, and what it may do alone waits for an
+//! administrator's word (server_rights.rs).
+//!
 //! This file uses nothing but std, so its tests also run on their own:
 //! `rustc --edition 2021 --test src/onboard/install_file.rs`.
 
@@ -35,6 +41,11 @@ pub struct InstallFile {
     /// `companion=Y` (`receiver=Y` before the rename): the app is the
     /// Companion.
     pub companion: bool,
+    /// The Companion of a setup file's join invite: a number of its own for
+    /// each such install, "" for every other one. It fixes no server. An app
+    /// from before it doesn't know the line, and is then the Companion that
+    /// only joined.
+    pub invited: String,
     /// The ID server, host[:port] (SERVER).
     pub server: String,
     /// The server's public key (KEY).
@@ -83,6 +94,7 @@ impl InstallFile {
             match key.trim().to_ascii_lowercase().as_str() {
                 // receiver=Y in files written before the rename
                 "companion" | "receiver" => file.companion = yes(&value),
+                "invited" => file.invited = value,
                 "server" => file.server = value,
                 "key" => file.key = value,
                 "api" => file.api = value,
@@ -95,16 +107,18 @@ impl InstallFile {
                 _ => {}
             }
         }
+        file.companion |= !file.invited.is_empty();
         file
     }
 
     /// The file's text: one line per value that is set, in a fixed order.
     pub fn render(&self) -> String {
         let mut out = String::new();
-        if self.companion {
+        if self.companion && self.invited.is_empty() {
             out.push_str("companion=Y\n");
         }
         for (name, value) in [
+            ("invited", &self.invited),
             ("server", &self.server),
             ("key", &self.key),
             ("api", &self.api),
@@ -230,7 +244,7 @@ impl InstallFile {
 /// way. None for anything else.
 pub fn offer_request(text: &str) -> Option<InstallFile> {
     let file = InstallFile::parse(text);
-    if !file.companion || file.server.is_empty() || file.key.is_empty() {
+    if !file.companion || !file.invited.is_empty() || file.server.is_empty() || file.key.is_empty() {
         return None;
     }
     Some(InstallFile {
@@ -294,6 +308,9 @@ pub struct Sources {
     pub invite: Option<InstallFile>,
     /// The app is installed here already, with this file or none.
     pub installed: Option<Option<InstallFile>>,
+    /// What is installed is only a folder that was left over: no service and no
+    /// entry in the list of apps go with it.
+    pub left_over: bool,
     /// The server in the settings of the account that installs.
     pub own: Option<InstallFile>,
 }
@@ -308,17 +325,19 @@ pub struct Sources {
 /// their place, never one of the account that installs, and no invite: that
 /// one moves the computer only once somebody joins with it
 /// (neodeskapp/neodesk-client#519, onboard/companion_move.rs).
-/// Otherwise, and for a Companion build without a server and key, the server
-/// of the invite.
+/// On a computer without one, or with no more than its folder, the invite of a setup file counts before the
+/// server of the account that installs, as the page before the install names
+/// the invite's.
 pub fn for_install(companion_build: bool, sources: Sources) -> Option<InstallFile> {
-    let Sources { built_in, invite, installed, own } = sources;
+    let Sources { built_in, invite, installed, left_over, own } = sources;
     if !companion_build {
         return invite;
     }
     match installed {
         _ if built_in.is_some() => built_in,
+        Some(_) if left_over && invite.is_some() => invite,
         Some(file) => file,
-        None => own.or(invite),
+        None => invite.or(own),
     }
 }
 
@@ -757,7 +776,8 @@ server=desk.example.com").is_none());
         assert_eq!(file.server, "support.example.com");
         // What it writes passes the installed Companion's own check
         assert_eq!(offer_request(&file.render()), Some(own()));
-        assert_eq!(of(Some(own()), Some(invite())), Some(own()));
+        // The page before the install names the server of the invite
+        assert_eq!(of(Some(own()), Some(invite())), Some(invite()));
         assert_eq!(of(None, Some(invite())), Some(invite()));
         assert_eq!(of(None, None), None);
         let desktop = |invite| for_install(false, Sources { own: Some(own()), invite, ..Default::default() });
@@ -774,7 +794,7 @@ server=desk.example.com").is_none());
             ..own()
         };
         let over = |file: Option<&InstallFile>, own, invite, built_in| {
-            for_install(true, Sources { installed: Some(file.cloned()), own, invite, built_in })
+            for_install(true, Sources { installed: Some(file.cloned()), own, invite, built_in, ..Default::default() })
         };
         // Neither the profile nor an invite takes its place: the invite only
         // moves the computer once somebody said yes to it
@@ -785,6 +805,35 @@ server=desk.example.com").is_none());
         }
         assert_eq!(InstallFile::parse(&installed.render()), installed);
         assert_eq!(over(Some(&installed), None, Some(invite()), Some(own())), Some(own()));
+    }
+
+    /// The mark stays through every install that brings no server of its own,
+    /// and an app that doesn't know it reads no companion=Y.
+    #[test]
+    fn the_companion_of_an_invite_keeps_its_mark() {
+        let invited = InstallFile { companion: true, invited: "17".into(), ..Default::default() };
+        let text = invited.render();
+        assert_eq!(text, "invited=17\n");
+        assert_eq!(InstallFile::parse(&text), invited);
+        assert_eq!(InstallFile::parse("companion=Y\ninvited=17").invited, "17");
+        let over = |own, invite, built_in| {
+            for_install(true, Sources { installed: Some(Some(invited.clone())), own, invite, built_in, ..Default::default() })
+        };
+        let again = InstallFile { invited: "18".into(), ..invited.clone() };
+        assert_eq!(over(Some(own()), Some(again), None), Some(invited.clone()));
+        assert_eq!(over(None, None, Some(own())), Some(own()), "an embedded build brings its own yes");
+        assert_eq!(for_update(true, false, true, Some(own())), None);
+        // The folder of an app that is gone is no installed one
+        let left = |file: Option<InstallFile>, invite: Option<InstallFile>| {
+            for_install(true, Sources { installed: Some(file), left_over: true, own: Some(own()), invite, ..Default::default() })
+        };
+        for file in [None, Some(own())] {
+            assert_eq!(left(file.clone(), Some(invited.clone())), Some(invited.clone()));
+            assert_eq!(left(file.clone(), None), file, "without an invite as before");
+        }
+        // Nobody asks for it as the offer after quick support
+        let with_server = InstallFile { invited: "17".into(), ..own() };
+        assert_eq!(offer_request(&with_server.render()), None);
     }
 
     #[test]

@@ -37,6 +37,7 @@ class CompanionSetup extends StatefulWidget {
     required this.child,
     this.logo,
     this.onJoined,
+    this.onAllow,
     this.guardJoin = guardServerChange,
   });
 
@@ -53,6 +54,9 @@ class CompanionSetup extends StatefulWidget {
 
   /// The join went through: the home's pages can load from the server.
   final VoidCallback? onJoined;
+
+  /// Asks for an administrator, who allows the server on this computer.
+  final Future<void> Function()? onAllow;
 
   @override
   State<CompanionSetup> createState() => _CompanionSetupState();
@@ -144,6 +148,7 @@ class _CompanionSetupState extends State<CompanionSetup> {
         key: const ValueKey('rcv-setup-join'),
         state: s,
         logo: widget.logo,
+        onAllow: widget.onAllow,
         onDone: _done,
         onTryAnother: () => setState(() => _retry = true),
         onTryAgain: (s.link ?? '').isEmpty
@@ -425,6 +430,53 @@ class _SetupFormState extends State<_SetupForm> {
   }
 }
 
+/// What the server may do on this computer and what an administrator has to
+/// allow first, with Allow, which asks for one. Goes once the server is allowed.
+class CompanionWaits extends StatefulWidget {
+  const CompanionWaits({super.key, this.onAllow, this.asLink = false});
+  final Future<void> Function()? onAllow;
+
+  /// Allow as a link: on Get help it comes after what people open that for.
+  final bool asLink;
+
+  @override
+  State<CompanionWaits> createState() => _CompanionWaitsState();
+}
+
+class _CompanionWaitsState extends State<CompanionWaits> {
+  bool _asking = false;
+
+  Future<void> _ask() async {
+    setState(() => _asking = true);
+    try {
+      await widget.onAllow!();
+    } finally {
+      if (mounted) setState(() => _asking = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const allow = ValueKey('rcv-waits-allow');
+    final onPressed = _asking || widget.onAllow == null ? null : _ask;
+    return Column(
+      key: const ValueKey('rcv-waits'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(tr('nd-rcv-waits'),
+            style: context.ndText.body.copyWith(color: context.nd.textMuted)),
+        const SizedBox(height: 8),
+        widget.asLink
+            ? NdButton.link(
+                key: allow, label: tr('nd-allow'), onPressed: onPressed)
+            : NdButton(
+                key: allow, label: tr('nd-allow'), onPressed: onPressed),
+      ],
+    );
+  }
+}
+
 /// Cancel under the buttons of a setup that can be left.
 class _LeaveButton extends StatelessWidget {
   const _LeaveButton(this.onLeave);
@@ -452,10 +504,12 @@ class _SetupJoin extends StatelessWidget {
     required this.onTryAnother,
     this.onTryAgain,
     this.onLeave,
+    this.onAllow,
     this.logo,
   });
 
   final OnboardingState state;
+  final Future<void> Function()? onAllow;
   final VoidCallback onDone;
   final VoidCallback onTryAnother;
 
@@ -526,6 +580,10 @@ class _SetupJoin extends StatelessWidget {
           const SizedBox(height: 24),
           if (facts.isNotEmpty) ...[
             NdFacts(facts: facts),
+            const SizedBox(height: 24),
+          ],
+          if (state.waitsForAdministrator) ...[
+            CompanionWaits(onAllow: onAllow),
             const SizedBox(height: 24),
           ],
           NdButton.primary(

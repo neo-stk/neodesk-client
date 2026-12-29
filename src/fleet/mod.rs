@@ -55,7 +55,7 @@ pub(crate) fn device_identity() -> identity::FleetIdentity {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let root_service = false;
     identity::fields(
-        crate::onboard::is_installed_companion(),
+        crate::onboard::is_allowed_companion(),
         host::can_run_admin_tasks() || root_service,
         std::env::consts::OS,
     )

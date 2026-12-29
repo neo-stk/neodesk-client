@@ -37,7 +37,7 @@ const _joined = OnboardingState(
 
 /// The setup in the Companion's window, with the home behind it.
 Widget companionSetupScreen(OnboardingService service,
-        {VoidCallback? onJoined}) =>
+        {VoidCallback? onJoined, Future<void> Function()? onAllow}) =>
     NdWindowFrame(
       titleBar: NdTitleBar(
         height: 36,
@@ -49,17 +49,19 @@ Widget companionSetupScreen(OnboardingService service,
         service: service,
         logo: fernLogo(),
         onJoined: onJoined,
+        onAllow: onAllow ?? () async {},
         // A Companion without a server: Try another code joins at once.
         guardJoin: (host, join) => join(),
         child: const Center(child: Text('home', key: _home)),
       ),
     );
 
-/// The end of the setup: the computer is connected to Fernhill IT.
-Widget companionSetupDoneScreen() => companionSetupScreen(
+/// The end of the setup: the computer is connected to Fernhill IT, whose server
+/// [waits] for an administrator when an invite's setup file installed the app.
+Widget companionSetupDoneScreen({bool waits = false}) => companionSetupScreen(
     FakeOnboardingService(_joined.copyWith(phase: OnboardingPhase.joining))
       ..stepDelay = Duration.zero
-      ..emitLater(_joined));
+      ..emitLater(_joined.copyWith(waitsForAdministrator: waits)));
 
 extension on FakeOnboardingService {
   /// Emits once the screen listens.
@@ -239,6 +241,34 @@ void main() {
     expect(find.byKey(_home), findsOneWidget);
   });
 
+  testWidgets('the end of the setup says what an administrator has to allow',
+      (tester) async {
+    var asked = 0;
+    final service = FakeOnboardingService();
+    await pumpScreen(tester,
+        companionSetupScreen(service, onAllow: () async => asked++),
+        size: companionSetupSize);
+    await tester.pump();
+    Future<void> show(bool waits) async {
+      service.emit(OnboardingState(
+          phase: OnboardingPhase.joined,
+          server: fernServer,
+          waitsForAdministrator: waits));
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump();
+    }
+
+    await show(true);
+    expect(find.text(tr('nd-rcv-waits')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('rcv-waits-allow')));
+    await tester.pump();
+    expect(asked, 1);
+    await show(false);
+    expect(find.text(tr('nd-rcv-waits')), findsNothing);
+    expect(find.byKey(const ValueKey('rcv-setup-done')), findsOneWidget);
+  });
+
   testWidgets('the end of the setup shows no ID', (tester) async {
     await pumpScreen(tester, companionSetupDoneScreen(),
         size: companionSetupSize);
@@ -365,6 +395,14 @@ void main() {
       await tester.pump();
       await tester.pump();
       await shot(tester, 'companion-setup-done', b);
+    });
+
+    forBothThemes('setup done, the server waits', (tester, b) async {
+      await pumpScreen(tester, companionSetupDoneScreen(waits: true),
+          size: companionSetupSize, brightness: b, accent: fernAccent);
+      await tester.pump();
+      await tester.pump();
+      await shot(tester, 'companion-setup-waits', b);
     });
   });
 }

@@ -4,6 +4,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/nd_format.dart';
+import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/onboarding/onboarding_service.dart';
 import 'package:flutter_hbb/companion/get_help_view.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -77,6 +78,27 @@ void main() {
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
     await tester.pump();
     expect(_line(tester), contains('Mon to Fri 08:00 to 18:00'));
+  });
+
+  testWidgets('says what waits for an administrator until the server is allowed',
+      (tester) async {
+    var asked = 0;
+    final service = FakeOnboardingService(const OnboardingState(
+        phase: OnboardingPhase.joined, waitsForAdministrator: true));
+    await pumpScreen(
+        tester,
+        GetHelpView(
+            service: service, onMessages: () {}, onAllow: () async => asked++),
+        size: const Size(720, 640));
+    expect(find.text(tr('nd-rcv-waits')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('rcv-waits-allow')));
+    await tester.pump();
+    expect(asked, 1);
+    service.emit(service.current.copyWith(waitsForAdministrator: false));
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await tester.pump();
+    expect(find.text(tr('nd-rcv-waits')), findsNothing);
   });
 
   testWidgets('the line in German', (tester) async {

@@ -198,6 +198,12 @@ pub fn device_identity_fields() -> Value {
         let fleet = crate::fleet::device_identity();
         out["companion"] = serde_json::json!(fleet.companion);
         out["fleet_admin"] = serde_json::json!(fleet.admin);
+        // The console says why it has no unattended access, password or tasks
+        // here yet, and what helps. A server from before it reads `companion`
+        // alone, and leaves the computer out of tasks as one that only joined
+        if crate::onboard::waits_for_administrator() {
+            out["waits_for_administrator"] = Value::Bool(true);
+        }
     }
     #[cfg(not(any(
         windows,

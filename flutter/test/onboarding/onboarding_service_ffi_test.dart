@@ -498,6 +498,10 @@ void main() {
       () async {
     final none = parseOnboardingState(jsonEncode({'phase': 'notSetUp'}));
     expect(none.unattended, isNull);
+    expect(none.waitsForAdministrator, isFalse);
+    final waits = parseOnboardingState(
+        jsonEncode({'phase': 'notSetUp', 'waitsForAdministrator': true}));
+    expect(waits.waitsForAdministrator, isTrue);
     final always = parseOnboardingState(
         jsonEncode({'phase': 'notSetUp', 'unattended': {'schedule': null}}));
     expect(always.unattended, const UnattendedAccess());

@@ -1652,5 +1652,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Keyboard mode", ""),
         ("The other computer can't show your pointer.", ""),
         ("The other computer can't show your pointer. On Linux it needs the library libxkbcommon-x11.", ""),
+        ("nd-install-lead-managed", ""),
+        ("nd-rcv-waits", ""),
     ].iter().cloned().collect();
 }

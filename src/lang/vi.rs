@@ -1658,5 +1658,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Keyboard mode", "Chế độ bàn phím"),
         ("The other computer can't show your pointer.", "Máy tính kia không thể hiện con trỏ của bạn."),
         ("The other computer can't show your pointer. On Linux it needs the library libxkbcommon-x11.", "Máy tính kia không thể hiện con trỏ của bạn. Trên Linux, máy đó cần thư viện libxkbcommon-x11."),
+        ("nd-install-lead-managed", "Sau khi cài đặt, máy tính này sẽ tham gia {}. Khi đó máy chủ ấy đặt các quy tắc cho NeoDesk tại đây. Kết nối khi không có bạn, đặt mật khẩu hoặc chạy tác vụ trước hết cần quản trị viên đồng ý trên máy tính này. NeoDesk khởi động cùng Windows."),
+        ("nd-rcv-waits", "Máy chủ này đặt các quy tắc cho NeoDesk trên máy tính này, nhưng chỉ có thể kết nối khi không có bạn, đặt mật khẩu hoặc chạy tác vụ sau khi quản trị viên chọn Cho phép tại đây."),
     ].iter().cloned().collect();
 }

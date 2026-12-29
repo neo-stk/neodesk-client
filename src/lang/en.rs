@@ -1306,5 +1306,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("unicode-input-tip", "Capture Unicode text sent by tools such as KeePassXC Auto-Type."),
         ("Session ended: unattended access to this computer is not allowed any more.", "This session ended: the IT of this computer switched unattended access off. Connect again with the one-time password, or wait for the person at the computer to accept."),
         ("Keyboard mode", "Keyboard mode"),
+        ("nd-install-lead-managed", "After installing, this computer joins {}. That server then sets the rules for NeoDesk here. Connecting without you, setting a password or running tasks needs an administrator's yes on this computer first. NeoDesk starts with Windows."),
+        ("nd-rcv-waits", "This server sets the rules for NeoDesk on this computer, but it can connect without you, set a password or run tasks only after an administrator chooses Allow here."),
     ].iter().cloned().collect();
 }

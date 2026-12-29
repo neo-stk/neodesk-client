@@ -1658,5 +1658,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Keyboard mode", "Mode de teclat"),
         ("The other computer can't show your pointer.", "L'altre ordinador no pot mostrar el vostre punter."),
         ("The other computer can't show your pointer. On Linux it needs the library libxkbcommon-x11.", "L'altre ordinador no pot mostrar el vostre punter. A Linux necessita la biblioteca libxkbcommon-x11."),
+        ("nd-install-lead-managed", "Després d'instal·lar-lo, aquest ordinador s'unirà a {}. Aquest servidor definirà llavors les regles del NeoDesk aquí. Connectar-se sense tu, posar una contrasenya o executar tasques necessita abans el sí d'un administrador en aquest ordinador. NeoDesk s'inicia amb Windows."),
+        ("nd-rcv-waits", "Aquest servidor defineix les regles del NeoDesk en aquest ordinador, però només podrà connectar-se sense tu, posar una contrasenya o executar tasques quan un administrador triï Permet aquí."),
     ].iter().cloned().collect();
 }

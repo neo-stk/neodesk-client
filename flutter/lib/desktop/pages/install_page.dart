@@ -86,6 +86,10 @@ class _InstallPageBodyState extends State<_InstallPageBody>
   final InstalledStanding? _installed = InstalledStanding.parse(
       bind.mainGetCommonSync(key: 'nd-installed-standing'));
 
+  /// The install makes a Companion whose server waits for an administrator.
+  final bool _waits =
+      bind.mainGetCommonSync(key: 'nd-install-waits') == 'true';
+
   _InstallPageBodyState() {
     controller = TextEditingController(text: bind.installInstallPath());
     final installOptions = jsonDecode(bind.installInstallOptions());
@@ -117,37 +121,10 @@ class _InstallPageBodyState extends State<_InstallPageBody>
 
   final RxBool _optionsOpen = false.obs;
 
-  /// While installing: how long, and the server a join file's computer
-  /// joins right after.
-  String? _installingLead() {
-    final st = OnboardingService.instance.current;
-    final company = (st.company ?? '').trim();
-    final server = (st.server ?? '').trim();
-    if (server.isNotEmpty && st.phase != OnboardingPhase.joined) {
-      return tr('nd-install-installing-join',
-          [company.isNotEmpty ? company : server]);
-    }
-    return null;
-  }
-
-  /// After installing, a join file's computer joins its server.
-  String _lead() {
-    final st = OnboardingService.instance.current;
-    final company = (st.company ?? '').trim();
-    final server = (st.server ?? '').trim();
-    if (server.isNotEmpty && st.phase != OnboardingPhase.joined) {
-      // Without a company name the server is named once.
-      return company.isNotEmpty
-          ? tr('nd-install-lead-join', [company, server])
-          : tr('nd-install-lead-join-server', [server]);
-    }
-    return tr('nd-install-lead');
-  }
-
   @override
   Widget build(BuildContext context) {
     return Obx(() => InstallView(
-          lead: _lead(),
+          lead: installLead(OnboardingService.instance.current, waits: _waits),
           pathController: controller,
           startMenu: startmenu.value,
           desktopIcon: desktopicon.value,
@@ -160,7 +137,8 @@ class _InstallPageBodyState extends State<_InstallPageBody>
           optionsOpen: _optionsOpen.value,
           onToggleOptions: () => _optionsOpen.value = !_optionsOpen.value,
           installing: showProgress.value,
-          installingLead: _installingLead(),
+          installingLead: installingLeadOf(OnboardingService.instance.current,
+              waits: _waits),
           step: step.value,
           copyPercent: copyPercent.value,
           error: error.value,

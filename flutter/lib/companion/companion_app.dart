@@ -174,6 +174,11 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
     windowOnTop(null);
   }
 
+  /// Windows asks for an administrator, who then sees the server and its key.
+  Future<void> _allow() async {
+    await bind.mainGetCommon(key: 'nd-server-allow');
+  }
+
   void _setMaximized(bool maximized) {
     if (mounted) setState(() => _maximized = maximized);
   }
@@ -246,6 +251,7 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
           service: widget.onboarding,
           logo: _logo(),
           onJoined: tickets.load,
+          onAllow: _allow,
           child: CompanionSession(
           service: widget.onboarding,
           logo: _logo(),
@@ -260,6 +266,7 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
           ),
           home: CompanionHome(
           router: router,
+          onAllow: _allow,
           onboarding: widget.onboarding,
           chat: _chat.model,
           company: company,

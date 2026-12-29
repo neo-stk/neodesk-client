@@ -185,8 +185,54 @@ fn apply_to(
 /// the Companion's file (companion=Y) and NeoDesk Headless's. Desktop's MSI
 /// with SERVER= writes the file without companion=Y: there the server is a
 /// preset the person can change later ([`apply_server_preset`]).
+/// Nor does the Companion of an invite: its server comes with the join, and a
+/// key in there would be an administrator's word (server_rights.rs).
 fn fixes_server(file: &InstallFile, headless: bool) -> bool {
-    file.companion || headless
+    file.companion && file.invited.is_empty() || headless
+}
+
+/// The number of the install when a setup file's invite made this computer's
+/// Companion ([`InstallFile::invited`]).
+pub fn invited() -> Option<String> {
+    FILE.lock().unwrap().as_ref().map(|file| file.invited.clone()).filter(|number| !number.is_empty())
+}
+
+/// The file of a Companion that an invite made, for the server in the
+/// settings now: every process reads there whose support links it takes. None
+/// when it says so already.
+fn following(file: &InstallFile, option: impl Fn(&str) -> String) -> Option<InstallFile> {
+    let server = option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER).trim().to_owned();
+    if file.invited.is_empty() || server.is_empty() {
+        return None;
+    }
+    let now = InstallFile {
+        companion: true,
+        invited: file.invited.clone(),
+        api: crate::common::get_api_server(option(keys::OPTION_API_SERVER), server.clone()),
+        console: option(OPTION_CONSOLE).trim().to_owned(),
+        server,
+        ..Default::default()
+    };
+    (now != *file).then_some(now)
+}
+
+/// [`following`] in the process that keeps the settings. Another server, which
+/// waits again, doesn't keep the block on removing the app either.
+pub fn follow_server() {
+    if !Config::holds_secrets() || invited().is_none() {
+        return;
+    }
+    follow_uninstall();
+    let mut file = FILE.lock().unwrap();
+    let Some(now) = file.as_ref().and_then(|file| following(file, Config::get_option)) else {
+        return;
+    };
+    #[cfg(windows)]
+    if let Err(err) = crate::platform::windows::write_companion_install_file(&now.render()) {
+        log::warn!("The install-time file doesn't name the server of the join: {err}");
+        return;
+    }
+    *file = Some(now);
 }
 
 use crate::server_rights::PRESET_TAKEN;
@@ -323,6 +369,10 @@ pub fn enrollment_answered(status: &str, error: &str) {
 /// True in a process of the installed Companion: the Companion runs from the
 /// folder it was installed to.
 pub fn installed() -> bool {
+    #[cfg(test)]
+    if TEST_INSTALLED.with(|cell| cell.get()) {
+        return super::is_installed_companion();
+    }
     #[cfg(windows)]
     {
         static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -332,6 +382,25 @@ pub fn installed() -> bool {
     }
     #[cfg(not(windows))]
     false
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_INSTALLED: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
+
+/// For this thread's tests the Companion runs from the folder it was
+/// installed to, until the guard drops.
+#[cfg(test)]
+pub(crate) fn test_installed() -> impl Drop {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_INSTALLED.with(|cell| cell.set(false));
+        }
+    }
+    TEST_INSTALLED.with(|cell| cell.set(true));
+    Reset
 }
 
 /// Whether the option stop-service (connections off) is cleared: always on
@@ -410,6 +479,7 @@ pub fn service_request(request: &str) -> String {
     if !super::is_installed_companion() || super::is_quick_support() || !Config::holds_secrets() {
         return ok(false);
     }
+    follow_server();
     match request.get("do").and_then(Value::as_str) {
         Some("start") => ok(start_in_service(
             request.get("link").and_then(Value::as_str).unwrap_or(""),
@@ -742,6 +812,9 @@ const APPROVAL_WAITS: &str = "waits";
 
 /// An administrator allowed the server: its approval counts from now on.
 pub fn note_server_allowed() {
+    if super::is_installed_companion() {
+        follow_uninstall();
+    }
     let known = POLICY.lock().unwrap().org.is_some();
     if known && !super::is_companion_package() && !super::is_quick_support() {
         note_full_client_approval();
@@ -784,18 +857,35 @@ pub fn apply_policy(answer: &Value) {
             }
         }
     }
+    follow_uninstall();
+}
+
+/// Lets the person remove the app or not, as the policy applied last says. A
+/// server that waits for an administrator ([`super::waits_for_administrator`])
+/// blocks it for nobody: whoever installed the app from its invite can take it
+/// off again.
+fn follow_uninstall() {
+    let policy = APPLIED.lock().unwrap().map(|policy| policy.allow_uninstall);
+    let allowed = if super::waits_for_administrator() { Some(true) } else { policy };
+    let Some(allowed) = allowed else {
+        return;
+    };
     let mut uninstall = UNINSTALL_APPLIED.lock().unwrap();
-    if *uninstall != Some(resolved.allow_uninstall) {
-        #[cfg(windows)]
-        match crate::platform::windows::set_companion_uninstall_allowed(resolved.allow_uninstall) {
-            Ok(()) => *uninstall = Some(resolved.allow_uninstall),
-            Err(err) => log::warn!("The app's uninstall entry was not changed: {err}"),
-        }
-        #[cfg(not(windows))]
-        {
-            *uninstall = Some(resolved.allow_uninstall);
-        }
+    if *uninstall == Some(allowed) {
+        return;
     }
+    #[cfg(windows)]
+    if let Err(err) = crate::platform::windows::set_companion_uninstall_allowed(allowed) {
+        log::warn!("The app's uninstall entry was not changed: {err}");
+        return;
+    }
+    *uninstall = Some(allowed);
+}
+
+/// Whether the uninstall entry lets the person remove the app, for tests.
+#[cfg(test)]
+pub(super) fn removing_allowed() -> Option<bool> {
+    *UNINSTALL_APPLIED.lock().unwrap()
 }
 
 /// The policy applied last, for tests.
@@ -938,7 +1028,7 @@ pub fn open_window() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -1099,7 +1189,7 @@ admission=3f9c"));
     }
 
     /// The tests that change the process's policy run one at a time.
-    static POLICY_TESTS: Mutex<()> = Mutex::new(());
+    pub(in crate::onboard) static POLICY_TESTS: Mutex<()> = Mutex::new(());
 
     #[test]
     fn the_full_client_keeps_its_own_settings_and_names_the_rule() {
@@ -1153,6 +1243,7 @@ admission=3f9c"));
         note_access_policy(None);
         apply_policy(&json!({"policies": {"connection": {"mode": "ask_always"}, "security": {"allow_uninstall": false}}}));
         assert_eq!(applied(), Some(companion_policy::Resolved { allow_uninstall: false }));
+        assert_eq!(removing_allowed(), Some(false), "a Companion no invite made follows at once");
         assert_eq!(Config::get_option("approve-mode"), "click");
         // Unattended for the organization: still the click, and no password;
         // a vouched caller skips the click in the connection itself

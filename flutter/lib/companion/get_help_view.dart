@@ -19,6 +19,7 @@ import 'package:flutter_hbb/onboarding/onboarding_service.dart';
 import 'package:flutter_hbb/common/nd_format.dart';
 
 import 'companion_home.dart' show companionPagePadding;
+import 'companion_setup.dart' show CompanionWaits;
 
 const _days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
@@ -96,6 +97,7 @@ class GetHelpView extends StatefulWidget {
     super.key,
     required this.service,
     required this.onMessages,
+    this.onAllow,
     this.company = '',
     this.sharedUse,
     this.poll = const Duration(seconds: 5),
@@ -105,6 +107,9 @@ class GetHelpView extends StatefulWidget {
 
   /// Opens Messages.
   final VoidCallback onMessages;
+
+  /// See [CompanionWaits].
+  final Future<void> Function()? onAllow;
   final String company;
 
   /// Reads what the computer shares; null says nothing about it.
@@ -126,6 +131,7 @@ class _GetHelpViewState extends State<GetHelpView> {
   UnattendedAccess? _unattended;
   late SharedUse? _use = widget.sharedUse?.call();
   Timer? _useTimer;
+  bool _waits = false;
 
   @override
   void initState() {
@@ -137,6 +143,7 @@ class _GetHelpViewState extends State<GetHelpView> {
         if (use != _use && mounted) setState(() => _use = use);
       });
     }
+    _waits = widget.service.current.waitsForAdministrator;
     _input.addListener(() {
       if (_error != null) setState(() => _error = null);
       setState(() {});
@@ -145,6 +152,9 @@ class _GetHelpViewState extends State<GetHelpView> {
       if (!mounted) return;
       if (s.unattended != _unattended) {
         setState(() => _unattended = s.unattended);
+      }
+      if (s.waitsForAdministrator != _waits) {
+        setState(() => _waits = s.waitsForAdministrator);
       }
       if (!_started) return;
       final kind = s.errorKind;
@@ -260,6 +270,10 @@ class _GetHelpViewState extends State<GetHelpView> {
             const SizedBox(height: 8),
             NdButton.link(
                 label: tr('nd-rcv-help-write'), onPressed: widget.onMessages),
+            if (_waits) ...[
+              const SizedBox(height: 16),
+              CompanionWaits(onAllow: widget.onAllow, asLink: true),
+            ],
           ],
         ),
       ),
