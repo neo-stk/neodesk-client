@@ -29,7 +29,7 @@ use std::{
     },
     path::*,
     ptr::null_mut,
-    sync::{atomic::Ordering, Arc, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
     time::{Duration, Instant},
 };
 use wallpaper;
@@ -1219,17 +1219,24 @@ pub fn run_exe_direct(
     arg: Vec<&str>,
     show: bool,
 ) -> ResultType<Option<std::process::Child>> {
+    match direct_command(exe, &arg, show).spawn() {
+        Ok(child) => Ok(Some(child)),
+        Err(e) => bail!("Failed to start process: {}", e),
+    }
+}
+
+/// The command of [`run_exe_direct`]. The setup file's name stays with the
+/// program it unpacked: with it the installed client would open the install page.
+fn direct_command(exe: &str, args: &[&str], show: bool) -> std::process::Command {
     let mut cmd = std::process::Command::new(exe);
-    for a in arg {
-        cmd.arg(a);
+    cmd.args(args);
+    if !runs_as_installed(exe) {
+        cmd.env_remove(PORTABLE_APPNAME_RUNTIME_ENV_KEY);
     }
     if !show {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    match cmd.spawn() {
-        Ok(child) => Ok(Some(child)),
-        Err(e) => bail!("Failed to start process: {}", e),
-    }
+    cmd
 }
 
 pub fn run_exe_in_cur_session(
@@ -2357,6 +2364,13 @@ fn install_me_with(
         .to_str()
         .ok_or_else(|| anyhow!("Current executable path is not valid Unicode"))?
         .to_owned();
+    // The install removes the installed program first, and would then find
+    // nothing to copy
+    let installed_in = std::path::Path::new(&previous_exe).parent();
+    let replaced = [Some(std::path::Path::new(&path)), installed_in];
+    if replaced.into_iter().flatten().any(|folder| installer_handoff::runs_from(&current_exe, folder)) {
+        bail!(crate::lang::translate("nd-install-error-not-older".to_owned()));
+    }
     for value in [&path, &exe, &cur_exe] {
         validate_install_value(value)?;
     }
@@ -4811,6 +4825,12 @@ fn get_directory_size_kb(path: &str) -> u64 {
 }
 
 pub fn update_me(debug: bool) -> ResultType<()> {
+    update_me_with(debug, false)
+}
+
+/// [`update_me`]. `opens_after`: whoever calls it opens the person's window
+/// after the update, so a second one doesn't open here.
+fn update_me_with(debug: bool, opens_after: bool) -> ResultType<()> {
     let app_name = crate::get_app_name();
     let src_exe = std::env::current_exe()?.to_string_lossy().to_string();
     let (subkey, path, _, exe) = get_install_info();
@@ -5072,6 +5092,8 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
         sleep: if debug { "timeout 300" } else { "" },
     });
 
+    let updated_well = Arc::new(AtomicBool::new(false));
+    let left_to_caller = updated_well.clone();
     let _restore_session_guard = crate::common::SimpleCallOnReturn {
         b: true,
         f: Box::new(move || {
@@ -5107,6 +5129,8 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
             }
             if main_window_sessions.is_empty() {
                 log::info!("No main window process found.");
+            } else if opens_after && left_to_caller.load(Ordering::SeqCst) {
+                log::info!("The main window opens after the update.");
             } else {
                 log::info!("Try to restore the main window process...");
                 std::thread::sleep(std::time::Duration::from_millis(2000));
@@ -5152,6 +5176,7 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
     }
     log_unwritten_version();
 
+    updated_well.store(true, Ordering::SeqCst);
     std::thread::sleep(std::time::Duration::from_millis(2000));
     log::info!("Update completed.");
 
@@ -6437,7 +6462,7 @@ pub fn update_installed_from_this_exe() -> ResultType<()> {
         .map(|dir| get_directory_size_kb(&dir))
         .unwrap_or(0);
     install_progress::begin(&path, size);
-    update_me(false)?;
+    update_me_with(false, true)?;
     install_progress::script_done();
     run_after_run_cmds(false);
     Ok(())

@@ -32,6 +32,14 @@ impl From<String> for InstallCommands {
     }
 }
 
+/// Whether the program `exe` is inside `folder`, however the two are written.
+pub(super) fn runs_from(exe: &Path, folder: &Path) -> bool {
+    match (exe.canonicalize(), folder.canonicalize()) {
+        (Ok(exe), Ok(folder)) => exe.starts_with(folder),
+        _ => false,
+    }
+}
+
 struct InstallCommandScript {
     file: ProtectedInstallFile,
     _files: Vec<ProtectedInstallFile>,
@@ -239,6 +247,38 @@ mod tests {
     use super::super::installer_shell::shortcut_bytes;
     use super::*;
     use std::{os::windows::process::CommandExt, process::Stdio};
+
+    /// The installed program, which runs from the folder the install replaces,
+    /// is known by any way to write its path. A setup file runs from elsewhere.
+    #[test]
+    fn a_program_is_known_to_run_from_the_folder_it_is_in() {
+        let root = std::env::temp_dir().join(format!("nd-runs-from-{}", uuid::Uuid::new_v4()));
+        let (installed, setup) = (root.join("NeoDesk Desktop"), root.join("NeoDesk Desktop 2"));
+        for folder in [&installed, &setup] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("neodesk.exe"), "").unwrap();
+        }
+        let written = installed.to_str().unwrap().to_uppercase();
+        for folder in [installed.clone(), written.clone().into(), format!("{written}\\.").into()] {
+            assert!(runs_from(&installed.join("neodesk.exe"), &folder), "{folder:?}");
+            assert!(!runs_from(&setup.join("neodesk.exe"), &folder), "{folder:?}");
+        }
+        assert!(!runs_from(&setup.join("neodesk.exe"), &root.join("not there")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The setup file's name goes on only to the program it unpacked.
+    #[test]
+    fn the_installed_client_starts_without_the_setup_files_name() {
+        let key = std::ffi::OsStr::new(crate::common::PORTABLE_APPNAME_RUNTIME_ENV_KEY);
+        let takes_it_out = |exe: &str| {
+            super::super::direct_command(exe, &["--tray"], false)
+                .get_envs()
+                .any(|(name, value)| name == key && value.is_none())
+        };
+        assert!(takes_it_out(r"C:\Program Files\NeoDesk Companion\neodesk.exe"));
+        assert!(!takes_it_out(std::env::current_exe().unwrap().to_str().unwrap()));
+    }
 
     #[test]
     fn protected_handoff_preserves_shortcuts_failures_and_cleanup() {
