@@ -1117,15 +1117,32 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
       _OptionCheckBox(context, 'Enable remote configuration modification',
           kOptionAllowRemoteConfigModification,
           enabled: enabled, fakeValue: fakeValue),
-      // Off until the person or the server's strategy turns it on
+      // Off until the person or the server's strategy turns them on
       _OptionCheckBox(
           context,
           'nd-set-row-share-app-activity-with-the-server',
           kOptionShareAppActivity,
           enabled: enabled,
           fakeValue: fakeValue,
+          describeManaged: true,
           optGetter: () => appActivityShownOn(
               bind.mainGetOptionSync(key: kOptionShareAppActivity)),
+          optSetter: (key, on) =>
+              bind.mainSetOption(key: key, value: appActivityValue(on))),
+      _OptionCheckBox(
+          context,
+          'nd-set-row-share-idle-time-with-the-server',
+          kOptionShareIdleTime,
+          enabled: enabled,
+          fakeValue: fakeValue,
+          describeManaged: true,
+          note: () => idleTimeEndedByMove(
+                  on: bind.mainGetOptionSync(key: kOptionShareIdleTime),
+                  server: bind.mainGetOptionSync(key: kOptionIdleTimeServer))
+              ? translate('nd-set-idle-moved')
+              : null,
+          optGetter: () => appActivityShownOn(
+              bind.mainGetOptionSync(key: kOptionShareIdleTime)),
           optSetter: (key, on) =>
               bind.mainSetOption(key: key, value: appActivityValue(on))),
     ]);
@@ -2620,6 +2637,10 @@ Widget _OptionCheckBox(
   bool Function()? optGetter,
   Future<void> Function(String, bool)? optSetter,
   Widget? extra,
+  // Says what the setting does also while the administrator manages it
+  bool describeManaged = false,
+  // A line before the description, null for none; read on every build
+  String? Function()? note,
 }) {
   getOpt() => optGetter != null
       ? optGetter()
@@ -2656,11 +2677,16 @@ Widget _OptionCheckBox(
   return Obx(() => SettingsRow(
         label: translate(label),
         description: managed
-            ? translate('nd-managed-by-admin')
+            ? [
+                translate('nd-managed-by-admin'),
+                if (describeManaged) translateOrNull('nd-desc:$label'),
+              ].nonNulls.join('\n')
             : isOptFixed && BrandingModel.current.hasCompanyName
                 ? tr('nd-set-fixed-by',
                     [BrandingModel.current.companyName.value.trim()])
-                : translateOrNull('nd-desc:$label'),
+                : [note?.call(), translateOrNull('nd-desc:$label')]
+                    .nonNulls
+                    .join('\n'),
         enabled: canChange || !enabled,
         control: Row(mainAxisSize: MainAxisSize.min, children: [
           if (extra != null) ...[extra, const SizedBox(width: 12)],

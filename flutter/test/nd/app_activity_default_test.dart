@@ -21,4 +21,12 @@ void main() {
     expect(appActivityShownOn(appActivityValue(true)), isTrue);
     expect(appActivityShownOn(appActivityValue(false)), isFalse);
   });
+
+  test('the idle time switch says that a move turned it off, until it is on again',
+      () {
+    expect(idleTimeEndedByMove(on: '', server: 'moved'), isTrue);
+    expect(idleTimeEndedByMove(on: 'Y', server: 'moved'), isFalse);
+    expect(idleTimeEndedByMove(on: '', server: ''), isFalse);
+    expect(idleTimeEndedByMove(on: '', server: 'key of a server'), isFalse);
+  });
 }

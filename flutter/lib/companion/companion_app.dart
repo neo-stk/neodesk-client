@@ -10,6 +10,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/app_activity.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/branding_logo.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
@@ -264,6 +265,12 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
           company: company,
           poweredBy: poweredByBadge(),
           poweredByCompact: poweredByBadge(form: NdPoweredByForm.compact),
+          sharedUse: () => (
+            idle: appActivityShownOn(
+                bind.mainGetOptionSync(key: kOptionShareIdleTime)),
+            apps: appActivityShownOn(
+                bind.mainGetOptionSync(key: kOptionShareAppActivity)),
+          ),
           notice: CompanionNotices(
             onboarding: widget.onboarding,
             justInstalled:

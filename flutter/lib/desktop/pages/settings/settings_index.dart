@@ -105,6 +105,7 @@ const kSettingsIndex = <SettingsIndexEntry>[
   SettingsIndexEntry('security', 'Permissions', 'nd-set-row-privacy-mode-method', 'nd-desc:nd-set-row-privacy-mode-method', 'select', false, 'Default', [], 'Windows'),
   SettingsIndexEntry('security', 'Permissions', 'Enable remote configuration modification', 'nd-desc:Enable remote configuration modification', 'switch', false, '', [], ''),
   SettingsIndexEntry('security', 'Permissions', 'nd-set-row-share-app-activity-with-the-server', 'nd-desc:nd-set-row-share-app-activity-with-the-server', 'switch', false, '', [], ''),
+  SettingsIndexEntry('security', 'Permissions', 'nd-set-row-share-idle-time-with-the-server', 'nd-desc:nd-set-row-share-idle-time-with-the-server', 'switch', false, '', [], ''),
   SettingsIndexEntry('security', 'Password', 'Accept sessions via password', 'nd-desc:nd-set-row-how-someone-gets-in', 'select', false, 'Accept sessions via password', ['Accept sessions via password', 'Accept sessions via click', 'Accept sessions via both'], ''),
   SettingsIndexEntry('security', 'Password', 'Accept sessions via click', 'nd-desc:nd-set-row-how-someone-gets-in', 'select', false, 'Accept sessions via click', ['Accept sessions via password', 'Accept sessions via click', 'Accept sessions via both'], ''),
   SettingsIndexEntry('security', 'Password', 'Accept sessions via both', 'nd-desc:nd-set-row-how-someone-gets-in', 'select', false, 'Accept sessions via both', ['Accept sessions via password', 'Accept sessions via click', 'Accept sessions via both'], ''),
