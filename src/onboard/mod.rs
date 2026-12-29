@@ -2963,7 +2963,8 @@ pub fn cli_leave_server() -> ! {
         LeaveFirst::ServiceUnreachable => {
             say_to(
                 "The NeoDesk service didn't answer, so whether a server is still allowed can't be read. \
-                 Start the service (systemctl start neodesk) and run it again.",
+                 Start the service (systemctl start neodesk) and run it again. If it can't be started, \
+                 removing NeoDesk takes the server's rights away too.",
                 true,
             );
             std::process::exit(1);
