@@ -597,7 +597,7 @@ require("src/platform/windows.rs", windows_rs, "install_commands::remove_marker_
 # without it would install no font and say nothing.
 for name, commands, handed_over in (
     ("install_me_with", "let (marker_font, marker_font_file) = add_marker_font_commands()?;", "                    marker_font_file,\n"),
-    ("update_me", "let (commands, file) = add_marker_font_commands()?;\n        files.push(file);\n        commands\n", "InstallCommands { script: cmds, files }"),
+    ("update_me_with", "let (commands, file) = add_marker_font_commands()?;\n        files.push(file);\n        commands\n", "InstallCommands { script: cmds, files }"),
 ):
     body = re.search(rf"\n(?:pub )?fn {name}\(.*?\n}}\n", windows_rs, re.S)
     if not body:
