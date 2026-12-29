@@ -9192,6 +9192,9 @@ pub struct AuthedConn {
     pub by_permanent_password: bool,
 }
 
+#[cfg(test)]
+pub use raii::ConnectionID;
+
 mod raii {
     // ALIVE_CONNS: all connections, including unauthorized connections
     // AUTHED_CONNS: all authorized connections

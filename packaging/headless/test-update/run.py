@@ -299,6 +299,22 @@ class World:
         heard = device and device.get("last_online")
         return heard and seconds(heard) >= stamp - 2
 
+    def database(self, query):
+        return sh("docker", "exec", SERVER, "sqlite3", "-cmd", ".timeout 9000", "/opt/neodesk/data/db_v2.sqlite3", query)
+
+    def update_now(self, computer):
+        """The command behind the console's "Update now", and the device's
+        answer. It goes straight into the queue: the published servers take
+        no such command over their API yet."""
+        number = self.database(
+            "INSERT INTO device_telemetry_commands (device_id, command, args, status, expires_at) "
+            f"VALUES ('{computer.id}', 'update_now', '{{}}', 'pending', datetime('now', '+10 minutes')); SELECT last_insert_rowid()")
+        answer = lambda: self.database(
+            f"SELECT status || ' ' || result FROM device_telemetry_commands WHERE id = {number} AND status <> 'pending'")
+        status, result = computer.wait("the device answers", answer, 90).split(" ", 1)
+        computer.say(f"update_now: {status} {result}")
+        return status, json.loads(result)
+
     def asked(self):
         log = self.work / "front/front.log"
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -756,6 +772,39 @@ def fleet(c):
     c.say(f"a task runs: still {c.running()}, console: {json.dumps(c.state())}")
     c.wait("the task ended by itself", lambda: c("ls /tmp/ended"), 50)
     c.ends(c.world.new, within=80)
+
+
+@case("update-now")
+def update_now(c):
+    """The updates are off, and the server asks for one while a task runs."""
+    c("systemctl restart neodesk")
+    c.wait("the server hears from it", c.server_took_it)
+    c.wait("the server knows that it takes update_now", lambda: "headless_update_now_v1" in c.world.database(
+        f"SELECT payload FROM device_telemetry_snapshots WHERE device_id = '{c.id}' AND kind = 'identity_verified'"), 90)
+    c.world.console("POST", "/api/automation/commands", {
+        "device_id": c.id, "command_type": "shell", "payload": "touch /tmp/began; sleep 60; touch /tmp/ended"})
+    c.wait("the task runs", lambda: c("ls /tmp/began"))
+    status, result = c.world.update_now(c)
+    assert (status, result["state"]) == ("queued", "waiting") and "task" in result["waits_for"], result
+    c.wait("the update waits", lambda: c.state()["state"] == "waiting", 35)
+    assert not c("ls /tmp/ended", check=False), "the task was over before"
+    assert c.running() == c.world.old
+    c.wait("the task ended by itself", lambda: c("ls /tmp/ended"), 70)
+    c.ends(c.world.new, within=80)
+
+
+@case("update-now-without-a-release", "none")
+def update_now_fails(c):
+    """The updates are off. Why the one that was asked for didn't come stays."""
+    status, result = c.world.update_now(c)
+    assert (status, result["state"]) == ("queued", "started"), result
+    c.wait("the console hears why", lambda: c.state()["state"] == "cannot_update")
+    time.sleep(14)
+    c.ends(c.world.old, "cannot_update", reason="HTTP")
+    c.release = "good"
+    c.settings()
+    c.world.update_now(c)
+    c.ends(c.world.new)
 
 
 def browser(c, *args):
