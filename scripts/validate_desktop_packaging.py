@@ -242,6 +242,13 @@ postrm = read("res/DEBIAN/postrm")
 if re.search(r"rm\b[^\n]*service-key", postrm) and not re.search(r"remove\s*\|\s*purge|remove\s*\)", postrm):
     failures.append("res/DEBIAN/postrm: takes the managed files off only on purge, not on an uninstall (remove)")
 
+# Removing the deb takes the server's rights back by writing nd-allowed-server
+# to 'none' in root's settings, so a later install over the kept settings is
+# joined but not allowed. A deleted note would read as the first run of a
+# version and allow the server that is set (neodeskapp/neodesk-client#977).
+if "nd-allowed-server = 'none'" not in postrm:
+    failures.append("res/DEBIAN/postrm: doesn't write nd-allowed-server to 'none' on an uninstall")
+
 # A new install clears a leftover managed server in the program (--new-install
 # calls server_rights::withdraw in root's home), never by editing a settings
 # file in the script: a deleted note reads as the first run and re-allows the
