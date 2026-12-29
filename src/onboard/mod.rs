@@ -2909,6 +2909,28 @@ fn leave_first_step(has_file: bool, server_allowed: Option<bool>) -> LeaveFirst 
     }
 }
 
+/// A new install of a Desktop package starts unmanaged. The package runs this
+/// as root before the service starts (`--new-install`, settings_import.rs):
+/// a Desktop install-time file and the service key are removed, and the note
+/// that an administrator allowed the server is set to `none`
+/// ([`crate::server_rights::withdraw`]). The note is written, not deleted,
+/// because a missing note reads as the first run of a version and allows the
+/// server that is set ([`crate::server_rights::settle`]). It touches only
+/// files this Desktop owns, and never a Headless install-time file. An upgrade
+/// keeps all three.
+#[cfg(target_os = "linux")]
+pub fn clear_managed_server_for_new_install() {
+    let path = crate::headless::install_file_path();
+    let is_desktop = std::fs::read_to_string(&path)
+        .ok()
+        .map_or(false, |text| install_file::InstallFile::parse(&text).is_desktop());
+    if is_desktop {
+        let _ = std::fs::remove_file(&path);
+    }
+    let _ = std::fs::remove_file("/etc/neodesk/service-key");
+    crate::server_rights::withdraw();
+}
+
 /// `--leave-server` as root ends a managed Desktop on Linux: the install-time
 /// file and the service's key go, the service starts again and finds no
 /// server, so the person may set one of their own. The reverse of a root

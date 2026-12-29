@@ -242,6 +242,22 @@ postrm = read("res/DEBIAN/postrm")
 if re.search(r"rm\b[^\n]*service-key", postrm) and not re.search(r"remove\s*\|\s*purge|remove\s*\)", postrm):
     failures.append("res/DEBIAN/postrm: takes the managed files off only on purge, not on an uninstall (remove)")
 
+# A new install clears a leftover managed server in the program (--new-install
+# calls server_rights::withdraw in root's home), never by editing a settings
+# file in the script: a deleted note reads as the first run and re-allows the
+# server that is set (neodeskapp/neodesk-client#977).
+for relative in (
+    "res/DEBIAN/postinst",
+    "res/rpm.spec",
+    "res/rpm-suse.spec",
+    "res/rpm-flutter.spec",
+    "res/rpm-flutter-suse.spec",
+    "res/pacman_install",
+    "packaging/aur/make_pkgbuild.py",
+):
+    if exists(relative) and re.search(r"sed[^\n]*nd-allowed-server", read(relative)):
+        failures.append(f"{relative}: edits nd-allowed-server in the script; --new-install does it")
+
 # Every package puts the service's unit where packages keep theirs, and
 # tells systemd once it took the unit away again, so systemctl no longer
 # lists a unit whose file is gone.

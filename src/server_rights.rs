@@ -774,4 +774,31 @@ mod tests {
         Config::set_option(OPTION.to_owned(), saved.0);
         Config::set_option(OPTION_KEY.to_owned(), saved.1);
     }
+
+    /// A new install writes the server's rights away ([`withdraw`]); it does not
+    /// delete the note. A deleted note (an empty option) reads as the first run
+    /// of a version, which the service's start takes as "allow the server that
+    /// is set" ([`settle`]). The written withdrawal holds across that first run.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_install_withdraws_the_server_rather_than_forgetting_it() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _installed = test_installed(true);
+        // A server an administrator allowed, as a join stores it.
+        Config::set_option(OPTION_KEY.to_owned(), "AKEY".to_owned());
+        Config::set_option(OPTION.to_owned(), "AKEY".to_owned());
+        assert!(granted(), "the server is allowed before the new install");
+        // Deleting the note, as a `sed` that drops the line would, lets the
+        // first start of the service allow the set server again.
+        Config::set_option(OPTION.to_owned(), String::new());
+        settle();
+        assert!(granted(), "a deleted note re-allows the set server on the first start");
+        // The new install writes the withdrawal instead, and the first start
+        // leaves it: the server stays withheld.
+        withdraw();
+        settle();
+        assert!(!granted(), "the withdrawal holds across the first start");
+        assert_eq!(Config::get_option(OPTION), OPEN, "the note is written, not gone");
+    }
 }

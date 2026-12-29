@@ -26,22 +26,15 @@ if [ "$1" = configure ]; then
 	neodesk_restore_system_folders
 	INITSYS=$(ls -al /proc/1/exe | awk -F' ' '{print $NF}' | awk -F'/' '{print $NF}')
 	ln -f -s /usr/share/neodesk/neodesk /usr/bin/neodesk
-	# $2 is the version that was configured before: none on a new install
+	# $2 is the version that was configured before: none on a new install. A new
+	# install starts unmanaged. --new-install removes a leftover Desktop managed
+	# file and service key and writes the server's rights away, so an old
+	# one-line Companion install over a Desktop, a removal that skipped the
+	# scripts, or a downgrade and its removal can't leave a server that manages
+	# this fresh install or let the old server in from its first start. An
+	# upgrade keeps them.
 	if [ -z "$2" ]; then
 		/usr/bin/neodesk --new-install || { failed="neodesk: the new install was not noted, it counts as an update"; echo "$failed" >&2; logger -t neodesk "$failed" >/dev/null 2>&1 || :; }
-		# A new install starts unmanaged. An old one-line Companion install over a
-		# Desktop (it removes /usr/share/neodesk itself), a removal that skipped
-		# the scripts, or a downgrade and its removal can leave the managed file,
-		# the service key and the server the join allowed behind, which would
-		# manage this fresh install, or let the old server in, from its first
-		# start. An upgrade keeps them; a new install clears them.
-		if grep -qi '^product=desktop$' /etc/neodesk/neodesk-install.txt 2>/dev/null; then
-			rm -f /etc/neodesk/neodesk-install.txt
-		fi
-		rm -f /etc/neodesk/service-key
-		for cfg in /root/.config/neodeskdesktop/*2.toml; do
-			[ -f "$cfg" ] && sed -i '/^nd-allowed-server = /d' "$cfg" || true
-		done
 	fi
 
 	if [ "systemd" == "$INITSYS" ]; then
