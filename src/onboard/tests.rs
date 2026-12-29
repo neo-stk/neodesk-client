@@ -3103,6 +3103,21 @@ fn only_a_root_desktop_join_from_an_https_link_manages_the_computer() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn leave_server_takes_only_a_clear_no_as_nothing_to_leave() {
+    use super::{leave_first_step as step, LeaveFirst::*};
+    // With no file of its own, the service's word decides.
+    assert_eq!(step(false, Some(false)), NothingToLeave);
+    assert_eq!(step(false, Some(true)), Proceed);
+    // Silence (the service is down) is not a "no": ask for the service rather
+    // than report success while the server may still be allowed.
+    assert_eq!(step(false, None), ServiceUnreachable);
+    // A file of its own always means there is something to leave.
+    assert_eq!(step(true, Some(false)), Proceed);
+    assert_eq!(step(true, None), Proceed);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn the_needs_https_hint_shows_only_for_a_desktop_as_root_that_did_not_manage() {
     use super::{managed_join, managing_desktop_as_root, ManagedJoin::*};
     // The hint prints when the join did not manage and this is a Desktop as

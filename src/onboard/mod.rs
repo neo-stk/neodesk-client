@@ -2883,6 +2883,32 @@ fn restart_service_detached() -> bool {
     command.spawn().is_ok()
 }
 
+/// What `--leave-server` decides before it withdraws the server, split out for a
+/// test. With no file of its own, only a clear "not allowed" from the service
+/// (`Some(false)`) means there is nothing to leave. Silence (`None`, the service
+/// is down) can't be read as not allowed: a first run may have removed the file
+/// and failed, so the server can still be allowed, and this asks for the service
+/// and ends with an error rather than report success.
+#[cfg(target_os = "linux")]
+#[derive(PartialEq, Eq, Debug)]
+enum LeaveFirst {
+    NothingToLeave,
+    ServiceUnreachable,
+    Proceed,
+}
+
+#[cfg(target_os = "linux")]
+fn leave_first_step(has_file: bool, server_allowed: Option<bool>) -> LeaveFirst {
+    if has_file {
+        return LeaveFirst::Proceed;
+    }
+    match server_allowed {
+        Some(false) => LeaveFirst::NothingToLeave,
+        None => LeaveFirst::ServiceUnreachable,
+        Some(true) => LeaveFirst::Proceed,
+    }
+}
+
 /// `--leave-server` as root ends a managed Desktop on Linux: the install-time
 /// file and the service's key go, the service starts again and finds no
 /// server, so the person may set one of their own. The reverse of a root
@@ -2903,12 +2929,24 @@ pub fn cli_leave_server() -> ! {
         .ok()
         .map_or(false, |text| install_file::InstallFile::parse(&text).is_desktop());
     // There is something to leave while a file names this Desktop's server or
-    // the service still allows it by an administrator's note. The second is
-    // why the file alone doesn't decide: a first run may have removed the file
-    // and then failed its check, and this run must still finish the job.
-    if !has_file && !matches!(server_still_allowed(), Some(true)) {
-        say("This computer has no managing server of its own, so there is nothing to leave.");
-        std::process::exit(0);
+    // the service still allows it by an administrator's note. With no file the
+    // service's word decides, and only a clear "no" ends here: silence is not a
+    // "no", because a first run may have removed the file and then failed, so
+    // the server can still be allowed and this run must finish the job.
+    match leave_first_step(has_file, server_still_allowed()) {
+        LeaveFirst::NothingToLeave => {
+            say("This computer has no managing server of its own, so there is nothing to leave.");
+            std::process::exit(0);
+        }
+        LeaveFirst::ServiceUnreachable => {
+            say_to(
+                "The NeoDesk service didn't answer, so whether a server is still allowed can't be read. \
+                 Start the service (systemctl start neodesk) and run it again.",
+                true,
+            );
+            std::process::exit(1);
+        }
+        LeaveFirst::Proceed => {}
     }
     // The running service takes the administrator's word for the server back
     // itself, over its channel (server_rights.rs, ipc/command.rs): it writes
