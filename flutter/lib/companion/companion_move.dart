@@ -28,18 +28,19 @@ class CompanionMove {
   final VoidCallback toFront;
   final Future<JoinLinkFacts> Function() facts;
 
-  bool _asking = false;
+  /// The link whose question is open.
+  String? _asked;
 
-  /// The link that came while the question was open; the last one counts.
+  /// Another link that came while the question was open; the last one counts.
   String? _next;
 
   /// Opens a join link.
   Future<void> open(String link) async {
-    if (_asking) {
-      _next = link;
+    if (_asked != null) {
+      _next = link == _asked ? null : link;
       return;
     }
-    _asking = true;
+    _asked = link;
     try {
       final invite = await offered(link);
       if (invite.isEmpty) {
@@ -50,7 +51,7 @@ class CompanionMove {
       await confirmOnboardingLink(invite, _join,
           facts: facts, onNo: () => end(invite));
     } finally {
-      _asking = false;
+      _asked = null;
       final next = _next;
       _next = null;
       if (next != null) unawaited(open(next));

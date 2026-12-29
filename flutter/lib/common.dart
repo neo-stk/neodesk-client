@@ -2065,7 +2065,9 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
     }
   }
   if (args == null) {
-    return false;
+    // The Companion's window opened the link. When it started with that link,
+    // the start arguments have it too, and main.dart passes on only one.
+    return isDesktop && ndCompanionMode;
   }
 
   if (args.isEmpty) {

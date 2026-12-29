@@ -8,7 +8,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart' show globalKey, urlLinkToCmdArgs;
+import 'package:flutter_hbb/common.dart' show globalKey, handleUriLink, urlLinkToCmdArgs;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/companion/companion_links.dart';
 import 'package:flutter_hbb/companion/companion_move.dart';
@@ -120,6 +120,42 @@ void main() {
     await _tap(tester, 'Join');
     expect(s.did, ['join $second']);
     expect(find.byType(NdDialog), findsNothing);
+  });
+
+  testWidgets('the same link asks once while its question is open',
+      (tester) async {
+    await _window(tester);
+    final s = _Service();
+    for (final (button, did) in [('Join', 'join'), ('Cancel', 'end')]) {
+      s.did.clear();
+      unawaited(s.move.open(_invite));
+      unawaited(s.move.open(_invite));
+      await tester.pumpAndSettle();
+      unawaited(s.move.open(_invite));
+      await tester.pumpAndSettle();
+      // Opened again later, in the second round, it asks again
+      expect(find.byType(NdDialog), findsOneWidget);
+      await _tap(tester, button);
+      expect(find.byType(NdDialog), findsNothing);
+      expect(s.did, ['$did $_invite']);
+    }
+  });
+
+  testWidgets('the link that starts the window counts as opened',
+      (tester) async {
+    final opened = <String>[];
+    ndCompanionMode = true;
+    ndCompanionJoin = opened.add;
+    ndCompanionOpen = opened.add;
+    addTearDown(() {
+      ndCompanionMode = false;
+      ndCompanionJoin = null;
+      ndCompanionOpen = null;
+    });
+    // main.dart passes the start arguments on only after a false
+    expect(handleUriLink(uriString: _invite), isTrue);
+    expect(handleUriLink(uriString: 'neodesk://tickets/24'), isTrue);
+    expect(opened, [_invite, 'tickets/24']);
   });
 
   testWidgets('a link reaches the window as a link', (tester) async {
