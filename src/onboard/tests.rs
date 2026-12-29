@@ -2644,6 +2644,10 @@ fn the_companion_of_an_invite_waits_for_an_administrator() {
         assert!(!unattended::vouches_here(), "{why}: unattended access");
         assert!(!super::is_allowed_companion(), "{why}: tasks and commands");
         assert!(!crate::fleet::device_identity().companion, "{why}: scheduled tasks");
+        assert!(crate::telemetry::refused_in(true, "collect.processes"), "{why}: commands");
+        assert!(!crate::telemetry::refused_in(true, "collect.metrics"), "{why}");
+        assert!(crate::telemetry::fleet_refused_in(true), "{why}: tasks");
+        assert!(!crate::response::takes_actions_in(true), "{why}: response actions");
         assert!(super::unattended_line().is_null(), "{why}: Get help");
         assert!(!super::server_stands_for_callers(), "{why}");
         assert!(!super::server_stands_for_callers_in(&Config::get_options()), "{why}");
@@ -2691,6 +2695,8 @@ fn the_companion_of_an_invite_waits_for_an_administrator() {
         assert!(!super::waits_for_administrator() && granted());
         assert!(unattended::vouches_here() && super::is_allowed_companion());
         assert!(crate::fleet::device_identity().companion);
+        assert!(!crate::telemetry::refused_in(true, "collect.processes"));
+        assert!(!crate::telemetry::fleet_refused_in(true) && crate::response::takes_actions_in(true));
         assert!(super::server_stands_for_callers());
         let told = crate::hbbs_http::neodesk::device_identity_fields();
         assert!(told["companion"] == json!(true) && told.get("waits_for_administrator").is_none(), "{told}");
@@ -2703,7 +2709,7 @@ fn the_companion_of_an_invite_waits_for_an_administrator() {
     set("key", OTHER_KEY);
     waits("another server");
     companion::follow_server();
-    assert_eq!(companion::removing_allowed(), Some(true), "another server keeps the block");
+    assert_eq!(companion::removing_allowed(), Some(true), "another server blocks removing the app");
     set("key", KEY);
     allowed();
     companion::adopt(made());
@@ -2723,11 +2729,21 @@ fn the_window_of_an_invites_companion_allows_no_server() {
     use super::{companion, install_file::InstallFile};
     let _turn = crate::ipc::device_key_tests::lock();
     let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
-    assert!(!super::joins_as_the_person());
+    let joined = super::Joined {
+        server: ServerSettings::default(),
+        device_token: "token".to_owned(),
+        device_name: String::new(),
+        folder_id: None,
+        console: String::new(),
+    };
+    let accepts = |console: &str| {
+        super::accept_in_window(&joined, &Console::from_base(console).unwrap()).unwrap()
+    };
+    assert!(accepts("https://desk.example") && !accepts("http://desk.example"));
     companion::set_test_install_file(Some(InstallFile::parse("invited=17")));
-    let as_the_person = super::joins_as_the_person();
+    let https = accepts("https://desk.example");
     companion::set_test_install_file(None);
-    assert!(as_the_person);
+    assert!(!https);
 }
 
 /// The answer of `POST /api/nd/session/caller` as the server sends it for a

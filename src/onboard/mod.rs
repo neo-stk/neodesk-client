@@ -1278,14 +1278,15 @@ fn show_join_end(end: &JoinEnd) {
 /// outside any async runtime. With the join, the console that answered.
 fn join_now(console: Option<Console>, code: &str) -> Result<(Joined, Console), OnboardError> {
     // The scheme of the console counts, also when it sent the join on
-    join_if(console, code, &|_, answered| Ok(answered.https && !joins_as_the_person()))
+    join_if(console, code, &accept_in_window)
 }
 
-/// Whether a join of the window is the person's alone, also when that window
-/// has administrator rights: the Companion of a setup file's invite said to them
-/// that an administrator is asked separately.
-fn joins_as_the_person() -> bool {
-    companion::invited().is_some()
+/// The window's word on the server of a join. In the Companion of a setup
+/// file's invite the join is the person's alone, also when that window has
+/// administrator rights: it said to them that an administrator is asked
+/// separately.
+fn accept_in_window(_: &Joined, answered: &Console) -> Result<bool, OnboardError> {
+    Ok(answered.https && companion::invited().is_none())
 }
 
 /// [`join_now`], which takes over nothing of a server that `accept` refuses.

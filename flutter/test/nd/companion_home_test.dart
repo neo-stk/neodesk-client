@@ -251,6 +251,7 @@ class Home {
   Widget widget() => CompanionHome(
         router: router,
         onboarding: onboarding,
+        onAllow: () async {},
         notice: notice,
         chat: chatModel,
         company: 'Fernhill Dental',

@@ -1603,13 +1603,25 @@ fn execute_command(command: &str, args: &Value) -> Value {
 /// the full client's commands (onboard/companion_policy.rs).
 fn command_refused(command: &str) -> bool {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    return crate::onboard::companion_policy::telemetry_command_refused(
-        config::is_incoming_only(),
-        crate::onboard::is_allowed_companion(),
-        command,
-    );
+    return refused_in(config::is_incoming_only(), command);
     #[cfg(any(target_os = "android", target_os = "ios"))]
     return config::is_incoming_only() && command != "collect.metrics";
+}
+
+/// [`command_refused`] for whether the app is `incoming_only`.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn refused_in(incoming_only: bool, command: &str) -> bool {
+    crate::onboard::companion_policy::telemetry_command_refused(
+        incoming_only,
+        crate::onboard::is_allowed_companion(),
+        command,
+    )
+}
+
+/// The same for fleet work.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) fn fleet_refused_in(incoming_only: bool) -> bool {
+    crate::onboard::companion_policy::fleet_refused(incoming_only, crate::onboard::is_allowed_companion())
 }
 
 /// The commands the app answers at the sign-in screen of macOS and Linux
@@ -1713,10 +1725,7 @@ pub fn process_commands_at(
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if crate::fleet::is_fleet_command(command_name) {
             let args = command.get("args").cloned().unwrap_or_else(|| json!({}));
-            let refused = crate::onboard::companion_policy::fleet_refused(
-                config::is_incoming_only(),
-                crate::onboard::is_allowed_companion(),
-            );
+            let refused = fleet_refused_in(config::is_incoming_only());
             if let Some(result) = crate::fleet::accept(&server, id, command_name, &args, refused) {
                 results.push(result);
             }
