@@ -83,6 +83,7 @@ fn online_status_reason_for(
     key_confirmed: bool,
     needs_deploy: bool,
     has_rendezvous_server: bool,
+    proxy_unusable: bool,
 ) -> &'static str {
     if needs_deploy {
         return "deployment_required";
@@ -92,6 +93,8 @@ fn online_status_reason_for(
     }
     if status_num > 0 && key_confirmed {
         "ready"
+    } else if status_num <= 0 && proxy_unusable {
+        "proxy_unusable"
     } else if status_num == 0 {
         "connecting"
     } else {
@@ -99,7 +102,7 @@ fn online_status_reason_for(
     }
 }
 
-fn online_status_reason(status_num: i64, key_confirmed: bool) -> String {
+fn online_status_reason(status_num: i64, key_confirmed: bool, proxy_unusable: bool) -> String {
     use std::sync::atomic::Ordering;
 
     online_status_reason_for(
@@ -107,6 +110,7 @@ fn online_status_reason(status_num: i64, key_confirmed: bool) -> String {
         key_confirmed,
         crate::rendezvous_mediator::NEEDS_DEPLOY.load(Ordering::SeqCst),
         !Config::get_rendezvous_servers().is_empty(),
+        proxy_unusable,
     )
     .to_owned()
 }
@@ -1452,6 +1456,7 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
     let mut key_confirmed = false;
     let mut rx = rx;
     let mut mouse_time = 0;
+    let mut proxy_unusable = false;
     #[cfg(feature = "flutter")]
     let mut video_conn_count = 0;
     #[cfg(not(feature = "flutter"))]
@@ -1497,6 +1502,8 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                     }
                                 } else if name == "temporary-password" {
                                     *TEMPORARY_PASSWD.lock().unwrap() = value;
+                                } else if name == ipc::IPC_PROXY_UNUSABLE {
+                                    proxy_unusable = value == "Y";
                                 } else if name == "connection-mode" {
                                     let mut status = UI_STATUS.lock().unwrap();
                                     status.connection_mode = value;
@@ -1524,7 +1531,7 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                 } else if x > 0 {
                                     x = 1
                                 }
-                                let status_reason = online_status_reason(x, _c);
+                                let status_reason = online_status_reason(x, _c, proxy_unusable);
                                 #[cfg(not(feature = "flutter"))]
                                 {
                                     key_confirmed = _c;
@@ -1578,6 +1585,10 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                 crate::hbbs_http::neodesk::sync_client_branding_from(&api).await;
                             });
                         }
+                        // Before the online status, whose reason it is part of
+                        c.send(&ipc::Data::Config((ipc::IPC_PROXY_UNUSABLE.to_owned(), None)))
+                            .await
+                            .ok();
                         c.send(&ipc::Data::OnlineStatus(None)).await.ok();
                         c.send(&ipc::Data::Options(None)).await.ok();
                         c.send(&ipc::Data::Config(("id".to_owned(), None))).await.ok();
@@ -1856,7 +1867,12 @@ pub fn unlock_settings_as_admin() -> bool {
         };
         let pid = std::process::id().to_string();
         let exe = exe.to_string_lossy().to_string();
-        return crate::platform::gtk_sudo::run(vec![&exe, "--unlock-settings", &pid]).is_ok();
+        // gtk_sudo::run takes a shell line that is quoted already
+        let line = format!(
+            "{} --unlock-settings {pid}",
+            hbb_common::platform::linux::shell_quote(&exe)
+        );
+        return crate::platform::gtk_sudo::run(vec![&line]).is_ok();
     }
     #[cfg(target_os = "macos")]
     return crate::platform::macos::unlock_settings_as_admin(std::process::id()).unwrap_or(false);
@@ -1941,16 +1957,39 @@ mod tests {
 
     #[test]
     fn status_reason_requires_confirmed_registration() {
-        assert_eq!(online_status_reason_for(1, false, false, true), "offline");
-        assert_eq!(online_status_reason_for(1, true, false, true), "ready");
         assert_eq!(
-            online_status_reason_for(-1, false, true, true),
+            online_status_reason_for(1, false, false, true, false),
+            "offline"
+        );
+        assert_eq!(
+            online_status_reason_for(1, true, false, true, false),
+            "ready"
+        );
+        assert_eq!(
+            online_status_reason_for(-1, false, true, true, false),
             "deployment_required"
         );
         assert_eq!(
-            online_status_reason_for(0, false, false, false),
+            online_status_reason_for(0, false, false, false, false),
             "no_rendezvous_server"
         );
+    }
+
+    #[test]
+    fn status_reason_names_an_unusable_proxy_while_not_ready() {
+        let reason = |status_num, confirmed, deploy, server, proxy_unusable| {
+            online_status_reason_for(status_num, confirmed, deploy, server, proxy_unusable)
+        };
+        assert_eq!(reason(-1, false, false, true, true), "proxy_unusable");
+        assert_eq!(reason(-1, true, false, true, true), "proxy_unusable");
+        assert_eq!(reason(0, true, false, true, true), "proxy_unusable");
+        // The proxy works again
+        assert_eq!(reason(-1, true, false, true, false), "offline");
+        assert_eq!(reason(0, true, false, true, false), "connecting");
+        // What comes before it
+        assert_eq!(reason(1, true, false, true, true), "ready");
+        assert_eq!(reason(-1, false, true, true, true), "deployment_required");
+        assert_eq!(reason(-1, false, false, false, true), "no_rendezvous_server");
     }
 
     #[test]

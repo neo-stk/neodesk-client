@@ -30,7 +30,7 @@ class HomeStatusFacts {
   final SvcStatus status;
 
   /// The status reason of the connect status (deployment_required,
-  /// ipc_disconnected, ...).
+  /// ipc_disconnected, proxy_unusable, ...).
   final String reason;
 
   /// The option neodesk-device-standing: what the server last said about
@@ -131,6 +131,13 @@ HomeStatus homeStatusOf(
   if (facts.status == SvcStatus.connecting) {
     return HomeStatus(
         NdStatusKind.wait, tr('nd-home-status-connecting', [server]));
+  }
+  if (facts.reason == 'proxy_unusable') {
+    // Without the address: one that can't be read may hold a password.
+    return HomeStatus(NdStatusKind.bad, tr('nd-home-status-proxy-unusable'),
+        linkLabel:
+            onProxySettings == null ? null : tr('nd-home-proxy-settings'),
+        onLink: onProxySettings);
   }
   if (facts.proxy.isNotEmpty) {
     return HomeStatus(NdStatusKind.bad,

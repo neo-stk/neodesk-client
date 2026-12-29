@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/common/widgets/nd/isolation_notice.dart';
+import 'package:flutter_hbb/common/widgets/nd/locks_left_notice.dart';
 import 'package:flutter_hbb/common/widgets/custom_password.dart';
 import 'package:flutter_hbb/common/widgets/login.dart' show loginDialog;
 import 'package:flutter_hbb/common/widgets/scam_warning.dart';
@@ -184,12 +185,26 @@ class _DesktopHomePageState extends State<DesktopHomePage>
             ),
           if (signOut.ended.value)
             SignedOutNotice(onSignIn: loginDialog, onClose: signOut.clear),
-          // While the device's IT isolates this computer
-          IsolationNotice(
-            read: () => bind.mainGetOptionSync(key: kOptionNdIsolationNote),
-            translate: translate,
-            padding: EdgeInsets.zero,
-          ),
+          // One entry of the list: a hidden notice takes no space
+          Column(children: [
+            LocksLeftNotice(
+              read: () => bind.mainGetOptionSync(key: kOptionNdLocksLeft),
+              readProxy: () =>
+                  bind.mainGetOptionSync(key: kOptionNdInstallProxy),
+              onClose: () async {
+                await bind.mainSetOption(key: kOptionNdLocksLeft, value: '');
+                await bind.mainSetOption(key: kOptionNdInstallProxy, value: '');
+              },
+              translate: translate,
+              padding: const EdgeInsets.only(bottom: 16),
+            ),
+            // While the device's IT isolates this computer
+            IsolationNotice(
+              read: () => bind.mainGetOptionSync(key: kOptionNdIsolationNote),
+              translate: translate,
+              padding: EdgeInsets.zero,
+            ),
+          ]),
           buildUpdateNotice(updateUrl),
           buildPresetPasswordWarning(),
           ...buildHelpNotices(),

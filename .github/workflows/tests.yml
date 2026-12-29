@@ -120,11 +120,11 @@ jobs:
 
       # The runner's own account can't drop to another one, and the test
       # skips itself there
-      - name: The file helper as root
+      - name: The file helper and the settings folder as root
         run: |
           exe="$(cargo test --locked --features linux-pkg-config,drm --lib --no-run --message-format=json |
             jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "librustdesk") | .executable // empty')"
-          sudo env HOME=/root "$exe" file_helper:: --nocapture 2>&1 | tee root-tests.txt
+          sudo env HOME=/root "$exe" file_helper:: a_link_into_another_account_is_not_the_persons_folder --nocapture 2>&1 | tee root-tests.txt
           grep -q 'test result: ok. [1-9]' root-tests.txt
           ! grep 'skipped: ' root-tests.txt
 
@@ -206,6 +206,7 @@ jobs:
 
       # The ports the package builds of main saved; nothing is saved here
       - name: Restore vcpkg binary cache
+        id: vcpkg-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ env.VCPKG_BINCACHE }}
@@ -227,6 +228,12 @@ jobs:
           vcpkgDirectory: ${{ matrix.system == 'Windows' && 'C:\vcpkg' || '' }}
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
           doNotCache: true
+
+      # Without the restored cache, vcpkg builds aom from source, which needs
+      # NASM 2.x. Only on a cache miss, so the usual (cache found) run stays fast.
+      - name: Install NASM
+        if: matrix.system == 'macOS' && steps.vcpkg-cache.outputs.cache-matched-key == ''
+        uses: ./.github/actions/install-nasm-macos
 
       - name: Install vcpkg dependencies
         shell: bash

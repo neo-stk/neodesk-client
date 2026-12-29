@@ -1,12 +1,13 @@
 //! The ID server's messages over UDP (NeoDesk).
 //!
-//! A server can answer from another address than the one the app sends to
-//! (several addresses, NAT, a container). [`Replies`] finds that address with a
-//! health check, which every NeoDesk server sends back. With a server that
-//! doesn't, it is the one address that answers.
+//! A server can answer from other addresses than the one the app sends to
+//! (several addresses, NAT, a container), and they can change while it runs.
+//! [`Replies`] finds them with health checks, which every NeoDesk server sends
+//! back. With a server that doesn't, it is the one address that answers.
 
 use hbb_common::{
     log,
+    protobuf::Message as _,
     rendezvous_proto::{
         register_pk_response::Result as Answer, rendezvous_message::Union, HealthCheck,
         RendezvousMessage,
@@ -16,9 +17,36 @@ use hbb_common::{
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-/// After how many health checks that don't come back the one address that
-/// answers is taken.
+/// After how many registrations without a health check that comes back the
+/// one address that answers is taken.
 const QUESTIONS: u32 = 3;
+
+/// How many further addresses of the server count at the same time.
+const FURTHER: usize = 4;
+
+/// After how long without a message a further address no longer counts: four
+/// registrations. The next message from there asks for it again.
+const FORGOTTEN: Duration = Duration::from_secs(60);
+
+/// The time from one question to the next, less than a registration waits
+/// for its answer.
+const ASK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How many health checks a question has. A server that answers from two
+/// addresses in turn sends them back from both.
+const CHECKS: usize = 2;
+
+/// How long a health check may take to come back. Up to three questions are
+/// open at the same time: a new one doesn't end those before it.
+const WORD_TIME: Duration = Duration::from_secs(5);
+
+/// How many messages from unknown addresses are kept until the health check
+/// comes back, how many of them from one address, how large each may be, and
+/// for how long.
+const KEPT: usize = 4;
+const KEPT_OF_ONE: usize = 2;
+const KEPT_SIZE: u64 = 4096;
+const KEPT_TIME: Duration = Duration::from_secs(3);
 
 /// How many RegisterPks in a row a server that can't be asked over TCP turns
 /// down before this device takes another ID.
@@ -36,18 +64,55 @@ fn same(a: &TargetAddr, b: &TargetAddr) -> bool {
     }
 }
 
+/// Whether it is a message the ID server sends a device on its own or in
+/// answer to a registration.
+fn is_for_a_device(msg: &RendezvousMessage) -> bool {
+    matches!(
+        msg.union,
+        Some(
+            Union::RegisterPeerResponse(_)
+                | Union::RegisterPkResponse(_)
+                | Union::PunchHole(_)
+                | Union::RequestRelay(_)
+                | Union::FetchLocalAddr(_)
+                | Union::PeerDiscovery(_)
+                | Union::NdHeartbeatNow(_)
+        )
+    )
+}
+
+/// What a message leads to.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Next {
+    /// These are the ID server's: the message itself, or the ones kept from
+    /// an address that has just sent a health check back. Often none.
+    Handle(Vec<RendezvousMessage>),
+    /// These health checks go to the server's address.
+    Ask(Vec<RendezvousMessage>),
+}
+
 /// The addresses the ID server answers from, on one socket.
 pub(crate) struct Replies {
     server: TargetAddr<'static>,
     /// Whether anything came from there on this socket.
     server_spoke: bool,
-    /// Another address of the server, and whether the health check found it.
-    also: Option<(TargetAddr<'static>, bool)>,
-    /// Further addresses that answered registrations since the last question.
+    /// Its further addresses, found by a health check, and when each was
+    /// heard last.
+    further: Vec<(TargetAddr<'static>, Instant)>,
+    /// The one address that answers when no health check comes back.
+    only: Option<TargetAddr<'static>>,
+    /// Unknown addresses that answered registrations since the last one that
+    /// no known address answered.
     others: Vec<TargetAddr<'static>>,
-    /// The word of the last question; empty without one.
-    word: String,
+    /// How many registrations in a row only unknown addresses answered.
     questions: u32,
+    /// The words of the last questions that haven't come back, and when each
+    /// was sent.
+    words: Vec<(String, Instant)>,
+    asked: Option<Instant>,
+    /// Messages from unknown addresses. Nothing is done with them unless
+    /// their address turns out to be the server's.
+    kept: Vec<(TargetAddr<'static>, RendezvousMessage, Instant)>,
 }
 
 impl Replies {
@@ -55,66 +120,133 @@ impl Replies {
         Self {
             server: server.to_owned(),
             server_spoke: false,
-            also: None,
+            further: Vec::new(),
+            only: None,
             others: Vec::new(),
-            word: String::new(),
             questions: 0,
+            words: Vec::new(),
+            asked: None,
+            kept: Vec::new(),
         }
     }
 
-    /// Whether `msg` from `from` is the ID server's.
-    pub(crate) fn count(&mut self, from: &TargetAddr, msg: &RendezvousMessage) -> bool {
+    /// Takes `msg`, which came from `from`.
+    pub(crate) fn take(&mut self, from: &TargetAddr, msg: RendezvousMessage, now: Instant) -> Next {
+        self.further
+            .retain(|(_, heard)| now.duration_since(*heard) < FORGOTTEN);
+        self.kept
+            .retain(|(_, _, came)| now.duration_since(*came) < KEPT_TIME);
+        self.words
+            .retain(|(_, sent)| now.duration_since(*sent) < WORD_TIME);
+        let word = match &msg.union {
+            Some(Union::Hc(hc)) => self.words.iter().position(|(word, _)| *word == hc.token),
+            _ => None,
+        };
+        // Each word counts once
+        let came_back = word.map(|i| self.words.remove(i)).is_some();
+        // A message from the server's own address ends the questions, but not
+        // a health check that comes back: the second one can still come from
+        // another address
+        if !came_back && same(from, &self.server) {
+            self.words.clear();
+        }
+        if self.is_known(from, now) {
+            self.answered();
+            return Next::Handle(vec![msg]);
+        }
+        if came_back {
+            return Next::Handle(self.found(from, now));
+        }
+        if !is_for_a_device(&msg) {
+            log::debug!("A message came from {from:?}, another address than the ID server's");
+            return Next::Handle(Vec::new());
+        }
+        if let Some(Union::RegisterPeerResponse(_) | Union::RegisterPkResponse(_)) = &msg.union {
+            // Only a single one is taken, so two are enough
+            if self.others.len() < 2 && !self.others.iter().any(|other| same(from, other)) {
+                self.others.push(from.to_owned());
+            }
+        }
+        hbb_common::throttled_log!(
+            Duration::from_secs(60),
+            warn,
+            "A message came from {:?}, another address than the ID server's",
+            from
+        );
+        let theirs = self.kept.iter().filter(|(sender, _, _)| same(from, sender));
+        if theirs.count() < KEPT_OF_ONE && self.kept.len() < KEPT && msg.compute_size() <= KEPT_SIZE
+        {
+            self.kept.push((from.to_owned(), msg, now));
+        }
+        Next::Ask(self.ask(now))
+    }
+
+    /// Whether `from` is known as the server's. Notes that it was heard.
+    fn is_known(&mut self, from: &TargetAddr, now: Instant) -> bool {
         if same(from, &self.server) {
             self.server_spoke = true;
-            if matches!(self.also, Some((_, false))) {
-                self.also = None;
-            }
-            self.answered();
-            return true;
+        } else if let Some((_, heard)) = self.further.iter_mut().find(|(f, _)| same(from, f)) {
+            *heard = now;
+        } else {
+            return self.only.as_ref().map_or(false, |only| same(from, only));
         }
-        if self
-            .also
-            .as_ref()
-            .map_or(false, |(also, _)| same(from, also))
-        {
-            self.answered();
-            return true;
-        }
-        match &msg.union {
-            Some(Union::Hc(hc)) if !self.word.is_empty() && hc.token == self.word => {
-                log::info!("The ID server {:?} answers from {from:?}", self.server);
-                self.also = Some((from.to_owned(), true));
-                self.answered();
-            }
-            Some(Union::RegisterPeerResponse(_) | Union::RegisterPkResponse(_)) => {
-                // Only a single one is taken, so two are enough
-                if self.others.len() < 2 && !self.others.iter().any(|other| same(from, other)) {
-                    self.others.push(from.to_owned());
-                }
-                hbb_common::throttled_log!(
-                    Duration::from_secs(60),
-                    warn,
-                    "An answer came from {:?}, another address than the ID server's",
-                    from
-                );
-            }
-            _ => log::debug!("A message came from {from:?}, another address than the ID server's"),
-        }
-        false
+        // An address the server is known to have goes first
+        self.only = None;
+        true
     }
 
     fn answered(&mut self) {
         self.others.clear();
-        self.word.clear();
         self.questions = 0;
     }
 
-    /// After a registration that the server's address didn't answer: the
-    /// health check to send there, when another address did.
-    pub(crate) fn question(&mut self) -> Option<RendezvousMessage> {
+    /// A health check came back from `from`, which wasn't known: the messages
+    /// kept from there. One that was heard lately never makes room for it.
+    fn found(&mut self, from: &TargetAddr, now: Instant) -> Vec<RendezvousMessage> {
+        if self.further.len() >= FURTHER {
+            return Vec::new();
+        }
+        log::info!("The ID server {:?} answers from {from:?}", self.server);
+        self.further.push((from.to_owned(), now));
+        self.only = None;
+        self.answered();
+        let (theirs, kept) = std::mem::take(&mut self.kept)
+            .into_iter()
+            .partition(|(sender, _, _)| same(from, sender));
+        self.kept = kept;
+        Vec::from_iter(theirs.into_iter().map(|(_, msg, _)| msg))
+    }
+
+    /// The health checks for the server's address, each with a word of its
+    /// own. None when some went there just before.
+    fn ask(&mut self, now: Instant) -> Vec<RendezvousMessage> {
+        if self
+            .asked
+            .map_or(false, |asked| now.duration_since(asked) < ASK_INTERVAL)
+        {
+            return Vec::new();
+        }
+        self.asked = Some(now);
+        let words: [String; CHECKS] = std::array::from_fn(|_| Uuid::new_v4().to_string());
+        self.words
+            .extend(words.iter().map(|word| (word.clone(), now)));
+        let check = |token| {
+            let mut msg = RendezvousMessage::new();
+            msg.set_hc(HealthCheck {
+                token,
+                ..Default::default()
+            });
+            msg
+        };
+        words.map(check).into()
+    }
+
+    /// After a registration that no known address answered: the health
+    /// checks to send to the server's address, when another one did.
+    pub(crate) fn unanswered(&mut self, now: Instant) -> Vec<RendezvousMessage> {
         let others = std::mem::take(&mut self.others);
         if others.is_empty() {
-            return None;
+            return Vec::new();
         }
         if let (true, false, [one]) = (
             self.questions >= QUESTIONS,
@@ -125,18 +257,12 @@ impl Replies {
                 "The ID server {:?} doesn't answer from its own address, {one:?} is used",
                 self.server
             );
-            self.also = Some((one.to_owned(), false));
+            self.only = Some(one.to_owned());
             self.answered();
-            return None;
+            return Vec::new();
         }
         self.questions += 1;
-        self.word = Uuid::new_v4().to_string();
-        let mut msg = RendezvousMessage::new();
-        msg.set_hc(HealthCheck {
-            token: self.word.clone(),
-            ..Default::default()
-        });
-        Some(msg)
+        self.ask(now)
     }
 }
 
@@ -220,7 +346,7 @@ pub(crate) fn has_new_id(old: Answer, new: Answer) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hbb_common::IntoTargetAddr;
+    use hbb_common::{rendezvous_proto::RequestRelay, IntoTargetAddr};
 
     fn addr(s: &str) -> TargetAddr<'static> {
         let addr: std::net::SocketAddr = s.parse().unwrap();
@@ -238,9 +364,35 @@ mod tests {
         message(Union::RegisterPeerResponse(Default::default()))
     }
 
+    /// Whether `msg` from `from` counts at `now`.
+    fn handled(
+        replies: &mut Replies,
+        from: &TargetAddr,
+        msg: &RendezvousMessage,
+        now: Instant,
+    ) -> bool {
+        replies.take(from, msg.clone(), now) == Next::Handle(vec![msg.clone()])
+    }
+
+    /// The health checks a message from an unknown address leads to.
+    fn asked(replies: &mut Replies, from: &TargetAddr, now: Instant) -> Vec<RendezvousMessage> {
+        match replies.take(from, call(0), now) {
+            Next::Ask(checks) => checks,
+            next => panic!("{from:?} is known: {next:?}"),
+        }
+    }
+
+    /// A caller's request, told apart by `n`.
+    fn call(n: usize) -> RendezvousMessage {
+        message(Union::RequestRelay(RequestRelay {
+            uuid: n.to_string(),
+            ..Default::default()
+        }))
+    }
+
     #[test]
     fn messages_count_by_their_address() {
-        let server = addr("192.0.2.1:21116");
+        let (server, now) = (addr("192.0.2.1:21116"), Instant::now());
         let mut replies = Replies::new(&server);
         for union in [
             Union::RegisterPeerResponse(Default::default()),
@@ -253,9 +405,12 @@ mod tests {
             Union::Hc(Default::default()),
         ] {
             let msg = message(union);
-            assert!(replies.count(&server, &msg));
+            assert!(handled(&mut replies, &server, &msg, now));
             for other in ["192.0.2.1:21117", "192.0.2.2:21116", "[2001:db8::1]:21116"] {
-                assert!(!replies.count(&addr(other), &msg), "{other}: {msg:?}");
+                assert!(
+                    !handled(&mut replies, &addr(other), &msg, now),
+                    "{other}: {msg:?}"
+                );
             }
         }
     }
@@ -274,59 +429,223 @@ mod tests {
     }
 
     #[test]
-    fn the_health_check_finds_the_servers_other_address() {
-        let (server, second) = (addr("192.0.2.1:21116"), addr("198.51.100.1:21116"));
-        let mut replies = Replies::new(&server);
-        assert!(replies.question().is_none(), "no other address answered");
-        assert!(!replies.count(&second, &answer()));
-        let question = replies.question().expect("another address answered");
+    fn a_health_check_finds_the_servers_new_address() {
+        let (server, new) = (addr("192.0.2.1:21116"), addr("198.51.100.1:21116"));
+        let (mut replies, now) = (Replies::new(&server), Instant::now());
+        assert!(handled(&mut replies, &server, &answer(), now));
+        // The server's answers change to another address: it is asked at once
+        let Next::Ask(checks) = replies.take(&new, call(1), now) else {
+            panic!("the address isn't known")
+        };
+        assert_eq!(checks.len(), CHECKS);
+        assert_eq!(replies.take(&new, call(2), now), Next::Ask(Vec::new()));
         // One without the word isn't the answer
-        assert!(!replies.count(&second, &message(Union::Hc(Default::default()))));
-        assert!(!replies.count(&second, &answer()));
-        // The server sends the question back
-        assert!(!replies.count(&second, &question));
-        assert!(replies.count(&second, &answer()));
-        assert!(replies.count(&server, &answer()));
-        // The word counts once
-        assert!(!replies.count(&addr("198.51.100.9:21116"), &question));
-        assert!(!replies.count(&addr("198.51.100.9:21116"), &answer()));
+        let without = message(Union::Hc(Default::default()));
+        assert_eq!(replies.take(&new, without, now), Next::Handle(Vec::new()));
+        // The server sends the question back: nothing got lost
+        assert_eq!(
+            replies.take(&new, checks[0].clone(), now),
+            Next::Handle(vec![call(1), call(2)])
+        );
+        assert!(handled(&mut replies, &new, &answer(), now));
+        // Each word counts once
+        let nobody = addr("198.51.100.9:21116");
+        assert_eq!(
+            replies.take(&nobody, checks[0].clone(), now),
+            Next::Handle(Vec::new())
+        );
+        assert!(!handled(&mut replies, &nobody, &answer(), now));
+        assert!(handled(&mut replies, &server, &answer(), now));
+    }
+
+    #[test]
+    fn a_health_check_has_a_few_seconds_to_come_back() {
+        let (server, one) = (addr("192.0.2.1:21116"), addr("198.51.100.1:21116"));
+        let (other, start) = (addr("198.51.100.2:21116"), Instant::now());
+        // Whether the address counts when the health check comes back after
+        // `time`, with `between` in between
+        let found_after = |time: Duration, between: &dyn Fn(&mut Replies)| {
+            let mut replies = Replies::new(&server);
+            let checks = asked(&mut replies, &one, start);
+            between(&mut replies);
+            replies.take(&one, checks[0].clone(), start + time);
+            handled(&mut replies, &one, &answer(), start + time)
+        };
+        let (soon, second) = (WORD_TIME - Duration::from_millis(1), Duration::from_secs(1));
+        assert!(found_after(soon, &|_| ()));
+        assert!(!found_after(WORD_TIME, &|_| ()));
+        // Questions about another address don't end it
+        assert!(found_after(soon, &|replies| {
+            for n in 1..=2 {
+                let checks = asked(replies, &other, start + ASK_INTERVAL * n);
+                assert_eq!(checks.len(), CHECKS);
+            }
+        }));
+        // The server's own address does
+        assert!(!found_after(second, &|replies| {
+            assert!(handled(replies, &server, &answer(), start));
+        }));
+    }
+
+    #[test]
+    fn answers_from_two_addresses_in_turn_all_count() {
+        let (server, now) = (addr("192.0.2.1:21116"), Instant::now());
+        let (one, two) = (addr("198.51.100.1:21116"), addr("198.51.100.2:21116"));
+        for (one, two) in [(&one, &two), (&one, &server)] {
+            let mut replies = Replies::new(&server);
+            let checks = asked(&mut replies, one, now);
+            // The health checks come back in turn as well
+            for (from, check) in [two, one].into_iter().zip(checks) {
+                replies.take(from, check, now);
+            }
+            for n in 0..10 {
+                let from = [one, two][n % 2];
+                let now = now + Duration::from_secs(15) * n as u32;
+                assert!(handled(&mut replies, from, &call(n), now), "{from:?} {n}");
+            }
+        }
+    }
+
+    /// Makes `from` one of the server's addresses.
+    fn find(replies: &mut Replies, from: &TargetAddr, now: Instant) {
+        let checks = asked(replies, from, now);
+        assert_eq!(
+            replies.take(from, checks[0].clone(), now),
+            Next::Handle(vec![call(0)])
+        );
+    }
+
+    #[test]
+    fn an_unknown_address_gets_nothing_through() {
+        let start = Instant::now();
+        let (known, stranger) = (addr("198.51.100.1:21116"), addr("203.0.113.9:21116"));
+        let mut replies = Replies::new(&addr("192.0.2.1:21116"));
+        find(&mut replies, &known, start);
+        let mut questions = 0;
+        for i in 1..=1200 {
+            let now = start + Duration::from_millis(100) * i;
+            let check = message(Union::Hc(HealthCheck {
+                token: Uuid::new_v4().to_string(),
+                ..Default::default()
+            }));
+            // From one address, and from another one each time
+            let changing = addr(&format!("203.0.113.10:{}", 1024 + i));
+            for from in [&stranger, &changing] {
+                for msg in [call(1), answer(), check.clone()] {
+                    match replies.take(from, msg, now) {
+                        Next::Handle(msgs) => assert_eq!(msgs, Vec::new()),
+                        Next::Ask(checks) => questions += checks.len() / CHECKS,
+                    }
+                }
+            }
+            assert!(replies.kept.len() <= KEPT && replies.words.len() <= 3 * CHECKS);
+            if i % 150 == 0 {
+                assert!(handled(&mut replies, &known, &answer(), now), "{i}");
+            }
+        }
+        assert!(questions <= 60, "{questions} questions in two minutes");
+    }
+
+    #[test]
+    fn a_new_address_pushes_none_out_that_still_answers() {
+        let start = Instant::now();
+        let mut replies = Replies::new(&addr("192.0.2.1:21116"));
+        let known: Vec<_> = (1..=FURTHER)
+            .map(|i| addr(&format!("198.51.100.{i}:21116")))
+            .collect();
+        for (i, from) in known.iter().enumerate() {
+            find(&mut replies, from, start + ASK_INTERVAL * i as u32);
+        }
+        let new = addr("198.51.100.9:21116");
+        let now = start + Duration::from_secs(30);
+        let checks = asked(&mut replies, &new, now);
+        assert_eq!(
+            replies.take(&new, checks[0].clone(), now),
+            Next::Handle(Vec::new())
+        );
+        assert!(!handled(&mut replies, &new, &answer(), now));
+        for from in &known {
+            assert!(handled(&mut replies, from, &answer(), now), "{from:?}");
+        }
+        // All but the first are heard again, then there is room
+        for from in &known[1..] {
+            assert!(handled(&mut replies, from, &answer(), now + FORGOTTEN / 2));
+        }
+        find(&mut replies, &new, now + FORGOTTEN);
+    }
+
+    #[test]
+    fn what_is_kept_is_small_and_forgotten_soon() {
+        let (mut replies, now) = (Replies::new(&addr("192.0.2.1:21116")), Instant::now());
+        let from = addr("198.51.100.1:21116");
+        let large = message(Union::RequestRelay(RequestRelay {
+            uuid: "x".repeat(KEPT_SIZE as usize),
+            ..Default::default()
+        }));
+        let checks = asked(&mut replies, &from, now);
+        replies.take(&from, large, now);
+        // Those of one address leave room for another's
+        let (other, later) = (addr("203.0.113.9:21116"), now + Duration::from_secs(1));
+        for n in 0..10 {
+            replies.take(&other, call(n), later);
+        }
+        for n in 1..10 {
+            replies.take(&from, call(n), later);
+        }
+        // The first one is too old by then
+        assert_eq!(
+            replies.take(&from, checks[0].clone(), now + KEPT_TIME),
+            Next::Handle(vec![call(1)])
+        );
+        // An address the server gave up doesn't stay
+        assert!(handled(&mut replies, &from, &answer(), now + FORGOTTEN));
+        assert!(!handled(
+            &mut replies,
+            &from,
+            &answer(),
+            now + FORGOTTEN * 2
+        ));
     }
 
     /// A registration without the server's answer and with those of
     /// `others`: whether the server is asked something.
-    fn round(replies: &mut Replies, others: &[&TargetAddr]) -> bool {
+    fn round(replies: &mut Replies, now: &mut Instant, others: &[&TargetAddr]) -> bool {
         for other in others {
-            replies.count(other, &answer());
+            replies.take(other, answer(), *now);
         }
-        replies.question().is_some()
+        *now += Duration::from_secs(3);
+        !replies.unanswered(*now).is_empty()
     }
 
     /// Whether a message from `from` counts.
-    fn counts(replies: &mut Replies, from: &TargetAddr) -> bool {
-        replies.count(from, &message(Union::RequestRelay(Default::default())))
+    fn counts(replies: &mut Replies, now: Instant, from: &TargetAddr) -> bool {
+        handled(replies, from, &call(0), now)
     }
 
     #[test]
     fn without_a_health_check_the_one_address_that_answers_counts() {
         let server = addr("192.0.2.1:21116");
         let (one, two) = (addr("198.51.100.1:21116"), addr("198.51.100.2:21116"));
-        let mut replies = Replies::new(&server);
+        let (mut replies, now) = (Replies::new(&server), &mut Instant::now());
         for _ in 0..QUESTIONS {
-            assert!(!round(&mut replies, &[]), "nobody answers, nothing to ask");
-            assert!(round(&mut replies, &[&one]));
-            assert!(!counts(&mut replies, &one));
+            assert!(
+                !round(&mut replies, now, &[]),
+                "nobody answers, nothing to ask"
+            );
+            assert!(round(&mut replies, now, &[&one]));
+            assert!(!counts(&mut replies, *now, &one));
         }
         // Not while two answer
-        assert!(round(&mut replies, &[&one, &two]));
-        assert!(!counts(&mut replies, &one));
-        assert!(!round(&mut replies, &[&one, &one]));
-        assert!(counts(&mut replies, &one) && !counts(&mut replies, &two));
+        assert!(round(&mut replies, now, &[&one, &two]));
+        assert!(!counts(&mut replies, *now, &one));
+        assert!(!round(&mut replies, now, &[&one, &one]));
+        assert!(counts(&mut replies, *now, &one) && !counts(&mut replies, *now, &two));
         // The server's own address goes first
-        assert!(counts(&mut replies, &server));
+        assert!(counts(&mut replies, *now, &server));
         for _ in 0..QUESTIONS + 3 {
-            assert!(round(&mut replies, &[&one]));
+            assert!(round(&mut replies, now, &[&one]));
         }
-        assert!(!counts(&mut replies, &one));
+        assert!(!counts(&mut replies, *now, &one));
     }
 
     #[test]

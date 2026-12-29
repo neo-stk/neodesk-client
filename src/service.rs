@@ -16,10 +16,12 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--agent") {
         std::process::exit(librustdesk::platform::macos::run_agent());
     }
-    // The install takes over a person's settings, before anything reads them
-    if let [_, take, file] = args.as_slice() {
-        if take == "--take-settings" {
-            if let Err(err) = librustdesk::platform::macos::settings_import::take(std::path::Path::new(file)) {
+    // The install takes over a person's profile, before anything reads it
+    if let [_, take, key, settings, new @ ..] = args.as_slice() {
+        let new_install = matches!(new, [new] if new == "--new-install");
+        if take == "--take-settings" && (new.is_empty() || new_install) {
+            let [key, settings] = [key, settings].map(std::path::Path::new);
+            if let Err(err) = librustdesk::platform::settings_import::take(key, settings, new_install) {
                 eprintln!("Failed to take over the settings: {err}");
                 std::process::exit(1);
             }

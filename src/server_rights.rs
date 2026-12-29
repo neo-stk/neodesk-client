@@ -249,7 +249,7 @@ pub fn note_import(by_administrator: bool) {
 /// profile that has `noted` about it in [`OPTION`]: on an administrator's
 /// profile, unless it only joined the server by an invite. A profile from
 /// before this version has no note.
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub fn import_allows(by_administrator: bool, noted: &str, key: &str) -> bool {
     by_administrator && (noted.trim().is_empty() || is_granted(noted, key))
 }

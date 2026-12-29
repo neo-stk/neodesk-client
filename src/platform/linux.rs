@@ -2123,6 +2123,23 @@ fn is_logon_screen_props(props: &str, login_account: impl FnOnce() -> bool) -> b
 }
 
 #[cfg(test)]
+mod administrator_tests {
+    use super::is_administrator;
+
+    #[test]
+    fn an_administrator_is_root_or_in_sudo_or_wheel() {
+        assert!(is_administrator(0));
+        // An account the system doesn't know
+        assert!(!is_administrator(4_000_000_123));
+        let uid = nix::unistd::getuid();
+        let groups = std::process::Command::new("id").args(["-Gn", &uid.to_string()]).output().unwrap();
+        let groups = String::from_utf8_lossy(&groups.stdout).into_owned();
+        let member = groups.split_whitespace().any(|name| name == "sudo" || name == "wheel");
+        assert_eq!(is_administrator(uid.as_raw()), uid.is_root() || member, "{groups}");
+    }
+}
+
+#[cfg(test)]
 mod logon_screen_tests {
     use super::is_logon_screen_props;
 
@@ -2150,6 +2167,28 @@ mod logon_screen_tests {
 
 pub fn is_root() -> bool {
     crate::username() == "root"
+}
+
+/// Whether the account `uid` is an administrator of this computer: root, or a
+/// member of sudo or wheel. The account's primary group and the groups of a
+/// directory (LDAP, SSSD) count. An account or a group that can't be read is no
+/// administrator.
+pub(crate) fn is_administrator(uid: u32) -> bool {
+    use nix::unistd::{getgrouplist, Group, Uid, User};
+    if uid == 0 {
+        return true;
+    }
+    let groups = || {
+        let user = User::from_uid(Uid::from_raw(uid)).ok()??;
+        getgrouplist(&std::ffi::CString::new(user.name).ok()?, user.gid).ok()
+    };
+    let Some(groups) = groups() else {
+        log::warn!("The groups of the account {uid} can't be read: it counts as no administrator");
+        return false;
+    };
+    ["sudo", "wheel"]
+        .iter()
+        .any(|name| matches!(Group::from_name(name), Ok(Some(group)) if groups.contains(&group.gid)))
 }
 
 fn is_opensuse() -> bool {
@@ -3705,17 +3744,15 @@ fn switch_service(stop: bool) -> String {
         .unwrap_or_default();
     Config::set_option("stop-service".into(), if stop { "Y" } else { "" }.into());
     if !stop && !home.is_empty() && home != "/root" {
-        let app_name_lower = crate::get_app_name().to_lowercase();
-        let app_name0 = crate::get_app_name();
-        let config_subdir = format!(".config/{}", app_name_lower);
-
-        // SECURITY: Quote all paths to prevent shell injection from paths containing
-        // spaces, semicolons, or other special characters.
-        let src1 = shell_quote(&format!("{}/{}/{}.toml", home, config_subdir, app_name0));
-        let src2 = shell_quote(&format!("{}/{}/{}2.toml", home, config_subdir, app_name0));
-        let dst = shell_quote(&format!("/root/{}/", config_subdir));
-
-        format!("umask 077; mkdir -p {dst}; cp -n {src1} {dst}; cp -n {src2} {dst};")
+        // Root takes the profile over itself (settings_import.rs)
+        let folder = super::settings_import::folder_in(Path::new(&home));
+        let folder = shell_quote(&folder.to_string_lossy());
+        format!(
+            "/usr/bin/{} {} {folder} {} || echo 'The settings of this account were not taken over' >&2;",
+            crate::get_exe_name(),
+            super::settings_import::TAKE_ARG,
+            nix::unistd::getuid()
+        )
     } else {
         "".to_owned()
     }
@@ -3750,11 +3787,11 @@ pub fn install_service() -> bool {
         return false;
     }
     log::info!("Installing service...");
+    let note = super::settings_import::before_install();
     let cp = switch_service(false);
     let app_name = crate::get_exe_name();
-    if !run_cmds_privileged(&format!(
-        "{cp} systemctl enable {app_name}; systemctl start {app_name};"
-    )) {
+    let cmds = format!("{cp} systemctl enable {app_name}; systemctl start {app_name};");
+    if crate::platform::gtk_sudo::run_with_note(vec![&cmds], note.as_deref()).is_err() {
         Config::set_option("stop-service".into(), "Y".into());
     }
     true

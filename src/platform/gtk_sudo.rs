@@ -6,7 +6,7 @@ use gtk::{glib, prelude::*};
 use hbb_common::{
     anyhow::{bail, Error},
     log,
-    platform::linux::CMD_SH,
+    platform::linux::{shell_quote, CMD_SH},
     ResultType,
 };
 use nix::{
@@ -39,13 +39,25 @@ enum Message {
     Exit(i32),
 }
 
+/// Runs `cmds` as root after the person approved it. Joined with spaces, they are
+/// one line for the shell, which the caller has quoted already.
 pub fn run(cmds: Vec<&str>) -> ResultType<()> {
+    run_with_note(cmds, None)
+}
+
+/// The argument with the note of [`run_with_note`].
+const NOTE_ARG: &str = "--note=";
+
+/// [`run`], with a note above the question for the password.
+pub fn run_with_note(cmds: Vec<&str>, note: Option<&str>) -> ResultType<()> {
     // rustdesk service kill `rustdesk --` processes
     let second_arg = std::env::args().nth(1).unwrap_or_default();
     let cmd_mode =
         second_arg.starts_with("--") && second_arg != "--tray" && second_arg != "--no-server";
     let mod_arg = if cmd_mode { "cmd" } else { "gui" };
     let mut args = vec!["-gtk-sudo", mod_arg];
+    let note = note.map(|note| format!("{NOTE_ARG}{note}"));
+    args.extend(note.as_deref());
     args.append(&mut cmds.clone());
     let mut child = crate::run_me(args)?;
     let exit_status = child.wait()?;
@@ -61,11 +73,18 @@ pub fn exec() {
     for arg in std::env::args().skip(3) {
         args.push(arg);
     }
+    let note = args.first().and_then(|arg| arg.strip_prefix(NOTE_ARG)).map(str::to_owned);
+    if note.is_some() {
+        args.remove(0);
+    }
     let cmd_mode = std::env::args().nth(2) == Some("cmd".to_string());
     if cmd_mode {
+        if let Some(note) = note {
+            println!("{note}");
+        }
         cmd(args);
     } else {
-        ui(args);
+        ui(args, note);
     }
 }
 
@@ -93,7 +112,7 @@ fn cmd(args: Vec<String>) {
     }
 }
 
-fn ui(args: Vec<String>) {
+fn ui(args: Vec<String>, note: Option<String>) {
     // https://docs.gtk.org/gtk4/ctor.Application.new.html
     // https://docs.gtk.org/gio/type_func.Application.id_is_valid.html
     let application = gtk::Application::new(None, Default::default());
@@ -115,6 +134,7 @@ fn ui(args: Vec<String>) {
         let tx_from_ui = tx_from_ui_clone.clone();
         let last_password = Arc::new(Mutex::new(String::new()));
         let username = username_clone.clone();
+        let note = note.clone();
 
         glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
             if let Ok(msg) = rx_to_ui.lock().unwrap().try_recv() {
@@ -122,7 +142,7 @@ fn ui(args: Vec<String>) {
                     Message::PasswordPrompt((err_msg, show_edit)) => {
                         let last_pwd = last_password.lock().unwrap().clone();
                         let username = username.lock().unwrap().clone();
-                        if let Some((username, password)) = password_prompt(&username, &last_pwd, &err_msg, show_edit) {
+                        if let Some((username, password)) = password_prompt(&username, &last_pwd, &err_msg, show_edit, note.as_deref()) {
                                 *last_password.lock().unwrap() = password.clone();
                                 if let Err(e) = tx_from_ui
                                     .lock()
@@ -477,17 +497,8 @@ fn child(su_user: Option<String>, args: Vec<String>) -> ResultType<()> {
     params.push(CMD_SH.to_string());
     params.push("-c".to_string());
 
-    let command = args
-        .iter()
-        .map(|s| {
-            if su_user.is_some() {
-                s.to_string()
-            } else {
-                quote_shell_arg(s, true)
-            }
-        })
-        .collect::<Vec<String>>()
-        .join(" ");
+    // The arguments are a shell line already, see `run`
+    let command = args.join(" ");
     let mut command = if bsd {
         let lc = match std::env::var("LC_ALL") {
             Ok(lc_all) => {
@@ -508,7 +519,8 @@ fn child(su_user: Option<String>, args: Vec<String>) -> ResultType<()> {
         command.to_string()
     };
     if su_user.is_some() {
-        command = format!("'{}'", quote_shell_arg(&command, false));
+        // One word for the shell of `su`
+        command = shell_quote(&command);
     }
     params.push(command);
     std::env::set_var("LC_ALL", "C");
@@ -594,6 +606,7 @@ fn password_prompt(
     last_password: &str,
     err: &str,
     show_edit: bool,
+    note: Option<&str>,
 ) -> Option<(String, String)> {
     let dialog = gtk::Dialog::builder()
         .title(crate::get_app_name())
@@ -608,6 +621,12 @@ fn password_prompt(
         .margin_top(10)
         .build();
     content_area.add(&label);
+
+    if let Some(note) = note {
+        let note = gtk::Label::builder().label(note).wrap(true).max_width_chars(48).build();
+        note.set_justify(gtk::Justification::Center);
+        content_area.add(&note);
+    }
 
     let image = gtk::Image::from_icon_name(Some("avatar-default-symbolic"), gtk::IconSize::Dialog);
     image.set_margin_top(10);
@@ -759,19 +778,4 @@ fn error_dialog_and_exit(err_msg: &str, exit_code: i32) {
     dialog.run();
     dialog.close();
     std::process::exit(exit_code);
-}
-
-fn quote_shell_arg(arg: &str, add_splash_if_match: bool) -> String {
-    let mut rv = arg.to_string();
-    let re = hbb_common::regex::Regex::new("(\\s|[][!\"#$&'()*,;<=>?\\^`{}|~])");
-    let Ok(re) = re else {
-        return rv;
-    };
-    if re.is_match(arg) {
-        rv = rv.replace("'", "'\\''");
-        if add_splash_if_match {
-            rv = format!("'{}'", rv);
-        }
-    }
-    rv
 }

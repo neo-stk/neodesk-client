@@ -807,5 +807,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-cm-switch-title", "{} quer que controle o computador dele"),
         ("nd-cm-elevate-failed", "Não foi possível obter direitos de administrador. Tente novamente e escolha Sim quando o Windows perguntar."),
         ("nd-install-error-server-file", "Não é possível ler {}, o ficheiro com o servidor deste computador. Inicie o ficheiro de instalação como administrador."),
+        ("nd-install-locks-left", "A instalação não assumiu a palavra-passe permanente nem outras definições bloqueadas, porque só um administrador as pode definir. Defina-as novamente nas definições."),
+        ("nd-install-locks-2fa-left", "A instalação não assumiu a palavra-passe permanente, a autenticação de dois fatores nem outras definições bloqueadas, porque só um administrador as pode definir. Defina-as novamente nas definições."),
+        ("nd-install-proxy-stays", "A instalação não assume o proxy, um administrador define-o depois nas definições."),
+        ("nd-install-proxy-left", "O seu proxy não foi assumido. Um administrador pode introduzi-lo em Configurações > Server."),
+        ("nd-install-proxy-taken", "As ligações deste computador passam pelo proxy {}."),
     ].iter().cloned().collect();
 }

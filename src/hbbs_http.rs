@@ -12,6 +12,8 @@ pub mod neodesk;
 pub mod downloader;
 pub mod enrollment;
 mod http_client;
+#[cfg(test)]
+pub(crate) use http_client::tests::ran_in_own_process;
 pub mod pairing;
 pub mod pairing_proof;
 pub mod record_age;

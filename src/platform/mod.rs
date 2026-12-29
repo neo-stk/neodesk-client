@@ -25,11 +25,80 @@ pub mod person_session;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
-// Its tests run on Linux too
-#[cfg(all(test, target_os = "linux"))]
-#[allow(dead_code)]
-#[path = "macos/settings_import.rs"]
-mod settings_import;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod settings_import;
+
+/// Point this process at the config the root service keeps (root's own home,
+/// read from the account database) before anything reads the config. A
+/// settings command run as root must read and write the service's own
+/// settings, not those of a borrowed home (a `sudo` that keeps the person's
+/// `HOME`, or `sudo -E`), whether or not the service is running. Returns
+/// whether it found root's home and set it; the caller stops if it did not.
+/// Linux and macOS, where the root service keeps the settings.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn use_root_service_config_home() -> bool {
+    match root_service_home() {
+        Some(home) => {
+            std::env::set_var("HOME", home);
+            std::env::remove_var("XDG_CONFIG_HOME");
+            true
+        }
+        None => false,
+    }
+}
+
+/// Root's own home from the account database, not from `$HOME` (which a `sudo`
+/// may have left as the person's).
+#[cfg(target_os = "linux")]
+fn root_service_home() -> Option<std::path::PathBuf> {
+    hbb_common::platform::linux::get_home_dir_trusted()
+}
+
+#[cfg(target_os = "macos")]
+fn root_service_home() -> Option<std::path::PathBuf> {
+    macos::root_home_from_account_db()
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod root_home_tests {
+    /// With a borrowed `HOME` that holds a settings file of its own, the fix
+    /// points at root's own home from the account database: a change now falls
+    /// to a file under that home, and the borrowed file stays byte for byte the
+    /// same. The config files are guarded and the config-test lock is held, so
+    /// a parallel test doesn't see the moved `HOME`. The runner's own write and
+    /// read of the account file is left to the lab run (recorded in the PR);
+    /// here it is enough that the path moves off the borrowed home and the
+    /// borrowed file is untouched. No account home is a failure, not a pass.
+    #[test]
+    fn a_change_falls_to_roots_own_home_not_a_borrowed_one() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let account = super::root_service_home().expect("the test runner has an account home");
+
+        let before = std::env::var_os("HOME");
+        let foreign = std::env::temp_dir().join(format!("foreign-home-{}", std::process::id()));
+        std::env::set_var("HOME", &foreign);
+        let foreign_file = hbb_common::config::Config2::file();
+        std::fs::create_dir_all(foreign_file.parent().unwrap()).unwrap();
+        std::fs::write(&foreign_file, b"[options]\nkeep = 'yes'\n").unwrap();
+        let foreign_before = std::fs::read(&foreign_file).unwrap();
+
+        assert!(super::use_root_service_config_home(), "root's own home was found");
+        assert_ne!(std::env::var_os("HOME").as_deref(), Some(foreign.as_os_str()));
+        // A change would now fall to a file under root's own home.
+        let after_file = hbb_common::config::Config2::file();
+        assert!(after_file.starts_with(&account), "the config file is under root's own home");
+        assert!(!after_file.starts_with(&foreign), "no longer under the borrowed home");
+        // The borrowed home's file is untouched, byte for byte.
+        assert_eq!(std::fs::read(&foreign_file).unwrap(), foreign_before);
+
+        let _ = std::fs::remove_dir_all(&foreign);
+        match before {
+            Some(h) => std::env::set_var("HOME", h),
+            None => std::env::remove_var("HOME"),
+        }
+    }
+}
 
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "macos/bundle_layout.rs"]
