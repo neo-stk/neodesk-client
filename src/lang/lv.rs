@@ -1357,6 +1357,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-step-service", "Iestata servisu, kas startē kopā ar Windows"),
         ("nd-install-step-starting", "Startē NeoDesk"),
         ("nd-install-cancelled", "Windows nesaņēma atļauju, tāpēc nekas netika instalēts. Noklikšķiniet uz Instalēt un izvēlieties Jā, kad Windows jautā."),
+        ("nd-install-server-declined", "Nekas netika instalēts, jo serveris netika atļauts."),
         ("nd-install-lead-join-server", "Pēc instalēšanas šis dators pievienosies serverim {}. Pēc tam NeoDesk startēs kopā ar Windows."),
         ("nd-update-title", "Atjaunināt NeoDesk"),
         ("nd-update-lead", "Šajā datorā ir instalēts NeoDesk {}. Šis fails to atjaunina uz {}. Dators saglabā savu ID, atslēgu, paroli un iestatījumus."),

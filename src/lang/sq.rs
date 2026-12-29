@@ -1293,6 +1293,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-step-service", "Po konfigurohet shërbimi që niset me Windows"),
         ("nd-install-step-starting", "Po niset NeoDesk"),
         ("nd-install-cancelled", "Windows nuk mori leje, prandaj nuk u instalua asgjë. Klikoni Instalo dhe zgjidhni Po kur Windows pyet."),
+        ("nd-install-server-declined", "Nuk u instalua asgjë, sepse serveri nuk u lejua."),
         ("nd-install-lead-join-server", "Pas instalimit, ky kompjuter bashkohet me {}. Më pas NeoDesk niset bashkë me Windows."),
         ("nd-update-title", "Përditëso NeoDesk"),
         ("nd-update-lead", "Në këtë kompjuter është instaluar NeoDesk {}. Ky skedar e përditëson në {}. Kompjuteri e mban ID-në, çelësin, fjalëkalimin dhe cilësimet."),

@@ -39,13 +39,18 @@ use serde_json::{json, Value};
 #[cfg(not(windows))]
 pub const USAGE: &str = "NeoDesk Headless runs as a service and has no window.
 
-  sudo neodesk --join <invite link or code> [--shell-user <account>] [--allow-root-shell]
+  sudo neodesk --join <invite link or code> [--key <key> [--api <url>]] [--shell-user <account>] [--allow-root-shell]
       Join the server. The shell of terminal sessions runs as the account
       (default: the account that ran sudo). Root only with --shell-user root
-      or --allow-root-shell.
+      or --allow-root-shell. With a link and --key only a server with this key
+      counts; a script needs it for a server without HTTPS, and --api when the
+      server's API address is on another host than the link.
   sudo neodesk --enroll --server <host[:port]> --key <key> --token <token> [--api <url>] [--group <folder>]
       Join with an enrollment or rollout token from Devices, Add computers, Device tokens.
       Takes --shell-user and --allow-root-shell too.
+  sudo neodesk --allow-server
+                            Allow the joined server to open the shell and files. A join
+                            over HTTPS or with --key and --enroll do that already
   neodesk --get-id          Show this computer's NeoDesk ID
   sudo neodesk --password <password>
                             Set the device password, for servers whose policy asks for it
@@ -57,13 +62,19 @@ pub const USAGE: &str = "NeoDesk Headless runs as a service and has no window.
 pub const USAGE: &str = "NeoDesk Headless runs as a service and has no window. Run these in an
 elevated PowerShell, in the folder of neodesk.exe.
 
-  .\\neodesk.exe --join <invite link or code> [--shell-user <account>] [--allow-root-shell]
+  .\\neodesk.exe --join <invite link or code> [--key <key> [--api <url>]] [--shell-user <account>] [--allow-root-shell]
       Join the server. The shell of terminal sessions runs as the account,
       a local one (admin) or a domain one (CORP\\admin); default: the account
       of the prompt. SYSTEM only with --shell-user SYSTEM or --allow-root-shell.
+      With a link and --key only a server with this key counts; a script needs
+      it for a server without HTTPS, and --api when the server's API address is
+      on another host than the link.
   .\\neodesk.exe --enroll --server <host[:port]> --key <key> --token <token> [--api <url>] [--group <folder>]
       Join with an enrollment or rollout token from Devices, Add computers, Device tokens.
       Takes --shell-user and --allow-root-shell too.
+  .\\neodesk.exe --allow-server
+                            Allow the joined server to open the shell and files. A join
+                            over HTTPS or with --key and --enroll do that already
   .\\neodesk.exe --get-id     Show this computer's NeoDesk ID
   .\\neodesk.exe --password <password>
                             Set the device password, for servers whose policy asks for it

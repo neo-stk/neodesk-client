@@ -710,26 +710,20 @@ pub fn core_main() -> Option<CoreMainAction> {
                 };
                 #[cfg(not(target_os = "macos"))]
                 let shown = crate::server_rights::Shown::of(&crate::ipc::get_options());
-                let Some((shown, hosts)) = shown.and_then(|shown| shown.hosts().map(|hosts| (shown, hosts))) else {
-                    cli_refuse("This computer has no server to allow, or its address or key isn't a plain one. Check the server's address and key first.");
-                };
-                let confirmed = shown.confirmed();
-                println!("Server: {hosts}\nKey: {}", shown.key);
-                if !confirmed {
-                    println!("NeoDesk couldn't confirm over HTTPS that this server has this key.");
-                }
                 // The Server page starts this elevated: the administrator
                 // sees here which server it is, in a window that nobody
                 // without rights can answer
                 #[cfg(windows)]
-                if args.get(1).map(String::as_str) == Some("--ask")
-                    && !crate::platform::windows::ask_to_allow_server(&hosts, &shown.key, confirmed, None)
-                {
-                    std::process::exit(1);
-                }
-                match crate::ipc::command::hand_over(crate::ipc::command::Change::AllowServer(shown.to_text())) {
-                    Ok(_) => println!("Allowed. This server may run tasks with full rights on this computer."),
-                    Err(err) => cli_refuse(&err.to_string()),
+                let agreed = |hosts: &str, key: &str, confirmed: bool| {
+                    args.get(1).map(String::as_str) != Some("--ask")
+                        || crate::platform::windows::ask_to_allow_server(hosts, key, confirmed, None)
+                };
+                #[cfg(not(windows))]
+                let agreed = |_: &str, _: &str, _: bool| true;
+                match allow_server(shown, agreed) {
+                    Ok(true) => {}
+                    Ok(false) => std::process::exit(1),
+                    Err(err) => cli_refuse(&err),
                 }
             }
             return None;
@@ -1257,6 +1251,10 @@ pub(crate) fn is_root() -> bool {
 /// wherever the program lies, as in a container that holds nothing else.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn by_administrator() -> bool {
+    #[cfg(test)]
+    if TEST_ADMINISTRATOR.with(|cell| cell.get()) {
+        return true;
+    }
     is_administrators(
         is_root(),
         crate::platform::is_installed(),
@@ -1267,6 +1265,25 @@ pub(crate) fn by_administrator() -> bool {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn is_administrators(root: bool, installed: bool, headless: bool) -> bool {
     root && (installed || headless)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_ADMINISTRATOR: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
+
+/// Has an administrator give the commands of this thread's test, until the guard
+/// drops.
+#[cfg(test)]
+pub(crate) fn test_administrator() -> impl Drop {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_ADMINISTRATOR.with(|cell| cell.set(false));
+        }
+    }
+    TEST_ADMINISTRATOR.with(|cell| cell.set(true));
+    Reset
 }
 
 /// Whether an administrator's command reads or changes the settings of the
@@ -1350,6 +1367,31 @@ const CLI_NEEDS_ADMIN: &str = "Installation and administrative privileges requir
 fn cli_refuse(message: &str) -> ! {
     println!("{message}");
     std::process::exit(1);
+}
+
+/// Shows an administrator the server in `shown` with its key, and allows it
+/// when `agreed` says so for its hosts, its key and whether it proved the key.
+/// Err says why it can't be allowed.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn allow_server(
+    shown: Option<crate::server_rights::Shown>,
+    agreed: impl FnOnce(&str, &str, bool) -> bool,
+) -> Result<bool, String> {
+    let (shown, hosts) = shown
+        .and_then(|shown| shown.hosts().map(|hosts| (shown, hosts)))
+        .ok_or("This computer has no server to allow, or its address or key isn't a plain one. Check the server's address and key first.")?;
+    let confirmed = shown.confirmed();
+    println!("Server: {hosts}\nKey: {}", shown.key);
+    if !confirmed {
+        println!("NeoDesk couldn't confirm over HTTPS that this server has this key.");
+    }
+    if !agreed(&hosts, &shown.key, confirmed) {
+        return Ok(false);
+    }
+    crate::ipc::command::hand_over(crate::ipc::command::Change::AllowServer(shown.to_text()))
+        .map_err(|err| err.to_string())?;
+    println!("Allowed. This server may run tasks with full rights on this computer.");
+    Ok(true)
 }
 
 /// Hands a change to what runs or writes the file (ipc/command.rs), and says

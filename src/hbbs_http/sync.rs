@@ -1124,7 +1124,10 @@ fn strategy_option_locked(key: &str) -> bool {
     // person needs an administrator for
     if matches!(
         key,
-        crate::server_rights::OPTION | crate::server_rights::SET_KEY | crate::server_rights::PRESET_TAKEN
+        crate::server_rights::OPTION
+            | crate::server_rights::SET_KEY
+            | crate::server_rights::PRESET_TAKEN
+            | crate::server_rights::OVER_HTTP
     ) {
         return true;
     }
@@ -2055,6 +2058,7 @@ mod nudge_tests {
         assert!(strategy_option_locked(crate::onboard::unattended_off::OPTION));
         assert!(strategy_option_locked(crate::kx_minimum::OPTION));
         assert!(strategy_option_locked(crate::server_rights::OPTION));
+        assert!(strategy_option_locked(crate::server_rights::OVER_HTTP));
         assert!(strategy_option_locked(crate::kx_minimum::SERVER_OPTION));
     }
 

@@ -1293,6 +1293,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-step-service", "Nustatoma paslauga, kuri pasileidžia kartu su Windows"),
         ("nd-install-step-starting", "Paleidžiamas NeoDesk"),
         ("nd-install-cancelled", "Windows negavo leidimo, todėl niekas nebuvo įdiegta. Spustelėkite „Įdiegti“ ir pasirinkite „Taip“, kai Windows paklaus."),
+        ("nd-install-server-declined", "Niekas nebuvo įdiegta, nes serveris nebuvo leistas."),
         ("nd-install-lead-join-server", "Įdiegus šis kompiuteris bus prijungtas prie {}. Tada NeoDesk pasileis kartu su Windows."),
         ("nd-update-title", "Atnaujinti NeoDesk"),
         ("nd-update-lead", "Šiame kompiuteryje įdiegtas NeoDesk {}. Šis failas jį atnaujins į {}. Kompiuteris išsaugos savo ID, raktą, slaptažodį ir nustatymus."),

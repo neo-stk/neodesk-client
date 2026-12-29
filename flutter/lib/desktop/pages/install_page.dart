@@ -234,10 +234,12 @@ class _InstallPageBodyState extends State<_InstallPageBody>
       case 'failed':
         _progressTimer?.cancel();
         final updating = _installed != null;
-        error.value = p['cancelled'] == true
-            ? tr(updating ? 'nd-update-cancelled' : 'nd-install-cancelled')
-            : tr(updating ? 'nd-update-failed' : 'nd-install-failed',
-                [p['error'] ?? '']);
+        error.value = p['server_declined'] == true
+            ? tr('nd-install-server-declined')
+            : p['cancelled'] == true
+                ? tr(updating ? 'nd-update-cancelled' : 'nd-install-cancelled')
+                : tr(updating ? 'nd-update-failed' : 'nd-install-failed',
+                    [p['error'] ?? '']);
         showProgress.value = false;
         btnEnabled.value = true;
         break;

@@ -194,6 +194,8 @@ pub fn redeem_result(http_status: u16, answer: &Value) -> PairResult {
 pub struct Pairing {
     pub result: PairResult,
     pub options: Vec<(&'static str, String)>,
+    /// The answer came over HTTPS, with a certificate valid for its host.
+    pub vouched: bool,
     pub token: Option<String>,
     pub device_id: String,
     pub api: String,
@@ -204,6 +206,7 @@ impl Pairing {
         Self {
             result: PairResult::error(message),
             options: Vec::new(),
+            vouched: false,
             token: None,
             device_id: String::new(),
             api: String::new(),
@@ -268,6 +271,8 @@ pub async fn pair_with_code(server: &str, code: &str, device_id: String) -> Pair
             return Pairing::failed(MESSAGE_UNREACHABLE);
         }
     };
+    let vouched = [url.as_str(), resp.url().as_str()].iter().all(|url| url.starts_with("https://"))
+        && !hbb_common::config::allow_insecure_tls_fallback();
     let http_status = resp.status().as_u16();
     let text = resp.text().await.unwrap_or_default();
     let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -284,6 +289,7 @@ pub async fn pair_with_code(server: &str, code: &str, device_id: String) -> Pair
     }
     Pairing {
         options: option_changes(&answer, &target),
+        vouched,
         token: enrollment::answer_token(enrollment::redeem_enrollment(&answer)).map(str::to_owned),
         result,
         device_id,
@@ -296,6 +302,17 @@ async fn pair_with_code_blocking(server: String, code: String, device_id: String
     pair_with_code(&server, &code, device_id).await
 }
 
+/// The option that says how the server in the `options` of a pairing came: by its
+/// key, and without one by the key that stays, whose addresses are now from plain
+/// HTTP.
+fn way(options: &[(&'static str, String)], vouched: bool) -> Option<(&'static str, String)> {
+    match options.iter().find(|(name, _)| *name == keys::OPTION_KEY) {
+        Some((_, key)) => Some(crate::server_rights::way(key, vouched)),
+        None if vouched => None,
+        None => Some(crate::server_rights::way(&hbb_common::config::Config::get_option(keys::OPTION_KEY), false)),
+    }
+}
+
 /// Pairs with `code` and, when the server admitted the device, takes over its
 /// settings and keeps the enrollment status and device token. Runs outside
 /// any async runtime, because setting options goes to the service over IPC.
@@ -305,11 +322,10 @@ pub fn pair_and_apply(server: String, code: String) -> PairResult {
     let device_id = crate::ipc::get_id();
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let device_id = hbb_common::config::Config::get_id();
-    let pairing = pair_with_code_blocking(server, code, device_id);
+    let mut pairing = pair_with_code_blocking(server, code, device_id);
     if pairing.result.ok {
-        for (key, value) in pairing.options {
-            crate::ui_interface::set_option(key.to_owned(), value);
-        }
+        pairing.options.extend(way(&pairing.options, pairing.vouched));
+        crate::ui_interface::set_paired_server(pairing.options, pairing.vouched);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let send = |payload: String| {
             crate::ipc::set_config(crate::ipc::IPC_JOINED_DEVICE_TOKEN, payload)
@@ -506,6 +522,26 @@ mod tests {
         assert!(!redeem_result(200, &Value::Null).ok);
     }
 
+    #[tokio::test]
+    async fn an_answer_over_plain_http_vouches_for_no_server() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let body = redeem_answer().to_string();
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                stream.write_all((head + &body).as_bytes()).ok();
+            }
+        });
+        let pairing = pair_with_code(&server, "ABC234", "123456789".to_owned()).await;
+        assert!(pairing.result.ok, "{:?}", pairing.result);
+        assert!(pairing.options.iter().any(|(name, _)| *name == keys::OPTION_KEY));
+        assert!(!pairing.vouched);
+    }
+
     #[test]
     fn a_paired_device_token_goes_to_the_server_process() {
         let mut sent = None;
@@ -571,5 +607,31 @@ mod tests {
             value,
             json!({"ok": true, "status": "approved", "message": ""})
         );
+    }
+
+    /// A pairing whose answer names no key keeps the one that is set, and over
+    /// plain HTTP that one's addresses came the same way.
+    #[test]
+    fn a_pairing_notes_how_the_key_that_counts_came() {
+        use crate::server_rights::came_over_http;
+        use hbb_common::config::Config;
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        Config::set_option(keys::OPTION_KEY.to_owned(), "MINE".to_owned());
+        let relay = [(keys::OPTION_RELAY_SERVER, "desk.example".to_owned())];
+        let named = [(keys::OPTION_KEY, "NEW".to_owned())];
+        Config::set_option(crate::server_rights::OVER_HTTP.to_owned(), String::new());
+        for (options, vouched, over_http) in [
+            (&relay, true, ""),
+            (&relay, false, "MINE"),
+            (&relay, true, "MINE"),
+            (&named, false, "NEW"),
+            (&named, true, ""),
+        ] {
+            if let Some((name, value)) = way(options, vouched) {
+                Config::set_option(name.to_owned(), value);
+            }
+            assert_eq!(["MINE", "NEW"].map(came_over_http), ["MINE", "NEW"].map(|key| key == over_http), "{options:?} {vouched}");
+        }
     }
 }

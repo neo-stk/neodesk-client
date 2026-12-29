@@ -1357,6 +1357,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-step-service", "Menyiapkan layanan yang berjalan bersama Windows"),
         ("nd-install-step-starting", "Memulai NeoDesk"),
         ("nd-install-cancelled", "Windows tidak mendapat izin, jadi tidak ada yang diinstal. Klik Instal dan pilih Ya saat Windows bertanya."),
+        ("nd-install-server-declined", "Tidak ada yang diinstal karena server tidak diizinkan."),
         ("nd-install-lead-join-server", "Setelah diinstal, komputer ini bergabung ke {}. NeoDesk lalu otomatis berjalan bersama Windows."),
         ("nd-update-title", "Perbarui NeoDesk"),
         ("nd-update-lead", "NeoDesk {} terinstal di komputer ini. File ini memperbaruinya ke {}. Komputer ini tetap memakai ID, kunci, kata sandi, dan pengaturannya."),

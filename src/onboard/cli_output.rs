@@ -88,6 +88,24 @@ mod sys {
 }
 
 #[cfg(windows)]
+fn has_output(which: u32) -> bool {
+    // SAFETY: plain queries of this process's standard handle
+    let handle = unsafe { sys::GetStdHandle(which) };
+    !handle.is_null()
+        && handle as isize != -1
+        && unsafe { sys::GetFileType(handle) } != sys::FILE_TYPE_UNKNOWN
+}
+
+/// Whether a command can ask in a window: on a desktop a person sees, unless a
+/// tool reads its output.
+#[cfg(windows)]
+pub fn somebody_sees_a_window() -> bool {
+    use std::io::IsTerminal;
+    let read_by_a_tool = has_output(sys::STD_OUTPUT_HANDLE) && !std::io::stdout().is_terminal();
+    !read_by_a_tool && Process.visible_desktop()
+}
+
+#[cfg(windows)]
 impl Outputs for Process {
     fn inherited(&mut self, text: &str, error: bool) -> bool {
         use std::io::Write;
@@ -96,12 +114,7 @@ impl Outputs for Process {
         } else {
             sys::STD_OUTPUT_HANDLE
         };
-        // SAFETY: plain queries of this process's standard handle
-        let handle = unsafe { sys::GetStdHandle(which) };
-        if handle.is_null()
-            || handle as isize == -1
-            || unsafe { sys::GetFileType(handle) } == sys::FILE_TYPE_UNKNOWN
-        {
+        if !has_output(which) {
             return false;
         }
         if error {

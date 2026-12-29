@@ -1293,6 +1293,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-step-service", "正在設定隨 Windows 啟動的服務"),
         ("nd-install-step-starting", "正在啟動 NeoDesk"),
         ("nd-install-cancelled", "Windows 沒有取得授權，所以沒有安裝任何東西。按一下「安裝」，並在 Windows 詢問時選擇「是」。"),
+        ("nd-install-server-declined", "因為伺服器未獲允許，所以沒有安裝任何東西。"),
         ("nd-install-lead-join-server", "安裝後，這台電腦會加入 {}。之後 NeoDesk 會隨 Windows 啟動。"),
         ("nd-update-title", "更新 NeoDesk"),
         ("nd-update-lead", "這台電腦上安裝的是 NeoDesk {}。這個檔案會將它更新到 {}。電腦會保留原本的 ID、金鑰、密碼和設定。"),

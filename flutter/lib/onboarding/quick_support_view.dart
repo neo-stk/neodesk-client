@@ -327,6 +327,11 @@ class _QuickSupportViewState extends State<QuickSupportView> {
                   style: title),
               const SizedBox(height: 16),
               Text(tr('nd-qs-keep-lead'), style: lead),
+              if (s.companionNotInstalled.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                NdNotice(
+                    text: s.companionNotInstalled, tone: NdTone.warning),
+              ],
             ]);
             primary = NdButton.primary(
                 key: const ValueKey('qs-keep-install'),

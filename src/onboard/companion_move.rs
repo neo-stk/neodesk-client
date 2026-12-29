@@ -243,8 +243,8 @@ fn join_for_window(link: &str) -> JoinEnd {
     let leaves = crate::ipc::get_options()
         .get(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER)
         .and_then(|server| plain_address(server));
-    let shown = server_at(&console)?;
-    join_shown(&shown, &|server| ask(server, leaves.as_deref()), |accept| {
+    let (shown, https) = (server_at(&console)?, console.https);
+    join_shown(&shown, &|server| ask(server, https, leaves.as_deref()), |accept| {
         offer(link);
         super::join_end(&super::join_if(Some(console), &invite.code, accept))
     })
@@ -266,15 +266,14 @@ fn join_shown(shown: &Shown, ask: &dyn Fn(&Shown) -> bool, join: impl FnOnce(&Ac
     if !ask(shown) {
         return Err(OnboardError::NotAllowed);
     }
-    join(&|joined| accept(shown, joined, ask))
+    join(&|joined, _| accept(shown, joined, ask).map(|_| true))
 }
 
 /// Whether `joined` is the server `shown`. The key says which server it is.
 /// One with this key at another address, as where the console has a name of its
 /// own, is asked about again with that address.
 fn accept(shown: &Shown, joined: &Joined, ask: &dyn Fn(&Shown) -> bool) -> Result<(), OnboardError> {
-    let options = join::option_changes(&joined.server).into_iter().map(|(name, value)| (name.to_owned(), value));
-    let answered = Shown::of(&options.collect())
+    let answered = Shown::of(&options_of(joined))
         .filter(|answered| answered.key == shown.key && answered.hosts().is_some())
         .ok_or(OnboardError::OtherServer)?;
     if answered.on_the_host_of(shown) || ask(&answered) {
@@ -282,6 +281,103 @@ fn accept(shown: &Shown, joined: &Joined, ask: &dyn Fn(&Shown) -> bool) -> Resul
     } else {
         Err(OnboardError::NotAllowed)
     }
+}
+
+/// The options that the server in `joined` sets.
+fn options_of(joined: &Joined) -> HashMap<String, String> {
+    join::option_changes(&joined.server).into_iter().map(|(name, value)| (name.to_owned(), value)).collect()
+}
+
+/// For an administrator's `--join` that nothing vouches for: `why` says it, and
+/// `script` what a script adds. The install-time file allows its server, so the
+/// Companion with that `file` moves only after a yes of `ask`, which has None
+/// where nobody can answer. The server `agreed` to before ([`ask_before`]) isn't
+/// asked about again. False when the server isn't another one: the join allows
+/// none then.
+fn allow_move(
+    file: Option<InstallFile>,
+    joined: &Joined,
+    agreed: Option<&Shown>,
+    (why, script): (&str, &str),
+    ask: impl FnOnce(&Shown) -> Option<bool>,
+) -> Result<bool, OnboardError> {
+    let options = options_of(joined);
+    if file.and_then(|file| moved_file(&file, &options)).is_none() {
+        return Ok(false);
+    }
+    let shown = Shown::of(&options).filter(|shown| shown.hosts().is_some()).ok_or(OnboardError::OtherServer)?;
+    match agreed {
+        Some(agreed) if agreed.key != shown.key => return Err(OnboardError::OtherServer),
+        Some(agreed) if shown.on_the_host_of(agreed) => return Ok(true),
+        _ => {}
+    }
+    let invite = "An invite for one computer is used up now.";
+    said_yes(ask(&shown), &shown, why, script, invite).map(|_| true)
+}
+
+/// The question of [`allow_move`] before the invite is used, for a link of
+/// `console` on plain HTTP. None where only the answer of the join can tell: the
+/// console names no key, or it is the server of the `file`.
+fn ask_before(
+    file: Option<InstallFile>,
+    console: &Console,
+    script: &str,
+    ask: impl FnOnce(&Shown) -> Option<bool>,
+) -> Result<Option<Shown>, OnboardError> {
+    let Some(file) = file.filter(|file| file.companion && server_host(&file.server) != console.host) else {
+        return Ok(None);
+    };
+    let Some(shown) = server_at(console).ok().filter(|shown| shown.key != file.key.trim()) else {
+        return Ok(None);
+    };
+    said_yes(ask(&shown), &shown, "The link starts with http://", script, "The invite still works.")?;
+    Ok(Some(shown))
+}
+
+/// Err with what to do when the `answer` about the server `shown` isn't a yes.
+/// `invite`: what became of it.
+fn said_yes(answer: Option<bool>, shown: &Shown, why: &str, script: &str, invite: &str) -> Result<(), OnboardError> {
+    let unchanged = format!("Nothing was changed on this computer. {invite}");
+    match answer {
+        Some(true) => Ok(()),
+        Some(false) => Err(OnboardError::NotSaved(unchanged)),
+        None => Err(OnboardError::NotSaved(format!(
+            "{why}, so an administrator has to allow the server before this computer moves to it.\nServer: {}\nKey: {}\n{unchanged}\nTo be asked, run the command as an administrator on this computer's desktop. {script}",
+            shown.hosts().unwrap_or_default(),
+            shown.key
+        ))),
+    }
+}
+
+/// The question of a command, in a window where the administrator who started it
+/// can see it. Not for a program that runs as SYSTEM: somebody else sits there.
+#[cfg(windows)]
+fn ask_for_command(file: &Option<InstallFile>, server: &Shown) -> Option<bool> {
+    let leaves = file.as_ref().and_then(|file| plain_address(&file.server));
+    (!crate::platform::is_root() && super::cli_output::somebody_sees_a_window())
+        .then(|| ask(server, false, leaves.as_deref()))
+}
+
+/// [`ask_before`] for `--join`.
+#[cfg(windows)]
+pub(super) fn ask_before_command(console: &Console, script: &str) -> Result<Option<Shown>, OnboardError> {
+    // Before anybody is asked, as the join would fail
+    if !crate::ipc::command::wait_for_server() {
+        return Err(OnboardError::NoService);
+    }
+    let file = companion::install_file();
+    ask_before(file.clone(), console, script, |server| ask_for_command(&file, server))
+}
+
+/// [`allow_move`] for `--join`.
+#[cfg(windows)]
+pub(super) fn allow_for_command(
+    joined: &Joined,
+    agreed: Option<&Shown>,
+    reason: (&str, &str),
+) -> Result<bool, OnboardError> {
+    let file = companion::install_file();
+    allow_move(file.clone(), joined, agreed, reason, |server| ask_for_command(&file, server))
 }
 
 /// The server address `text` for the question, None when it is anything else:
@@ -295,13 +391,14 @@ fn plain_address(text: &str) -> Option<String> {
 }
 
 /// Asks the administrator whether the computer may leave the server `leaves`
-/// for `server`, which may then use the service's full rights.
+/// for `server`, which may then use the service's full rights. Without `https`
+/// the address came over plain HTTP, and nothing it says proves the key.
 #[cfg(windows)]
-fn ask(server: &Shown, leaves: Option<&str>) -> bool {
+fn ask(server: &Shown, https: bool, leaves: Option<&str>) -> bool {
     let Some(hosts) = server.hosts() else {
         return false;
     };
-    let (key, confirmed) = (server.key.clone(), server.confirmed());
+    let (key, confirmed) = (server.key.clone(), https && server.confirmed());
     let leaves = leaves.map(str::to_owned);
     let (answer, answered) = std::sync::mpsc::channel();
     // The box ends with this process
@@ -442,7 +539,10 @@ mod tests {
             };
             let end = join_shown(&shown, &ask, |accept| {
                 started.set(true);
-                accept(&joined).map(|_| Default::default())
+                accept(&joined, &Console::from_base("https://desk.example.com:3375").unwrap()).map(|allows| {
+                    assert!(allows);
+                    Default::default()
+                })
             });
             (asked.into_inner(), started.get(), end.map(|_| ()))
         };
@@ -465,6 +565,107 @@ mod tests {
                 assert_eq!(run(&[true, yes], joined(id_server, api, KEY)), (asked, true, end));
             }
         }
+    }
+
+    /// An administrator's yes in the window allows the server, also where the
+    /// console has no HTTPS. A no leaves everything as it is.
+    #[test]
+    fn a_yes_to_the_question_allows_a_server_on_plain_http() {
+        use super::super::tests::FakeConsole;
+        use hbb_common::config::Config;
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        Config::set_id("123456789");
+        let _administrator = crate::core_main::test_administrator();
+        let console = FakeConsole::start(|request| match request.path.as_str() {
+            "/api/server-key" => (200, serde_json::json!({ "key": KEY })),
+            _ => {
+                let server = serde_json::json!({"id_server": "127.0.0.1", "api_server": "http://127.0.0.1:21121", "key": KEY});
+                (200, serde_json::json!({"success": true, "server": server, "device_token": "t0k"}))
+            }
+        });
+        let shown = server_at(&console.console()).unwrap();
+        let join = |yes: bool| {
+            join_shown(&shown, &|_| yes, |accept| {
+                super::super::join_end(&super::super::join_if(Some(console.console()), "ABCDEF23", accept))
+            })
+        };
+        let before = Config::get_options();
+        assert_eq!(join(false), Err(OnboardError::NotAllowed));
+        assert_eq!(Config::get_options(), before);
+        assert!(join(true).is_ok());
+        assert_eq!(Config::get_option(crate::server_rights::OPTION), KEY);
+    }
+
+    /// `--join` over plain HTTP: the Companion moves after a yes alone, and the
+    /// server it is on needs none.
+    #[test]
+    fn a_command_over_plain_http_moves_the_companion_after_a_yes() {
+        let file = |server: &str| Some(InstallFile { companion: true, server: server.to_owned(), ..Default::default() });
+        let joined = Joined {
+            server: join::ServerSettings {
+                id_server: "10.0.0.5".to_owned(),
+                relay_server: String::new(),
+                api_server: "http://10.0.0.5:21121".to_owned(),
+                key: KEY.to_owned(),
+            },
+            device_token: "token".to_owned(),
+            device_name: String::new(),
+            folder_id: None,
+            console: String::new(),
+        };
+        let never = |_: &Shown| -> Option<bool> { panic!("asked") };
+        const WHY: (&str, &str) = ("The join went over plain HTTP", "Add --key.");
+        assert_eq!(allow_move(file("10.0.0.5:21116"), &joined, None, WHY, never), Ok(false));
+        assert_eq!(allow_move(None, &joined, None, WHY, never), Ok(false));
+        let other = || file("desk.example.com");
+        assert_eq!(allow_move(other(), &joined, None, WHY, |shown| Some(shown.key == KEY)), Ok(true));
+        for answer in [Some(false), None] {
+            let Err(OnboardError::NotSaved(why)) = allow_move(other(), &joined, None, WHY, |_| answer) else {
+                panic!("moved without a yes");
+            };
+            assert!(why.contains("Nothing was changed") && why.contains("used up"), "{why}");
+            let tells = why.contains("http://10.0.0.5:21121") && why.contains(KEY) && why.ends_with(WHY.1);
+            assert_eq!(tells, answer.is_none(), "{why}");
+        }
+        // Agreed to before: the same server alone isn't asked about again
+        let agreed = |host: &str, key: &str| Shown::named(host, &format!("http://{host}"), key).unwrap();
+        assert_eq!(allow_move(other(), &joined, Some(&agreed("10.0.0.5", KEY)), WHY, never), Ok(true));
+        let another = agreed("10.0.0.5", OTHER_KEY);
+        assert_eq!(allow_move(other(), &joined, Some(&another), WHY, never), Err(OnboardError::OtherServer));
+        let elsewhere = agreed("desk.lan", KEY);
+        assert_eq!(allow_move(other(), &joined, Some(&elsewhere), WHY, |_| Some(true)), Ok(true));
+        assert!(allow_move(other(), &joined, Some(&elsewhere), WHY, |_| Some(false)).is_err());
+    }
+
+    /// `--join` with a link over plain HTTP asks before the invite is used, and
+    /// not about the server the Companion is on.
+    #[test]
+    fn a_command_asks_before_it_uses_the_invite() {
+        use super::super::tests::FakeConsole;
+        let console = FakeConsole::start(|_| (200, serde_json::json!({ "key": KEY })));
+        let link = console.console();
+        let file = |server: &str, key: &str| {
+            Some(InstallFile { companion: true, server: server.to_owned(), key: key.to_owned(), ..Default::default() })
+        };
+        let other = || file("desk.example.com", OTHER_KEY);
+        let never = |_: &Shown| -> Option<bool> { panic!("asked") };
+        for same in [file("127.0.0.1:21116", OTHER_KEY), file("desk.example.com", KEY), None] {
+            assert_eq!(ask_before(same, &link, "", never), Ok(None));
+        }
+        let agreed = ask_before(other(), &link, "", |shown| Some(shown.key == KEY)).unwrap().unwrap();
+        assert_eq!(agreed.key, KEY);
+        for answer in [Some(false), None] {
+            let Err(OnboardError::NotSaved(why)) = ask_before(other(), &link, "Add --key.", |_| answer) else {
+                panic!("went on without a yes");
+            };
+            assert!(why.contains("Nothing was changed") && why.contains("invite still works"), "{why}");
+            assert_eq!(why.contains("Add --key."), answer.is_none(), "{why}");
+        }
+        assert!(console.requests_to("/api/onboard/join").is_empty());
+        // Without a key there, the answer of the join says which server it is
+        let silent = FakeConsole::start(|_| (404, serde_json::Value::Null));
+        assert_eq!(ask_before(other(), &silent.console(), "", never), Ok(None));
     }
 
     #[test]

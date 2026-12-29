@@ -71,7 +71,7 @@ pub fn failed(error: &str) {
 /// The step for the install page: {"step": "preparing" | "permission" |
 /// "copying" | "service" | "starting" | "failed", "percent": 0..100 or null
 /// when old files fill the folder and its size does not show the copy,
-/// "error": "...", "cancelled": bool}.
+/// "error": "...", "cancelled": bool, "server_declined": bool}.
 pub fn json() -> String {
     let mut lock = PROGRESS.lock().unwrap();
     let Some(p) = lock.as_mut() else {
@@ -85,6 +85,7 @@ pub fn json() -> String {
             "percent": 0,
             "error": error,
             "cancelled": is_cancelled(&error),
+            "server_declined": is_server_declined(&error),
         })
         .to_string();
     }
@@ -108,8 +109,13 @@ pub fn json() -> String {
     serde_json::json!({ "step": step, "percent": percent }).to_string()
 }
 
+/// Whether the error is the question about the server answered with No.
+pub fn is_server_declined(error: &str) -> bool {
+    error == super::installer_handoff::ServerDeclined.to_string()
+}
+
 /// Whether the error is the permission prompt answered with No.
-pub(super) fn is_cancelled(error: &str) -> bool {
+pub fn is_cancelled(error: &str) -> bool {
     // ERROR_CANCELLED from ShellExecuteEx when the prompt is declined. The words
     // are in the language of Windows, the number comes as an HRESULT.
     let error = error.to_lowercase();

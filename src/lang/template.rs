@@ -1353,6 +1353,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-step-service", ""),
         ("nd-install-step-starting", ""),
         ("nd-install-cancelled", ""),
+        ("nd-install-server-declined", ""),
         ("nd-install-lead-join-server", ""),
         ("nd-update-title", ""),
         ("nd-update-lead", ""),

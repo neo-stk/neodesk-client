@@ -11,7 +11,9 @@
 //! companion_move.rs), or afterwards with `--allow-server` or the button on
 //! the Server page. The unlock PIN and an unlocked page don't count, as those
 //! run as the person. Nor does another change of an administrator: whoever
-//! sets the server says so ([`SET_KEY`]).
+//! sets the server says so ([`SET_KEY`]). A join or a pairing whose answer
+//! came over plain HTTP sets the server and says nothing about it
+//! ([`say_set`]).
 //!
 //! The service keeps the public key of the server that was allowed in
 //! [`OPTION`], which no other process can write (`keep`, as for
@@ -50,7 +52,8 @@ pub const OPTION: &str = "nd-allowed-server";
 pub const OPEN: &str = "none";
 
 /// Goes along with options an administrator sends when they set the server,
-/// with its key. It is taken out again and never stored.
+/// with its key, or [`OPEN`] when the server that was allowed goes with it. It
+/// is taken out again and never stored.
 pub const SET_KEY: &str = "nd-set-server-key";
 
 /// How much of a host's name the question shows.
@@ -215,8 +218,8 @@ pub fn settle_before_ipc(postfix: &str) {
     }
 }
 
-/// Runs before a person's join stores its server, so that [`settle`] sees the
-/// server that was set until then.
+/// Runs before a person's join or a command that finds no service stores a
+/// server, so that [`settle`] sees the one that was set until then.
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 pub fn settle_before_join() {
     settle();
@@ -252,6 +255,45 @@ pub fn note_import(by_administrator: bool) {
 #[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub fn import_allows(by_administrator: bool, noted: &str, key: &str) -> bool {
     by_administrator && (noted.trim().is_empty() || is_granted(noted, key))
+}
+
+/// The option with the key of the server that was last joined or paired with over
+/// plain HTTP. It is kept with the server's other settings, so the window and an
+/// administrator's command read the same, whichever of them joined.
+pub const OVER_HTTP: &str = "nd-server-over-http";
+
+/// The option a join or a pairing sets beside the server's: how its `key` came.
+pub fn way(key: &str, https: bool) -> (&'static str, String) {
+    (OVER_HTTP, if https { String::new() } else { key.trim().to_owned() })
+}
+
+/// Whether the server with `key` was joined over plain HTTP: whoever installs
+/// the Companion for it is asked.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+pub fn came_over_http(key: &str) -> bool {
+    over_http_in(&Config::get_options(), key)
+}
+
+/// [`came_over_http`] by the `options` of what keeps the settings.
+fn over_http_in(options: &HashMap<String, String>, key: &str) -> bool {
+    !key.trim().is_empty() && options.get(OVER_HTTP).is_some_and(|noted| noted == key.trim())
+}
+
+/// Puts the note of how the server came ([`OVER_HTTP`]) back in `sent` as the
+/// service has it in `current`, for a process that may not change locked options, as
+/// long as the server's key stays. It may add the note along with a new address.
+pub fn keep_way(sent: &mut HashMap<String, String>, current: &HashMap<String, String>) {
+    let get = |options: &HashMap<String, String>, name: &str| options.get(name).map_or("", |v| v.trim()).to_owned();
+    let same = |name: &str| get(sent, name) == get(current, name);
+    let moved = !crate::settings_lock::SERVER_OPTIONS.iter().all(|name| same(name));
+    let adds = moved && over_http_in(sent, &get(current, OPTION_KEY));
+    if !same(OPTION_KEY) || adds {
+        return;
+    }
+    match current.get(OVER_HTTP) {
+        Some(noted) => sent.insert(OVER_HTTP.to_owned(), noted.clone()),
+        None => sent.remove(OVER_HTTP),
+    };
 }
 
 /// The server an administrator is shown, as the settings name it. It is handed
@@ -321,10 +363,14 @@ impl Shown {
 
     /// Whether the server at the shown address proves over HTTPS that it has
     /// the shown key. Without it anybody on the way can answer for the
-    /// address, and nothing says whose key it is.
+    /// address, and nothing says whose key it is. That goes for a key that last
+    /// came over plain HTTP too: its address came with it.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[tokio::main(flavor = "current_thread")]
     pub async fn confirmed(&self) -> bool {
+        if over_http_in(&crate::ipc::get_options_async().await, &self.key) {
+            return false;
+        }
         match crate::hbbs_http::neodesk::check_server_key(&self.api, &self.key).await {
             Ok(()) => true,
             Err(err) => {
@@ -382,12 +428,29 @@ pub fn allow_installed(key: &str) {
 /// may not use them.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn offer(options: &HashMap<String, String>) -> bool {
-    installed() && !fixed_by_install() && waits(options)
+    installed() && needs_word(options)
 }
 
-/// The command that allows the server, for the Server page of Linux, which has
-/// no button for it.
-#[cfg(target_os = "linux")]
+/// Whether an administrator has to allow the server in `options` before it may
+/// use full rights. Also on a Mac whose background service comes later: it takes
+/// over what root has decided until then.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn needs_word(options: &HashMap<String, String>) -> bool {
+    !fixed_by_install() && waits(options)
+}
+
+/// The command that allows the server, for an elevated PowerShell. Desktop has
+/// no console to show the server on, so it asks in a window.
+#[cfg(windows)]
+pub fn command() -> String {
+    let program = std::env::current_exe().unwrap_or_default();
+    let ask = if crate::headless::ENABLED { "" } else { " --ask" };
+    format!("& '{}' --allow-server{ask}", program.to_string_lossy().replace('\'', "''"))
+}
+
+/// The command that allows the server, also for the Server page of Linux,
+/// which has no button for it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn command() -> String {
     let exe = std::env::current_exe().unwrap_or_default();
     // The packages link the program into /usr/bin
@@ -426,7 +489,7 @@ pub(crate) fn real_host(address: &str) -> Option<url::Url> {
 }
 
 /// A server's key: 32 bytes in base64.
-fn is_key(text: &str) -> bool {
+pub(crate) fn is_key(text: &str) -> bool {
     use hbb_common::base64::{engine::general_purpose::STANDARD, Engine as _};
     STANDARD.decode(text).map_or(false, |key| key.len() == 32)
 }
@@ -462,6 +525,21 @@ pub fn keep(incoming: &mut HashMap<String, String>, current: &HashMap<String, St
     }
 }
 
+/// Says in `sent`, which an administrator hands to the service that has
+/// `current`, whether they allow the server in it ([`SET_KEY`]). `vouched`: they
+/// gave its key themselves, or it came over HTTPS. Without that a server that is
+/// allowed stays so with the same key and API address, and another one waits
+/// for the administrator's word.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+pub fn say_set(sent: &mut HashMap<String, String>, current: &HashMap<String, String>, vouched: bool) {
+    let key = sent.get(OPTION_KEY).cloned().unwrap_or_default();
+    if vouched {
+        sent.insert(SET_KEY.to_owned(), key);
+    } else if !keeps_allowed(sent, current) {
+        sent.insert(SET_KEY.to_owned(), OPEN.to_owned());
+    }
+}
+
 /// Takes out of `incoming` the key of the server its sender says to set
 /// ([`SET_KEY`]). Only what an administrator says counts ([`allow_set`]).
 pub fn take_set_key(incoming: &mut HashMap<String, String>) -> Option<String> {
@@ -471,17 +549,43 @@ pub fn take_set_key(incoming: &mut HashMap<String, String>) -> Option<String> {
 /// An administrator set the server with the key `set` in `options`, which are
 /// about to be stored: it is allowed. Not when `options` have another key by
 /// now, where the server's strategy or the device's IT keeps the server.
+/// With [`OPEN`] no server is, unless the one from before was kept.
 /// Whether it is allowed now; once they are stored comes [`note_allowed`].
 #[must_use]
 pub fn allow_set(options: &mut HashMap<String, String>, set: Option<String>) -> bool {
     let Some(set) = set else {
         return false;
     };
+    if set == OPEN {
+        if !keeps_allowed(options, &Config::get_options()) {
+            options.insert(OPTION.to_owned(), set);
+        }
+        return false;
+    }
     if options.get(OPTION_KEY).map_or("", |key| key.trim()) != set.trim() {
         return false;
     }
     options.insert(OPTION.to_owned(), settled(&set));
     true
+}
+
+/// The address in `text` by its scheme, host and port, however these are
+/// written. None when there is more in it than these and a slash at the end, such
+/// as a path or a name before an @.
+pub(crate) fn plain_address(text: &str) -> Option<String> {
+    let (_, rest) = text.split_once("://")?;
+    let host = rest.strip_suffix('/').unwrap_or(rest);
+    if !host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:[]".contains(c)) {
+        return None;
+    }
+    let url = real_host(text)?;
+    let port = url.port().map_or(String::new(), |port| format!(":{port}"));
+    Some(format!("{}://{}{port}", url.scheme(), url.host_str()?))
+}
+
+/// Whether two addresses are one, however they are written.
+fn same_address(one: &str, other: &str) -> bool {
+    one == other || plain_address(one).is_some_and(|one| plain_address(other) == Some(one))
 }
 
 /// Whether `sent` keeps the key and the API address of the server that is
@@ -500,7 +604,7 @@ pub fn keeps_allowed(sent: &HashMap<String, String>, current: &HashMap<String, S
             get(options, OPTION_CUSTOM_RENDEZVOUS_SERVER),
         )
     };
-    get(sent, OPTION_KEY) == get(current, OPTION_KEY) && api(sent) == api(current)
+    get(sent, OPTION_KEY) == get(current, OPTION_KEY) && same_address(&api(sent), &api(current))
 }
 
 #[cfg(test)]
@@ -561,6 +665,33 @@ mod tests {
         let mut kept = options(MINE);
         assert!(!allow_set(&mut kept, Some("OTHER".to_owned())));
         assert!(!noted_in(&kept));
+    }
+
+    /// What the server's strategy or the device's IT keeps, a join doesn't
+    /// change, and the word for it stays as well.
+    #[test]
+    fn a_server_that_was_kept_stays_allowed() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let mut kept = options(MINE);
+        kept.insert(OPTION.to_owned(), "MINE".to_owned());
+        Config::set_options(kept.clone());
+        assert!(!allow_set(&mut kept, Some(OPEN.to_owned())));
+        assert!(noted_in(&kept));
+        // A new API address was taken, of a server with the same key
+        kept.insert("api-server".to_owned(), "http://other.example".to_owned());
+        assert!(!allow_set(&mut kept, Some(OPEN.to_owned())));
+        assert!(!noted_in(&kept));
+    }
+
+    #[test]
+    fn the_way_of_the_last_join_is_known_by_its_key() {
+        let after = |key: &str, https: bool| HashMap::from([way(key, https)].map(|(name, value)| (name.to_owned(), value)));
+        let joined = after("MINE", false);
+        assert!(over_http_in(&joined, "MINE") && !over_http_in(&joined, "OTHER"));
+        // The same server over HTTPS, and one without a key
+        assert!(!over_http_in(&after("MINE", true), "MINE"));
+        assert!(!over_http_in(&after("", false), ""));
     }
 
     /// The server of a person changes between the moment an administrator's
@@ -657,11 +788,65 @@ mod tests {
         let mut waiting = options(MINE);
         waiting.insert(OPTION.to_owned(), OPEN.to_owned());
         assert!(waits(&waiting));
+        for installed in [true, false] {
+            let _installed = test_installed(installed);
+            assert_eq!(offer(&waiting), installed);
+            // What `--join` says as an administrator doesn't wait for the service
+            assert!(needs_word(&waiting));
+        }
         waiting.insert(OPTION.to_owned(), "MINE".to_owned());
         assert!(!waits(&waiting));
         // No server, or a service that doesn't know the question
         assert!(!waits(&options(NONE)));
         assert!(!waits(&options(MINE)));
+    }
+
+    #[test]
+    fn an_address_is_the_same_however_it_is_written() {
+        for (a, b) in [
+            ("http://desk.example:21121", "HTTP://Desk.EXAMPLE:21121/"),
+            ("http://desk.example", "http://desk.example:80"),
+            ("https://desk.example:443/", "https://desk.example"),
+            ("http://nd_server:21121", "http://ND_server:21121"),
+            ("http://[fd00::5]:21121", "http://[FD00:0::5]:21121"),
+            // More than an address is the same only letter by letter
+            ("https://desk.example/client-api", "https://desk.example/client-api"),
+        ] {
+            assert!(same_address(a, b) && same_address(b, a), "{a} {b}");
+        }
+        assert_eq!(plain_address("HTTPS://Desk.example:443/").as_deref(), Some("https://desk.example"));
+        let api = "http://desk.example:21121";
+        for other in [
+            "https://desk.example:21121",
+            "http://desk.example:21122",
+            "http://desk.example",
+            "http://other.example:21121",
+            "http://desk.example.:21121",
+            "http://desk.example:21121/client-api",
+            "http://desk.example:21121//",
+            "http://desk.example:21121?a",
+            "http://desk.example:21121#a",
+            "http://desk.example:21121@other.example",
+            "http://other.example@desk.example:21121",
+            r"http://desk.example:21121\@other.example",
+            "http://desk.example:21121 ",
+            "http://desk.ex\u{ad}ample:21121",
+            "http:desk.example:21121",
+            "http://$(id).desk.example:21121",
+            "ftp://desk.example:21121",
+            "desk.example:21121",
+            "http://",
+            "",
+        ] {
+            assert!(!same_address(api, other), "{other}");
+        }
+        // The server keeps what an administrator allowed, and loses it with another address
+        let allowed = options(&[("key", "MINE"), ("api-server", api), (OPTION, "MINE")]);
+        let mut sent = allowed.clone();
+        sent.insert("api-server".to_owned(), "HTTP://desk.example:21121/".to_owned());
+        assert!(keeps_allowed(&sent, &allowed));
+        sent.insert("api-server".to_owned(), "http://desk.example:21122".to_owned());
+        assert!(!keeps_allowed(&sent, &allowed));
     }
 
     /// The note of an administrator's word counts where NeoDesk is installed,
