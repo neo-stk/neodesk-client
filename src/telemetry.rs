@@ -33,6 +33,8 @@ lazy_static::lazy_static! {
     static ref REFUSED_CONNECTION_MODE: Mutex<Option<RefusedConnectionMode>> = Mutex::new(None);
 }
 
+/// The time without input in the usage report (idle_time.rs)
+const IDLE_SECONDS: &str = "idle_seconds";
 const MAX_PROCESS_ROWS: usize = 500;
 const MAX_DIRECTORY_ROWS: usize = 500;
 const MAX_COMMAND_OUTPUT: usize = 16_000;
@@ -330,6 +332,8 @@ pub fn heartbeat() -> Value {
             "permission_denied"
         }),
     );
+    let (idle_status, idle_seconds) = crate::idle_time::report();
+    status.insert("idle".to_owned(), json!(idle_status));
     let (disk_percent, fullest_disk) = collect_disk_percent();
     let network = usage.received_per_second.map(|_| {
         json!({
@@ -358,7 +362,7 @@ pub fn heartbeat() -> Value {
     );
     status.insert("gpu".to_owned(), json!("unavailable"));
 
-    let metrics = json!({
+    let mut metrics = json!({
         "cpu_percent": cpu_percent,
         // The time the CPU load and the network rates cover. Clients
         // before it sent the CPU value of a single refresh, which means
@@ -374,6 +378,10 @@ pub fn heartbeat() -> Value {
         "gpu_percent": Value::Null,
         "network": network,
     });
+    // Only while the switch is on; without it the report has no such value
+    if let Some(seconds) = idle_seconds {
+        metrics[IDLE_SECONDS] = json!(seconds);
+    }
 
     let mut payload = json!({
         "telemetry_schema": 1,
@@ -1562,7 +1570,12 @@ fn execute_command(command: &str, args: &Value) -> Value {
             }
         }),
         "collect.metrics" => {
-            let envelope = heartbeat();
+            let mut envelope = heartbeat();
+            // The idle time is for the alert rules, which check it with the
+            // heartbeat; the server keeps what a command returns
+            if let Some(metrics) = envelope["metrics"].as_object_mut() {
+                metrics.remove(IDLE_SECONDS);
+            }
             json!({
                 "snapshot": {
                     "kind": "metrics",

@@ -1234,6 +1234,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:nd-set-row-print-without-asking", "Presi tuj per la elektita presilo."),
         ("nd-set-row-share-app-activity-with-the-server", "Kundividi aplikaĵan aktivecon kun la servilo"),
         ("nd-desc:nd-set-row-share-app-activity-with-the-server", "Sciigas la servilon, kiuj programoj estas uzataj, por raportoj en la konzolo."),
+        ("nd-set-row-share-idle-time-with-the-server", "Kundividi senagan tempon kun la servilo"),
+        ("nd-desc:nd-set-row-share-idle-time-with-the-server", "Sciigas la servilon, antaŭ kiom da tempo la klavaro aŭ muso estis laste uzata, por avertoj en la konzolo."),
         ("Pair with code", "Parigi per kodo"),
         ("Code", "Kodo"),
         ("Pair", "Parigi"),

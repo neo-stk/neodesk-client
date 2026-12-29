@@ -1298,6 +1298,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:nd-set-row-print-without-asking", "Skriv ut med en gang på den valgte skriveren."),
         ("nd-set-row-share-app-activity-with-the-server", "Del appaktivitet med serveren"),
         ("nd-desc:nd-set-row-share-app-activity-with-the-server", "Forteller serveren hvilke programmer som er i bruk, for rapporter i konsollen."),
+        ("nd-set-row-share-idle-time-with-the-server", "Del inaktiv tid med serveren"),
+        ("nd-desc:nd-set-row-share-idle-time-with-the-server", "Forteller serveren hvor lenge siden tastaturet eller musen sist ble brukt, for varsler i konsollen."),
         ("nd-install-title", "Installer NeoDesk"),
         ("nd-install-lead-join", "Etter installasjonen blir denne datamaskinen med i {} på {}. NeoDesk starter deretter sammen med Windows."),
         ("nd-install-lead", "NeoDesk starter da sammen med Windows, så andre kan nå denne datamaskinen når du tillater det."),

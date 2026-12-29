@@ -1024,17 +1024,18 @@ pub const OPTION_AUDIT_FILE_NAMES: &str = "nd-audit-file-names";
 
 /// Settings a NeoDesk server may set on a managed computer through its
 /// strategy options (A267): Install updates automatically, the same for
-/// NeoDesk Headless, the update channel and the two switches of the device
-/// audit file. While the last
+/// NeoDesk Headless, the update channel, the two switches of the device
+/// audit file and Share idle time with the server. While the last
 /// strategy sets one, its value is the server's, the window shows it as
 /// managed by the administrator, and neither the window nor another
 /// process changes it through the service.
-pub const SERVER_MANAGED_OPTIONS: [&str; 5] = [
+pub const SERVER_MANAGED_OPTIONS: [&str; 6] = [
     keys::OPTION_ALLOW_AUTO_UPDATE,
     keys::OPTION_ALLOW_HEADLESS_AUTO_UPDATE,
     OPTION_UPDATE_CHANNEL,
     OPTION_AUDIT_FILE,
     OPTION_AUDIT_FILE_NAMES,
+    crate::idle_time::OPTION,
 ];
 
 /// Config option with the keys of [`SERVER_MANAGED_OPTIONS`] the last
@@ -1054,7 +1055,8 @@ fn managed_value_valid(key: &str, value: &str) -> bool {
         keys::OPTION_ALLOW_AUTO_UPDATE
         | keys::OPTION_ALLOW_HEADLESS_AUTO_UPDATE
         | OPTION_AUDIT_FILE
-        | OPTION_AUDIT_FILE_NAMES => matches!(value, "Y" | "N"),
+        | OPTION_AUDIT_FILE_NAMES
+        | crate::idle_time::OPTION => matches!(value, "Y" | "N"),
         OPTION_UPDATE_CHANNEL => matches!(value, "stable" | "beta"),
         _ => false,
     }
@@ -1225,7 +1227,7 @@ fn handle_no_strategy() {
     if Config::get_option(OPTION_SERVER_MANAGED).is_empty() {
         return;
     }
-    log::info!("the server no longer manages the update settings");
+    log::info!("the server no longer manages settings of this computer");
     handle_config_options(HashMap::new());
 }
 
@@ -1413,6 +1415,28 @@ mod tests {
         apply_strategy_options(&mut options, &strategy, &HashMap::new(), |_| false);
         assert!(!options.contains_key(OPTION_SERVER_MANAGED));
         assert!(!is_server_managed(&options, "update-channel"));
+    }
+
+    /// A policy sets the idle time's switch and hands it back; a server
+    /// nobody allowed full rights doesn't turn it on.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn only_an_allowed_server_turns_the_idle_time_on() {
+        use super::strategy_option_locked;
+        let key = crate::idle_time::OPTION;
+        let policy = map(&[(key, "Y")]);
+        let mut options = HashMap::new();
+        {
+            let _open = crate::server_rights::test_granted(false);
+            apply_strategy_options(&mut options, &policy, &HashMap::new(), strategy_option_locked);
+            assert!(options.is_empty(), "{options:?}");
+        }
+        let _allowed = crate::server_rights::test_granted(true);
+        apply_strategy_options(&mut options, &policy, &HashMap::new(), strategy_option_locked);
+        assert_eq!(options[key], "Y");
+        assert!(is_server_managed(&options, key));
+        apply_strategy_options(&mut options, &HashMap::new(), &HashMap::new(), strategy_option_locked);
+        assert!(options.is_empty(), "off again without the policy: {options:?}");
     }
 
     /// The update channel is a locked setting too: a server without permission

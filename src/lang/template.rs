@@ -1293,6 +1293,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-desc:nd-set-row-print-without-asking", ""),
         ("nd-set-row-share-app-activity-with-the-server", ""),
         ("nd-desc:nd-set-row-share-app-activity-with-the-server", ""),
+        ("nd-set-row-share-idle-time-with-the-server", ""),
+        ("nd-desc:nd-set-row-share-idle-time-with-the-server", ""),
         ("nd-install-title", ""),
         ("nd-install-lead-join", ""),
         ("nd-install-lead", ""),

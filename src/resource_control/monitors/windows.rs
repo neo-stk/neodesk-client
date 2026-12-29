@@ -230,6 +230,19 @@ impl Windows {
     }
 }
 
+/// Seconds since the last input in this process's session.
+pub fn idle_seconds() -> Result<u64, String> {
+    let mut info = LASTINPUTINFO {
+        cbSize: mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    if unsafe { GetLastInputInfo(&mut info) } == FALSE {
+        return Err(format!("GetLastInputInfo: {}", std::io::Error::last_os_error()));
+    }
+    let now = unsafe { GetTickCount() };
+    Ok(u64::from(now.wrapping_sub(info.dwTime)) / 1000)
+}
+
 impl Screens for Windows {
     fn cannot(&mut self, _part: Part) -> Option<String> {
         None
@@ -389,15 +402,7 @@ impl Screens for Windows {
     }
 
     fn idle_seconds(&mut self) -> Result<u64, String> {
-        let mut info = LASTINPUTINFO {
-            cbSize: mem::size_of::<LASTINPUTINFO>() as u32,
-            dwTime: 0,
-        };
-        if unsafe { GetLastInputInfo(&mut info) } == FALSE {
-            return Err(format!("GetLastInputInfo: {}", std::io::Error::last_os_error()));
-        }
-        let now = unsafe { GetTickCount() };
-        Ok(u64::from(now.wrapping_sub(info.dwTime)) / 1000)
+        idle_seconds()
     }
 
     fn switch_off(&mut self) -> Result<(), String> {

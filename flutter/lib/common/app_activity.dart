@@ -1,9 +1,11 @@
-// "Share app activity with the server" (Settings, Security): the option
-// telemetry-activity-enabled. The app shares activity only while it is Y
-// (src/telemetry.rs), so the switch shows off until the person or the
-// server's strategy turns it on.
+// "Share app activity with the server" and "Share idle time with the server"
+// (Settings, Security): the options telemetry-activity-enabled and
+// telemetry-idle-enabled. The app shares either only while its option is Y
+// (src/telemetry.rs, src/idle_time.rs), so the switches show off until the
+// person or the server's strategy turns them on.
 
 const String kOptionShareAppActivity = 'telemetry-activity-enabled';
+const String kOptionShareIdleTime = 'telemetry-idle-enabled';
 
 /// Whether the switch shows on for the option's [value].
 bool appActivityShownOn(String value) => value == 'Y';

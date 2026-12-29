@@ -1117,15 +1117,27 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
       _OptionCheckBox(context, 'Enable remote configuration modification',
           kOptionAllowRemoteConfigModification,
           enabled: enabled, fakeValue: fakeValue),
-      // Off until the person or the server's strategy turns it on
+      // Off until the person or the server's strategy turns them on
       _OptionCheckBox(
           context,
           'nd-set-row-share-app-activity-with-the-server',
           kOptionShareAppActivity,
           enabled: enabled,
           fakeValue: fakeValue,
+          describeManaged: true,
           optGetter: () => appActivityShownOn(
               bind.mainGetOptionSync(key: kOptionShareAppActivity)),
+          optSetter: (key, on) =>
+              bind.mainSetOption(key: key, value: appActivityValue(on))),
+      _OptionCheckBox(
+          context,
+          'nd-set-row-share-idle-time-with-the-server',
+          kOptionShareIdleTime,
+          enabled: enabled,
+          fakeValue: fakeValue,
+          describeManaged: true,
+          optGetter: () => appActivityShownOn(
+              bind.mainGetOptionSync(key: kOptionShareIdleTime)),
           optSetter: (key, on) =>
               bind.mainSetOption(key: key, value: appActivityValue(on))),
     ]);
@@ -2620,6 +2632,8 @@ Widget _OptionCheckBox(
   bool Function()? optGetter,
   Future<void> Function(String, bool)? optSetter,
   Widget? extra,
+  // Says what the setting does also while the administrator manages it
+  bool describeManaged = false,
 }) {
   getOpt() => optGetter != null
       ? optGetter()
@@ -2656,7 +2670,10 @@ Widget _OptionCheckBox(
   return Obx(() => SettingsRow(
         label: translate(label),
         description: managed
-            ? translate('nd-managed-by-admin')
+            ? [
+                translate('nd-managed-by-admin'),
+                if (describeManaged) translateOrNull('nd-desc:$label'),
+              ].nonNulls.join('\n')
             : isOptFixed && BrandingModel.current.hasCompanyName
                 ? tr('nd-set-fixed-by',
                     [BrandingModel.current.companyName.value.trim()])
