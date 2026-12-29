@@ -55,9 +55,8 @@ def address(name):
 class Console:
     """The console's API, signed in as its first administrator."""
 
-    def __init__(self, password):
-        # Over HTTPS: the server vouches for a browser's shell only there
-        self.base, self.csrf, self.lock = f"https://{address(SERVER)}:5443", None, threading.Lock()
+    def __init__(self, base, password):
+        self.base, self.csrf, self.lock = base, None, threading.Lock()
         self.open = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
             urllib.request.HTTPSHandler(context=ssl._create_unverified_context())).open
@@ -289,7 +288,8 @@ class World:
                    for x in ("--network-alias", name)]
         sh("docker", "run", "-d", "--name", FRONT, "--network", NET, *aliases, "-v", f"{HERE}:/t:ro",
            "-v", f"{self.work}/releases:/releases:ro", "-v", f"{front}:/log", self.image, "python3", "/t/front.py", SERVER)
-        self.console = Console(password.read_text())
+        # Over HTTPS: the server vouches for a browser's shell only there
+        self.console = Console(f"https://{address(SERVER)}:5443", password.read_text())
         self.key = sh("docker", "exec", SERVER, "cat", "/opt/neodesk/data/id_ed25519.pub")
         made = self.console("POST", "/api/panel/tokens", {"name": f"update test {secrets.token_hex(3)}", "max_uses": 100, "kind": "rollout", "expires_in_seconds": 86400})
         self.token = made["data"]["token"]
@@ -367,6 +367,43 @@ def mute(c):
     c.say("rolled back first, then the old version registered: marked failed")
 
 
+@case("updater-cut-off")
+def cut_off(c):
+    """The service reaches the server and the updater's own program doesn't, as
+    behind a firewall that goes by the program: called off before the swap,
+    said once."""
+    dropin = f"/etc/systemd/system/{WATCHER}.service.d"
+    c(f"mkdir {dropin} && printf '[Service]\\nPrivateNetwork=yes\\n' > {dropin}/cut.conf")
+    pid, began = c("systemctl show neodesk -p MainPID --value"), time.time()
+    c.policy("Y")
+    c.wait("the update is called off", lambda: c.state()["state"] == "cannot_update", 90)
+    time.sleep(20)
+    said = lambda: int(c("cat /root/.local/share/logs/*/server/*.log | grep -c 'is called off'", check=False))
+    looks = [a["path"] for a in c.looked_for_releases(began)]
+    assert said() == 1 and sum(p.endswith(".tar.gz") for p in looks) == 1 and len(looks) > 5, f"said {said()} times, {looks}"
+    assert c("systemctl show neodesk -p MainPID --value") == pid and not c.failed(), c.standing()
+    c.ends(c.world.old, "cannot_update", reason=f"the firewall has to let {STAGE}/old/neodesk out")
+    c("systemctl restart neodesk")
+    time.sleep(14)
+    assert said() == 1, "said again after a restart of the service"
+    c.say(f"{len(looks)} requests, one of them the package; said once, also after a restart")
+    # A day later: tried again, which is no news for the log
+    note = f"{DATA}/called-off.json"
+    a_day_later = f"python3 -c 'import json; n = json.load(open(\"{note}\")); n[\"at\"] -= 86400; json.dump(n, open(\"{note}\", \"w\"))'"
+    c(a_day_later)
+    first = json.loads(c(f"cat {note}"))["at"]
+    c("systemctl restart neodesk")
+    c.wait("it is tried again and called off", lambda: json.loads(c(f"cat {note}"))["at"] > first, 90)
+    c.ends(c.world.old, "cannot_update", reason="the firewall has to let")
+    assert said() == 1, "said again a day later"
+    c.say("a day later: tried again and called off, not said again")
+    # Somebody opened the firewall meanwhile
+    c(f"rm -r {dropin} && systemctl daemon-reload")
+    c(a_day_later)
+    c("systemctl restart neodesk")
+    c.ends(c.world.new)
+
+
 @case("registration-down")
 def registration_down(c):
     """The API answers over HTTPS, the ID server is there for neither version."""
@@ -440,7 +477,7 @@ def away(c):
     c.policy("Y")
     c.stopped_at("watched")
     sh("docker", "network", "disconnect", NET, c.name)
-    c.settings(every=600, first=600)
+    c.settings(every=600, first=864000)
     c.wait("the new version is on trial", lambda: c.running() == c.world.new)
     c.wait("the old version is back", lambda: c.running() == c.world.old and c.state()["state"] == "rolled_back")
     assert not c.failed(), "the version was marked as failed"
@@ -526,7 +563,7 @@ def damaged(c):
     assert told["state"] == "failed" and f"{STAGE}/old" in told["reason"], told
     c.say(f"the backup is still there, console: {json.dumps(told)}")
     # What a person does with it. The next look comes later: nothing marked it
-    c.settings(first=600, every=600)
+    c.settings(first=864000, every=600)
     c(f"install -m 755 {STAGE}/old/neodesk /usr/bin/neodesk && rm {DATA}/trial.json && systemctl restart neodesk")
     c.ends(c.world.old, "failed", unit_new=True, within=90, reason="is damaged")
 
@@ -556,7 +593,7 @@ def cut(step, how, version, release="good", state="idle", unit="neodesk"):
         c.policy("Y")
         c.stopped_at(step)
         # No look of its own afterwards: what is left has to settle by itself
-        calm = {"first": 600, "every": 600}
+        calm = {"first": 864000, "every": 600}
         if how == "power":
             c.power_loss(**calm)
         else:
@@ -576,12 +613,12 @@ for way in ("power", "kill9"):
 
 @case("power-in-trial")
 def trial_power(c):
-    c.settings(settle=25, first=600)
+    c.settings(settle=25, first=864000)
     c.settings(settle=25)
     c.policy("Y")
     c.wait("the new version is accepted, not settled", lambda: c(f"cat {DATA}/accepted.json") and c(f"cat {DATA}/trial.json"))
     c.say(f"cut in the trial: version {c.version()}, accepted, no verdict yet")
-    c.power_loss(first=600, every=600)
+    c.power_loss(first=864000, every=600)
     c.ends(c.world.new)
 
 
@@ -591,8 +628,8 @@ def trial_kill(c):
     c.policy("Y")
     c.wait("the new version is accepted, not settled", lambda: c(f"cat {DATA}/accepted.json") and c(f"cat {DATA}/trial.json"))
     c.say(f"cut in the trial: version {c.version()}, accepted, no verdict yet")
-    c.kill_service(first=600, every=600)
-    c.kill_service(WATCHER, first=600, every=600)
+    c.kill_service(first=864000, every=600)
+    c.kill_service(WATCHER, first=864000, every=600)
     c.ends(c.world.new)
 
 

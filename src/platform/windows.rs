@@ -109,6 +109,7 @@ mod installer_shell;
 mod verified_update;
 mod msi_registry;
 pub(crate) use acl::{current_process_user_sid_string, sid_string, token_user_sid_string};
+pub(crate) use acl::owner_and_dacl;
 pub use acl::{grant_program_files, own_program_files};
 use installer_files::ProtectedInstallFile;
 use installer_handoff::{run_cmds, InstallCommands};
@@ -3794,6 +3795,11 @@ pub fn pipe_client_is_privileged(pipe: WinHANDLE) -> ResultType<bool> {
     with_pipe_client_token(pipe, |token| {
         Ok(token_is_local_system(token)? || token_is_administrator(token.0 as HANDLE))
     })
+}
+
+/// The folder Program Files of 64-bit programs, for this 64-bit one.
+pub(crate) fn program_files() -> Option<PathBuf> {
+    installer_shell::get_known_folder(&windows::Win32::UI::Shell::FOLDERID_ProgramFiles).ok()
 }
 
 pub fn get_process_executable_path(process_id: DWORD) -> ResultType<PathBuf> {

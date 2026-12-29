@@ -1,7 +1,7 @@
 # The Windows-only unit tests of privacy mode, its registry recovery, the
 # virtual display, the portable service's pipe, shared memory and file
-# rights, where the fleet tasks write files, the file clipboard, and
-# Headless's shell and file helper, which start as another account. The
+# rights, where the fleet tasks write files, the file clipboard, Headless's
+# shell and file helper, which start as another account, and its updater. The
 # Tests workflow runs on Linux and can't run them. This job builds the library's
 # test binary once, without optimisation, and runs only these modules.
 #
@@ -23,6 +23,8 @@ on:
       - "flutter/windows/runner/delay_load.h"
       - "flutter/windows/runner/test/**"
       - "src/update_hash.rs"
+      - "src/updater/headless.rs"
+      - "src/updater/headless/**"
       - "src/server/portable_service.rs"
       - "src/server/portable_service/**"
       - "src/ipc/portable.rs"

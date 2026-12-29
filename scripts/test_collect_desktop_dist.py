@@ -479,7 +479,7 @@ def check_headless(tmp: Path) -> None:
     expect(listed.get(own.name) == hashlib.sha256(own.read_bytes()).hexdigest(),
            "SHA256SUMS does not list Headless's manifest")
     own_assets = {a["name"]: a["sha256"] for a in json.loads(own.read_text(encoding="utf-8"))["assets"]}
-    expect(own_assets == {n: listed[n] for n in HEADLESS_PACKAGES if not n.endswith(".zip")},
+    expect(own_assets == {n: listed[n] for n in HEADLESS_PACKAGES},
            f"Headless's manifest lists {sorted(own_assets)}")
 
     result = subprocess.run([sys.executable, str(HERE / "write_desktop_manifest.py"), str(clean), "--version", VERSION],

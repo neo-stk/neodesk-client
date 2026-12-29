@@ -328,7 +328,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     }
     // The version before an update watches the new one. First of all: it
     // must do nothing the running service does
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if crate::headless::ENABLED && args.first().map(String::as_str) == Some(crate::updater::headless::WATCH_ARG) {
         return crate::updater::headless::watch().err().map(CoreMainAction::ExitFailure);
     }

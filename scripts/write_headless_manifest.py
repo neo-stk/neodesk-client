@@ -4,11 +4,10 @@ updater checks (src/updater/release.rs), into a release folder.
 
     python3 scripts/write_headless_manifest.py dist/clean --version 1.7.2 --commit <sha>
 
-It lists every Linux package of NeoDesk Headless in the folder with its
-platform, arch, format, SHA-256 and size. Desktop's files, which the same
-release carries, are left out, and so is Headless's zip for Windows, which
-has no updater. Any other neodesk-headless file, or one of another version,
-stops the release.
+It lists every package of NeoDesk Headless in the folder with its platform,
+arch, format, SHA-256 and size. Desktop's files, which the same release
+carries, are left out. Any other neodesk-headless file, or one of another
+version, stops the release.
 
 It writes no checksum file: SHA256SUMS covers the whole folder, this
 manifest included, and its signature is what the updater trusts. So run it
@@ -27,13 +26,14 @@ SKU = "neodesk-headless"
 MANIFEST = "neodesk-headless-manifest.json"
 
 _VERSION = r"(?P<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)"
-# The names packaging/headless/build-packages.sh gives the packages
+# The names packaging/headless/build-packages.sh gives the packages, and
+# neodesk-headless.yml the one for Windows
 PACKAGES = (
-    (re.compile(rf"neodesk-headless_{_VERSION}_(?P<arch>amd64|arm64)\.deb"), "deb"),
-    (re.compile(rf"neodesk-headless-{_VERSION}\.(?P<arch>x86_64|aarch64)\.rpm"), "rpm"),
-    (re.compile(rf"neodesk-headless-{_VERSION}-linux-(?P<arch>x86_64|aarch64)\.tar\.gz"), "tar.gz"),
+    (re.compile(rf"neodesk-headless_{_VERSION}_(?P<arch>amd64|arm64)\.deb"), "linux", "deb"),
+    (re.compile(rf"neodesk-headless-{_VERSION}\.(?P<arch>x86_64|aarch64)\.rpm"), "linux", "rpm"),
+    (re.compile(rf"neodesk-headless-{_VERSION}-linux-(?P<arch>x86_64|aarch64)\.tar\.gz"), "linux", "tar.gz"),
+    (re.compile(rf"neodesk-headless-{_VERSION}-windows-(?P<arch>x86_64|aarch64)\.zip"), "windows", "zip"),
 )
-WINDOWS_ZIP = re.compile(rf"neodesk-headless-{_VERSION}-windows-(?P<arch>x86_64|aarch64)\.zip")
 ARCHES = {"amd64": "x86_64", "arm64": "aarch64"}
 
 
@@ -42,18 +42,16 @@ def build_manifest(folder: Path, version: str, commit: str) -> dict:
     for item in sorted(folder.iterdir()):
         if not item.is_file() or not item.name.startswith(SKU) or item.name == MANIFEST:
             continue
-        hit = next(((m, fmt) for pattern, fmt in PACKAGES if (m := pattern.fullmatch(item.name))), None)
-        match = hit[0] if hit else WINDOWS_ZIP.fullmatch(item.name)
-        if not match or match["version"] != version:
+        hit = next(((m, *kind) for pattern, *kind in PACKAGES if (m := pattern.fullmatch(item.name))), None)
+        if not hit or hit[0]["version"] != version:
             raise SystemExit(f"unexpected Headless asset name: {item.name}")
-        if not hit:
-            continue
+        match, platform, file_format = hit
         data = item.read_bytes()
         assets.append({
             "name": item.name,
-            "platform": "linux",
+            "platform": platform,
             "arch": ARCHES.get(match["arch"], match["arch"]),
-            "format": hit[1],
+            "format": file_format,
             "sha256": hashlib.sha256(data).hexdigest(),
             "size": len(data),
         })
