@@ -83,6 +83,7 @@ NOT_TEXT = {
     "nd-server-allow": "the Server page asks an administrator to allow the server",
     "nd-server-allow-command": "the command the Server page shows for that",
     "nd-server-offer": "whether the Server page offers that",
+    "nd-offered-invite-end": "the Companion ends the invite a setup file offers",
     "nd-support-dismiss": "onboarding closes the support window",
     "nd-tickets-about": "the Companion asks for the ticket server",
     "nd-update-build": "update check: build can install",
@@ -123,8 +124,10 @@ NOT_TEXT = {
     # Global event of the restart notice (src/restart_notice.rs EVENT,
     # kEventNdRestartNotice).
     "nd-restart-notice": "global event name",
-    # IPC message name (src/ipc.rs IPC_TICKETS_UNREAD).
+    # IPC message names (src/ipc.rs IPC_TICKETS_UNREAD, companion_move.rs).
     "nd-tickets-unread": "IPC name",
+    "nd-move-invite": "IPC name",
+    "nd-move-end": "IPC name",
     # Version tag of the enrollment proof (src/hbbs_http/enrollment.rs).
     "nd-enrollment-v1": "enrollment proof version",
     # The isolation note the server process writes for the windows
@@ -156,6 +159,7 @@ NOT_TEXT_HEADS = {
     "nd-chat-upload:",
     "nd-chat-download:",
     "nd-tickets-request:",
+    "nd-offered-invite:",
     "nd-tickets-download:",
     # restartNoticeText (dialog.dart) takes only keys of the restart notice;
     # Rust names them (restart_notice.rs, restart_watch.rs).

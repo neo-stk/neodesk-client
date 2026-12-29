@@ -136,7 +136,7 @@ fn entry(id: i64, status: &str, result: Value) -> Value {
 
 /// Whether no task runs and no result waits to be sent: both end with the
 /// process, so an update of NeoDesk Headless waits for them.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn idle() -> bool {
     let state = state();
     state.jobs.is_empty() && state.queue.is_empty()
@@ -146,18 +146,18 @@ pub(crate) fn idle() -> bool {
 /// state locked: the update takes its hold first and looks for tasks then
 /// ([`idle`]), so it sees every task that came before.
 fn update_holds(_state: &State) -> bool {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     return crate::updater::headless::sessions_held();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     return false;
 }
 
 /// The answer to a task that comes while NeoDesk is being updated. Nothing
 /// is noted: sent again later, it runs.
 fn being_updated(id: i64, run_id: Value) -> Value {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     let output = crate::updater::headless::UPDATING_TEXT;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     let output = "";
     entry(
         id,

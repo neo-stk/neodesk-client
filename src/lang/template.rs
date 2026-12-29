@@ -1063,6 +1063,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-link-title", ""),
         ("nd-join-link-text", ""),
         ("nd-join-link-unlock", ""),
+        ("nd-join-link-now", ""),
         ("nd-tb-keyboard", ""),
         ("nd-tb-files", ""),
         ("nd-tb-full-screen", ""),

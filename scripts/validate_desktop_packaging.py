@@ -458,7 +458,12 @@ CONTACT = "NeoDesk <security@neode.sk>"
 HOMEPAGE = "https://neode.sk"
 require(".github/workflows/neodesk-desktop-release.yml", release, "version: ${{ needs.prepare.outputs.version }}")
 require(".github/workflows/flutter-build.yml", flutter_build, "NEODESK_RELEASE_VERSION: ${{ inputs.version }}")
-require(".github/workflows/flutter-build.yml", flutter_build, 'export NEODESK_RELEASE_VERSION="${{ inputs.version }}"')
+# The Linux container runs cargo without the job's environment, so the build
+# variables reach it through dockerRunArgs --env (by name, no values in the log).
+require(".github/workflows/flutter-build.yml", flutter_build, "--env NEODESK_RELEASE_VERSION")
+require(".github/workflows/flutter-build.yml", flutter_build, "--env NEODESK_GENERIC_SUPPORT")
+require(".github/workflows/flutter-build.yml", flutter_build, "--env NEODESK_SUPPORT_CONFIG_B64")
+require(".github/workflows/flutter-build.yml", flutter_build, "--env NEODESK_COMPANION_VERSION")
 require(".github/workflows/flutter-build.yml", flutter_build, "python3 ./build.py --print-package-version")
 import importlib.util
 

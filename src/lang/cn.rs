@@ -1004,6 +1004,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-link-title", "加入 {}？"),
         ("nd-join-link-text", "此电脑将加入服务器 {}。之后，服务器的管理人员就可以在此电脑上为你提供帮助。"),
         ("nd-join-link-unlock", "这台电脑在服务器 {} 上。改为加入 {} 需要管理员权限或你的 PIN 码。"),
+        ("nd-join-link-now", "这台电脑在服务器 {} 上。"),
         ("nd-tb-keyboard", "键盘"),
         ("nd-tb-files", "文件"),
         ("nd-tb-full-screen", "全屏"),

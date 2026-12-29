@@ -174,6 +174,9 @@ fn app_capabilities() -> Vec<&'static str> {
     // The device response actions it carries out (response/mod.rs)
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     capabilities.extend(crate::response::capabilities());
+    // Takes "Update now": NeoDesk Headless where it updates itself
+    #[cfg(any(target_os = "linux", windows))]
+    capabilities.extend(crate::updater::headless::update_now_capability());
     // Incoming-only restricts the connection direction, not the features
     // available after an approved operator session.
     capabilities

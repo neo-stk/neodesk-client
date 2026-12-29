@@ -1068,6 +1068,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-link-title", "{} માં જોડાવું છે?"),
         ("nd-join-link-text", "આ કમ્પ્યુટર {} સર્વરમાં જોડાય છે. તેને ચલાવનારા લોકો પછી આ કમ્પ્યુટર પર તમારી મદદ કરી શકે છે."),
         ("nd-join-link-unlock", "આ કમ્પ્યુટર સર્વર {} પર છે. તેના બદલે {} સાથે જોડાવા માટે એડમિનિસ્ટ્રેટર અધિકારો અથવા તમારો PIN જરૂરી છે."),
+        ("nd-join-link-now", "આ કમ્પ્યુટર સર્વર {} પર છે."),
         ("nd-tb-keyboard", "કીબોર્ડ"),
         ("nd-tb-files", "ફાઇલો"),
         ("nd-tb-full-screen", "ફુલસ્ક્રીન"),

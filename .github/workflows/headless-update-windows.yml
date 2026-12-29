@@ -1,0 +1,194 @@
+# The updater of NeoDesk Headless on Windows, on throwaway runners: two builds
+# signed with a throwaway key, a real NeoDesk server, and an update that is
+# killed at every step (packaging/headless/test-update/windows/run.py). A runner
+# can't be switched off, so what a power loss does to the disk isn't in it.
+#
+# Runs on pull requests that touch the updater or install.ps1, and by hand.
+name: Headless updates on Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: "Cases of run.py, separated by spaces (empty: all)"
+        default: ""
+      server:
+        description: "NeoDesk server release to join"
+        default: v4.3.4
+  pull_request:
+    paths:
+      - "src/updater/headless.rs"
+      - "src/updater/headless/**"
+      - "packaging/headless/windows/**"
+      - "packaging/headless/test-update/releases.py"
+      - "packaging/headless/test-update/release_key.py"
+      - "packaging/headless/test-update/windows/**"
+      - ".github/workflows/headless-update-windows.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: headless-update-windows-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  VCPKG_BINCACHE: "${{ github.workspace }}/vcpkg-bincache"
+  VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-bincache,read"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+
+jobs:
+  build:
+    name: Two test builds
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      LLVM_VERSION: "15.0.6"
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      # rust-toolchain.toml names the Rust version of every build
+      - name: Read the Rust version
+        shell: bash
+        run: echo "RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_ENV"
+
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+
+      # The desktop's Windows job (flutter-build.yml) saves the same ports
+      # under the same key prefix, so most runs restore them
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ env.VCPKG_BINCACHE }}
+          key: vcpkg-windows-2022-x64-windows-static-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}-${{ github.run_id }}
+          restore-keys: |
+            vcpkg-windows-2022-x64-windows-static-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}-
+            vcpkg-windows-2022-x64-windows-static-${{ env.VCPKG_COMMIT_ID }}-
+
+      - name: Setup vcpkg
+        id: setup-vcpkg
+        continue-on-error: true
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Retry vcpkg setup
+        if: steps.setup-vcpkg.outcome == 'failure'
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Install vcpkg dependencies
+        shell: bash
+        env:
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        run: |
+          "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed" || {
+            find "${VCPKG_ROOT}/" -name "*.log" -exec sh -c 'echo "== $1"; cat "$1"' _ {} \; ; exit 1
+          }
+
+      - name: Build, pack and sign
+        shell: bash
+        run: |
+          set -a; . .github/quick-build.env; set +a
+          bash packaging/headless/test-update/windows/build.sh "$(cygpath -u "$RUNNER_TEMP")/work"
+
+      # Never the key, and the packages carry the name of a real release
+      - name: Upload the test builds
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: headless-update-test-only
+          path: |
+            ${{ runner.temp }}/work/packages
+            ${{ runner.temp }}/work/releases
+            ${{ runner.temp }}/work/broken.exe
+            ${{ runner.temp }}/work/mute.exe
+          retention-days: 3
+          if-no-files-found: error
+
+  prove:
+    name: Updates ${{ matrix.wsl && 'with a firewall' || matrix.rehearse && 'with a rehearsed power cut' || format('{0} of 4', matrix.part) }} on ${{ matrix.os }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: 1, os: windows-2022 }
+          - { part: 2, os: windows-2025 }
+          - { part: 3, os: windows-2022 }
+          - { part: 4, os: windows-2025 }
+          # WSL 2 is on this image
+          - { wsl: u, os: windows-2025 }
+          # power_off.py, for a virtual machine its host switches off
+          - { rehearse: true, os: windows-2022 }
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Download the test builds
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: headless-update-test-only
+          path: ${{ runner.temp }}/work
+
+      - name: Download the server
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERVER: ${{ inputs.server || 'v4.3.4' }}
+        run: gh release download "$SERVER" -R neodeskapp/neodesk -p neodesk-server-${{ matrix.wsl && 'linux-amd64' || 'windows-amd64.exe' }} -D "$(cygpath -u "$RUNNER_TEMP")"
+
+      # Windows' firewall leaves traffic within the computer alone, so the
+      # server gets a Linux with an address of its own
+      - name: Set up a Linux for the server
+        if: matrix.wsl
+        shell: pwsh
+        run: |
+          Set-Location $env:RUNNER_TEMP
+          curl.exe -sSfL --retry 3 -o u.wsl https://releases.ubuntu.com/24.04/ubuntu-24.04.3-wsl-amd64.wsl
+          if ((Get-FileHash u.wsl).Hash -ne 'c74833a55e525b1e99e1541509c566bb3e32bdb53bf27ea3347174364a57f47c') { throw 'the Ubuntu image is not the expected one' }
+          wsl --import u C:\u u.wsl --version 2
+          wsl -d u -u root -- sh -c 'printf "[boot]\nsystemd=false\n" > /etc/wsl.conf'
+          wsl --terminate u
+
+      - name: Rehearse the power cut
+        if: matrix.rehearse
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          work="$(cygpath -m "$RUNNER_TEMP")"
+          python packaging/headless/test-update/windows/power_off.py rehearse --work "$work/work" --server "$work/neodesk-server-windows-amd64.exe"
+
+      - name: Update, kill, go back
+        if: ${{ !matrix.rehearse }}
+        shell: bash
+        env:
+          CASES: ${{ inputs.cases }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          work="$(cygpath -m "$RUNNER_TEMP")"
+          # shellcheck disable=SC2086
+          python packaging/headless/test-update/windows/run.py "$work/work" ${{ matrix.wsl && '--server "$work/neodesk-server-linux-amd64" --wsl u' || format('--server "$work/neodesk-server-windows-amd64.exe" --part {0}/4', matrix.part) }} $CASES

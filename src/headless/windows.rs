@@ -424,7 +424,6 @@ pub fn install_file_path() -> std::path::PathBuf {
 /// alone can open, as the service makes its own (hbb_common
 /// config/service_dir.rs). One that others can change is moved aside first.
 fn own_folder(dir: &std::path::Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     if std::fs::symlink_metadata(dir).is_ok() {
         let Err(err) = crate::platform::windows::admins_alone(dir) else {
             return Ok(());
@@ -434,6 +433,13 @@ fn own_folder(dir: &std::path::Path) -> std::io::Result<()> {
         log::warn!("{} moves to {}: {err}", dir.display(), aside.display());
         std::fs::rename(dir, &aside)?;
     }
+    make_private_dir(dir)
+}
+
+/// A new folder with these rights from its first moment, whatever the folder
+/// above passes on. Fails when there is one.
+pub(crate) fn make_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
     let sddl: Vec<u16> = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)\0".encode_utf16().collect();
     let path: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut descriptor = ptr::null_mut();

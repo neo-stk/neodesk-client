@@ -458,7 +458,7 @@ pub fn package_file_name(version: &str, query: &UpdateArtifactQuery<'_>) -> Resu
 }
 
 /// NeoDesk Headless's packages have the names of their package formats
-/// (packaging/headless/build-packages.sh).
+/// (packaging/headless/build-packages.sh), the one for Windows the zip's.
 fn headless_package_file_name(
     version: &str,
     query: &UpdateArtifactQuery<'_>,
@@ -470,6 +470,10 @@ fn headless_package_file_name(
         ..
     } = *query;
     let deb_arch = match (platform, arch) {
+        // Only the zip of neodesk-headless.yml
+        ("windows", "x86_64") if format == "zip" => {
+            return Ok(format!("neodesk-headless-{version}-windows-{arch}.zip"));
+        }
         ("linux", "x86_64") => "amd64",
         ("linux", "aarch64") => "arm64",
         _ => bail!("NeoDesk Headless has no update package for {platform} {arch}"),
@@ -1156,9 +1160,17 @@ mod tests {
     }
 
     #[test]
-    fn headless_has_only_its_linux_packages() {
+    fn headless_has_its_linux_packages_and_the_zip_for_windows() {
+        let zip = UpdateArtifactQuery {
+            platform: "windows",
+            ..headless("x86_64", "zip")
+        };
+        assert_eq!(package_file_name("1.7.2", &zip).unwrap(), "neodesk-headless-1.7.2-windows-x86_64.zip");
         for (platform, arch, format) in [
-            ("windows", "x86_64", "zip"),
+            ("windows", "x86_64", "exe"),
+            ("windows", "x86_64", "tar.gz"),
+            ("windows", "aarch64", "zip"),
+            ("linux", "x86_64", "zip"),
             ("macos", "aarch64", "dmg"),
             ("linux", "arm", "deb"),
             ("linux", "x86_64", "exe"),

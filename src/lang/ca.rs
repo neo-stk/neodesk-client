@@ -1068,6 +1068,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-join-link-title", "Voleu unir-vos a {}?"),
         ("nd-join-link-text", "Aquest ordinador s'unirà al servidor {}. Les persones que el gestionen us podran ajudar en aquest ordinador."),
         ("nd-join-link-unlock", "Aquest ordinador és al servidor {}. Per unir-lo a {} en lloc seu calen drets d'administrador o el vostre PIN."),
+        ("nd-join-link-now", "Aquest ordinador és al servidor {}."),
         ("nd-tb-keyboard", "Teclat"),
         ("nd-tb-files", "Fitxers"),
         ("nd-tb-full-screen", "Pantalla completa"),

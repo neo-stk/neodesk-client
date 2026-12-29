@@ -2832,6 +2832,12 @@ pub fn main_get_common(key: String) -> String {
     if key.starts_with("nd-tickets-") {
         return crate::nd_tickets::window::get(&key);
     }
+    // Whether a setup file brought the invite of this link to the Companion:
+    // the invite as the service remembers it
+    #[cfg(windows)]
+    if let Some(link) = key.strip_prefix("nd-offered-invite:") {
+        return crate::onboard::companion_move::offered(link);
+    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if key == "nd-screenshot" {
         return crate::nd_screenshot::take_json();
@@ -3028,6 +3034,12 @@ pub fn main_set_common(_key: String, _value: String) {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if _key.starts_with("nd-chat-") {
         crate::nd_chat::window::set(&_key, &_value);
+        return;
+    }
+    // No to the invite of a setup file
+    #[cfg(windows)]
+    if _key == "nd-offered-invite-end" {
+        std::thread::spawn(move || crate::onboard::companion_move::decline(&_value));
         return;
     }
     // Close on the installed Companion's end screen (onboard/companion.rs)

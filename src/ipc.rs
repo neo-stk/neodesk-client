@@ -1512,6 +1512,11 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
             allow_err!(stream.send(&Data::VideoConnCount(Some(n))).await);
         }
         Data::Config((name, value)) => match value {
+            #[cfg(any(windows, test))]
+            None if crate::onboard::companion_move::is_ipc(&name) => {
+                let value = Some(crate::onboard::companion_move::told(&name));
+                allow_err!(stream.send(&Data::Config((name, value))).await);
+            }
             None => {
                 let value;
                 if name == "id" {
@@ -1582,6 +1587,10 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                     value = None;
                 }
                 allow_err!(stream.send(&Data::Config((name, value))).await);
+            }
+            #[cfg(any(windows, test))]
+            Some(value) if crate::onboard::companion_move::is_ipc(&name) => {
+                crate::onboard::companion_move::take(&name, value, peer.may_override_response());
             }
             // The server an administrator was shown and allowed
             Some(shown) if name == crate::server_rights::OPTION => {
@@ -1714,6 +1723,8 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                 let set_key = crate::server_rights::take_set_key(&mut value);
                 keep_service_owned(&mut value, &Config::get_options());
                 let allowed = peer.may_override_response() && crate::server_rights::allow_set(&mut value, set_key);
+                #[cfg(any(windows, test))]
+                crate::onboard::companion_move::move_server(&value, allowed);
                 Config::set_options_from_other_process(value);
                 if allowed {
                     crate::server_rights::note_allowed();
@@ -5441,6 +5452,62 @@ pub(crate) mod device_key_tests {
             "evil.example"
         );
         Config::set_unlock_pin("");
+    }
+
+    /// The unlock PIN unlocks the settings, but only an administrator moves the
+    /// installed Companion to the server of a setup file's invite, which may
+    /// then use the service's full rights.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_unlock_pin_moves_no_companion() {
+        use crate::onboard::{companion, companion_move, install_file::InstallFile};
+        const LINK: &str = "neodesk://join/other.example.com/ABCDEF23";
+        let postfix = ipc_lock::TEST_LOCKED_POSTFIX;
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        ipc_lock::forget_unlocked();
+        let file = InstallFile::parse("companion=Y\nserver=desk.example.com\nkey=a2V5");
+        companion::set_test_install_file(Some(file.clone()));
+        Config::set_option("custom-rendezvous-server".to_owned(), "desk.example.com".to_owned());
+        Config::set_unlock_pin("2468");
+        start_test_listener(postfix);
+        let invite = |value: Option<&str>| {
+            request(&Data::Config((companion_move::IPC_INVITE.to_owned(), value.map(str::to_owned))))
+        };
+        // What the join of an administrator sends
+        let mut options = Config::get_options();
+        for (name, value) in [
+            ("custom-rendezvous-server", "other.example.com"),
+            ("key", "b3RoZXI="),
+            (crate::server_rights::SET_KEY, "b3RoZXI="),
+        ] {
+            options.insert(name.to_owned(), value.to_owned());
+        }
+        let options = request(&Data::Options(Some(options)));
+        let pin = request(&Data::SettingsLock(SettingsLock::Pin("2468".to_owned())));
+        let locked = ask(postfix, &[invite(Some(LINK)), options.clone(), invite(None)]);
+        let server = Config::get_option("custom-rendezvous-server");
+        let unlocked = ask(postfix, &[pin, options, invite(None)]);
+        let (kept, allowed) = (companion::install_file(), Config::get_option(crate::server_rights::OPTION));
+        companion_move::set_invite("");
+        companion::set_test_install_file(None);
+        ipc_lock::forget_unlocked();
+        Config::set_unlock_pin("");
+
+        assert_eq!(server, "desk.example.com");
+        let (locked, unlocked) = (locked.expect("an answer"), unlocked.expect("an answer"));
+        assert!(matches!(
+            answer_of(unlocked.first()),
+            Some(Data::SettingsLock(SettingsLock::Answer(true)))
+        ));
+        for answers in [locked, unlocked] {
+            assert!(
+                matches!(answer_of(answers.last()), Some(Data::Config((_, Some(link)))) if link == LINK),
+                "the invite is still offered"
+            );
+        }
+        assert_eq!(kept, Some(file));
+        assert_ne!(allowed, "b3RoZXI=", "the server may use full rights");
     }
 
     /// The PIN unlocks the settings, but while the device's IT blocks or

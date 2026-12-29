@@ -818,6 +818,7 @@ def build_flutter_deb(version, features):
         ffi_bindgen_function_refactor()
     os.chdir('flutter')
     system2(f'flutter build linux --release{FLUTTER_PUB_FLAG}')
+    check_build_kind(os.path.join(flutter_build_dir, 'lib', 'librustdesk.so'))
     # Before the licence file, which reads its licence
     libdrmtap_so = build_libdrmtap_so() if 'drm' in features.split(',') else None
     add_licence_file(flutter_build_dir, features)
@@ -1015,6 +1016,26 @@ def companion_build():
     return bool(os.environ.get('NEODESK_GENERIC_SUPPORT') or os.environ.get('NEODESK_SUPPORT_CONFIG_B64'))
 
 
+def check_build_kind(lib):
+    """Fail a Companion build whose compiled library came out as Desktop because
+    its build variables never reached cargo (e.g. the Linux container not seeing
+    the job's environment). `lib` is the built library, which carries the marker
+    common.rs compiles in from the `companion_build` cfg (build.rs). Each system
+    passes the library it has in hand once the build has made it."""
+    if not os.path.isfile(lib):
+        raise SystemExit(f'build-kind check: {lib} is not there to check')
+    want = b'NEODESK_BUILD_KIND=companion' if companion_build() else b'NEODESK_BUILD_KIND=desktop'
+    wrong = b'NEODESK_BUILD_KIND=desktop' if companion_build() else b'NEODESK_BUILD_KIND=companion'
+    kind = 'Companion' if companion_build() else 'Desktop'
+    with open(lib, 'rb') as f:
+        data = f.read()
+    if wrong in data or want not in data:
+        raise SystemExit(
+            f'build-kind check failed: a {kind} build, but {lib} does not carry '
+            f'{want.decode()} (the build variables did not reach cargo).')
+    print(f'build-kind check ok: a {kind} build, {want.decode()} in {lib}')
+
+
 def name_macos_bundle(name):
     """Names the Xcode product (the bundle, its executable and the menu bar
     name) `name`. The project builds "NeoDesk Desktop"; a Companion build,
@@ -1042,6 +1063,7 @@ def build_flutter_dmg(version, features):
     # copy dylib
     system2(
         "cp target/release/liblibrustdesk.dylib target/release/librustdesk.dylib")
+    check_build_kind(os.path.join('target', 'release', 'librustdesk.dylib'))
     os.chdir('flutter')
     # cargo builds a single-arch dylib for the host; restrict Xcode to the same arch
     # so the universal-by-default ARCHS_STANDARD doesn't try to link a missing slice.
@@ -1088,6 +1110,7 @@ def build_flutter_arch_manjaro(version, features):
     os.chdir('flutter')
     system2(f'flutter build linux --release{FLUTTER_PUB_FLAG}')
     system2(f'strip {flutter_build_dir}/lib/librustdesk.so')
+    check_build_kind(os.path.join(flutter_build_dir, 'lib', 'librustdesk.so'))
     # PKGBUILD installs the library from third_party/libdrmtap/build-pkg.
     if 'drm' in features.split(','):
         build_libdrmtap_so()
@@ -1109,6 +1132,7 @@ def build_flutter_windows(version, features, skip_portable_pack):
     # leave a stale copy if the previous run locked librustdesk.dll).
     shutil.copy2(os.path.join(_cargo_target, 'release', 'librustdesk.dll'),
                  os.path.join(flutter_build_dir_2, 'librustdesk.dll'))
+    check_build_kind(os.path.join(flutter_build_dir_2, 'librustdesk.dll'))
     # cargo's own copy in release/: newer cargo keeps release/deps for its
     # build files only
     shutil.copy2(os.path.join(_cargo_target, 'release', 'dylib_virtual_display.dll'),

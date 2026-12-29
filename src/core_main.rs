@@ -80,7 +80,12 @@ pub fn core_main() -> Option<CoreMainAction> {
         } else {
             false
         };
-        if uses_root_service_home(root, &cmd, service)
+        // --lift-resource-rules and --release-response as root touch the
+        // service's own state and write its logs, so they use root's own home
+        // with or without the service: a removal has just taken the service
+        // away, and a sudo that kept the person's HOME (sudo -E) would otherwise
+        // read and write in the person's folders.
+        if (uses_root_service_home(root, &cmd, service) || uses_root_home_always(root, &cmd))
             && !crate::platform::use_root_service_config_home()
         {
             eprintln!(
@@ -328,7 +333,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     }
     // The version before an update watches the new one. First of all: it
     // must do nothing the running service does
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if crate::headless::ENABLED && args.first().map(String::as_str) == Some(crate::updater::headless::WATCH_ARG) {
         return crate::updater::headless::watch().err().map(CoreMainAction::ExitFailure);
     }
@@ -718,7 +723,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                 // without rights can answer
                 #[cfg(windows)]
                 if args.get(1).map(String::as_str) == Some("--ask")
-                    && !crate::platform::windows::ask_to_allow_server(&hosts, &shown.key, confirmed)
+                    && !crate::platform::windows::ask_to_allow_server(&hosts, &shown.key, confirmed, None)
                 {
                     std::process::exit(1);
                 }
@@ -1310,6 +1315,20 @@ fn uses_root_service_home(root: bool, args: &[String], service_installed: bool) 
     root && service_installed && needs_root_service_home(args)
 }
 
+/// Whether a root command uses the service's own root home even without the
+/// service installed: `--lift-resource-rules` and `--release-response` run
+/// during a removal, after the prerm has taken the service away, and must still
+/// read the service's state and write its logs in root's own home, not a
+/// borrowed one. [`uses_root_service_home`] can't cover them, as it needs the
+/// service to still be there.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn uses_root_home_always(root: bool, args: &[String]) -> bool {
+    root && matches!(
+        args.first().map(String::as_str),
+        Some("--lift-resource-rules") | Some("--release-response")
+    )
+}
+
 /// The warning `--password` prints for a password shorter than the Set
 /// Password dialog takes. The command line still sets it: deployment
 /// scripts written before the minimum keep working.
@@ -1535,6 +1554,24 @@ mod tests {
         assert!(!uses_root_service_home(true, &other, true));
         // Not root never does.
         assert!(!uses_root_service_home(false, &settings, true));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn lift_and_release_use_root_home_even_without_the_service() {
+        let lift = args(&["--lift-resource-rules"]);
+        let release = args(&["--release-response"]);
+        let other = args(&["--connect"]);
+        // They run during a removal, after the service is gone, and still use
+        // root's own home.
+        assert!(uses_root_home_always(true, &lift));
+        assert!(uses_root_home_always(true, &release));
+        // Not as a normal account, and not for another command.
+        assert!(!uses_root_home_always(false, &lift));
+        assert!(!uses_root_home_always(true, &other));
+        // Without this path a sudo -E removal would borrow the person's home,
+        // because uses_root_service_home needs the service installed.
+        assert!(!uses_root_service_home(true, &lift, false));
     }
 
     #[cfg(target_os = "macos")]

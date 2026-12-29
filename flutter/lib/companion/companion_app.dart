@@ -30,6 +30,7 @@ import 'package:window_manager/window_manager.dart';
 import 'companion_home.dart';
 import 'companion_install_notice.dart';
 import 'companion_links.dart';
+import 'companion_move.dart';
 import 'companion_session.dart';
 import 'companion_service_notice.dart';
 import 'companion_setup.dart';
@@ -133,6 +134,13 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
     noteTitle: tr('nd-rcv-note-ticket'),
     noteBody: tr('nd-rcv-note-ticket-body'),
   );
+  late final _move = CompanionMove(
+    offered: (link) => bind.mainGetCommon(key: 'nd-offered-invite:$link'),
+    end: (invite) =>
+        bind.mainSetCommon(key: 'nd-offered-invite-end', value: invite),
+    join: widget.onboarding.redeemJoin,
+    toFront: () => windowOnTop(null),
+  );
   NdChatService get _chat => NdChatService.instance;
   bool _maximized = false;
 
@@ -143,6 +151,7 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
     windowManager.setPreventClose(true);
     windowManager.isMaximized().then(_setMaximized);
     ndCompanionOpen = _open;
+    ndCompanionJoin = _move.open;
     _chat.openLink = _open;
     _chat.model.onOtherFrame = (frame) {
       tickets.othersNotify = _chat.model.othersNotify;

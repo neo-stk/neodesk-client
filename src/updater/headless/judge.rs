@@ -1,6 +1,6 @@
 //! Whether a new version stays: what the watcher sees goes in, the verdict
-//! comes out. Nothing here touches the computer, so a Windows watcher can
-//! use it as it is.
+//! comes out. Nothing here touches the computer, so it is the same on Linux and
+//! Windows.
 
 use super::trial::Back;
 use std::time::Duration;
@@ -34,14 +34,14 @@ impl Default for Limits {
     }
 }
 
-/// systemd started the service again this often: it doesn't stay up.
+/// The system started the service again this often: it doesn't stay up.
 const RESTARTS: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Service {
     /// The new program runs
     Up,
-    /// systemd is about to start it, such as at boot before the network is up
+    /// The system is about to start it, such as at boot before the network is up
     Starting,
     Down,
 }
@@ -50,7 +50,7 @@ pub(crate) enum Service {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Look {
     pub service: Service,
-    /// How often systemd restarted the service by itself
+    /// How often the system restarted the service by itself
     pub restarts: u32,
     /// The service that runs now wrote that the server took it
     pub accepted: bool,

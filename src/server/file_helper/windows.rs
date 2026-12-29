@@ -149,6 +149,12 @@ mod tests {
     /// TOKEN_QUERY
     const TOKEN_QUERY: u32 = 0x0008;
 
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+        fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
+    }
+
     fn icacls(args: &[&str]) {
         let out = std::process::Command::new("icacls").args(args).output().expect("icacls");
         assert!(out.status.success(), "icacls {args:?}: {}", String::from_utf8_lossy(&out.stdout));
@@ -261,5 +267,31 @@ mod tests {
             drop(helper);
         });
         let _ = std::fs::remove_dir_all(probe);
+    }
+
+    /// The service starts the server process in the console's session, and
+    /// the helpers start from there: the test above once more, run the way
+    /// the service runs the server.
+    #[test]
+    fn a_helper_starts_from_the_console_session() {
+        if std::env::var_os("NEODESK_TEST_S4U_USER").is_none() {
+            eprintln!("skipped: set NEODESK_TEST_S4U_USER and run as SYSTEM");
+            return;
+        }
+        let session = crate::platform::windows::get_current_session_id(false);
+        assert!(session != 0 && session != u32::MAX, "the console has no session: {session}");
+        let exe = std::env::current_exe().unwrap();
+        let test = "server::file_helper::windows::tests::a_helper_has_the_rights_of_its_account_only";
+        let cmd = format!("\"{}\" {test} --exact --test-threads 1", exe.display());
+        let process = crate::platform::windows::launch_privileged_process(session, &cmd).unwrap() as Handle;
+        assert_ne!(process, 0, "the test did not start in session {session}");
+        let mut code = 0u32;
+        let ended = unsafe {
+            let ended = WaitForSingleObject(process, 60_000) == 0;
+            GetExitCodeProcess(process, &mut code);
+            CloseHandle(process);
+            ended
+        };
+        assert!(ended && code == 0, "in session {session}: ended {ended}, exit code {code:#x}");
     }
 }
