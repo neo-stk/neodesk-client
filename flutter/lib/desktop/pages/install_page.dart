@@ -136,6 +136,11 @@ class _InstallPageBodyState extends State<_InstallPageBody>
     final company = (st.company ?? '').trim();
     final server = (st.server ?? '').trim();
     if (server.isNotEmpty && st.phase != OnboardingPhase.joined) {
+      // The Companion of an invite: that server manages it. One that is
+      // installed already stays as it is.
+      if (bind.mainOnboardIsCompanion() && _installed == null) {
+        return tr('nd-install-lead-managed', [server]);
+      }
       // Without a company name the server is named once.
       return company.isNotEmpty
           ? tr('nd-install-lead-join', [company, server])

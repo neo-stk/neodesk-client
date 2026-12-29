@@ -1605,7 +1605,7 @@ fn command_refused(command: &str) -> bool {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     return crate::onboard::companion_policy::telemetry_command_refused(
         config::is_incoming_only(),
-        crate::onboard::is_installed_companion(),
+        crate::onboard::is_allowed_companion(),
         command,
     );
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1715,7 +1715,7 @@ pub fn process_commands_at(
             let args = command.get("args").cloned().unwrap_or_else(|| json!({}));
             let refused = crate::onboard::companion_policy::fleet_refused(
                 config::is_incoming_only(),
-                crate::onboard::is_installed_companion(),
+                crate::onboard::is_allowed_companion(),
             );
             if let Some(result) = crate::fleet::accept(&server, id, command_name, &args, refused) {
                 results.push(result);

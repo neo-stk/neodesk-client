@@ -2574,8 +2574,8 @@ fn a_setup_file_with_a_join_invite_hands_its_server_on() {
     // administrator, presets the invite's server as SERVER= does, so the
     // join that follows asks for no Unlock
     let invite = super::link::parse_file_name("NeoDesk-Setup-desk.example.com_8443-ABCDEF23.exe").unwrap();
-    let file = super::invite_install_file(&invite).expect("an install-time file");
-    assert!(!file.companion, "the setup file makes a Companion");
+    let file = super::invite_install_file(&invite, false).expect("an install-time file");
+    assert!(!file.companion, "Desktop's setup file makes a Companion");
     assert_eq!(file.server, "desk.example.com");
     assert_eq!(file.console, "https://desk.example.com:8443");
     assert!(!file.has_secrets());
@@ -2597,7 +2597,124 @@ fn a_setup_file_with_a_join_invite_hands_its_server_on() {
 
     // A quick support file hands nothing on
     let support = super::link::parse_file_name("NeoDesk-QuickSupport-desk.example.com-ABCDEF23.exe").unwrap();
-    assert_eq!(super::invite_install_file(&support), None);
+    assert_eq!(super::invite_install_file(&support, false), None);
+    assert_eq!(super::invite_install_file(&support, true), None);
+}
+
+/// The Companion of a setup file's invite is the managed one: it has the
+/// rules and runs its server's support links. What the server may do without the
+/// person waits until an administrator allows it on this computer, however the
+/// settings came about.
+#[test]
+fn the_companion_of_an_invite_waits_for_an_administrator() {
+    use super::{companion, install_file::InstallFile, unattended};
+    use crate::server_rights::{allow, granted, settle_before_ipc, test_installed, Shown, OPEN, OPTION};
+    use hbb_common::config::{Config, HARD_SETTINGS};
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const OTHER_KEY: &str = "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    let _service = test_installed(true);
+    let _here = companion::test_installed();
+    struct Forget;
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            companion::set_test_install_file(None);
+            HARD_SETTINGS.write().unwrap().remove("companion");
+        }
+    }
+    let _forget = Forget;
+    let set = |name: &str, value: &str| Config::set_option(name.to_owned(), value.to_owned());
+    let invite = super::link::parse_file_name("NeoDesk-Setup-desk.example.com-ABCDEF23.exe").unwrap();
+    let made = || InstallFile::parse(&super::invite_install_file(&invite, true).unwrap().render());
+    // The settings of an app that was removed: the server with an administrator's word
+    set("custom-rendezvous-server", "desk.example.com");
+    set("key", KEY);
+    set(OPTION, KEY);
+    companion::adopt(made());
+    assert!(super::is_installed_companion() && super::relay_only());
+    // An install takes over an administrator's profile
+    crate::server_rights::note_import(true);
+    let start = || settle_before_ipc(crate::POSTFIX_SERVICE);
+    let waits = |why: &str| {
+        assert!(super::waits_for_administrator() && !granted(), "{why}");
+        assert!(super::waits_in(&Config::get_options()), "{why}");
+        assert!(!unattended::vouches_here(), "{why}: unattended access");
+        assert!(!super::is_allowed_companion(), "{why}: tasks and commands");
+        assert!(!crate::fleet::device_identity().companion, "{why}: scheduled tasks");
+        assert!(super::unattended_line().is_null(), "{why}: Get help");
+        assert!(!super::server_stands_for_callers(), "{why}");
+        assert!(!super::server_stands_for_callers_in(&Config::get_options()), "{why}");
+        assert!(super::click_only(), "{why}: a password");
+        let told = crate::hbbs_http::neodesk::device_identity_fields();
+        assert_eq!((&told["companion"], &told["waits_for_administrator"]), (&json!(false), &json!(true)), "{why}");
+    };
+    start();
+    assert_eq!(Config::get_option(OPTION), OPEN);
+    waits("the first start");
+    // Its own server's support links, once the file follows the join
+    assert!(!companion::takes_link_of("desk.example.com"));
+    set("neodesk-console", "https://desk.example.com");
+    companion::follow_server();
+    assert!(companion::takes_link_of("desk.example.com"));
+    assert!(!companion::takes_link_of("other.example.com"));
+    let file = companion::install_file().unwrap();
+    assert!(file.key.is_empty() && !file.invited.is_empty(), "{file:?}");
+    // Read again, as after a restart or an update
+    companion::adopt(InstallFile::parse(&file.render()));
+    start();
+    waits("a restart");
+    // A key in there is no administrator's word either, nor is the server fixed
+    companion::adopt(InstallFile { key: KEY.to_owned(), ..file.clone() });
+    waits("a file with a key");
+    assert_eq!(companion::fixed_by_joining("custom-rendezvous-server"), None);
+    companion::adopt(file.clone());
+    // The person's window can neither say it nor take the number away
+    let current = Config::get_options();
+    let mut sent = current.clone();
+    sent.insert(OPTION.to_owned(), KEY.to_owned());
+    sent.remove(crate::server_rights::INVITED_TAKEN);
+    crate::ipc::keep_service_owned(&mut sent, &current);
+    assert_eq!(sent, current);
+
+    assert!(allow(&Shown::of(&Config::get_options()).unwrap().to_text()));
+    let allowed = || {
+        assert!(!super::waits_for_administrator() && granted());
+        assert!(unattended::vouches_here() && super::is_allowed_companion());
+        assert!(crate::fleet::device_identity().companion);
+        assert!(super::server_stands_for_callers());
+        let told = crate::hbbs_http::neodesk::device_identity_fields();
+        assert!(told["companion"] == json!(true) && told.get("waits_for_administrator").is_none(), "{told}");
+    };
+    allowed();
+    companion::adopt(InstallFile::parse(&file.render()));
+    start();
+    allowed();
+    // Another server waits again, and so does a new install with an invite
+    set("key", OTHER_KEY);
+    waits("another server");
+    set("key", KEY);
+    allowed();
+    companion::adopt(made());
+    start();
+    waits("a new install");
+    // One that brings its own yes takes the place of the invite
+    companion::adopt(InstallFile::parse(&format!("companion=Y\nserver=desk.example.com\nkey={KEY}")));
+    allowed();
+}
+
+/// A join in the window is the person's, also in a window with administrator
+/// rights: it doesn't allow the server of an invite's Companion.
+#[test]
+fn the_window_of_an_invites_companion_allows_no_server() {
+    use super::{companion, install_file::InstallFile};
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+    assert!(!super::joins_as_the_person());
+    companion::set_test_install_file(Some(InstallFile::parse("invited=17")));
+    let as_the_person = super::joins_as_the_person();
+    companion::set_test_install_file(None);
+    assert!(as_the_person);
 }
 
 /// The answer of `POST /api/nd/session/caller` as the server sends it for a

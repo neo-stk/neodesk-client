@@ -983,6 +983,16 @@ void main() {
       await takeDown(tester);
     });
 
+    forBothThemes('home window while the server waits', (tester, b) async {
+      final home = await pumpHome(tester, brightness: b, framed: true);
+      home.onboarding.emit(
+          home.onboarding.current.copyWith(waitsForAdministrator: true));
+      await settle(tester);
+      expect(find.text(tr('nd-rcv-waits')), findsOneWidget);
+      await shot(tester, 'companion-home-waits', b);
+      await takeDown(tester);
+    });
+
     // The program .exe started without installing it (#718)
     forBothThemes("home window of the app that isn't installed",
         (tester, b) async {

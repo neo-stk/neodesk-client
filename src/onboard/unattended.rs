@@ -140,7 +140,7 @@ pub fn offered_approval_of(policy: &Policy) -> FullClientApproval {
 }
 
 /// Whether this process may let a vouched caller in without Allow: the
-/// installed Companion, or the full desktop client (not the Companion, not
+/// installed Companion whose server may ([`super::is_allowed_companion`]), or the full desktop client (not the Companion, not
 /// quick support) whose organization's policy offers it.
 pub fn may_vouch_here(
     companion: bool,
@@ -400,17 +400,22 @@ pub enum Outcome {
     AskPerson(Option<NamedCaller>),
 }
 
+/// [`may_vouch_here`] in this process.
+pub(super) fn vouches_here() -> bool {
+    may_vouch_here(
+        super::is_companion_package(),
+        super::companion::installed() && super::is_allowed_companion(),
+        super::is_quick_support(),
+        full_client_approval_of(&super::companion::unattended_policy()),
+    )
+}
+
 /// The caller of a login that may get in without Allow, for the
 /// connection: asks the server when [`may_ask`] says so and decides with
 /// [`unattended_may_let_in`].
 pub async fn unattended_caller(check: &CallerCheck) -> Outcome {
     let policy = super::companion::unattended_policy();
-    let companion = may_vouch_here(
-        super::is_companion_package(),
-        super::companion::installed(),
-        super::is_quick_support(),
-        full_client_approval_of(&policy),
-    );
+    let companion = vouches_here();
     let access = if companion { crate::nd_chat::access() } else { None };
     let api = access.as_ref().and_then(|a| Console::from_base(&a.api));
     let device_id = Config::get_id();

@@ -1151,6 +1151,7 @@ fn strategy_option_locked(key: &str) -> bool {
         crate::server_rights::OPTION
             | crate::server_rights::SET_KEY
             | crate::server_rights::PRESET_TAKEN
+            | crate::server_rights::INVITED_TAKEN
             | crate::server_rights::OVER_HTTP
     ) {
         return true;

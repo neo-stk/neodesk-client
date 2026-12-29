@@ -271,6 +271,7 @@ OnboardingState parseOnboardingState(String json) {
     companionInstall: companionInstallOf(map['companionInstall']),
     companionNotInstalled: _text(map['companionNotInstalled']) ?? '',
     unattended: _unattendedOf(map['unattended']),
+    waitsForAdministrator: map['waitsForAdministrator'] == true,
   );
 }
 
@@ -299,6 +300,7 @@ bool _sameState(OnboardingState a, OnboardingState b) =>
     a.companionInstall == b.companionInstall &&
     a.companionNotInstalled == b.companionNotInstalled &&
     a.unattended == b.unattended &&
+    a.waitsForAdministrator == b.waitsForAdministrator &&
     listEquals(a.feedback, b.feedback) &&
     listEquals(a.files, b.files) &&
     _sameMessages(a.messages, b.messages);

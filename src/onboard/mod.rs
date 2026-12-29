@@ -335,6 +335,28 @@ pub fn is_installed_companion() -> bool {
     )
 }
 
+/// The installed Companion while its server waits for the word of an
+/// administrator of this computer (server_rights.rs): a setup file's invite
+/// made it, and its rules, Get help and the support links are there. What the
+/// server may do without the person isn't: unattended access, a password of the
+/// console, tasks and commands.
+pub fn waits_for_administrator() -> bool {
+    waits_in(&Config::get_options())
+}
+
+/// [`waits_for_administrator`] by the service's `options`, as the window has
+/// them.
+pub fn waits_in(options: &HashMap<String, String>) -> bool {
+    is_installed_companion() && companion::invited().is_some() && !crate::server_rights::granted_in(options)
+}
+
+/// The installed Companion whose server may do all it is there for
+/// ([`waits_for_administrator`]). [`is_installed_companion`] asks for the rules
+/// alone.
+pub fn is_allowed_companion() -> bool {
+    is_installed_companion() && !waits_for_administrator()
+}
+
 /// True when this program is the Companion's package: the installed
 /// Companion, and the generic Companion build or an embedded build of the
 /// console started without installing it (the program .exe, the portable
@@ -760,14 +782,15 @@ pub fn pending_join_deep_link() -> Option<String> {
 }
 
 /// The install-time file the installer of a setup file with a join invite
-/// writes (neodeskapp/neodesk#437): the invite's server, as Desktop's MSI
-/// writes SERVER=. The installer runs as administrator, so the computer
-/// moves to that server with the install, and the join that follows asks
-/// for no Unlock. None without a join invite.
+/// writes. Desktop's (neodeskapp/neodesk#437) has the invite's server, as its
+/// MSI writes SERVER=: the installer runs as administrator, so the computer
+/// moves to that server with the install, and the join that follows asks for
+/// no Unlock. The Companion's says that an invite made it
+/// ([`install_file::InstallFile::invited`]). None without a join invite.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn setup_file_install_file() -> Option<install_file::InstallFile> {
     let pending = PENDING.lock().unwrap();
-    invite_install_file(pending.as_ref()?)
+    invite_install_file(pending.as_ref()?, is_companion_package())
 }
 
 /// The install-time file an install of this program writes
@@ -880,12 +903,19 @@ pub fn update_install_file(msi: bool, has_file: bool) -> Option<install_file::In
 
 /// [`setup_file_install_file`] for `invite`: the console's host as the ID
 /// server, the console as the API and the console. The join fills in the
-/// rest.
-fn invite_install_file(invite: &Invite) -> Option<install_file::InstallFile> {
+/// rest. The Companion's names no server: nobody has joined one yet.
+fn invite_install_file(invite: &Invite, companion: bool) -> Option<install_file::InstallFile> {
     if invite.kind != Some(Kind::Join) {
         return None;
     }
     let console = invite.console.as_ref()?;
+    if companion {
+        return Some(install_file::InstallFile {
+            companion: true,
+            invited: uuid::Uuid::new_v4().simple().to_string(),
+            ..Default::default()
+        });
+    }
     let host = if console.host.contains(':') {
         format!("[{}]", console.host)
     } else {
@@ -1027,6 +1057,7 @@ fn local_state_json() -> String {
     value["companionNotInstalled"] = Value::from(COMPANION_NOT_INSTALLED.lock().unwrap().as_str());
     value["hasServer"] = Value::Bool(has_server());
     value["unattended"] = unattended_line();
+    value["waitsForAdministrator"] = Value::Bool(has_server() && waits_for_administrator());
     value.to_string()
 }
 
@@ -1036,7 +1067,7 @@ fn local_state_json() -> String {
 fn unattended_line() -> Value {
     // On a Mac nobody gets in without the person's Allow, managed or not
     // (companion::installed)
-    if !is_installed_companion() || cfg!(target_os = "macos") {
+    if !is_allowed_companion() || cfg!(target_os = "macos") {
         return Value::Null;
     }
     let local_offset = chrono::Local::now().offset().local_minus_utc();
@@ -1244,7 +1275,14 @@ fn show_join_end(end: &JoinEnd) {
 /// outside any async runtime. With the join, the console that answered.
 fn join_now(console: Option<Console>, code: &str) -> Result<(Joined, Console), OnboardError> {
     // The scheme of the console counts, also when it sent the join on
-    join_if(console, code, &|_, answered| Ok(answered.https))
+    join_if(console, code, &|_, answered| Ok(answered.https && !joins_as_the_person()))
+}
+
+/// Whether a join of the window is the person's alone, also when that window
+/// has administrator rights: the Companion of a setup file's invite said to them
+/// that an administrator is asked separately.
+fn joins_as_the_person() -> bool {
+    companion::invited().is_some()
 }
 
 /// [`join_now`], which takes over nothing of a server that `accept` refuses.
@@ -2397,7 +2435,7 @@ pub fn note_login_without_secret(
     secret: &str,
     relay_session: Option<&str>,
 ) -> bool {
-    let would_ask = is_installed_companion()
+    let would_ask = is_allowed_companion()
         || in_support_session()
         || full_client_approval() == companion_policy::FullClientApproval::Vouched;
     if !would_ask
@@ -2462,17 +2500,18 @@ pub fn device_managed() -> bool {
 /// Whether the server stands for who connects: the scam warning stays away,
 /// and privacy mode and blocked input are on by default (scam_guard.rs). On a
 /// managed device ([`device_managed`]) once an administrator allowed its
-/// server (server_rights.rs). The installed Companion's server always does:
-/// only an administrator installs it.
+/// server (server_rights.rs). The installed Companion's server always does,
+/// as an administrator installed it for that server, unless it still waits
+/// ([`waits_for_administrator`]).
 pub fn server_stands_for_callers() -> bool {
-    device_managed() && (is_installed_companion() || crate::server_rights::granted())
+    device_managed() && (is_allowed_companion() || crate::server_rights::granted())
 }
 
 /// [`server_stands_for_callers`] by the service's `options`, as the window has
 /// them.
 pub fn server_stands_for_callers_in(options: &std::collections::HashMap<String, String>) -> bool {
     let managed = options.get(OPTION_ORG_MANAGED).map_or(false, |v| v == "Y");
-    is_installed_companion() || (managed && crate::server_rights::granted_in(options))
+    (is_installed_companion() && !waits_in(options)) || (managed && crate::server_rights::granted_in(options))
 }
 
 /// Keeps the options only the service writes as the service has them in

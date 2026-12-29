@@ -522,7 +522,15 @@ pub fn report() -> Option<Value> {
 
 /// Whether the device's permanent password is the one the console set:
 /// the Companion then lets a caller in with it.
+///
+/// Not on a Companion that waits for an administrator's word
+/// (onboard waits_for_administrator), where it can only be left of an app that
+/// was removed.
 pub fn console_password_active() -> bool {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if crate::onboard::waits_for_administrator() {
+        return false;
+    }
     load().map_or(false, |taken| console_password_in_use(&taken, &current_fingerprint()))
 }
 
@@ -888,6 +896,46 @@ mod tests {
             }
         }
         config::Status::set(STATUS_KEY, String::new());
+    }
+
+    /// The Companion of a setup file's invite takes no password until an
+    /// administrator allowed its server, and one that is left of an app from
+    /// before lets nobody in as long.
+    #[test]
+    fn a_password_left_of_an_earlier_install_waits_for_the_administrator() {
+        use crate::onboard::companion::set_test_install_file;
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        struct Forget;
+        impl Drop for Forget {
+            fn drop(&mut self) {
+                set_test_install_file(None);
+                config::HARD_SETTINGS.write().unwrap().remove("companion");
+                config::Status::set(STATUS_KEY, String::new());
+            }
+        }
+        Config::set_option(config::keys::OPTION_KEY.to_owned(), "server-a".to_owned());
+        config::Status::set(STATUS_KEY, String::new());
+        {
+            let _allowed = crate::server_rights::test_granted(true);
+            note_answer(Some(&push_of("left", 5)), "server-a", true);
+        }
+        assert!(console_password_active());
+        let _forget = Forget;
+        config::HARD_SETTINGS.write().unwrap().insert("companion".to_owned(), "Y".to_owned());
+        set_test_install_file(Some(crate::onboard::install_file::InstallFile::parse("invited=17")));
+        Config::set_option(crate::server_rights::OPTION.to_owned(), crate::server_rights::OPEN.to_owned());
+        {
+            let _waits = crate::server_rights::test_granted(false);
+            assert!(!console_password_active() && crate::onboard::click_only());
+            note_answer(Some(&push_of("newer", 6)), "server-a", true);
+            assert_eq!(report().unwrap()["reason"], "not_elevated");
+            assert!(!console_password_active() && crate::onboard::click_only());
+        }
+        let _allowed = crate::server_rights::test_granted(true);
+        assert!(console_password_active() && !crate::onboard::click_only());
+        note_answer(Some(&push_of("newer", 7)), "server-a", true);
+        assert_eq!(current_fingerprint(), fp_of("newer"));
     }
 
     #[test]

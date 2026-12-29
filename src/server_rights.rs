@@ -47,6 +47,10 @@ pub const PRESET_TAKEN: &str = "nd-install-preset";
 /// allowed, or [`OPEN`].
 pub const OPTION: &str = "nd-allowed-server";
 
+/// The number of the install by a setup file's invite whose word the service
+/// has taken back ([`start_anew`]).
+pub const INVITED_TAKEN: &str = "nd-invited-install";
+
 /// No server is allowed. Not the same as an empty option, which says that
 /// this version hasn't looked yet.
 pub const OPEN: &str = "none";
@@ -225,8 +229,23 @@ pub fn settle_before_join() {
     settle();
 }
 
+/// A setup file's invite installed the Companion here: no server is allowed
+/// yet, also when the settings are still there of an app that was removed, with
+/// the word it had. Once for each such install.
+fn start_anew() {
+    let Some(number) = crate::onboard::companion::invited() else {
+        return;
+    };
+    if Config::get_option(INVITED_TAKEN) != number {
+        Config::set_option(OPTION.to_owned(), OPEN.to_owned());
+        Config::set_option(INVITED_TAKEN.to_owned(), number);
+    }
+}
+
 /// The first time this version runs, the server that is set counts as allowed.
 fn settle() {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    start_anew();
     if Config::get_option(OPTION).is_empty() {
         Config::set_option(OPTION.to_owned(), settled(&Config::get_option(OPTION_KEY)));
     }
@@ -244,6 +263,8 @@ fn settled(key: &str) -> String {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn note_import(by_administrator: bool) {
     let key = Config::get_option(OPTION_KEY);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let by_administrator = by_administrator && crate::onboard::companion::invited().is_none();
     let allowed = import_allows(by_administrator, &Config::get_option(OPTION), &key);
     Config::set_option(OPTION.to_owned(), settled(if allowed { key.as_str() } else { "" }));
 }
@@ -513,7 +534,7 @@ pub(crate) fn with_port(url: &url::Url) -> String {
 /// that note it would take the file's server again.
 pub fn keep(incoming: &mut HashMap<String, String>, current: &HashMap<String, String>) {
     incoming.remove(SET_KEY);
-    for name in [OPTION, PRESET_TAKEN] {
+    for name in [OPTION, PRESET_TAKEN, INVITED_TAKEN] {
         match current.get(name) {
             Some(value) => {
                 incoming.insert(name.to_owned(), value.clone());

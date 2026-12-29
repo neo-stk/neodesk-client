@@ -318,6 +318,7 @@ class OnboardingState {
     this.companionInstall = CompanionInstall.none,
     this.companionNotInstalled = '',
     this.unattended,
+    this.waitsForAdministrator = false,
   });
 
   final OnboardingPhase phase;
@@ -407,6 +408,11 @@ class OnboardingState {
   /// any time or on [UnattendedAccess.schedule]; null when they can't.
   final UnattendedAccess? unattended;
 
+  /// The installed Companion of a setup file's invite: its server connects
+  /// without the person, sets a password and runs tasks only once an
+  /// administrator allowed it on this computer.
+  final bool waitsForAdministrator;
+
   /// How long the session took, once it ended.
   Duration? get sessionLength =>
       sessionStarted == null || sessionEnded == null
@@ -445,6 +451,7 @@ class OnboardingState {
     CompanionInstall? companionInstall,
     String? companionNotInstalled,
     UnattendedAccess? unattended,
+    bool? waitsForAdministrator,
   }) =>
       OnboardingState(
         phase: phase ?? this.phase,
@@ -478,6 +485,8 @@ class OnboardingState {
         companionNotInstalled:
             companionNotInstalled ?? this.companionNotInstalled,
         unattended: unattended ?? this.unattended,
+        waitsForAdministrator:
+            waitsForAdministrator ?? this.waitsForAdministrator,
       );
 
   /// The supporter's first name for the short lines; the full name when the
