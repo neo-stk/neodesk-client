@@ -5,12 +5,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/desktop/pages/install_view.dart';
+import 'package:flutter_hbb/onboarding/onboarding_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'harness.dart';
 
-Future<void> _pump(WidgetTester tester, InstalledStanding standing,
-    {VoidCallback? onUpdate,
+Future<void> _pump(WidgetTester tester, InstalledStanding? standing,
+    {String? lead,
+    VoidCallback? onUpdate,
     VoidCallback? onOpen,
     bool installing = false,
     String? error,
@@ -21,7 +23,7 @@ Future<void> _pump(WidgetTester tester, InstalledStanding standing,
   await pumpScreen(
     tester,
     InstallView(
-      lead: tr('nd-install-lead'),
+      lead: lead ?? tr('nd-install-lead'),
       pathController: path,
       startMenu: true,
       desktopIcon: true,
@@ -58,6 +60,34 @@ void main() {
                 '{"standing":"older","installed":"1.5.0-rc.6","this":"1.5.0-rc.7","msi":true}')!
             .offersUpdate,
         isFalse);
+  });
+
+  testWidgets('names the server of an invite and that it waits, also over an old profile',
+      (tester) async {
+    useLanguage('en');
+    const server = 'desk.example.com';
+    final managed = tr('nd-install-lead-managed', [server]);
+    for (final phase in [OnboardingPhase.notSetUp, OnboardingPhase.joined]) {
+      final st = OnboardingState(phase: phase, server: server);
+      await _pump(tester, null, lead: installLead(st, waits: true));
+      expect(find.text(managed), findsOneWidget, reason: '$phase');
+      expect(installingLeadOf(st, waits: true),
+          tr('nd-install-installing-join', [server]));
+    }
+    // Where the install makes no such Companion, a server from before stays
+    const before = OnboardingState(phase: OnboardingPhase.joined, server: server);
+    await _pump(tester, null, lead: installLead(before, waits: false));
+    expect(find.text(tr('nd-install-lead')), findsOneWidget);
+    expect(find.textContaining(server), findsNothing);
+    expect(installingLeadOf(before, waits: false), isNull);
+    expect(
+        installLead(
+            const OnboardingState(
+                phase: OnboardingPhase.notSetUp,
+                server: server,
+                company: 'Fernhill'),
+            waits: false),
+        tr('nd-install-lead-join', ['Fernhill', server]));
   });
 
   testWidgets('an older exe install is offered the update', (tester) async {
