@@ -176,6 +176,10 @@ async fn start_hbbs_sync_async() {
     let mut last_sent: Option<Instant> = None;
     let mut last_paused_sent: Option<Instant> = None;
     let mut last_telemetry_sent: Option<Instant> = None;
+    // The regular report, which nothing the server asks for makes earlier
+    let mut last_regular_report: Option<Instant> = None;
+    // The key of the server that takes the idle time (idle_time.rs)
+    let mut idle_time_taken_by: Option<String> = None;
     let mut key_refused = false;
     let mut info_uploaded = InfoUploaded::default();
     let mut sysinfo_ver = "".to_owned();
@@ -448,9 +452,13 @@ async fn start_hbbs_sync_async() {
                 if let Some(report) = crate::response::report() {
                     v["response_report"] = report;
                 }
-                let telemetry_due = !results.is_empty()
-                    || nudged
-                    || response_due
+                let asked_for = !results.is_empty() || nudged || response_due;
+                let regular = !asked_for
+                    && last_regular_report
+                        .map(|sent| sent.elapsed() >= telemetry_interval(&id))
+                        .unwrap_or(true);
+                let telemetry_due = asked_for
+                    || regular
                     || last_telemetry_sent
                         .map(|sent| sent.elapsed() >= telemetry_interval(&id))
                         .unwrap_or(true);
@@ -460,6 +468,12 @@ async fn start_hbbs_sync_async() {
                     let mut telemetry_payload = telemetry::heartbeat();
                     if !results.is_empty() {
                         telemetry_payload["results"] = Value::Array(results.clone());
+                    }
+                    if regular {
+                        last_regular_report = Some(Instant::now());
+                        if idle_time_taken_by.as_deref() == Some(server_key.as_str()) {
+                            crate::idle_time::add_to(&mut telemetry_payload);
+                        }
                     }
                     v["telemetry"] = telemetry_payload;
                     last_telemetry_sent = Some(Instant::now());
@@ -627,6 +641,11 @@ async fn start_hbbs_sync_async() {
                                 sealed_only.get(crate::kx_minimum::FIELD),
                                 &server_key,
                             );
+                        }
+                        if secure_response {
+                            idle_time_taken_by = (sealed_only.get(crate::idle_time::TAKEN_FIELD)
+                                == Some(&Value::Bool(true)))
+                            .then(|| server_key.clone());
                         }
                         // How old an audit record it takes; only a sealed
                         // answer says it
@@ -808,6 +827,7 @@ const SEALED_ONLY: &[&str] = &[
     "unattended_access",
     crate::nd_packet::WANTED_FIELD,
     crate::hbbs_http::record_age::FIELD,
+    crate::idle_time::TAKEN_FIELD,
 ];
 
 /// Status key with the heartbeat URL whose server said, in its last sealed
@@ -1236,9 +1256,14 @@ fn handle_no_strategy() {
 /// isn't NeoDesk's never says so, and the window would keep them locked.
 /// They go back to the device; the new server's strategy sets its own.
 fn hand_back_after_move() {
-    if managed_by_former_server(&Config::get_options()) {
+    let options = Config::get_options();
+    if managed_by_former_server(&options) {
         handle_no_strategy();
     }
+    crate::idle_time::end_after_move(
+        crate::kx_minimum::from_former_server(&options),
+        options.get(keys::OPTION_KEY).map_or("", |key| key.trim()),
+    );
 }
 
 fn managed_by_former_server(options: &HashMap<String, String>) -> bool {
