@@ -1219,17 +1219,24 @@ pub fn run_exe_direct(
     arg: Vec<&str>,
     show: bool,
 ) -> ResultType<Option<std::process::Child>> {
+    match direct_command(exe, &arg, show).spawn() {
+        Ok(child) => Ok(Some(child)),
+        Err(e) => bail!("Failed to start process: {}", e),
+    }
+}
+
+/// The command of [`run_exe_direct`]. The setup file's name stays with the
+/// program it unpacked: with it the installed client would open the install page.
+fn direct_command(exe: &str, args: &[&str], show: bool) -> std::process::Command {
     let mut cmd = std::process::Command::new(exe);
-    for a in arg {
-        cmd.arg(a);
+    cmd.args(args);
+    if !runs_as_installed(exe) {
+        cmd.env_remove(PORTABLE_APPNAME_RUNTIME_ENV_KEY);
     }
     if !show {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    match cmd.spawn() {
-        Ok(child) => Ok(Some(child)),
-        Err(e) => bail!("Failed to start process: {}", e),
-    }
+    cmd
 }
 
 pub fn run_exe_in_cur_session(
@@ -2357,6 +2364,13 @@ fn install_me_with(
         .to_str()
         .ok_or_else(|| anyhow!("Current executable path is not valid Unicode"))?
         .to_owned();
+    // The install removes the installed program first, and would then find
+    // nothing to copy
+    let installed_in = std::path::Path::new(&previous_exe).parent();
+    let replaced = [Some(std::path::Path::new(&path)), installed_in];
+    if replaced.into_iter().flatten().any(|folder| installer_handoff::runs_from(&current_exe, folder)) {
+        bail!(crate::lang::translate("nd-install-error-not-older".to_owned()));
+    }
     for value in [&path, &exe, &cur_exe] {
         validate_install_value(value)?;
     }
