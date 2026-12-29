@@ -65,6 +65,17 @@ pub fn load_install_file() {
         return;
     };
     let file = InstallFile::parse(&text);
+    // Desktop and Headless share /etc/neodesk/neodesk-install.txt but never
+    // run together, so each reads only a file with its own marker and leaves
+    // one the other left behind alone (install_file.rs product marker). A
+    // legacy file with no marker stays Headless's.
+    #[cfg(target_os = "linux")]
+    {
+        let ours = if crate::headless::ENABLED { file.is_headless() } else { file.is_desktop() };
+        if !ours {
+            return;
+        }
+    }
     apply_install_file(&file);
     *FILE.lock().unwrap() = Some(file);
 }
@@ -109,7 +120,7 @@ pub(super) fn apply_install_file(file: &InstallFile) {
 /// A quick support app started from the Companion's folder (a link of
 /// another server) is not the Companion: what the install-time file set
 /// goes again.
-pub(super) fn forget_install_file() {
+pub fn forget_install_file() {
     if FILE.lock().unwrap().take().is_none() {
         return;
     }
@@ -151,6 +162,11 @@ fn fixed_text(key: &str, now: &str, headless: bool) -> String {
     if headless {
         format!("{key} was set when this computer joined its server and stays \"{now}\". To change it, join again: --enroll with the new values.")
     } else {
+        // A managed Linux Desktop joined its server too, with sudo neodesk
+        // --join, not an installer run; sudo neodesk --leave-server ends it.
+        #[cfg(target_os = "linux")]
+        return format!("{key} was set when this computer joined its server and stays \"{now}\". To change it, leave the server first with sudo neodesk --leave-server, then join the new one with sudo neodesk --join <link>.");
+        #[cfg(not(target_os = "linux"))]
         format!("{key} was set when NeoDesk Companion was installed and stays \"{now}\". To change it, run the installer again with the new values.")
     }
 }
@@ -188,7 +204,9 @@ fn apply_to(
 /// Nor does the Companion of an invite: its server comes with the join, and a
 /// key in there would be an administrator's word (server_rights.rs).
 fn fixes_server(file: &InstallFile, headless: bool) -> bool {
-    file.companion && file.invited.is_empty() || headless
+    // A managed Linux Desktop fixes its server from the file as well, marked
+    // product=desktop in place of companion=Y (install_file.rs).
+    file.companion && file.invited.is_empty() || headless || cfg!(target_os = "linux") && file.is_desktop()
 }
 
 /// The number of the install when a setup file's invite made this computer's
@@ -1074,6 +1092,58 @@ group=4
         assert!(hard.is_empty());
     }
 
+    /// The whole way for an installed Linux Desktop, as load_install_file runs
+    /// it: a file's text, through the Desktop's ownership gate, into the fixed
+    /// settings. A product=desktop file fixes the server; a Headless or legacy
+    /// file the Desktop finds is left alone. (load_custom_client now runs this
+    /// for the installed Desktop, common.rs; the real settings map is proven in
+    /// the lab.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_desktop_takes_only_its_own_files_server() {
+        use std::collections::HashMap;
+        let fixed_of = |text: &str| -> HashMap<String, String> {
+            let file = InstallFile::parse(text);
+            let (mut hard, mut fixed) = (HashMap::new(), HashMap::new());
+            // Desktop is headless=false and takes only a product=desktop file.
+            if !crate::headless::ENABLED && file.is_desktop() {
+                apply_to(&file, false, &mut hard, &mut fixed);
+            }
+            fixed
+        };
+        let desktop =
+            fixed_of("product=desktop\nserver=desk.example.com:21116\nkey=a2V5\napi=https://desk.example.com\n");
+        assert_eq!(
+            desktop.get(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER).map(String::as_str),
+            Some("desk.example.com:21116"),
+        );
+        assert_eq!(desktop.get(keys::OPTION_KEY).map(String::as_str), Some("a2V5"));
+        // A Headless or legacy file (no product marker) is not the Desktop's.
+        assert!(fixed_of("server=other.example.com\nkey=b3RoZXI=\ntoken=t\n").is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_desktop_file_fixes_the_server_without_making_a_companion() {
+        let file = InstallFile::parse(
+            "product=desktop
+server=desk-test.example.com:21116
+key=a2V5
+api=https://desk-test.example.com
+",
+        );
+        let (mut hard, mut fixed) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+        apply_to(&file, false, &mut hard, &mut fixed);
+        let get = |key: &str| fixed.get(key).map(String::as_str);
+        assert_eq!(get(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER), Some("desk-test.example.com:21116"));
+        assert_eq!(get(keys::OPTION_KEY), Some("a2V5"));
+        assert_eq!(get(keys::OPTION_API_SERVER), Some("https://desk-test.example.com"));
+        // product=desktop is not companion=Y: the managed desktop keeps its
+        // own window and is never made incoming-only.
+        assert!(hard.is_empty(), "a managed desktop is no Companion: {hard:?}");
+        assert!(!fixed.contains_key("conn-type"), "a managed desktop is not incoming-only");
+    }
+
     #[test]
     fn a_setting_fixed_by_joining_says_how_to_change_it() {
         let key = "test-fixed-by-joining";
@@ -1087,6 +1157,11 @@ group=4
         config::OVERWRITE_SETTINGS.write().unwrap().remove(key);
         assert!(why.is_some_and(|why| why.contains(key) && why.contains("https://a.example")));
         assert!(fixed_text(key, "", true).contains("--enroll"));
+        // A non-headless install is the Mac/Windows Companion's installer,
+        // but a managed Linux Desktop joined with sudo neodesk --join.
+        #[cfg(target_os = "linux")]
+        assert!(fixed_text(key, "", false).contains("--join"));
+        #[cfg(not(target_os = "linux"))]
         assert!(fixed_text(key, "", false).contains("installer"));
     }
 

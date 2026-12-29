@@ -641,8 +641,10 @@ pub fn write_install_file(text: &str) -> std::io::Result<()> {
 pub fn restart_service() -> bool {
     #[cfg(windows)]
     return windows::restart_service();
+    // By its path: a sudo without secure_path would otherwise run the first
+    // "systemctl" in the administrator's PATH.
     #[cfg(not(windows))]
-    std::process::Command::new("systemctl")
+    std::process::Command::new("/usr/bin/systemctl")
         .args(["restart", "neodesk"])
         .status()
         .map_or(false, |s| s.success())

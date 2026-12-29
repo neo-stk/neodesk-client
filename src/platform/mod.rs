@@ -100,6 +100,13 @@ mod root_home_tests {
     }
 }
 
+// The root service's install-time file and its own key live below
+// /etc/neodesk on Linux too (root_channel.rs), with the same owner-and-mode
+// check as on a Mac, so the module is shared rather than copied.
+#[cfg(target_os = "linux")]
+#[path = "macos/managed_file.rs"]
+pub mod managed_file;
+
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "macos/bundle_layout.rs"]
 mod macos_bundle_layout;

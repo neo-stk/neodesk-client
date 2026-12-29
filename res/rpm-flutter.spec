@@ -101,7 +101,11 @@ cp /usr/share/neodesk/files/neodesk.service /usr/lib/systemd/system/neodesk.serv
 cp /usr/share/neodesk/files/neodesk.desktop /usr/share/applications/
 cp /usr/share/neodesk/files/neodesk-link.desktop /usr/share/applications/
 ln -sf /usr/share/neodesk/neodesk /usr/bin/neodesk
-# $1 is how many versions are installed now: 1 on a new install
+# $1 is how many versions are installed now: 1 on a new install. A new install
+# starts unmanaged: --new-install removes a leftover Desktop managed file and
+# service key and writes the server's rights away, so a leftover server can't
+# manage this fresh install or let the old server in from the first start. An
+# upgrade keeps them.
 if [ "$1" = 1 ]; then
   /usr/bin/neodesk --new-install || { failed="neodesk: the new install was not noted, it counts as an update"; echo "$failed" >&2; logger -t neodesk "$failed" >/dev/null 2>&1 || :; }
 fi
@@ -135,6 +139,16 @@ case "$1" in
             rmdir /usr/share/neodesk || true
     rm /usr/share/applications/neodesk.desktop || true
     rm /usr/share/applications/neodesk-link.desktop || true
+    # A managed join (sudo neodesk --join) leaves two files in /etc/neodesk.
+    # Delete the install file only when it is this Desktop's own
+    # (product=desktop), never a Headless file; the service key is Desktop's
+    # alone. Not the folder (install-kind and a Headless file may be there).
+    # An upgrade (case 1) keeps them.
+    if grep -qi '^product=desktop$' /etc/neodesk/neodesk-install.txt 2>/dev/null; then
+      rm -f /etc/neodesk/neodesk-install.txt || true
+    fi
+    rm -f /etc/neodesk/service-key || true
+    rmdir /etc/neodesk 2>/dev/null || true
     update-desktop-database >/dev/null 2>&1 || :
     fc-cache >/dev/null 2>&1 || :
   ;;

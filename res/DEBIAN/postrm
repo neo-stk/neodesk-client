@@ -3,6 +3,37 @@
 set -e
 
 case $1 in
+    remove|purge)
+		# A managed join (sudo neodesk --join) leaves two files in /etc/neodesk.
+		# Take them along on an uninstall, not on an upgrade, so the deb matches
+		# the rpm. Delete the install file only when it is this Desktop's own
+		# (product=desktop), never a Headless file this computer may have had
+		# before or after (the packages conflict but can follow each other).
+		# The service key is Desktop's alone. Never the folder: install-kind
+		# and a Headless file may live there.
+		if grep -qi '^product=desktop$' /etc/neodesk/neodesk-install.txt 2>/dev/null; then
+			rm -f /etc/neodesk/neodesk-install.txt || true
+		fi
+		rm -f /etc/neodesk/service-key || true
+		rmdir --ignore-fail-on-non-empty /etc/neodesk 2>/dev/null || true
+		# Removing the package takes the server's rights back, so a later install
+		# over the kept settings is still joined but has to be allowed again. The
+		# note nd-allowed-server is written to 'none', not deleted: a missing note
+		# reads as the first run of a version, which allows the server that is set.
+		# The program can't do it here (the binary is gone by now), so the script
+		# writes the one value. Purge removes the whole folder below.
+		for cfg in /root/.config/neodeskdesktop/*2.toml; do
+			[ -f "$cfg" ] || continue
+			if grep -q "^nd-allowed-server = " "$cfg"; then
+				sed -i "s/^nd-allowed-server = .*/nd-allowed-server = 'none'/" "$cfg" || true
+			elif grep -q "^\[options\]" "$cfg"; then
+				sed -i "s/^\[options\]/[options]\nnd-allowed-server = 'none'/" "$cfg" || true
+			fi
+		done
+        ;;
+esac
+
+case $1 in
     purge)
 		# The service's settings, under the app's name and the names it had
 		# before the rename (NeoDesk Client, NeoDesk Support Agent).

@@ -866,6 +866,74 @@ pub fn mac_managed_file(as_root: bool) -> Option<install_file::InstallFile> {
     .and_then(|file| mac_managed_plain(file).ok())
 }
 
+/// The service's install-time file for a Linux Desktop that joined as root,
+/// marked `product=desktop` so NeoDesk Headless never takes it. It carries
+/// the server, its key and address, never a token: it is world-readable
+/// (every app process reads the fixed server) and the token goes to the
+/// service another way.
+#[cfg(target_os = "linux")]
+fn desktop_managed_file(joined: &join::Joined) -> install_file::InstallFile {
+    let api = crate::get_api_server(
+        joined.server.api_server.clone(),
+        joined.server.id_server.clone(),
+    );
+    install_file::InstallFile {
+        product: install_file::PRODUCT_DESKTOP.to_owned(),
+        server: joined.server.id_server.clone(),
+        key: joined.server.key.clone(),
+        api: crate::root_channel::plain_api(&api).unwrap_or(api),
+        console: joined.console.clone(),
+        ..Default::default()
+    }
+}
+
+/// A Desktop `--join` run as root on Linux writes that file to
+/// /etc/neodesk/neodesk-install.txt, so the root service manages this
+/// computer from then on, also after a restart with nobody signed in
+/// (root_channel.rs). It replaces whatever was there, a Headless file too.
+/// A `--join` that is not root changes nothing here: the person just joins.
+#[cfg(target_os = "linux")]
+fn write_desktop_managed_file(joined: &join::Joined) -> Result<(), OnboardError> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if crate::headless::ENABLED || !crate::core_main::is_root() {
+        return Ok(());
+    }
+    let path = crate::headless::install_file_path();
+    let dir = path.parent().unwrap_or(std::path::Path::new("/etc/neodesk")).to_owned();
+    let text = desktop_managed_file(joined).render();
+    // The folder has to be root's own, or the service never reads the file we
+    // write (it takes the file only while root alone can change every folder
+    // above it). Say so and stop here, rather than leave a file that never
+    // counts.
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| OnboardError::NotSaved(format!("could not make {}: {err}", dir.display())))?;
+    {
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::metadata(&dir).map(|m| m.uid()).unwrap_or(1) != 0 {
+            return Err(OnboardError::NotSaved(format!(
+                "{} is not root's, so the service would never read the managed file. \
+                 Make the folder root's, then join again.",
+                dir.display(),
+            )));
+        }
+    }
+    let write = || -> std::io::Result<()> {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))?;
+        let tmp = dir.join(".neodesk-install.txt.new");
+        let mut file =
+            std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o644).open(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        // The umask can't narrow or widen it; every app process reads it
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))?;
+        std::fs::rename(&tmp, &path)
+    };
+    write().map_err(|err| OnboardError::NotSaved(format!("could not write {}: {err}", path.display())))?;
+    log::info!("this desktop is now managed by its server; the root service takes its work");
+    Ok(())
+}
+
 /// `file` with its API address as the requests use it, which is what an
 /// administrator reads in the prompt ([`mac_managed_hosts`]). Err for an
 /// address that reads as another one.
@@ -2900,6 +2968,75 @@ fn cli_join_refusal(invite: &Invite) -> Option<String> {
     join_rights::join_refusal(installed, admin, &current, host.as_deref())
 }
 
+/// What a command-line `--join` does with this computer's management on Linux.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+enum ManagedJoin {
+    /// Joins without managing; the root service does no work for the server.
+    Ordinary,
+    /// A Desktop --join as root from an https join link: becomes managed.
+    Manage,
+}
+
+/// Whether a command-line `--join` makes the computer managed. Only a Desktop
+/// (not Headless, not a Companion) as root from a join link that names its
+/// console over https; the others join as before. A Companion is left out: it
+/// is unpacked without a package manager, so nothing would clean up when it is
+/// removed, and a Linux Companion stays nudge-only as before.
+#[cfg(target_os = "linux")]
+fn managed_join(headless: bool, companion: bool, root: bool, has_console: bool, console_https: bool) -> ManagedJoin {
+    if !headless && !companion && root && has_console && console_https {
+        ManagedJoin::Manage
+    } else {
+        ManagedJoin::Ordinary
+    }
+}
+
+/// The context a managing join needs: a Desktop (not Headless, not a
+/// Companion) as root. The pre-join refusal and the "needs https to manage"
+/// hint both use it, so a Companion — whose one-line install joins as root on
+/// every server — gets neither.
+#[cfg(target_os = "linux")]
+fn managing_desktop_as_root(headless: bool, companion: bool, root: bool) -> bool {
+    !headless && !companion && root
+}
+
+/// Whether this Desktop is already managed: a Desktop install file names a
+/// server of its own.
+#[cfg(target_os = "linux")]
+fn is_already_managed() -> bool {
+    crate::headless::install_file_text()
+        .map(|text| install_file::InstallFile::parse(&text))
+        .map_or(false, |f| f.is_desktop() && !f.server.trim().is_empty())
+}
+
+/// Whether this managed join moves the computer from one server to another, so
+/// a former server's service key is still on disk (the service replaces it
+/// only on its restart). Reads the install-time file as it is before the join
+/// writes the new one.
+#[cfg(target_os = "linux")]
+fn managed_server_changing(joined: &join::Joined) -> bool {
+    crate::headless::install_file_text()
+        .map(|text| install_file::InstallFile::parse(&text))
+        .map_or(false, |prior| {
+            join_changes_server(&prior, &joined.server.id_server, &joined.server.key)
+        })
+}
+
+/// Whether a managed join moves the computer off the server a prior install
+/// file named: the former server's key is then still on disk until the service
+/// replaces it, so its fingerprint must not be shown. The service decides by
+/// the key (settle_server), so a server set up anew under the same address but
+/// with another key counts as a change too; a different address does as well.
+/// A fresh join (no prior Desktop file) or a re-join of the very same server is
+/// not a change.
+#[cfg(target_os = "linux")]
+fn join_changes_server(prior: &install_file::InstallFile, new_id_server: &str, new_key: &str) -> bool {
+    prior.is_desktop()
+        && !prior.server.trim().is_empty()
+        && (prior.key.trim() != new_key.trim() || prior.server.trim() != new_id_server.trim())
+}
+
 /// `--join` with a join link or code: joins, prints the result and exits.
 fn cli_join(invite: Invite, asked: &Asked) -> Option<CoreMainAction> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2929,6 +3066,31 @@ fn cli_join(invite: Invite, asked: &Asked) -> Option<CoreMainAction> {
     if let Some(link) = &link {
         companion_move::offer(link);
     }
+    // Only a Desktop --join as root from an https join link manages this
+    // computer from the server the link names. An http link or a bare code
+    // joins as before.
+    #[cfg(target_os = "linux")]
+    let (headless, companion, root) =
+        (crate::headless::ENABLED, is_companion_package(), crate::core_main::is_root());
+    #[cfg(target_os = "linux")]
+    let managed = managed_join(
+        headless,
+        companion,
+        root,
+        invite.console.is_some(),
+        invite.console.as_ref().map_or(false, |c| c.https),
+    );
+    // This computer is managed already and this join would not manage it:
+    // refuse before the code is spent, and leave the managing file as it is.
+    #[cfg(target_os = "linux")]
+    if managed == ManagedJoin::Ordinary && managing_desktop_as_root(headless, companion, root) && is_already_managed()
+    {
+        say_to(
+            "This computer is managed by its server. Leave that first: sudo neodesk --leave-server.",
+            true,
+        );
+        std::process::exit(1);
+    }
     #[cfg(windows)]
     let ask = |joined: &Joined, why: &str, script: &str| {
         companion_move::allow_for_command(joined, agreed.as_ref(), (why, script))
@@ -2941,25 +3103,101 @@ fn cli_join(invite: Invite, asked: &Asked) -> Option<CoreMainAction> {
         Ok((joined, answered)) => {
             let mut text = joined_line(&answered, &joined.device_name, &Config::get_id());
             let waiting = (administrator && !answered.https).then(kept).filter(crate::server_rights::needs_word);
+            let different = waiting.as_ref().is_some_and(|options| !crate::server_rights::keeps_allowed(options, &before));
+            #[cfg(target_os = "linux")]
+            let unmanaged = administrator && !crate::headless::ENABLED && managed == ManagedJoin::Ordinary;
+            #[cfg(not(target_os = "linux"))]
+            let unmanaged = false;
+            let because = waiting.as_ref().map(|_| waits_because(&joined, &answered, asked));
+            let why = because.as_ref().map(|(why, _)| why.as_str());
+            if unmanaged {
+                if different {
+                    text += "\nThis is a different server than the one that was allowed here before.";
+                }
+                let notice = unmanaged_notice(why, asked.key.is_some(), is_companion_package());
+                if !notice.is_empty() {
+                    text += &format!("\n{notice}\n");
+                }
+            } else if let Some(why) = why {
+                text += &waiting_notice(why, different, asked.key.is_some());
+            }
             if let Some(options) = waiting {
-                let different = !crate::server_rights::keeps_allowed(&options, &before);
-                let (why, api_helps) = waits_because(&joined, &answered, asked);
-                text += &waiting_notice(&why, different, asked.key.is_some());
+                let mut allowed = false;
                 if at_terminal() {
                     say(&text);
-                    if allow_joined(&options) {
-                        return None;
-                    }
                     text.clear();
+                    allowed = allow_joined(&options);
                 } else {
                     text += &server_to_compare(&options);
                 }
-                text += &format!("To allow it, run: {}", crate::server_rights::command());
-                if api_helps {
-                    text += &format!("\n{}", script_hint(asked, true));
+                if !allowed {
+                    let to = if unmanaged { "To let it run tasks as the person who is signed in, and set the password and settings" } else { "To allow it" };
+                    text += &format!("{to}, run: {}", crate::server_rights::command());
+                    if because.is_some_and(|(_, api_helps)| api_helps) {
+                        text += &format!("\n{}", script_hint(asked, true));
+                    }
                 }
             }
-            say(&text);
+            if !text.is_empty() {
+                say(text.trim_end());
+            }
+            // A root --join on a Linux desktop with a join link makes this a
+            // managed computer: write the file here, behind the notice, so a
+            // join in a window or at start stays an ordinary join. Say so, so
+            // nobody learns it from a task that runs as root later, and restart
+            // the service so it and the person's --server reload the file and
+            // show the server fixed at once (not only next time).
+            #[cfg(target_os = "linux")]
+            if managed == ManagedJoin::Manage {
+                // A former server's key may still be on disk; the service
+                // replaces it only on its restart. So a join that changes the
+                // server must not read the key before the restart, or it would
+                // show the old server's fingerprint.
+                let changing = managed_server_changing(&joined);
+                if let Err(err) = write_desktop_managed_file(&joined) {
+                    exit_with(&err, &server);
+                }
+                let api = desktop_managed_file(&joined).api;
+                match crate::root_channel::api_reachable(&api) {
+                    Ok(()) => say(&managed_notice(&answered, &joined.server.id_server)),
+                    Err(why) => say_to(
+                        &format!(
+                            "This computer is now managed by its server, but it can't reach that server's \
+                             device API at {api} ({why}). The service presents its key over that address, so \
+                             until it is reachable no approval will appear in the console. Make it reachable \
+                             from this computer, or set the server's device API address there. \
+                             End this with sudo neodesk --leave-server.",
+                        ),
+                        true,
+                    ),
+                }
+                // A fresh join: the running service makes the key within
+                // seconds and this command reads it before the restart (the
+                // restart's stop ends processes named "neodesk --", this one
+                // among them, so it must not still be waiting then).
+                if !changing {
+                    if let Some(fp) = crate::root_channel::service_key_fingerprint_soon() {
+                        say(&format!(
+                            "The service's key fingerprint is {fp}. The console shows the same next to \
+                             this computer's approval; approve it only if they match.",
+                        ));
+                    }
+                }
+                if !restart_service_detached() {
+                    say_to(
+                        "Couldn't restart the service now; it takes the change on its next start, \
+                         or run: sudo systemctl restart neodesk",
+                        true,
+                    );
+                }
+                if changing {
+                    say(
+                        "This computer was managed by another server; the service makes a new key for \
+                         this one after it restarts. Read its fingerprint with sudo neodesk --service-key \
+                         and compare it with the console before approving.",
+                    );
+                }
+            }
             None
         }
         // Its service has a socket that only root reaches
@@ -3031,7 +3269,12 @@ fn allow_joined(options: &HashMap<String, String>) -> bool {
     let shown = crate::server_rights::Shown::of(options);
     let allowed = crate::core_main::allow_server(shown, |hosts, _, _| {
         println!("{COMPARE_KEY}");
-        println!("Allow {hosts} to manage this computer and install software on it? Type y and press Enter. Anything else declines, and so does no answer in two minutes.");
+        let question = if works_as_person() {
+            format!("Allow {hosts} to run tasks on this computer as the person who is signed in, and to set its password and settings?")
+        } else {
+            format!("Allow {hosts} to manage this computer and install software on it?")
+        };
+        println!("{question} Type y and press Enter. Anything else declines, and so does no answer in two minutes.");
         said_yes(ANSWER_WAIT, || {
             let mut line = String::new();
             std::io::stdin().read_line(&mut line).ok().map(|_| line)
@@ -3052,6 +3295,248 @@ fn said_yes(wait: Duration, read: impl FnOnce() -> Option<String> + Send + 'stat
     });
     let line = answer.recv_timeout(wait).ok().flatten().unwrap_or_default();
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// Whether the server's work runs as the person who is signed in: on Linux,
+/// where it doesn't manage the computer.
+#[cfg(target_os = "linux")]
+pub fn works_as_person() -> bool {
+    !crate::headless::ENABLED && !is_already_managed()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn works_as_person() -> bool {
+    false
+}
+
+/// What `--join` as root adds on a Linux computer that the server doesn't
+/// manage. `waits`: why the server isn't allowed yet ([`waits_because`]). `right_key`: it has the key
+/// after `--key`. `companion`: no link makes this one managed.
+fn unmanaged_notice(waits: Option<&str>, right_key: bool, companion: bool) -> String {
+    const LINK: &str = "(that takes a join link that starts with https://)";
+    match (waits, right_key) {
+        (Some(why), _) if companion => format!("{why}, so the server may not run tasks on this computer or set its password and settings yet."),
+        (Some(why), false) => format!("{why}, so the server doesn't manage this computer as root {LINK} and may not run tasks on it or set its password and settings yet."),
+        (Some(why), true) => format!("{why}, so the server may not run tasks on this computer or set its password and settings yet. It doesn't manage it as root either {LINK}."),
+        (None, _) if companion => String::new(),
+        (None, true) => format!("The key is right, so the server may run tasks on this computer as the person who is signed in, and set its password and settings, but it doesn't manage it as root {LINK}."),
+        (None, false) => format!("The server may run tasks on this computer as the person who is signed in, and set its password and settings, but it doesn't manage it as root {LINK}."),
+    }
+}
+
+/// What a Desktop `--join` as root prints beyond the join line: this computer
+/// is managed now, and the service's key waits for approval.
+#[cfg(target_os = "linux")]
+fn managed_notice(answered: &Console, id_server: &str) -> String {
+    let server = if id_server.is_empty() { answered.host_port() } else { id_server.to_owned() };
+    format!(
+        "This computer is now managed by {server} with full rights, also while nobody is signed in. \
+         Its service key waits for approval in the console at {}; until an administrator approves it there, \
+         the server takes no work over the service. To end this: sudo neodesk --leave-server.",
+        answered.host_port(),
+    )
+}
+
+/// The systemctl binary by full path, `/usr/bin` or `/bin`: under a sudo
+/// without secure_path a bare "systemctl" would run the first one in the
+/// caller's PATH.
+#[cfg(target_os = "linux")]
+fn systemctl_path() -> Option<&'static str> {
+    ["/usr/bin/systemctl", "/bin/systemctl"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).exists())
+}
+
+/// Restarts the Desktop service so it and the person's --server reload their
+/// settings, without killing this command. The Desktop unit stops its session
+/// processes by name (`pkill -f "neodesk --"`, res/neodesk.service), which
+/// would also end this `neodesk --join` / `neodesk --leave-server`. So the
+/// restart runs detached in its own session, and this command returns before
+/// the stop's pkill fires; systemctl itself is no "neodesk --" and survives.
+#[cfg(target_os = "linux")]
+fn restart_service_detached() -> bool {
+    use std::os::unix::process::CommandExt;
+    let Some(systemctl) = systemctl_path() else {
+        return false;
+    };
+    let mut command = std::process::Command::new(systemctl);
+    command
+        .args(["restart", "neodesk"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // Its own session, so the pkill of the old service's processes and this
+    // command's exit don't take it down.
+    unsafe {
+        command.pre_exec(|| {
+            let _ = hbb_common::libc::setsid();
+            Ok(())
+        });
+    }
+    command.spawn().is_ok()
+}
+
+/// What `--leave-server` decides before it withdraws the server, split out for a
+/// test. With no file of its own, only a clear "not allowed" from the service
+/// (`Some(false)`) means there is nothing to leave. Silence (`None`, the service
+/// is down) can't be read as not allowed: a first run may have removed the file
+/// and failed, so the server can still be allowed, and this asks for the service
+/// and ends with an error rather than report success.
+#[cfg(target_os = "linux")]
+#[derive(PartialEq, Eq, Debug)]
+enum LeaveFirst {
+    NothingToLeave,
+    ServiceUnreachable,
+    Proceed,
+}
+
+#[cfg(target_os = "linux")]
+fn leave_first_step(has_file: bool, server_allowed: Option<bool>) -> LeaveFirst {
+    if has_file {
+        return LeaveFirst::Proceed;
+    }
+    match server_allowed {
+        Some(false) => LeaveFirst::NothingToLeave,
+        None => LeaveFirst::ServiceUnreachable,
+        Some(true) => LeaveFirst::Proceed,
+    }
+}
+
+/// A new install of a Desktop package starts unmanaged. The package runs this
+/// as root before the service starts (`--new-install`, settings_import.rs):
+/// a Desktop install-time file and the service key are removed, and the note
+/// that an administrator allowed the server is set to `none`
+/// ([`crate::server_rights::withdraw`]). The note is written, not deleted,
+/// because a missing note reads as the first run of a version and allows the
+/// server that is set ([`crate::server_rights::settle`]). It touches only
+/// files this Desktop owns, and never a Headless install-time file. An upgrade
+/// keeps all three.
+#[cfg(target_os = "linux")]
+pub fn clear_managed_server_for_new_install() {
+    let path = crate::headless::install_file_path();
+    let is_desktop = std::fs::read_to_string(&path)
+        .ok()
+        .map_or(false, |text| install_file::InstallFile::parse(&text).is_desktop());
+    if is_desktop {
+        let _ = std::fs::remove_file(&path);
+    }
+    let _ = std::fs::remove_file("/etc/neodesk/service-key");
+    crate::server_rights::withdraw();
+}
+
+/// `--leave-server` as root ends a managed Desktop on Linux: the install-time
+/// file and the service's key go, the service starts again and finds no
+/// server, so the person may set one of their own. The reverse of a root
+/// `--join`. It touches only a file that is this Desktop's own.
+#[cfg(target_os = "linux")]
+pub fn cli_leave_server() -> ! {
+    if crate::headless::ENABLED {
+        say_to("NeoDesk Headless leaves its server with --enroll.", true);
+        std::process::exit(1);
+    }
+    if !crate::core_main::is_root() {
+        say_to("Run it with sudo: the file that names the managing server belongs to root.", true);
+        std::process::exit(1);
+    }
+    use crate::ipc::command::{hand_over, server_still_allowed, Change, Taken};
+    let path = crate::headless::install_file_path();
+    let has_file = std::fs::read_to_string(&path)
+        .ok()
+        .map_or(false, |text| install_file::InstallFile::parse(&text).is_desktop());
+    // There is something to leave while a file names this Desktop's server or
+    // the service still allows it by an administrator's note. With no file the
+    // service's word decides, and only a clear "no" ends here: silence is not a
+    // "no", because a first run may have removed the file and then failed, so
+    // the server can still be allowed and this run must finish the job.
+    match leave_first_step(has_file, server_still_allowed()) {
+        LeaveFirst::NothingToLeave => {
+            say("This computer has no managing server of its own, so there is nothing to leave.");
+            std::process::exit(0);
+        }
+        LeaveFirst::ServiceUnreachable => {
+            say_to(
+                "The NeoDesk service didn't answer, so whether a server is still allowed can't be read. \
+                 Start the service (systemctl start neodesk) and run it again. If it can't be started, \
+                 removing NeoDesk takes the server's rights away too.",
+                true,
+            );
+            std::process::exit(1);
+        }
+        LeaveFirst::Proceed => {}
+    }
+    // The running service takes the administrator's word for the server back
+    // itself, over its channel (server_rights.rs, ipc/command.rs): it writes
+    // its own root settings, so neither a sudo -E that keeps the person's
+    // $HOME nor a running copy writing the old word back can leave the server
+    // allowed. Only a change the running service took counts (Taken::File
+    // would be this command writing the file, the person's under sudo -E). The
+    // command can't restart the service and live (the unit's pkill ends it by
+    // name), so a service that doesn't answer ends here to be run again.
+    if !matches!(hand_over(Change::WithdrawServer), Ok(Taken::Running)) {
+        say_to(
+            "The NeoDesk service did not take the server's rights back, so this computer may still be managed. \
+             Start the service (systemctl start neodesk) and run it again.",
+            true,
+        );
+        std::process::exit(1);
+    }
+    // Only "not found" means a file is already gone; any other error is told
+    // and ends here, because the server would still name or manage the
+    // computer. Remove the key first and the file (the "this is ours" marker)
+    // last, so a failure leaves something to run against again.
+    let remove = |p: &std::path::Path| match std::fs::remove_file(p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{} could not be removed: {e}", p.display())),
+    };
+    if let Err(why) = remove(std::path::Path::new("/etc/neodesk/service-key")) {
+        say_to(&why, true);
+        say_to("The managing server's file is kept, so you can run it again.", true);
+        std::process::exit(1);
+    }
+    if let Err(why) = remove(&path) {
+        say_to(&why, true);
+        std::process::exit(1);
+    }
+    // Confirm with the service itself (its own note, not this process's fixed
+    // server from the file just removed; the root service answers with nobody
+    // signed in). Silence is "couldn't check", not success. The service holds
+    // the withdrawn word already, so this needs no restart.
+    match server_still_allowed() {
+        Some(false) => {}
+        Some(true) => {
+            say_to(
+                "The server is still allowed on this computer, so the change did not hold. \
+                 Check the NeoDesk service (systemctl status neodesk) and run it again.",
+                true,
+            );
+            std::process::exit(1);
+        }
+        None => {
+            say_to(
+                "NeoDesk couldn't confirm with its service that the server's rights are gone. \
+                 Check the service (systemctl status neodesk) and run it again.",
+                true,
+            );
+            std::process::exit(1);
+        }
+    }
+    say(
+        "This computer is still with its server but no longer managed by it: the service takes no more work, \
+         and the server has full rights again only after sudo neodesk --allow-server.",
+    );
+    // The person's --server also drops the fixed server the moment the service
+    // tells it no file names one (root_channel.rs talk), so it stops counting
+    // the server allowed (fixed_by_install) without the restart. Restart it too
+    // so that takes effect at once; print it as the last line, before the pkill
+    // of the old processes can end this command. A failed restart is said and
+    // ends 1, since otherwise the person's --server could still allow it.
+    say("Restarting the service so the change takes effect.");
+    if !restart_service_detached() {
+        say_to("Couldn't restart the service. Run: sudo systemctl restart neodesk", true);
+        std::process::exit(1);
+    }
+    std::process::exit(0);
 }
 
 /// A support link: runs this process as the quick support app, with the

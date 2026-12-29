@@ -635,6 +635,36 @@ pub fn core_main() -> Option<CoreMainAction> {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             crate::resource_control::lift_command(&args[1..]);
             return None;
+        } else if args[0] == "--leave-server" {
+            // Root's way back from a managed Desktop on Linux: the file and
+            // key go, the service starts without a server (onboard/mod.rs).
+            // In the cross-platform chain, not the Windows one, so it runs
+            // here before the GUI starts.
+            #[cfg(target_os = "linux")]
+            crate::onboard::cli_leave_server();
+            #[cfg(not(target_os = "linux"))]
+            return None;
+        } else if args[0] == "--service-key" {
+            // Prints the fingerprint of the key the service has now, in the
+            // console's form, so an administrator can compare it with the
+            // approval without joining again (root_channel.rs).
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                if !is_root() {
+                    eprintln!("Run it with sudo: the service's key is root's to read.");
+                    std::process::exit(1);
+                }
+                match crate::root_channel::service_key_fingerprint_now() {
+                    Some(fp) => println!(
+                        "The service's key fingerprint is {fp}. The console shows the same next to \
+                         this computer's approval."
+                    ),
+                    None => println!(
+                        "The service has no key yet; it makes one once a server manages this computer."
+                    ),
+                }
+            }
+            return None;
         } else if args[0] == "--uninstall-service" {
             log::info!("start --uninstall-service");
             crate::platform::uninstall_service(false, true);
@@ -715,11 +745,19 @@ pub fn core_main() -> Option<CoreMainAction> {
                 // without rights can answer
                 #[cfg(windows)]
                 let agreed = |hosts: &str, key: &str, confirmed: bool| {
+                    if !confirmed {
+                        println!("NeoDesk couldn't confirm over HTTPS that this server has this key.");
+                    }
                     args.get(1).map(String::as_str) != Some("--ask")
                         || crate::platform::windows::ask_to_allow_server(hosts, key, confirmed, None)
                 };
                 #[cfg(not(windows))]
-                let agreed = |_: &str, _: &str, _: bool| true;
+                let agreed = |_: &str, _: &str, confirmed: bool| {
+                    if !confirmed {
+                        println!("NeoDesk couldn't confirm over HTTPS that this server has this key.");
+                    }
+                    true
+                };
                 match allow_server(shown, agreed) {
                     Ok(true) => {}
                     Ok(false) => std::process::exit(1),
@@ -1303,6 +1341,7 @@ fn is_service_settings_command(args: &[String]) -> bool {
             | Some("--deploy")
             | Some("--clear-unattended-access")
             | Some("--allow-server")
+            | Some("--leave-server")
     )
 }
 
@@ -1312,7 +1351,6 @@ fn is_service_settings_command(args: &[String]) -> bool {
 /// the config through hand_over and fall to the file. It is its own list, not
 /// `is_service_settings_command`, which also drives the IPC scope and the
 /// installed-and-root check that these two do not take.
-/// (`--leave-server` joins this list with the managed-desktop branch.)
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn needs_root_service_home(args: &[String]) -> bool {
     is_service_settings_command(args)
@@ -1382,15 +1420,16 @@ pub(crate) fn allow_server(
         .ok_or("This computer has no server to allow, or its address or key isn't a plain one. Check the server's address and key first.")?;
     let confirmed = shown.confirmed();
     println!("Server: {hosts}\nKey: {}", shown.key);
-    if !confirmed {
-        println!("NeoDesk couldn't confirm over HTTPS that this server has this key.");
-    }
     if !agreed(&hosts, &shown.key, confirmed) {
         return Ok(false);
     }
     crate::ipc::command::hand_over(crate::ipc::command::Change::AllowServer(shown.to_text()))
         .map_err(|err| err.to_string())?;
-    println!("Allowed. This server may run tasks with full rights on this computer.");
+    println!("{}", if crate::onboard::works_as_person() {
+        "Allowed. The server may run tasks on this computer as the person who is signed in, and set its password and settings."
+    } else {
+        "Allowed. This server may run tasks with full rights on this computer."
+    });
     Ok(true)
 }
 
@@ -1567,6 +1606,8 @@ mod tests {
             "--option",
             "--assign",
             "--deploy",
+            "--allow-server",
+            "--leave-server",
         ] {
             assert!(is_service_settings_command(&args(&[command])));
         }
@@ -1578,6 +1619,7 @@ mod tests {
             "--cm",
             "--check-hwcodec-config",
             "--connect",
+            "--service-key",
         ] {
             assert!(!is_service_settings_command(&args(&[command])));
         }

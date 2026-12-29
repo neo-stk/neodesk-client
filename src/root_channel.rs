@@ -110,6 +110,12 @@ pub struct Status {
     /// The note of the isolation in force (response/mod.rs), else empty
     #[serde(default)]
     pub note: String,
+    /// The service sees an install-time file that names a server (approved or
+    /// not). From then the server hands the lock and isolation to the channel,
+    /// so the person's own process drops its own lock and does not offer a
+    /// dead button (response/mod.rs).
+    #[serde(default)]
+    pub names_server: bool,
 }
 
 lazy_static::lazy_static! {
@@ -178,7 +184,22 @@ impl Heard {
 }
 
 /// Whether this system's service takes work over the channel.
-const SUPPORTED: bool = cfg!(target_os = "macos");
+const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+
+/// Whether the root channel runs in this build. It serves a managed Desktop,
+/// whose person process can't hold the service key, and the Mac. NeoDesk
+/// Headless runs as root and keeps its own server from its install-time file
+/// over the regular response path, so the channel leaves it alone: it never
+/// pairs a Headless file (Paired::from_file wants a `product=desktop` marker),
+/// and left running its wait_for_server/forget would drop that server and the
+/// isolation in force.
+fn runs_here() -> bool {
+    runs_for(SUPPORTED, crate::headless::ENABLED)
+}
+
+fn runs_for(supported: bool, headless: bool) -> bool {
+    supported && !headless
+}
 
 /// The server the service works for.
 #[derive(Clone, Debug, PartialEq)]
@@ -196,7 +217,14 @@ impl Paired {
             .decode(&key_text)
             .ok()
             .and_then(|bytes| sign::PublicKey::from_slice(&bytes))?;
-        if !file.companion {
+        // Whose file this is: the Mac marks a managed install `companion=Y`,
+        // Linux Desktop `product=desktop` (install_file.rs), so the service
+        // never takes one NeoDesk Headless left behind.
+        #[cfg(target_os = "linux")]
+        let managed = file.is_desktop();
+        #[cfg(not(target_os = "linux"))]
+        let managed = file.companion;
+        if !managed {
             return None;
         }
         Some(Self { api: plain_api(&file.api_or_default())?, key_text, key })
@@ -216,9 +244,40 @@ pub fn plain_api(address: &str) -> Option<String> {
 fn paired_now() -> Option<Paired> {
     #[cfg(target_os = "macos")]
     let text = crate::platform::macos::companion_install_file_text();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    let text = managed_install_file_text();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let text: Option<String> = None;
     Paired::from_file(&InstallFile::parse(&text?))
+}
+
+/// On Linux the install-time file is /etc/neodesk/neodesk-install.txt, which
+/// Desktop and Headless share; it counts only while root alone can change it
+/// and its folders (platform/macos/managed_file.rs, shared with the Mac).
+#[cfg(target_os = "linux")]
+fn managed_install_file_text() -> Option<String> {
+    let path = crate::headless::install_file_path();
+    match crate::platform::managed_file::read(&path) {
+        Ok(text) => {
+            *LINUX_FILE_SAID.lock().unwrap() = String::new();
+            text
+        }
+        Err(why) => {
+            // paired_now() runs on every question of the app and every look
+            // for a server, so the same reason is logged only once.
+            let mut said = LINUX_FILE_SAID.lock().unwrap();
+            if *said != why {
+                log::warn!("root channel: {} does not count: {why}", path.display());
+                *said = why;
+            }
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+lazy_static::lazy_static! {
+    static ref LINUX_FILE_SAID: Mutex<String> = Mutex::new(String::new());
 }
 
 /// Why the service may no longer work for `paired`: the file names another
@@ -244,25 +303,86 @@ fn left_now(paired: &Paired) -> Option<&'static str> {
 
 /// The server that manages this Mac, with the key and the address from root's
 /// file, while the app is with it too (signed_out.rs).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub struct ManagingServer {
     pub api: String,
     pub key: sign::PublicKey,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub fn managing_server() -> Option<ManagingServer> {
     let paired = paired_now()?;
     left_now(&paired).is_none().then(|| ManagingServer { api: paired.api, key: paired.key })
 }
 
+/// The file with the service's own signing key: in the app's folder on a Mac,
+/// beside the install-time file on Linux (/etc/neodesk/service-key), root's
+/// alone in both.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn service_key_path() -> std::path::PathBuf {
+    #[cfg(target_os = "macos")]
+    return crate::platform::macos::service_key_path();
+    #[cfg(target_os = "linux")]
+    return std::path::PathBuf::from("/etc/neodesk/service-key");
+}
+
+/// Whether that key is root's alone to read, as a secret must be.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn service_key_is_private(path: &std::path::Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::is_private_to_root(path)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::managed_file::is_private_to_root(path)
+    }
+}
+
+/// The fingerprint of the service's key as it is now, in the console's form:
+/// the first eight bytes of the Ed25519 public key in upper-case hex groups
+/// (the server's `keyFingerprint`). None when the service has not made a key
+/// yet. Reads only; it never makes a key, which is the service's to do.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn service_key_fingerprint_now() -> Option<String> {
+    let path = service_key_path();
+    if !service_key_is_private(&path) {
+        return None;
+    }
+    let public = std::fs::read(&path)
+        .ok()
+        .and_then(|text| STANDARD.decode(text.trim_ascii()).ok())
+        .and_then(|bytes| sign::SecretKey::from_slice(&bytes))
+        .map(|secret| secret.public_key())?;
+    let shown: Vec<String> = public.0.iter().take(8).map(|b| format!("{b:02X}")).collect();
+    Some(shown.join(":"))
+}
+
+/// Waits a short while for the running service to make the key, then returns
+/// its fingerprint; None if it does not appear. Only for a fresh managed
+/// `--join`, where no former server's key is on disk to be mistaken for the
+/// new one (a join that changes the server points to `--service-key` instead).
+#[cfg(target_os = "linux")]
+pub fn service_key_fingerprint_soon() -> Option<String> {
+    // The running service makes the key soon after it takes on the server, so
+    // give it up to about half a minute, checked often so the line comes as
+    // soon as the key does.
+    for _ in 0..60 {
+        if let Some(fp) = service_key_fingerprint_now() {
+            return Some(fp);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    None
+}
+
 /// The service's signature of `text`, for a process that runs as root. None
-/// without a key: this one makes none, which is the service's to do.
+/// without a key: this one makes none, which is the service's to do. Only the
+/// Mac's signed-out shell signs this way; Linux reaches it from nowhere.
 #[cfg(target_os = "macos")]
 pub fn service_signature(text: &[u8]) -> Option<String> {
-    use crate::platform::macos::{is_private_to_root, service_key_path};
     let path = service_key_path();
-    let kept = is_private_to_root(&path).then(|| std::fs::read(&path).ok())??;
+    let kept = service_key_is_private(&path).then(|| std::fs::read(&path).ok())??;
     let secret = sign::SecretKey::from_slice(&STANDARD.decode(kept.trim_ascii()).ok()?)?;
     Some(STANDARD.encode(sign::sign_detached(text, &secret).as_ref()))
 }
@@ -283,8 +403,8 @@ fn settle_server(key: &str) -> std::io::Result<()> {
         // say nothing about the new server's
         crate::response::forget_former_server();
     }
-    #[cfg(target_os = "macos")]
-    match std::fs::remove_file(crate::platform::macos::service_key_path()) {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    match std::fs::remove_file(service_key_path()) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
         _ => {}
     }
@@ -502,6 +622,27 @@ fn read_answer(text: &str, paired: &Paired, question: &Question) -> Result<Work,
     Ok(work)
 }
 
+/// Whether the managing server's device API answers at `api`. A root `--join`
+/// asks this once (onboard/mod.rs): the service presents its key over this
+/// address, and unlike the person's app it has no fall-back to the signal
+/// port, so a server whose API port isn't reachable would leave `--join`
+/// saying "waits for approval" while nothing ever arrives. `Err` carries why.
+#[cfg(target_os = "linux")]
+pub fn api_reachable(api: &str) -> Result<(), String> {
+    let url = format!("{api}/api/health");
+    let rt = hbb_common::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| err.to_string())?;
+    rt.block_on(async {
+        match send(|client| client.get(&url), &url).await {
+            Ok((status, _)) if (200..300).contains(&status) => Ok(()),
+            Ok((status, _)) => Err(format!("it answered {status}")),
+            Err(err) => Err(err.to_string()),
+        }
+    })
+}
+
 /// Sends a request to the paired server, over https only with a
 /// certificate that checks out.
 async fn send(request: impl FnOnce(reqwest::Client) -> reqwest::RequestBuilder, url: &str) -> ResultType<(u16, String)> {
@@ -668,18 +809,17 @@ fn unfit() -> Option<String> {
 /// In the background service: asks the paired server for work, for as long
 /// as the service runs.
 pub(crate) fn start_root_service() {
-    if !SUPPORTED {
+    if !runs_here() {
         return;
     }
     let started = std::thread::Builder::new().name("root-channel".to_owned()).spawn(|| {
         // An isolation in force goes back before anything else
         crate::response::start_in_service();
         let mut paired = wait_for_server();
-        #[cfg(target_os = "macos")]
-        let (path, trusted) =
-            (crate::platform::macos::service_key_path(), crate::platform::macos::is_private_to_root);
-        #[cfg(not(target_os = "macos"))]
-        let (path, trusted) = (std::path::PathBuf::new(), |_: &std::path::Path| false);
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let (path, trusted) = (service_key_path(), service_key_is_private as fn(&std::path::Path) -> bool);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let (path, trusted) = (std::path::PathBuf::new(), (|_: &std::path::Path| false) as fn(&std::path::Path) -> bool);
         let mut said = String::new();
         let key = loop {
             let ready = settle_server(&paired.key_text)
@@ -712,6 +852,13 @@ const LOOK: Duration = Duration::from_secs(10);
 /// state goes too, and the app before the server hears of it.
 const GONE_FOR: Duration = Duration::from_secs(60);
 
+/// Whether the service once worked for a server, so a computer now without a
+/// file has a former isolation to let go of. The key is in `LocalConfig`,
+/// where [`settle_server`] keeps it.
+fn had_a_former_server() -> bool {
+    !LocalConfig::get_option(SERVER_OPTION).is_empty()
+}
+
 /// Waits until a server may manage this computer. A device management system
 /// can bring the install-time file after the service has started.
 fn wait_for_server() -> Paired {
@@ -723,7 +870,9 @@ fn wait_for_server() -> Paired {
         // Mac away from its server, and nobody could end its isolation
         if paired.is_none() && without < GONE_FOR {
             without += LOOK;
-            if without >= GONE_FOR {
+            // Only a service that once worked for a server has anything to let
+            // go of; one that never did leaves its state and its log alone.
+            if without >= GONE_FOR && had_a_former_server() {
                 crate::response::forget_former_server();
             }
         }
@@ -861,6 +1010,7 @@ pub(crate) fn status_for_app(asked: bool) -> Status {
         ready,
         capabilities: if ready { capabilities_of_service() } else { Vec::new() },
         note: crate::response::note(),
+        names_server: paired_now().is_some(),
     }
 }
 
@@ -876,7 +1026,18 @@ fn capabilities_of_service() -> Vec<String> {
 
 /// In the app, before a heartbeat: asks the service how it is.
 pub(crate) async fn refresh() {
-    if !SUPPORTED || !crate::onboard::is_installed_companion() {
+    if !runs_here() {
+        return;
+    }
+    // On a Mac the person's process asks the service only when it is the
+    // installed Companion. On Linux the service manages the installed Desktop,
+    // whose person process is not a Companion, so it asks whenever installed.
+    #[cfg(not(target_os = "linux"))]
+    if !crate::onboard::is_installed_companion() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if !crate::platform::is_installed() {
         return;
     }
     let fresh = HEARD
@@ -891,7 +1052,7 @@ pub(crate) async fn refresh() {
 
 /// In the app: the server has work for the service.
 pub(crate) async fn ask_now() {
-    if SUPPORTED {
+    if runs_here() {
         talk(true).await;
     }
 }
@@ -906,6 +1067,15 @@ async fn talk(work: bool) {
         }
     }
     .await;
+    // The person's process drops the managed file's fixed server as soon as
+    // the service says no file names a server any more (--leave-server), so it
+    // stops counting that server allowed (server_rights::fixed_by_install)
+    // without waiting for its own restart. Only on a real answer from the
+    // service, not the default before the first one.
+    #[cfg(target_os = "linux")]
+    if status.as_ref().map_or(false, |s| !s.names_server) {
+        crate::onboard::companion::forget_install_file();
+    }
     HEARD.lock().unwrap().hear(status, Instant::now());
     crate::response::note_from_service(&listed().note);
 }
@@ -926,6 +1096,29 @@ mod tests {
     use super::*;
     use hbb_common::sodiumoxide::crypto::secretbox;
 
+    #[test]
+    fn the_root_channel_stays_out_of_headless() {
+        // A managed Desktop and the Mac run it; NeoDesk Headless never does,
+        // so its wait_for_server/forget can't drop its server or isolation.
+        assert!(runs_for(true, false), "a managed Desktop or the Mac runs it");
+        assert!(!runs_for(true, true), "NeoDesk Headless must not run it");
+        assert!(!runs_for(false, false), "an unsupported system does not run it");
+    }
+
+    // A service that once worked for a server lets its former isolation go a
+    // minute after its file is gone; one that never had a server does not. The
+    // note is in LocalConfig (settle_server), so reading it anywhere else sees
+    // nothing and nobody could end that isolation.
+    #[test]
+    fn only_a_former_server_lets_the_service_let_go() {
+        let before = LocalConfig::get_option(SERVER_OPTION);
+        LocalConfig::set_option(SERVER_OPTION.to_owned(), "a-former-servers-key".to_owned());
+        assert!(had_a_former_server(), "a noted former server is let go of");
+        LocalConfig::set_option(SERVER_OPTION.to_owned(), String::new());
+        assert!(!had_a_former_server(), "no former server, nothing to let go of");
+        LocalConfig::set_option(SERVER_OPTION.to_owned(), before);
+    }
+
     struct Server {
         public: sign::PublicKey,
         secret: sign::SecretKey,
@@ -940,6 +1133,7 @@ mod tests {
         fn paired(&self) -> Paired {
             Paired::from_file(&InstallFile {
                 companion: true,
+                product: crate::onboard::install_file::PRODUCT_DESKTOP.to_owned(),
                 server: "desk.example".to_owned(),
                 key: STANDARD.encode(self.public.0),
                 api: "https://desk.example".to_owned(),
@@ -1200,13 +1394,20 @@ mod tests {
     fn only_a_whole_file_of_a_companion_names_a_server() {
         let whole = InstallFile {
             companion: true,
+            product: crate::onboard::install_file::PRODUCT_DESKTOP.to_owned(),
             server: "desk.example:21116".to_owned(),
             key: STANDARD.encode([7u8; 32]),
             ..Default::default()
         };
         assert_eq!(Paired::from_file(&whole).unwrap().api, "https://desk.example");
+        // The marker that makes the file the service's own: companion=Y on a
+        // Mac, product=desktop on Linux. Clearing it leaves no managed file.
+        #[cfg(target_os = "linux")]
+        let not_managed = InstallFile { product: String::new(), ..whole.clone() };
+        #[cfg(not(target_os = "linux"))]
+        let not_managed = InstallFile { companion: false, ..whole.clone() };
         for broken in [
-            InstallFile { companion: false, ..whole.clone() },
+            not_managed,
             InstallFile { key: String::new(), ..whole.clone() },
             InstallFile { key: STANDARD.encode([7u8; 31]), ..whole.clone() },
             InstallFile { server: String::new(), ..whole.clone() },

@@ -37,6 +37,9 @@ pub enum Change {
     /// The server an administrator was shown may use full rights
     /// (server_rights::Shown).
     AllowServer(String),
+    /// Take an administrator's word for the server back, so it no longer uses
+    /// the service's full rights (server_rights::withdraw, --leave-server).
+    WithdrawServer,
 }
 
 /// Who has the change now.
@@ -133,6 +136,29 @@ pub async fn options() -> Option<HashMap<String, String>> {
         sleep(PAUSE).await;
     }
     None
+}
+
+/// Asks the root service whether the server is still allowed, by its own
+/// `nd-allowed-server` note — not this process's, which `--leave-server`
+/// must not read (onboard/mod.rs). `None` when the service cannot be reached
+/// within [`PATIENCE`], so silence is never taken for "no longer allowed".
+/// The root service answers with nobody signed in too, unlike the person's
+/// server process.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::main(flavor = "current_thread")]
+pub async fn server_still_allowed() -> Option<bool> {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        if let Ok(mut conn) = connect_service(1000).await {
+            if let Ok(options) = ask_options(&mut conn).await {
+                return Some(crate::server_rights::allowed_by_options(&options));
+            }
+        }
+        if Instant::now() >= until {
+            return None;
+        }
+        sleep(PAUSE).await;
+    }
 }
 
 /// Whether the server process answers. On Windows it waits for the one of a
@@ -253,6 +279,16 @@ where
                 Some(Data::Config((_, Some(taken)))) if taken == "Y" => Ok(()),
                 Some(Data::Config(_)) => Err(Kept("The service has another server by now. Run the command again.".to_owned()).into()),
                 _ => bail!("no answer to the allowed server"),
+            }
+        }
+        Change::WithdrawServer => {
+            // The OPEN value tells the service to withdraw the word, not allow
+            // a server (ipc.rs handler); no real server's key is "none".
+            conn.send_config(crate::server_rights::OPTION, crate::server_rights::OPEN.to_owned()).await?;
+            match conn.next_timeout(3000).await? {
+                Some(Data::Config((_, Some(taken)))) if taken == "Y" => Ok(()),
+                Some(Data::Config(_)) => Err(Kept("The service did not take the server's rights back.".to_owned()).into()),
+                _ => bail!("no answer to the withdrawn server"),
             }
         }
         Change::ClearUnattended => {
@@ -381,6 +417,10 @@ pub(crate) fn write(change: &Change) -> ResultType<()> {
             true
         }
         Change::AllowServer(shown) => crate::server_rights::allow(shown),
+        Change::WithdrawServer => {
+            crate::server_rights::withdraw();
+            true
+        }
     };
     if !taken {
         bail!("The settings file didn't take the change.");

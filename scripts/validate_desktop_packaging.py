@@ -102,8 +102,12 @@ require("res/neodesk.service", service, "ExecStart=/usr/bin/neodesk --service")
 # The service's processes in the person's session leave its control group
 # where sudo registers a session (Fedora), so the unit stops them by name
 require("res/neodesk.service", service, 'ExecStop=/usr/bin/pkill -f "^([^ ]*/)?neodesk --"')
-# A crashed service comes back, as the Windows service and the macOS daemon do
-require("res/neodesk.service", service, "Restart=on-failure")
+# A crashed service comes back, as the Windows service and the macOS daemon
+# do. "always" counts too: it also brings the service back after it ends
+# itself on a server change (root_channel.rs end_for_another_server exits 0),
+# which "on-failure" would not; a systemctl stop is a manual stop either way.
+if not re.search(r"(?m)^Restart=(always|on-failure)$", service):
+    failures.append("res/neodesk.service: missing 'Restart=always' (or 'Restart=on-failure')")
 
 postinst = read("res/DEBIAN/postinst")
 require("res/DEBIAN/postinst", postinst, "ln -f -s /usr/share/neodesk/neodesk /usr/bin/neodesk")
@@ -210,6 +214,56 @@ for relative in ("res/rpm-flutter.spec", "res/rpm-flutter-suse.spec"):
     require(relative, spec, "ln -sf /usr/share/neodesk/neodesk /usr/bin/neodesk")
     require(relative, spec, "/usr/lib/systemd/system/neodesk.service")
     require(relative, spec, "systemctl enable neodesk")
+
+# Desktop and Headless share /etc/neodesk/neodesk-install.txt and can follow
+# one another, so removing one package must delete that file only when it is
+# its own, by the product=desktop line, or it wipes the other product's server
+# (neodeskapp/neodesk-client#977). This guards the removal scripts of both:
+# whenever one deletes the file, it also reads that line to decide.
+for relative in (
+    "res/DEBIAN/postrm",
+    "res/rpm-flutter.spec",
+    "res/rpm-flutter-suse.spec",
+    "res/rpm.spec",
+    "res/rpm-suse.spec",
+    "packaging/headless/build-packages.sh",
+):
+    if exists(relative):
+        text = read(relative)
+        removes = re.search(r"rm\b[^\n]*neodesk-install\.txt", text)
+        guarded = re.search(r"grep[^\n]*product=desktop[^\n]*neodesk-install\.txt", text)
+        if removes and not guarded:
+            failures.append(f"{relative}: deletes neodesk-install.txt without a 'grep product=desktop' guard")
+
+# The deb takes the managed file and the service key off on an uninstall, not
+# only a purge, so it matches the rpm; otherwise an apt remove and reinstall
+# would bring the old server back as manager (neodeskapp/neodesk-client#977).
+postrm = read("res/DEBIAN/postrm")
+if re.search(r"rm\b[^\n]*service-key", postrm) and not re.search(r"remove\s*\|\s*purge|remove\s*\)", postrm):
+    failures.append("res/DEBIAN/postrm: takes the managed files off only on purge, not on an uninstall (remove)")
+
+# Removing the deb takes the server's rights back by writing nd-allowed-server
+# to 'none' in root's settings, so a later install over the kept settings is
+# joined but not allowed. A deleted note would read as the first run of a
+# version and allow the server that is set (neodeskapp/neodesk-client#977).
+if "nd-allowed-server = 'none'" not in postrm:
+    failures.append("res/DEBIAN/postrm: doesn't write nd-allowed-server to 'none' on an uninstall")
+
+# A new install clears a leftover managed server in the program (--new-install
+# calls server_rights::withdraw in root's home), never by editing a settings
+# file in the script: a deleted note reads as the first run and re-allows the
+# server that is set (neodeskapp/neodesk-client#977).
+for relative in (
+    "res/DEBIAN/postinst",
+    "res/rpm.spec",
+    "res/rpm-suse.spec",
+    "res/rpm-flutter.spec",
+    "res/rpm-flutter-suse.spec",
+    "res/pacman_install",
+    "packaging/aur/make_pkgbuild.py",
+):
+    if exists(relative) and re.search(r"sed[^\n]*nd-allowed-server", read(relative)):
+        failures.append(f"{relative}: edits nd-allowed-server in the script; --new-install does it")
 
 # Every package puts the service's unit where packages keep theirs, and
 # tells systemd once it took the unit away again, so systemctl no longer

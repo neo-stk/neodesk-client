@@ -325,7 +325,19 @@ fn lock_platform() -> Outcome {
     let start = Instant::now();
     loop {
         let locked = locked_now();
-        if locked == sessions.len() || start.elapsed() >= Duration::from_secs(5) {
+        if locked == sessions.len() {
+            return lock_result(sessions.len(), locked);
+        }
+        if start.elapsed() >= Duration::from_secs(5) {
+            // Every session got the request but none reports itself locked.
+            // logind only knows a lock a locker tells it about, so this may
+            // be a locker that doesn't report one as much as none at all.
+            if locked == 0 {
+                return Outcome::failed(
+                    code::FAILED,
+                    "Linux doesn't report a locked screen. This desktop may have no screen locker running.",
+                );
+            }
             return lock_result(sessions.len(), locked);
         }
         std::thread::sleep(Duration::from_millis(250));

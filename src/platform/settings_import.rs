@@ -64,14 +64,19 @@ const NEW_INSTALL_ARG: &str = "--new-install";
 
 /// `neodesk --take-settings <folder> <uid>`, run by the install as root: `folder`
 /// is the settings folder of the person `uid`. `neodesk --new-install` notes a
-/// new install. None for any other command. Runs before anything reads this
-/// process's settings.
+/// new install and clears a leftover managed server
+/// (onboard::clear_managed_server_for_new_install). None for any other command.
+/// Runs before anything reads this process's settings.
 #[cfg(target_os = "linux")]
 pub fn command() -> Option<ResultType<()>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
         [take, folder, uid] if take == TAKE_ARG => Some(take_folder(Path::new(folder), uid)),
-        [new] if new == NEW_INSTALL_ARG => Some(root_files().and_then(|root| note_new_install(&root[0]))),
+        [new] if new == NEW_INSTALL_ARG => Some(root_files().and_then(|root| {
+            note_new_install(&root[0])?;
+            crate::onboard::clear_managed_server_for_new_install();
+            Ok(())
+        })),
         _ => None,
     }
 }

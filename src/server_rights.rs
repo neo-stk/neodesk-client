@@ -82,6 +82,18 @@ fn granted_by(option: impl Fn(&str) -> String) -> bool {
     fixed_by_install() || noted_by(option)
 }
 
+/// Whether `options` (the root service's own, read over its channel) allow the
+/// server by the administrator's note alone. It does not read this process's
+/// own fixed server, which `--leave-server` must not consult: that process
+/// loaded the install-time file it has just removed, so its
+/// [`fixed_by_install`] would still say yes (onboard/mod.rs). The service's
+/// own answer, after it has started again without a file, is the true one.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+pub fn allowed_by_options(options: &HashMap<String, String>) -> bool {
+    let get = |name: &str| options.get(name).map(String::as_str).unwrap_or("");
+    is_granted(get(OPTION), get(OPTION_KEY))
+}
+
 /// Whether the note of an administrator's word allows the server: only where
 /// a service keeps it.
 fn noted_by(option: impl Fn(&str) -> String) -> bool {
@@ -444,6 +456,19 @@ fn may_allow(shown: &Shown, current: &HashMap<String, String>) -> bool {
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 pub fn allow_installed(key: &str) {
     Config::set_option(OPTION.to_owned(), settled(key));
+}
+
+/// Takes an administrator's word for the server back: the server stays in the
+/// settings, but may no longer use the service's full rights, as before an
+/// administrator allowed it. A root `--join` on a Linux desktop allows the
+/// server; `--leave-server` withdraws it again (onboard/mod.rs), so the person
+/// is the authority until an administrator runs `--allow-server`. It runs
+/// where the settings are kept (the root service over its channel, or the
+/// file when nothing runs), never in the command's own process, so it writes
+/// the service's settings and no running copy writes the old word back over it
+/// (ipc/command.rs).
+pub fn withdraw() {
+    Config::set_option(OPTION.to_owned(), OPEN.to_owned());
 }
 
 /// Whether the Server page says that an administrator has to allow the server:
@@ -938,5 +963,50 @@ mod tests {
         assert_eq!(settled(""), OPEN);
         assert!(!is_granted(&settled(""), "MINE"));
         assert!(!is_granted("", ""));
+    }
+
+    /// Leaving a managed desktop takes the administrator's word for the server
+    /// back, but keeps the server itself (onboard/mod.rs --leave-server).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn leaving_withdraws_the_grant_but_keeps_the_server() {
+        let _installed = test_installed(true);
+        let saved = (Config::get_option(OPTION), Config::get_option(OPTION_KEY));
+        Config::set_option(OPTION_KEY.to_owned(), "AKEY".to_owned());
+        Config::set_option(OPTION.to_owned(), "AKEY".to_owned()); // an administrator allowed it
+        assert!(granted(), "allowed before leaving");
+        withdraw();
+        assert!(!granted(), "the grant is gone after leaving");
+        assert!(withheld(), "the person is the authority again");
+        assert_eq!(Config::get_option(OPTION_KEY), "AKEY", "the computer is still with the server");
+        Config::set_option(OPTION.to_owned(), saved.0);
+        Config::set_option(OPTION_KEY.to_owned(), saved.1);
+    }
+
+    /// A new install writes the server's rights away ([`withdraw`]); it does not
+    /// delete the note. A deleted note (an empty option) reads as the first run
+    /// of a version, which the service's start takes as "allow the server that
+    /// is set" ([`settle`]). The written withdrawal holds across that first run.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_install_withdraws_the_server_rather_than_forgetting_it() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _installed = test_installed(true);
+        // A server an administrator allowed, as a join stores it.
+        Config::set_option(OPTION_KEY.to_owned(), "AKEY".to_owned());
+        Config::set_option(OPTION.to_owned(), "AKEY".to_owned());
+        assert!(granted(), "the server is allowed before the new install");
+        // Deleting the note, as a `sed` that drops the line would, lets the
+        // first start of the service allow the set server again.
+        Config::set_option(OPTION.to_owned(), String::new());
+        settle();
+        assert!(granted(), "a deleted note re-allows the set server on the first start");
+        // The new install writes the withdrawal instead, and the first start
+        // leaves it: the server stays withheld.
+        withdraw();
+        settle();
+        assert!(!granted(), "the withdrawal holds across the first start");
+        assert_eq!(Config::get_option(OPTION), OPEN, "the note is written, not gone");
     }
 }

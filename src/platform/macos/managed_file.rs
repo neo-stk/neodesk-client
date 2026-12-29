@@ -223,6 +223,34 @@ mod tests {
     }
 
     #[test]
+    fn an_access_list_that_lets_another_write_shows_in_the_group_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nd-managed-acl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(FILE_NAME);
+        std::fs::write(&file, "product=headless\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // 0600 alone: the mode gives write to nobody but the owner
+        assert_eq!(entry_of(&file).unwrap().mode & 0o022, 0);
+        let set = std::process::Command::new("setfacl")
+            .args(["-m", "u:1:w", &file.to_string_lossy()])
+            .output();
+        match set {
+            Ok(out) if out.status.success() => {
+                // A named-user entry forces a POSIX mask, which Linux keeps in
+                // the group permission bits, so only_root_writes sees the
+                // write without reading the list itself (design: 0o022 covers
+                // the mask).
+                let entry = entry_of(&file).unwrap();
+                assert_ne!(entry.mode & 0o022, 0, "the list's write shows in the mode");
+                assert!(!only_root_writes(Entry { uid: 0, ..entry }), "a root file with such a list is refused");
+            }
+            _ => eprintln!("skipped: setfacl is not available on this system"),
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn values_stay_inside_their_word_in_the_root_script() {
         let marker = std::env::temp_dir().join(format!("nd-managed-marker-{}", std::process::id()));
         let text = format!("server=x'; touch {}; echo '\nkey=$(id)`id`\n", marker.display());

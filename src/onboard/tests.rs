@@ -3753,3 +3753,128 @@ fn the_clear_of_the_servers_decision_is_in_the_device_audit_file() {
     assert!(crate::device_audit::take_test_emitted().is_empty(), "a clear of nothing writes nothing");
     Config::set_option(OPTION.to_owned(), before);
 }
+
+/// Only a Desktop --join as root from a join link makes the computer managed.
+/// A bare code as root is turned away (use the link), and a join that is not a
+/// root Desktop on the command line just joins.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_a_root_desktop_join_from_an_https_link_manages_the_computer() {
+    use super::{managed_join, ManagedJoin::*};
+    // managed_join(headless, companion, root, has_console, console_https)
+    // Desktop (not Headless, not a Companion) as root: only an https link
+    // manages; an http link and a bare code join as before.
+    assert_eq!(managed_join(false, false, true, true, true), Manage);
+    assert_eq!(managed_join(false, false, true, true, false), Ordinary);
+    assert_eq!(managed_join(false, false, true, false, false), Ordinary);
+    // A Companion stays an ordinary join even from an https link as root.
+    assert_eq!(managed_join(false, true, true, true, true), Ordinary);
+    // Not root (a person's join), whatever the invite: an ordinary join, so a
+    // join in a window writes no managed file. Nothing changes for it.
+    assert_eq!(managed_join(false, false, false, true, true), Ordinary);
+    assert_eq!(managed_join(false, false, false, true, false), Ordinary);
+    assert_eq!(managed_join(false, false, false, false, false), Ordinary);
+    // NeoDesk Headless never manages a desktop this way; it enrolls.
+    assert_eq!(managed_join(true, false, true, true, true), Ordinary);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn leave_server_takes_only_a_clear_no_as_nothing_to_leave() {
+    use super::{leave_first_step as step, LeaveFirst::*};
+    // With no file of its own, the service's word decides.
+    assert_eq!(step(false, Some(false)), NothingToLeave);
+    assert_eq!(step(false, Some(true)), Proceed);
+    // Silence (the service is down) is not a "no": ask for the service rather
+    // than report success while the server may still be allowed.
+    assert_eq!(step(false, None), ServiceUnreachable);
+    // A file of its own always means there is something to leave.
+    assert_eq!(step(true, Some(false)), Proceed);
+    assert_eq!(step(true, None), Proceed);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_needs_https_hint_shows_only_for_a_desktop_as_root_that_did_not_manage() {
+    use super::{managed_join, managing_desktop_as_root, ManagedJoin::*};
+    // The hint prints when the join did not manage and this is a Desktop as
+    // root. Args: headless, companion, root, has_console, console_https.
+    let hint = |h, c, r, hc, s| managed_join(h, c, r, hc, s) == Ordinary && managing_desktop_as_root(h, c, r);
+    // Desktop as root from an http link or a bare code: the hint.
+    assert!(hint(false, false, true, true, false));
+    assert!(hint(false, false, true, false, false));
+    // Desktop as root from an https link: manages, so the managed notice, not the hint.
+    assert_eq!(managed_join(false, false, true, true, true), Manage);
+    assert!(!hint(false, false, true, true, true));
+    // A Companion as root, https or http: nothing (its one-line install joins this way everywhere).
+    assert!(!hint(false, true, true, true, true));
+    assert!(!hint(false, true, true, true, false));
+    // Not root, and Headless: no hint.
+    assert!(!hint(false, false, false, true, false));
+    assert!(!hint(true, false, true, true, false));
+}
+
+/// A join that moves a managed desktop to another server counts as a change,
+/// so --join points to --service-key instead of showing a key that may still
+/// be the former server's. A fresh join or the same server does not.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_join_to_another_server_is_a_change() {
+    use super::{install_file::InstallFile, join_changes_server};
+    let desktop =
+        |server: &str, key: &str| InstallFile::parse(&format!("product=desktop\nserver={server}\nkey={key}"));
+    let a = desktop("a.example.com:21116", "key-a");
+    assert!(join_changes_server(&a, "b.example.com:21116", "key-b"), "A to B");
+    assert!(!join_changes_server(&a, "a.example.com:21116", "key-a"), "the very same server");
+    // Same address but a new key (a server set up anew): the service makes a
+    // new key, so it is a change.
+    assert!(join_changes_server(&a, "a.example.com:21116", "key-new"), "same address, new key");
+    assert!(!join_changes_server(&desktop("", ""), "b.example.com:21116", "key-b"), "no former server");
+    // A Headless or legacy file (no product=desktop) is not this Desktop's.
+    assert!(!join_changes_server(&InstallFile::parse("server=a.example.com:21116\nkey=key-a"), "b.example.com:21116", "key-b"));
+}
+
+/// A Desktop --join run as root marks its install-time file product=desktop
+/// and keeps no token in it, so Headless leaves it alone and every app
+/// process may read the fixed server (root_channel.rs).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_desktop_join_as_root_marks_the_managed_file_its_own() {
+    let joined = super::join::Joined {
+        server: super::join::ServerSettings {
+            id_server: "desk.example.com:21116".to_owned(),
+            relay_server: String::new(),
+            api_server: "https://desk.example.com".to_owned(),
+            key: "a2V5".to_owned(),
+        },
+        device_token: "tok-secret".to_owned(),
+        device_name: String::new(),
+        folder_id: None,
+        console: "https://console.example.com".to_owned(),
+    };
+    let file = super::desktop_managed_file(&joined);
+    assert!(file.is_desktop(), "its own marker");
+    assert!(!file.is_headless(), "Headless must leave a Desktop file alone");
+    assert!(!file.companion, "a managed desktop is no Companion");
+    assert!(!file.has_secrets(), "no token in a world-readable file");
+    let text = file.render();
+    assert!(text.contains("product=desktop\n"), "{text}");
+    assert!(text.contains("server=desk.example.com:21116\n"), "{text}");
+    assert!(!text.contains("tok-secret"), "{text}");
+}
+
+/// One message on a Linux desktop that isn't managed: why at most once, and the
+/// link that manages it only where one can.
+#[test]
+fn an_unmanaged_desktop_reads_one_message() {
+    let elsewhere = "The key is right, but the server's API address http://10.0.0.6:21121 is on another host than the link";
+    for (why, right_key) in [(Some("The join went over plain HTTP"), false), (Some(elsewhere), true), (None, true), (None, false)] {
+        let waits = why.is_some();
+        let desktop = super::unmanaged_notice(why, right_key, false);
+        assert_eq!(desktop.matches("https://").count(), 1, "{desktop}");
+        assert_eq!(desktop.matches("plain HTTP").count(), usize::from(waits && !right_key), "{desktop}");
+        assert_eq!(desktop.contains("may not run tasks"), waits, "{desktop}");
+        assert_eq!(desktop.contains("The key is right"), right_key, "{desktop}");
+        assert!(!super::unmanaged_notice(why, right_key, true).contains("https://"));
+    }
+}
