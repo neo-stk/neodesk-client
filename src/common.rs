@@ -149,6 +149,8 @@ pub fn init_crypto() {
 }
 
 pub fn global_init() -> bool {
+    // Without a use the linker drops the marker on ARM Linux
+    std::hint::black_box(BUILD_KIND_MARKER);
     init_crypto();
     #[cfg(all(target_os = "linux", feature = "drm"))]
     crate::platform::linux::dispatch_wayland_display_probe();
@@ -3234,6 +3236,7 @@ const GENERIC_SUPPORT_BUILD: Option<&str> = option_env!("NEODESK_GENERIC_SUPPORT
 /// catches a Companion build that came out as Desktop because its variables
 /// never reached cargo (e.g. the Linux container not seeing the job's
 /// environment). Only the chosen branch is compiled, so the library carries one.
+/// [`global_init`] uses it, which keeps it in the library.
 #[cfg(companion_build)]
 #[used]
 pub(crate) static BUILD_KIND_MARKER: &[u8] = b"NEODESK_BUILD_KIND=companion";
