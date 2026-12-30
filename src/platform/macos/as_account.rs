@@ -254,6 +254,10 @@ impl Programs for ThisMac {
         Ok(Some(session_mark::Program {
             session: audit.asid,
             parent: info.ppid as i32,
+            // A detached job keeps the remote audit address. During
+            // login the shell may still only be identifiable by its parent.
+            remote: audit.termid.addr != [0; 4],
+            sshd: info.ruid == 0 && info.comm.starts_with(b"sshd"),
             account: info.ruid,
             began: (read && usage.start != 0).then_some(usage.start),
         }))
@@ -561,8 +565,8 @@ fn start(name: &str, note: &str, what: &[String]) -> ResultType<()> {
     Err(become_program(&program, disclaim))
 }
 
-/// Whether somebody is signed in over SSH as the account: the end of a session
-/// would end their programs too. What can't be told counts. Not for root,
+/// Whether somebody is signed in over SSH as the account. Avoid starting a
+/// second session then. What can't be told counts. Not for root,
 /// whose other programs a session leaves alone.
 pub fn is_on_ssh(account: &Account) -> bool {
     if account.uid == 0 {
