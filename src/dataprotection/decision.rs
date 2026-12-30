@@ -1,8 +1,9 @@
 //! The pure decision for the Data protection rules (neodeskapp/neodesk#1464):
 //! given the policies a device was sent and one file transfer (its name and
-//! which way it goes), say whether to allow it, log it, or block it, and fold
-//! in the session's own file-transfer permission so the stricter of the two
-//! wins. No I/O, no serde — so it unit-tests on its own.
+//! which way it goes), say whether to allow it, log it, or block it. The
+//! session's own file-transfer permission is enforced elsewhere (a transfer
+//! without it is refused before the gate), so it is not folded in here. No I/O,
+//! no serde — so it unit-tests on its own.
 
 /// Which way a file goes, seen from the device the policy is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,13 +23,13 @@ pub enum Action {
 }
 
 impl Action {
-    /// The three actions the page offers. An unknown action is treated as the
-    /// safe side (block) by the caller only once the type itself is supported;
-    /// here an unknown string is None so the caller can report "not supported".
+    /// The three actions the page offers (dataguard.ts DLP_ACTIONS). An unknown
+    /// string is None, so the caller reports the policy "not supported" instead
+    /// of guessing.
     pub fn parse(s: &str) -> Option<Action> {
-        match s.trim().to_ascii_lowercase().as_str() {
+        match s.trim() {
             "allow" => Some(Action::Allow),
-            "log" | "log only" | "log_only" => Some(Action::Log),
+            "log" => Some(Action::Log),
             "block" => Some(Action::Block),
             _ => None,
         }
@@ -58,8 +59,8 @@ impl FilePolicy {
 }
 
 /// Whether the file's name ends in one of the endings (case-insensitive). The
-/// endings carry their dot, so ".exe" matches "setup.exe" but not "safe.exe"…
-/// wait: it matches on a dot boundary, so "notexe" does not match ".exe".
+/// endings carry their dot, so ".exe" matches any name that ends ".exe"
+/// ("setup.exe", "safe.exe") but not "notexe", which has no dot before it.
 pub fn ending_matches(filename: &str, exts: &[String]) -> bool {
     let name = base_name(filename).to_ascii_lowercase();
     exts.iter().any(|ext| {
@@ -73,32 +74,34 @@ fn base_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-/// Parses an endings rule value like ".exe, .bat" or "exe,bat" into lower-case
-/// endings that each begin with a dot.
+/// Parses an endings rule value like ".exe, .bat", "exe,bat" or "*.exe" into
+/// lower-case endings that each begin with a dot. A leading "*" wildcard is
+/// taken off, so "*.exe" and "exe" both mean ".exe".
 pub fn parse_exts(value: &str) -> Vec<String> {
     value
         .split(',')
         .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(|p| {
-            let p = p.to_ascii_lowercase();
-            if p.starts_with('.') {
-                p
+        .filter_map(|p| {
+            let p = p.trim_start_matches('*').trim().to_ascii_lowercase();
+            if p.is_empty() || p == "." {
+                None
+            } else if p.starts_with('.') {
+                Some(p)
             } else {
-                format!(".{p}")
+                Some(format!(".{p}"))
             }
         })
         .collect()
 }
 
-/// Parses a direction rule value. "in"/"incoming"/"upload" and
-/// "out"/"outgoing"/"download"; anything else (incl. "both") is both ways.
+/// Parses a direction rule value: "incoming" or "outgoing". Anything else
+/// (including "both") is both ways.
 pub fn parse_dirs(value: &str) -> Vec<Direction> {
     let mut out = Vec::new();
     for part in value.split(',').map(str::trim) {
-        match part.to_ascii_lowercase().as_str() {
-            "in" | "incoming" | "upload" => out.push(Direction::Incoming),
-            "out" | "outgoing" | "download" => out.push(Direction::Outgoing),
+        match part {
+            "incoming" => out.push(Direction::Incoming),
+            "outgoing" => out.push(Direction::Outgoing),
             _ => {}
         }
     }
@@ -114,19 +117,11 @@ pub enum Decision {
     Block,
 }
 
-/// Decides one file transfer. `strategy_allows` is the session's own
-/// file-transfer permission (a strategy that forbids it makes everything a
-/// block — the stricter of the two always wins). Of the policies that hit,
-/// the strongest action stands.
-pub fn decide(
-    policies: &[FilePolicy],
-    filename: &str,
-    dir: Direction,
-    strategy_allows: bool,
-) -> Decision {
-    if !strategy_allows {
-        return Decision::Block;
-    }
+/// Decides one file transfer: of the policies that hit, the strongest action
+/// stands. The session's own file-transfer permission is not folded in — a
+/// transfer the session may not do is refused before this, by the permission
+/// check that was always there, not reported as a data protection block.
+pub fn decide(policies: &[FilePolicy], filename: &str, dir: Direction) -> Decision {
     let mut strongest = Action::Allow;
     for p in policies {
         if p.hits(filename, dir) && p.action > strongest {
@@ -140,14 +135,13 @@ pub fn decide(
     }
 }
 
-/// The policy types the apps know. A type the apps don't know (or a rule key
-/// they don't know) is reported "not supported", never silently ignored.
+/// The policy types the apps know, spelled exactly as the server sends them
+/// (web-ui/src/lib/rules/dataguard.ts: usb, file_type, clipboard, screen_share,
+/// file_transfer). A type the apps don't know (or a rule key they don't know)
+/// is reported "not supported", never silently ignored.
 pub fn type_supported(policy_type: &str) -> bool {
-    matches!(
-        policy_type.trim().to_ascii_lowercase().as_str(),
-        "file_transfer" | "file transfer" | "file_types" | "file types"
-    )
-    // usb, clipboard and screen_sharing come in later slices; until then they
+    matches!(policy_type.trim(), "file_transfer" | "file_type")
+    // usb, clipboard and screen_share come in later slices; until then they
     // are reported unsupported by the caller, not applied.
 }
 
@@ -181,10 +175,7 @@ pub fn judge_name(path: &str, windows: bool) -> String {
 
 /// Whether a rule key is one this slice applies. An unknown key → unsupported.
 pub fn rule_key_supported(key: &str) -> bool {
-    matches!(
-        key.trim().to_ascii_lowercase().as_str(),
-        "file_ext" | "file_extension" | "extension" | "direction"
-    )
+    matches!(key.trim(), "file_ext" | "direction")
 }
 
 #[cfg(test)]
@@ -211,8 +202,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_exts_adds_the_dot_and_lowercases() {
+    fn parse_exts_adds_the_dot_lowercases_and_drops_a_star() {
         assert_eq!(parse_exts("EXE, .Bat ,, zip"), vec![".exe", ".bat", ".zip"]);
+        // A "*.exe" wildcard means the ending ".exe"; the star comes off.
+        assert_eq!(parse_exts("*.exe, *.BAT"), vec![".exe", ".bat"]);
+        // A lone star or dot is nothing.
+        assert!(parse_exts("*, . , **").is_empty());
     }
 
     #[test]
@@ -227,9 +222,9 @@ mod tests {
     fn block_beats_log_beats_allow_across_policies() {
         let f = "x.exe";
         let d = Direction::Outgoing;
-        assert_eq!(decide(&[], f, d, true), Decision::Allow);
+        assert_eq!(decide(&[], f, d), Decision::Allow);
         assert_eq!(
-            decide(&[pol(Action::Log, &[".exe"], &[])], f, d, true),
+            decide(&[pol(Action::Log, &[".exe"], &[])], f, d),
             Decision::Log
         );
         assert_eq!(
@@ -241,7 +236,6 @@ mod tests {
                 ],
                 f,
                 d,
-                true
             ),
             Decision::Block
         );
@@ -251,11 +245,11 @@ mod tests {
     fn a_policy_only_hits_its_direction() {
         let out_only = pol(Action::Block, &[".exe"], &[Direction::Outgoing]);
         assert_eq!(
-            decide(&[out_only.clone()], "x.exe", Direction::Outgoing, true),
+            decide(&[out_only.clone()], "x.exe", Direction::Outgoing),
             Decision::Block
         );
         assert_eq!(
-            decide(&[out_only], "x.exe", Direction::Incoming, true),
+            decide(&[out_only], "x.exe", Direction::Incoming),
             Decision::Allow
         );
     }
@@ -263,22 +257,7 @@ mod tests {
     #[test]
     fn an_empty_endings_policy_covers_every_file() {
         let any = pol(Action::Block, &[], &[]);
-        assert_eq!(decide(&[any], "anything.pdf", Direction::Incoming, true), Decision::Block);
-    }
-
-    #[test]
-    fn the_stricter_of_strategy_and_policy_wins() {
-        // Strategy already forbids file transfer: everything blocks, whatever the policies say.
-        assert_eq!(decide(&[], "x.pdf", Direction::Outgoing, false), Decision::Block);
-        assert_eq!(
-            decide(&[pol(Action::Allow, &[], &[])], "x.pdf", Direction::Outgoing, false),
-            Decision::Block
-        );
-        // Strategy allows, a policy blocks → block.
-        assert_eq!(
-            decide(&[pol(Action::Block, &[".exe"], &[])], "x.exe", Direction::Outgoing, true),
-            Decision::Block
-        );
+        assert_eq!(decide(&[any], "anything.pdf", Direction::Incoming), Decision::Block);
     }
 
     #[test]
@@ -305,10 +284,14 @@ mod tests {
 
     #[test]
     fn unknown_types_and_keys_are_not_supported() {
+        // Exactly the server's names (dataguard.ts), no spellings beside them.
         assert!(type_supported("file_transfer"));
-        assert!(type_supported("File Types"));
+        assert!(type_supported("file_type"));
+        assert!(!type_supported("file_types")); // not the server's name
+        assert!(!type_supported("File Types"));
         assert!(!type_supported("usb"));
         assert!(!type_supported("clipboard"));
+        assert!(!type_supported("screen_share"));
         assert!(!type_supported("quantum_teleport")); // newer server
         assert!(rule_key_supported("file_ext"));
         assert!(rule_key_supported("direction"));
@@ -318,7 +301,8 @@ mod tests {
     #[test]
     fn direction_values_parse() {
         assert_eq!(parse_dirs("outgoing"), vec![Direction::Outgoing]);
-        assert_eq!(parse_dirs("in, out"), vec![Direction::Incoming, Direction::Outgoing]);
+        assert_eq!(parse_dirs("incoming, outgoing"), vec![Direction::Incoming, Direction::Outgoing]);
         assert!(parse_dirs("both").is_empty()); // both = no restriction
+        assert!(parse_dirs("download").is_empty()); // not a direction the server sends
     }
 }

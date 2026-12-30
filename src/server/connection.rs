@@ -5526,9 +5526,7 @@ impl Connection {
                                         // read job is never created, so nothing leaves this
                                         // computer. `file_send_gate` runs the gate and queues the
                                         // (nameless) event; the test drives the same function.
-                                        if let FileSendGate::Block(msg) =
-                                            file_send_gate(self.file, &path)
-                                        {
+                                        if let FileSendGate::Block(msg) = file_send_gate(&path) {
                                             self.send(fs::new_error(id, msg, -1)).await;
                                             return true;
                                         }
@@ -10109,17 +10107,16 @@ enum FileSendGate {
 
 /// Runs the SendFile gate for one outgoing file and queues the (nameless) event
 /// for a block or a log. Reads the kept policy first so the rules hold offline
-/// and before this run's first fetch. `file_transfer_allowed` is the session's
-/// file-transfer permission (`self.file`, from `OPTION_ENABLE_FILE_TRANSFER`,
-/// not the Windows/clipboard `enable_file_transfer` option): the stricter of it
-/// and the policy wins, so a session without the permission blocks every send.
-fn file_send_gate(file_transfer_allowed: bool, path: &str) -> FileSendGate {
+/// and before this run's first fetch. The session's file-transfer permission is
+/// not an input: a session without it never reaches this (the login refuses the
+/// transfer), so a missing permission is never reported as a data protection
+/// block.
+fn file_send_gate(path: &str) -> FileSendGate {
     crate::hbbs_http::data_protection::load_kept();
     match crate::dataprotection::gate(
         crate::dataprotection::GateSite::SendFile,
         path,
         crate::dataprotection::Direction::Outgoing,
-        file_transfer_allowed,
     ) {
         crate::dataprotection::Decision::Block => {
             crate::hbbs_http::data_protection::queue_event(
@@ -10127,9 +10124,9 @@ fn file_send_gate(file_transfer_allowed: bool, path: &str) -> FileSendGate {
                 "block",
                 json!({ "direction": "outgoing" }),
             );
-            FileSendGate::Block(
-                "This file is blocked by your organisation's data protection policy.",
-            )
+            // A translation key the viewer localises (desktop from its lang
+            // files, the browser viewer from web-ui); #1464.
+            FileSendGate::Block("blocked-by-data-protection")
         }
         crate::dataprotection::Decision::Log => {
             crate::hbbs_http::data_protection::queue_event(
@@ -10167,30 +10164,25 @@ mod test {
                 {"key": "direction", "value": "outgoing"}
             ]
         }]);
-        set_file_policies(parse(&answer).file_policies);
+        // The gate re-reads the kept copy each send (load_kept), so write it;
+        // set_file_policies alone would be wiped by load_kept finding no file.
+        set_file_policies(parse(&answer).expect("a policy list").file_policies);
+        crate::dataprotection::write_kept(answer.to_string().as_bytes()).unwrap();
         let _ = crate::hbbs_http::data_protection::take_queued_for_test();
 
-        // A blocked ending, the session allows file transfer: blocked, so the
-        // read job is never created.
-        assert_eq!(
-            file_send_gate(true, "/home/u/payroll.exe"),
-            FileSendGate::Block(
-                "This file is blocked by your organisation's data protection policy."
-            ),
-        );
+        // A blocked ending: blocked, so the read job is never created.
+        assert!(matches!(
+            file_send_gate("/home/u/payroll.exe"),
+            FileSendGate::Block(_)
+        ));
         // The final name is judged: a ".download" part-file is seen as the
         // name underneath it, so an in-progress .exe is still blocked.
         assert!(matches!(
-            file_send_gate(true, "/home/u/payroll.exe.download"),
+            file_send_gate("/home/u/payroll.exe.download"),
             FileSendGate::Block(_)
         ));
         // An allowed ending goes through.
-        assert_eq!(file_send_gate(true, "/home/u/report.pdf"), FileSendGate::Allow);
-        // The session's own permission is off: everything is blocked.
-        assert!(matches!(
-            file_send_gate(false, "/home/u/report.pdf"),
-            FileSendGate::Block(_)
-        ));
+        assert_eq!(file_send_gate("/home/u/report.pdf"), FileSendGate::Allow);
 
         // The events the gate queued carry the action but no file name.
         let events = crate::hbbs_http::data_protection::take_queued_for_test();
@@ -10202,6 +10194,7 @@ mod test {
         for leak in ["payroll", "report", ".exe", ".pdf"] {
             assert!(!blob.contains(leak), "the event leaked the file name: {blob}");
         }
+        let _ = std::fs::remove_file(crate::dataprotection::kept_path());
         forget();
     }
 

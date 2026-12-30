@@ -1,18 +1,14 @@
 //! Data protection (neodeskapp/neodesk#1464): the apps apply the console's
-//! Data protection rules. This slice carries the **file transfer** and **file
-//! types** policies — pulled over the device token like resource_control pulls
-//! its policy, kept for offline, reported per type (an unknown type or rule key
-//! is reported "not supported", never silently ignored), and turned into an
-//! allow/log/block decision on each file transfer, with the session's own
-//! file-transfer permission folded in so the stricter wins.
+//! Data protection rules. This slice carries the **file_transfer** and
+//! **file_type** policies — pulled over the device token like resource_control
+//! pulls its policy, kept for offline, reported per type (an unknown type, rule
+//! key or action is reported "not supported", never silently ignored), and
+//! turned into an allow/log/block decision on each file transfer.
 //!
 //! What is here: the pure [`decision`] core (unit-tested on its own) and the
 //! parsing/caching of the policies the server sends. The fetch loop (mirror of
 //! `hbbs_http::resource_policy`) and the enforcement call site in
-//! `server::connection` are wired on top of this; see NOTES-dataprotection.md.
-// Scaffolding for the next slice: the fetch loop and the connection.rs call
-// site use these. Remove once they are wired.
-#![allow(dead_code)]
+//! `server::connection` are wired on top of this.
 
 use hbb_common::log;
 use serde_json::Value;
@@ -40,19 +36,16 @@ pub struct Parsed {
     pub support: Vec<TypeSupport>,
 }
 
-/// Parses the answer of `GET /api/nd/dlp-policies`: an array of policies, each
-/// `{policy_type, action, scope, rules:[{key,value}]}`. The server has already
-/// narrowed scope to this device. A policy whose type or any rule key the apps
-/// don't know is left out of enforcement and marked unsupported.
-pub fn parse(answer: &Value) -> Parsed {
-    let list = answer
-        .get("policies")
-        .or(Some(answer))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+/// Parses the answer of `GET /api/nd/dlp-policies`: an **array** of policies,
+/// each `{policy_type, action, scope, rules:[{key,value}]}`. The server has
+/// already narrowed scope to this device. A policy whose type, rule key or
+/// action the apps don't know is left out of enforcement and marked
+/// unsupported. `None` means the answer is not a policy list at all (valid JSON
+/// but not an array) — damaged, to be reported, never read as "no rules".
+pub fn parse(answer: &Value) -> Option<Parsed> {
+    let list = answer.get("policies").unwrap_or(answer).as_array()?;
     let mut out = Parsed::default();
-    for p in &list {
+    for p in list {
         let ptype = p
             .get("policy_type")
             .and_then(Value::as_str)
@@ -75,27 +68,29 @@ pub fn parse(answer: &Value) -> Parsed {
                     reason: String::new(),
                 });
             }
-            Err(unknown_key) => {
-                // A rule key from a newer server: do not guess, report it.
+            Err(reason) => {
+                // A rule key or action from a newer server: do not guess, report it.
                 out.support.push(TypeSupport {
                     policy_type: ptype,
                     supported: false,
-                    reason: format!("an unknown rule \"{unknown_key}\" from a newer server"),
+                    reason,
                 });
             }
         }
     }
-    out
+    Some(out)
 }
 
-/// Turns one supported policy into a [`FilePolicy`]. Returns the first unknown
-/// rule key so the caller can report the whole policy unsupported.
+/// Turns one supported policy into a [`FilePolicy`]. Returns a reason the whole
+/// policy is unsupported: a rule key or an action from a newer server.
 fn parse_file_policy(p: &Value) -> Result<FilePolicy, String> {
-    let action = p
-        .get("action")
-        .and_then(Value::as_str)
-        .and_then(decision::Action::parse)
-        .unwrap_or(decision::Action::Log); // the page's default is log
+    let action = match p.get("action").and_then(Value::as_str) {
+        // The page's default is log; a given action that isn't one we know is
+        // reported, never guessed at.
+        None => decision::Action::Log,
+        Some(s) => decision::Action::parse(s)
+            .ok_or_else(|| format!("an unknown action \"{s}\" from a newer server"))?,
+    };
     let mut exts = Vec::new();
     let mut dirs = Vec::new();
     if let Some(rules) = p.get("rules").and_then(Value::as_array) {
@@ -103,12 +98,10 @@ fn parse_file_policy(p: &Value) -> Result<FilePolicy, String> {
             let key = rule.get("key").and_then(Value::as_str).unwrap_or("");
             let value = rule.get("value").and_then(Value::as_str).unwrap_or("");
             if !decision::rule_key_supported(key) {
-                return Err(key.to_string());
+                return Err(format!("an unknown rule \"{key}\" from a newer server"));
             }
-            match key.trim().to_ascii_lowercase().as_str() {
-                "file_ext" | "file_extension" | "extension" => {
-                    exts.extend(decision::parse_exts(value))
-                }
+            match key.trim() {
+                "file_ext" => exts.extend(decision::parse_exts(value)),
                 "direction" => dirs.extend(decision::parse_dirs(value)),
                 _ => {}
             }
@@ -180,33 +173,34 @@ const WINDOWS: bool = cfg!(target_os = "windows");
 /// The one gate every file-start calls. It judges the file by its **final** name
 /// as written here (see [`decision::judge_name`]), against the policies cached
 /// now — re-read every call, so a rule changed mid-transfer counts from the next
-/// file — with the session's `strategy_allows` folded in so the stricter wins.
-pub fn gate(_site: GateSite, path: &str, dir: Direction, strategy_allows: bool) -> Decision {
+/// file. The session's file-transfer permission is enforced before this, so it
+/// is not an input here (see [`decision::decide`]).
+pub fn gate(_site: GateSite, path: &str, dir: Direction) -> Decision {
     let name = decision::judge_name(path, WINDOWS);
     let guard = CACHE.read().ok();
     let policies = guard.as_ref().and_then(|c| c.as_ref());
     match policies {
-        Some(p) => decide(p, &name, dir, strategy_allows),
-        None => decide(&[], &name, dir, strategy_allows),
+        Some(p) => decide(p, &name, dir),
+        None => decide(&[], &name, dir),
     }
 }
 
 /// A rename counts like a transfer to or from a blocked ending: judge both the
 /// old and the new name and take the stricter. A rename has no direction, so it
 /// is checked both ways.
-pub fn gate_rename(old_path: &str, new_path: &str, strategy_allows: bool) -> Decision {
+pub fn gate_rename(old_path: &str, new_path: &str) -> Decision {
     [old_path, new_path]
         .iter()
         .flat_map(|p| [Direction::Incoming, Direction::Outgoing].map(move |d| (p, d)))
-        .map(|(p, d)| gate(GateSite::Rename, p, d, strategy_allows))
+        .map(|(p, d)| gate(GateSite::Rename, p, d))
         .max()
         .unwrap_or(Decision::Allow)
 }
 
 /// The decision for one file transfer against the cached policies, by its final
-/// name. Kept for the serde test; call sites use [`gate`].
-pub fn decide_transfer(filename: &str, dir: Direction, strategy_allows: bool) -> Decision {
-    gate(GateSite::SendFile, filename, dir, strategy_allows)
+/// name. A thin wrapper over [`gate`] for the tests.
+pub fn decide_transfer(filename: &str, dir: Direction) -> Decision {
+    gate(GateSite::SendFile, filename, dir)
 }
 
 /// Where the kept copy of the policies lives — next to the config, so the
@@ -251,8 +245,8 @@ pub fn write_kept(bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, &path)
 }
 
-/// Logs the per-type report for now; the fetch loop sends it to the server
-/// with the events (POST /api/nd/dlp-events) — see NOTES.
+/// Logs the per-type report; the fetch loop also reports it to the server, per
+/// device, so the page can show which devices apply the rules.
 pub fn log_support(report: &[TypeSupport]) {
     for t in report {
         if !t.supported {
@@ -298,24 +292,25 @@ mod tests {
             dirs: vec![],
         }]);
         // Renaming a .txt to a .exe, or a .exe to a .txt, both count.
-        assert_eq!(gate_rename("a.txt", "a.exe", true), Decision::Block);
-        assert_eq!(gate_rename("a.exe", "a.txt", true), Decision::Block);
-        assert_eq!(gate_rename("a.txt", "b.txt", true), Decision::Allow);
+        assert_eq!(gate_rename("a.txt", "a.exe"), Decision::Block);
+        assert_eq!(gate_rename("a.exe", "a.txt"), Decision::Block);
+        assert_eq!(gate_rename("a.txt", "b.txt"), Decision::Allow);
         forget();
     }
 
     #[test]
     fn parses_a_file_transfer_policy_with_endings_and_direction() {
         let _g = CACHE_TEST.lock().unwrap_or_else(|e| e.into_inner());
-        let answer = json!({"policies": [
+        // The server gives a bare array of policies.
+        let answer = json!([
             {"policy_type": "file_transfer", "action": "block",
              "rules": [{"key": "file_ext", "value": ".exe,.bat"}, {"key": "direction", "value": "outgoing"}]},
             {"policy_type": "usb", "action": "block", "rules": []},
-            {"policy_type": "file_types", "action": "log",
+            {"policy_type": "file_type", "action": "log",
              "rules": [{"key": "max_size", "value": "10"}]}
-        ]});
-        let parsed = parse(&answer);
-        // One enforceable file policy; usb + the newer-rule file_types are unsupported.
+        ]);
+        let parsed = parse(&answer).expect("a policy list");
+        // One enforceable file policy; usb (type) + the newer-rule file_type are unsupported.
         assert_eq!(parsed.file_policies.len(), 1);
         let unsupported: Vec<_> = parsed.support.iter().filter(|t| !t.supported).collect();
         assert_eq!(unsupported.len(), 2);
@@ -323,12 +318,28 @@ mod tests {
         assert!(unsupported.iter().any(|t| t.reason.contains("max_size")));
         // The policy blocks .exe outgoing, allows it incoming.
         set_file_policies(parsed.file_policies);
-        assert_eq!(decide_transfer("a.exe", Direction::Outgoing, true), Decision::Block);
-        assert_eq!(decide_transfer("a.exe", Direction::Incoming, true), Decision::Allow);
-        assert_eq!(decide_transfer("a.pdf", Direction::Outgoing, true), Decision::Allow);
+        assert_eq!(decide_transfer("a.exe", Direction::Outgoing), Decision::Block);
+        assert_eq!(decide_transfer("a.exe", Direction::Incoming), Decision::Allow);
+        assert_eq!(decide_transfer("a.pdf", Direction::Outgoing), Decision::Allow);
         forget();
-        // Forgotten: only the strategy decides.
-        assert_eq!(decide_transfer("a.exe", Direction::Outgoing, true), Decision::Allow);
-        assert_eq!(decide_transfer("a.exe", Direction::Outgoing, false), Decision::Block);
+        // Forgotten: nothing is enforced.
+        assert_eq!(decide_transfer("a.exe", Direction::Outgoing), Decision::Allow);
+    }
+
+    #[test]
+    fn a_non_list_answer_is_damaged_and_an_unknown_action_is_unsupported() {
+        // Valid JSON that isn't a policy array is damaged (None), never "no rules".
+        assert!(parse(&json!({})).is_none());
+        assert!(parse(&json!("nope")).is_none());
+        assert!(parse(&json!({"policies": "nope"})).is_none());
+        // An empty array is a real "no rules".
+        assert_eq!(parse(&json!([])).expect("a list").file_policies.len(), 0);
+        // An action the apps don't know is reported, not guessed at.
+        let a = parse(&json!([
+            {"policy_type": "file_transfer", "action": "quarantine", "rules": []}
+        ]))
+        .unwrap();
+        assert!(a.file_policies.is_empty());
+        assert!(a.support.iter().any(|t| !t.supported && t.reason.contains("quarantine")));
     }
 }

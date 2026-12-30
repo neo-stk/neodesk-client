@@ -64,6 +64,40 @@ pub fn queue_event(event_type: &str, action: &str, details: Value) {
             "details": details,
         }));
     }
+    // Keep the queue across a restart, as resource_control keeps its drive
+    // events (drives.rs): events raised offline are sent on the next reach.
+    save_queue();
+}
+
+/// Where the queued-but-unsent events are kept, next to the config, so they
+/// survive a restart before the loop sends them.
+fn events_path() -> std::path::PathBuf {
+    dataprotection::kept_path().with_file_name(format!(
+        "{}_dataprotection_events.json",
+        *hbb_common::config::APP_NAME.read().unwrap()
+    ))
+}
+
+/// Writes the queue to disk (best effort). Called whenever it changes.
+fn save_queue() {
+    let Ok(q) = QUEUE.lock() else { return };
+    let text = serde_json::to_string(&*q).unwrap_or_else(|_| "[]".into());
+    let _ = std::fs::write(events_path(), text);
+}
+
+/// Loads the queue from disk once at start, so events raised before a restart
+/// are still sent.
+pub fn load_queue() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if let Ok(text) = std::fs::read_to_string(events_path()) {
+            if let Ok(list) = serde_json::from_str::<Vec<Value>>(&text) {
+                if let Ok(mut q) = QUEUE.lock() {
+                    *q = list;
+                }
+            }
+        }
+    });
 }
 
 /// Remembers that the kept copy was found damaged, so it is reported once and
@@ -78,11 +112,17 @@ static KEPT_DAMAGE_REPORTED: Mutex<bool> = Mutex::new(false);
 /// rules".
 pub fn load_kept() {
     match kept_outcome(std::fs::read_to_string(dataprotection::kept_path())) {
-        KeptOutcome::Load(answer) => {
-            dataprotection::set_file_policies(dataprotection::parse(&answer).file_policies);
-            *KEPT_DAMAGE_REPORTED.lock().unwrap() = false;
-        }
-        KeptOutcome::Absent => {}
+        KeptOutcome::Load(answer) => match dataprotection::parse(&answer) {
+            Some(parsed) => {
+                dataprotection::set_file_policies(parsed.file_policies);
+                *KEPT_DAMAGE_REPORTED.lock().unwrap() = false;
+            }
+            // Valid JSON but not a policy list: damaged, keep the last rules.
+            None => report_kept_damage("is not a policy list"),
+        },
+        // No kept copy: no server governs this computer (the fetch loop removes
+        // it when the server is gone), so nothing is enforced any more.
+        KeptOutcome::Absent => dataprotection::forget(),
         KeptOutcome::Damaged(why) => report_kept_damage(&why),
     }
 }
@@ -128,6 +168,8 @@ pub async fn sync() {
     if crate::onboard::is_quick_support() {
         return;
     }
+    // Pick up events kept from before a restart, once.
+    load_queue();
     let base = api_base();
     let device_id = Config::get_id();
     let stored = enrollment::StoredToken::load();
@@ -160,10 +202,17 @@ async fn fetch_and_apply(base: &str, device_id: &str, token: &str) {
         return;
     };
     let Ok(answer) = serde_json::from_str::<Value>(&text) else {
-        hbb_common::log::debug!("[dataprotection] policies unreadable");
+        hbb_common::log::warn!("[dataprotection] the signed answer is not JSON; keeping the last rules");
         return;
     };
-    let parsed = dataprotection::parse(&answer);
+    let Some(parsed) = dataprotection::parse(&answer) else {
+        // Signed, but not a policy list (valid JSON, not an array): damaged.
+        // Keep the last rules in force, never read as "no rules".
+        hbb_common::log::warn!(
+            "[dataprotection] the signed answer is not a policy list; keeping the last rules"
+        );
+        return;
+    };
     dataprotection::set_file_policies(parsed.file_policies.clone());
     // Keep the raw answer, root-owned and world-readable, for offline + restart
     // and for the session server to read.
@@ -222,31 +271,50 @@ fn policy_read_outcome(read: super::sealed_rule::Read) -> Option<String> {
 /// Reports once that the server left the rules unsigned, until a signed read.
 static UNSEALED_REPORTED: Mutex<bool> = Mutex::new(false);
 
-/// Reports which types this device can apply, so the page can show a type as
-/// unsupported instead of looking applied. Sent only when there is something to
-/// say, with any queued events.
+/// The report last accepted by the server, as (server + token identity, body),
+/// so it is sent when it changes and again on a new join or server change (when
+/// the stored report may be gone), but not every tick.
+static LAST_SUPPORT: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// Reports which types this device applies, so the page can show, per device,
+/// which rules it carries and since when. Stored on the server like
+/// resource-policy's report (POST /api/nd/dlp-policies/report), not as an event.
 async fn report_support(base: &str, device_id: &str, token: &str, support: &[dataprotection::TypeSupport]) {
-    let unsupported: Vec<Value> = support
+    // Trim each field to the server's limit and drop control characters, so one
+    // long reason can't 400 the whole report. An empty list clears the report.
+    let types: Vec<Value> = support
         .iter()
-        .filter(|t| !t.supported)
-        .map(|t| json!({"policy_type": t.policy_type, "reason": t.reason}))
+        .map(|t| {
+            json!({
+                "policy_type": clip(&t.policy_type, 100),
+                "supported": t.supported,
+                "reason": clip(&t.reason, 200),
+            })
+        })
         .collect();
-    if unsupported.is_empty() {
+    let body = json!({ "types": types }).to_string();
+    let ident = format!("{base}\n{token}");
+    if LAST_SUPPORT.lock().map(|l| l.as_ref() == Some(&(ident.clone(), body.clone()))).unwrap_or(false) {
         return;
     }
-    queue_event(
-        "support_report",
-        "log",
-        json!({"unsupported": unsupported}),
-    );
-    flush_events(base, device_id, token).await;
+    let url = format!("{base}/api/nd/dlp-policies/report");
+    if post_sealed(&url, device_id, token, &body).await {
+        if let Ok(mut l) = LAST_SUPPORT.lock() {
+            *l = Some((ident, body));
+        }
+    }
 }
 
-/// Sends the queued events to POST /api/nd/dlp-events, oldest first, keeping
-/// what it couldn't send for the next tick. Each event is sealed the same way
-/// resource-policy's reports are (#1297): sealed when the server seals these
-/// calls, else over https. The events carry no file name, so the seal is for
-/// privacy on the wire, not a signature the device acts on.
+/// Trims a field to the server's character limit and drops control characters.
+fn clip(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+/// Sends the queued events to POST /api/nd/dlp-events, oldest first. One the
+/// server accepts (2xx) is gone; one it refuses for good (400, 413, 422) is
+/// dropped with a log line so it can't block the rest; anything else (held,
+/// unreachable, busy, a 5xx) keeps this one and the rest for the next tick.
+/// Each event is sealed the same way resource-policy's reports are (#1297).
 async fn flush_events(base: &str, device_id: &str, token: &str) {
     let events: Vec<Value> = {
         let Ok(mut q) = QUEUE.lock() else { return };
@@ -255,43 +323,78 @@ async fn flush_events(base: &str, device_id: &str, token: &str) {
         }
         std::mem::take(&mut *q)
     };
-    let mut sent = 0usize;
-    for event in &events {
-        if send_event(base, device_id, token, event).await {
-            sent += 1;
-        } else {
-            // Keep this one and the rest for the next tick, in order.
-            requeue(events[sent..].to_vec());
-            return;
+    for (i, event) in events.iter().enumerate() {
+        match send_event(base, device_id, token, event).await {
+            SendOutcome::Sent => {}
+            SendOutcome::Dropped => {
+                hbb_common::log::warn!("[dataprotection] dropping an event the server refused for good");
+            }
+            SendOutcome::Retry => {
+                // Keep this one and the rest for the next tick, in order.
+                requeue(events[i..].to_vec());
+                save_queue();
+                return;
+            }
         }
+    }
+    save_queue();
+}
+
+/// What became of one event send.
+enum SendOutcome {
+    /// The server took it (2xx).
+    Sent,
+    /// The server refused it for good (400, 413, 422): drop it.
+    Dropped,
+    /// A held, unreachable, busy or 5xx answer: keep it for the next tick.
+    Retry,
+}
+
+/// Maps an inner HTTP status to what to do with the event.
+fn event_outcome(status: u16) -> SendOutcome {
+    match status {
+        200..=299 => SendOutcome::Sent,
+        400 | 413 | 422 => SendOutcome::Dropped,
+        _ => SendOutcome::Retry,
     }
 }
 
 /// Sends one event, sealed when the server seals these calls, else over https.
-async fn send_event(base: &str, device_id: &str, token: &str, event: &Value) -> bool {
+async fn send_event(base: &str, device_id: &str, token: &str, event: &Value) -> SendOutcome {
     use super::signed_answer::Kind;
     let url = format!("{base}/api/nd/dlp-events");
     let body = event.to_string();
     match super::sealed_rule::read(Kind::DlpPolicies, &url, "POST", Some(body.clone()), token, TIMEOUT)
         .await
     {
-        super::sealed_rule::Read::Opened { status, .. } if (200..300).contains(&status) => true,
-        super::sealed_rule::Read::Opened { status, .. } => {
-            hbb_common::log::debug!("[dataprotection] event HTTP {status}");
-            false
-        }
+        super::sealed_rule::Read::Opened { status, .. } => event_outcome(status),
         // Held or unreachable: keep the event for the next tick.
-        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => false,
+        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => SendOutcome::Retry,
         // The server doesn't seal these: send it over https as before.
-        super::sealed_rule::Read::Unsealed => event_over_https(&url, device_id, token, &body).await,
+        super::sealed_rule::Read::Unsealed => post_event_https(&url, device_id, token, &body).await,
     }
 }
 
-async fn event_over_https(url: &str, device_id: &str, token: &str, body: &str) -> bool {
+/// POSTs a body sealed like resource-policy's report; true on a 2xx. Used for
+/// the per-type report, where there is nothing to keep for a retry.
+async fn post_sealed(url: &str, device_id: &str, token: &str, body: &str) -> bool {
+    use super::signed_answer::Kind;
+    match super::sealed_rule::read(Kind::DlpPolicies, url, "POST", Some(body.to_owned()), token, TIMEOUT)
+        .await
+    {
+        super::sealed_rule::Read::Opened { status, .. } => (200..300).contains(&status),
+        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => false,
+        super::sealed_rule::Read::Unsealed => {
+            matches!(post_event_https(url, device_id, token, body).await, SendOutcome::Sent)
+        }
+    }
+}
+
+async fn post_event_https(url: &str, device_id: &str, token: &str, body: &str) -> SendOutcome {
     let Some(client) = http_client(url).await else {
-        return false;
+        return SendOutcome::Retry;
     };
-    client
+    match client
         .post(url)
         .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
         .header("X-Device-Id", device_id)
@@ -300,8 +403,10 @@ async fn event_over_https(url: &str, device_id: &str, token: &str, body: &str) -
         .timeout(TIMEOUT)
         .send()
         .await
-        .map(|resp| resp.status().is_success())
-        .unwrap_or(false)
+    {
+        Ok(resp) => event_outcome(resp.status().as_u16()),
+        Err(_) => SendOutcome::Retry,
+    }
 }
 
 fn requeue(mut events: Vec<Value>) {
