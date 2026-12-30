@@ -1281,6 +1281,7 @@ class FfiModel with ChangeNotifier {
   handlePeerInfo(Map<String, dynamic> evt, String peerId, bool isCache,
       {int? movedDisplay}) async {
     if (!isCache) {
+      updateBlockInputState({'input_state': 'off'}, peerId);
       parent.target?.chatModel.voiceCallStatus.value =
           VoiceCallStatus.notStarted;
     }

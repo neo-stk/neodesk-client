@@ -246,6 +246,7 @@ pub struct FlutterHandler {
     display_rgbas: Arc<RwLock<HashMap<usize, RgbaData>>>,
     peer_info: Arc<RwLock<PeerInfo>>,
     voice_call_event: Arc<RwLock<Option<&'static str>>>,
+    input_blocked: Arc<RwLock<bool>>,
     use_texture_render: Arc<AtomicBool>,
 }
 
@@ -256,6 +257,7 @@ impl Default for FlutterHandler {
             display_rgbas: Default::default(),
             peer_info: Default::default(),
             voice_call_event: Default::default(),
+            input_blocked: Default::default(),
             use_texture_render: Arc::new(
                 AtomicBool::new(crate::ui_interface::use_texture_render()),
             ),
@@ -894,6 +896,7 @@ impl InvokeUiSession for FlutterHandler {
 
     fn set_peer_info(&self, pi: &PeerInfo) {
         *self.voice_call_event.write().unwrap() = None;
+        *self.input_blocked.write().unwrap() = false;
         let displays = Self::make_displays_msg(&pi.displays);
         let mut features: HashMap<&str, bool> = Default::default();
         for ref f in pi.features.iter() {
@@ -1047,6 +1050,8 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     fn update_block_input_state(&self, on: bool) {
+        let mut blocked = self.input_blocked.write().unwrap();
+        *blocked = on;
         self.push_event(
             "update_block_input_state",
             &[("input_state", if on { "on" } else { "off" })],
@@ -1423,9 +1428,19 @@ pub fn session_start_(
                 let round = session.connection_round_state.lock().unwrap().new_round();
                 io_loop(session, round);
             });
-        } else if let Some(event) = *session.voice_call_event.read().unwrap() {
-            // Moving a tab replaces the event stream while the call keeps running.
-            session.push_event_to::<&str>(event, &[], &[session_id]);
+        } else {
+            // Moving a tab replaces the event stream on the same connection, so
+            // the new window gets the current block-input state and, if a call
+            // is still running, its last voice-call event.
+            let blocked = *session.input_blocked.read().unwrap();
+            session.push_event_to(
+                "update_block_input_state",
+                &[("input_state", if blocked { "on" } else { "off" })],
+                &[session_id],
+            );
+            if let Some(event) = *session.voice_call_event.read().unwrap() {
+                session.push_event_to::<&str>(event, &[], &[session_id]);
+            }
         }
         Ok(())
     } else {
@@ -2484,6 +2499,19 @@ mod tests {
         session.on_voice_call_started();
         session.set_peer_info(&PeerInfo::default());
         assert!(other.voice_call_event.read().unwrap().is_none());
+    }
+
+    #[test]
+    fn input_blocking_is_shared_by_the_views_until_reconnect() {
+        let session = FlutterHandler::default();
+        let other = session.clone();
+        session.update_block_input_state(true);
+        assert!(*other.input_blocked.read().unwrap());
+        other.update_block_input_state(false);
+        assert!(!*session.input_blocked.read().unwrap());
+        session.update_block_input_state(true);
+        session.set_peer_info(&PeerInfo::default());
+        assert!(!*other.input_blocked.read().unwrap());
     }
 
     #[test]

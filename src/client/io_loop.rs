@@ -2557,6 +2557,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.update_block_input_state(false);
             }
             back_notification::BlockInputState::BlkOffFailed => {
+                self.update_block_input_state(true);
                 self.handler.msgbox(
                     "custom-error",
                     "Unblock user input",

@@ -1905,29 +1905,20 @@ impl Connection {
                             crate::portable_service::client::release_keys(true);
                         }
                     }
-                    MessageInput::BlockOn => {
-                        let (ok, msg) = crate::platform::block_input(true);
+                    MessageInput::BlockOn | MessageInput::BlockOff => {
+                        use back_notification::BlockInputState::*;
+                        let on = matches!(v, MessageInput::BlockOn);
+                        let (ok, details) = crate::platform::block_input(on);
                         if ok {
-                            block_input_mode = true;
-                        } else {
-                            Self::send_block_input_error(
-                                &tx,
-                                back_notification::BlockInputState::BlkOnFailed,
-                                msg,
-                            );
+                            block_input_mode = on;
                         }
-                    }
-                    MessageInput::BlockOff => {
-                        let (ok, msg) = crate::platform::block_input(false);
-                        if ok {
-                            block_input_mode = false;
-                        } else {
-                            Self::send_block_input_error(
-                                &tx,
-                                back_notification::BlockInputState::BlkOffFailed,
-                                msg,
-                            );
-                        }
+                        let state = match (on, ok) {
+                            (true, true) => BlkOnSucceeded,
+                            (false, true) => BlkOffSucceeded,
+                            (true, false) => BlkOnFailed,
+                            (false, false) => BlkOffFailed,
+                        };
+                        Self::send_block_input_state(&tx, state, details);
                     }
                 },
                 Err(err) => {
@@ -3670,7 +3661,7 @@ impl Connection {
     }
 
     #[inline]
-    pub fn send_block_input_error(
+    pub fn send_block_input_state(
         s: &Sender,
         state: back_notification::BlockInputState,
         details: String,
@@ -7136,7 +7127,7 @@ impl Connection {
                         back_notification::BlockInputState::BlkOffFailed
                     };
                     if let Some(tx) = &self.inner.tx {
-                        Self::send_block_input_error(tx, state, "No permission".to_string());
+                        Self::send_block_input_state(tx, state, "No permission".to_string());
                     }
                 }
             }
