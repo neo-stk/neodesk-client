@@ -1353,7 +1353,8 @@ def md5_file(fn):
 def md5_file_folder(base_dir):
     base_path = Path(base_dir)
     for file in base_path.rglob('*'):
-        if file.is_file() and 'DEBIAN' not in file.parts:
+        # dpkg -V cannot check a link, and reports a listed one as changed on every install.
+        if file.is_file() and not file.is_symlink() and 'DEBIAN' not in file.parts:
             relative_path = file.relative_to(base_path)
             md5_file(str(relative_path))
 
