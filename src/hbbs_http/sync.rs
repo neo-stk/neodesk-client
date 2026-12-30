@@ -173,6 +173,9 @@ fn leave_former_server() {
 #[cfg(not(any(target_os = "ios")))]
 #[tokio::main(flavor = "current_thread")]
 async fn start_hbbs_sync_async() {
+    // The kept Data protection policies hold offline and across a restart until
+    // the first fetch of this run replaces them (#1464).
+    crate::hbbs_http::data_protection::load_kept();
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     tokio::spawn(async {
         let mut tick = tokio::time::interval(TIME_CONN);
@@ -185,6 +188,7 @@ async fn start_hbbs_sync_async() {
             leave_former_server();
             crate::hbbs_http::resource_policy::sync().await;
             crate::hbbs_http::attestation::sync().await;
+            crate::hbbs_http::data_protection::sync().await;
         }
     });
     let mut interval = crate::rustdesk_interval(tokio::time::interval_at(

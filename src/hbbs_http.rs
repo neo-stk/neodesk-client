@@ -21,6 +21,7 @@ pub mod record_upload;
 pub mod recording_rule;
 mod refusal_report;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod data_protection;
 pub mod resource_policy;
 // Device verification with the security chip (#1465): the service proves
 // its chip over the device API.

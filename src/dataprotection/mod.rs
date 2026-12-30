@@ -209,6 +209,48 @@ pub fn decide_transfer(filename: &str, dir: Direction, strategy_allows: bool) ->
     gate(GateSite::SendFile, filename, dir, strategy_allows)
 }
 
+/// Where the kept copy of the policies lives — next to the config, so the
+/// privileged fetch writes it and the session server reads it.
+pub fn kept_path() -> std::path::PathBuf {
+    hbb_common::config::Config::path(format!(
+        "{}_dataprotection.json",
+        *hbb_common::config::APP_NAME.read().unwrap()
+    ))
+}
+
+/// Writes the kept copy root/SYSTEM-owned and world-readable (others read, only
+/// an administrator writes), through a fresh file beside it — a link planted at
+/// the name is never followed — then renames it into place.
+pub fn write_kept(bytes: &[u8]) -> std::io::Result<()> {
+    let path = kept_path();
+    let tmp = path.with_extension("tmp");
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o644)
+                .custom_flags(hbb_common::libc::O_NOFOLLOW | hbb_common::libc::O_CLOEXEC);
+        }
+        let mut file = options.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        }
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&tmp, &path)
+}
+
 /// Logs the per-type report for now; the fetch loop sends it to the server
 /// with the events (POST /api/nd/dlp-events) — see NOTES.
 pub fn log_support(report: &[TypeSupport]) {
