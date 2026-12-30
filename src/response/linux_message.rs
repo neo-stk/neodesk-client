@@ -50,7 +50,7 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// The first of `paths` that is a file.
-fn system_program(paths: &[&str]) -> Option<PathBuf> {
+pub(super) fn system_program(paths: &[&str]) -> Option<PathBuf> {
     paths.iter().map(PathBuf::from).find(|p| p.is_file())
 }
 
@@ -65,7 +65,13 @@ fn end_group(group: u32) {
 /// `deadline`. None when it didn't end with all its output by then: the
 /// whole group is ended, the program reaped and the pipe closed, so no
 /// process, thread or descriptor is left behind.
-fn output_until(mut cmd: Command, deadline: Instant) -> Option<Output> {
+fn output_until(cmd: Command, deadline: Instant) -> Option<Output> {
+    output_limited(cmd, deadline, usize::MAX)
+}
+
+/// [`output_until`] for a program whose output isn't trusted: one that
+/// prints more than `max` bytes is ended the same way.
+pub(super) fn output_limited(mut cmd: Command, deadline: Instant, max: usize) -> Option<Output> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
     let mut child = cmd.spawn().ok()?;
     let group = child.id();
@@ -93,6 +99,7 @@ fn output_until(mut cmd: Command, deadline: Instant) -> Option<Output> {
         while !eof {
             match stdout.read(&mut buf) {
                 Ok(0) => eof = true,
+                Ok(n) if n > max - out.len() => return give_up(&mut child),
                 Ok(n) => out.extend_from_slice(&buf[..n]),
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -160,7 +167,7 @@ fn discover_sessions(loginctl: &Path, deadline: Instant) -> Option<Discovered> {
 /// The environment of the user manager of `uid` (systemctl from its
 /// system path, no pager, within `deadline`): as root through
 /// `--machine`, as that account through its own runtime folder.
-fn manager_env(systemctl: &Path, uid: u32, as_root: bool, deadline: Instant) -> Option<dm::ManagerEnv> {
+pub(super) fn manager_env(systemctl: &Path, uid: u32, as_root: bool, deadline: Instant) -> Option<dm::ManagerEnv> {
     if Instant::now() >= deadline {
         return None;
     }
@@ -204,7 +211,7 @@ fn account_of(getent: &Path, uid: u32, deadline: Instant) -> Result<Option<Accou
 
 /// The person's runtime folder, when it is a real folder of that account
 /// (no symlink, owned by `uid`).
-fn runtime_dir(uid: u32) -> Option<PathBuf> {
+pub(super) fn runtime_dir(uid: u32) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let dir = PathBuf::from(format!("/run/user/{uid}"));
     let meta = std::fs::symlink_metadata(&dir).ok()?;
@@ -319,7 +326,7 @@ enum Launched {
 /// close-on-exec, so the tool inherits none of the service's (one that
 /// another thread opened without the flag, too). Raw system calls only:
 /// the child of a fork may run nothing that isn't async-signal-safe.
-fn close_inherited() -> std::io::Result<()> {
+pub(super) fn close_inherited() -> std::io::Result<()> {
     unsafe {
         if libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC) == 0 {
             return Ok(());
@@ -344,7 +351,7 @@ fn close_inherited() -> std::io::Result<()> {
 /// supplementary group, in that order (groups, group, user), each call
 /// checked. With the service's privileges setgid and setuid set the real,
 /// effective and saved IDs. Raw system calls, as in [`close_inherited`].
-fn become_user(uid: u32, gid: u32) -> std::io::Result<()> {
+pub(super) fn become_user(uid: u32, gid: u32) -> std::io::Result<()> {
     let call = |rc: libc::c_long| if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
     unsafe {
         call(libc::syscall(libc::SYS_setgroups, 0 as libc::size_t, std::ptr::null::<libc::gid_t>()))?;
@@ -419,12 +426,12 @@ fn launch(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// A fake helper in a folder of its own: it writes its arguments, its
     /// environment and its pid, then runs `then`.
-    fn fake_tool(name: &str, then: &str) -> (PathBuf, PathBuf) {
+    pub(in crate::response) fn fake_tool(name: &str, then: &str) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
