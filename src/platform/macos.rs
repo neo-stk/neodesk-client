@@ -430,24 +430,30 @@ fn install_daemon(wait: bool, given: Option<crate::onboard::install_file::Instal
     let agent = format!("{}_server.plist", crate::get_full_name());
     let agent_plist_file = format!("/Library/LaunchAgents/{}", agent);
     let daemon_plist_file = format!("/Library/LaunchDaemons/{}", daemon);
-    // What the install removes as root: the bundle of the app's old name and
-    // a bundle of an old name the jobs start (renamed_bundle.rs)
-    let started = std::fs::read_to_string(&daemon_plist_file)
-        .ok()
-        .and_then(|body| renamed_bundle::plist_bundle(&body));
-    let old_bundles = renamed_bundle::renamed_bundles(
-        &crate::get_app_name(),
-        hbb_common::config::app_rename::old_app_name(&crate::get_app_name()),
-        started.as_deref(),
-    );
+    let own = crate::onboard::is_companion_package();
+    let exe = hbb_common::config::EXE_NAME;
+    let shared = job_names::daemon_plist(&job_names::stem(exe, false));
+    let plists = [
+        daemon_plist_file,
+        job_names::daemon_plist(&job_names::stem(exe, own)),
+        shared.clone(),
+    ];
+    let app = crate::get_app_name();
+    let old_name = hbb_common::config::app_rename::old_app_name(&app);
+    let old_agent = job_names::old_support_agent(&plists);
+    let started = old_agent.filter(|_| old_name == Some("NeoDesk Support Agent"));
+    let mut old_bundles = renamed_bundle::renamed_bundles(&app, old_name, started);
+    if !own && old_agent.is_some() {
+        old_bundles.retain(|b| b != job_names::CLIENT);
+    }
     let cleanup = get_bundle_id()
         .map(|bundle_id| renamed_bundle::root_cleanup_script(&old_bundles, &bundle_id))
         .unwrap_or_default();
     // The Companion installs its own jobs, also over the ones it shared
     // with Desktop, which go (neodesk#812)
-    let own = crate::onboard::is_companion_package();
     let cleanup = if own {
-        format!("{cleanup}{}", leave_shared_jobs_commands())
+        let shared_agent = started.is_some() && job_names::old_support_agent(&[shared]).is_some();
+        format!("{cleanup}{}", leave_shared_jobs_commands(shared_agent))
     } else {
         cleanup
     };
@@ -467,11 +473,6 @@ fn install_daemon(wait: bool, given: Option<crate::onboard::install_file::Instal
     };
     // Whether a service of this app is there already, under its own jobs or the
     // ones the Companion shared with Desktop, also of the app's old name
-    let plists = [
-        daemon_plist_file.clone(),
-        job_names::daemon_plist(&job_names::stem(hbb_common::config::EXE_NAME, own)),
-        job_names::daemon_plist(&job_names::stem(hbb_common::config::EXE_NAME, false)),
-    ];
     let own_bundle = std::iter::once(renamed_bundle::bundle_of(&crate::get_app_name()));
     let bundles = own_bundle.chain(old_bundles.iter().cloned()).collect::<Vec<_>>();
     let look_for_service = job_names::new_install_commands(&plists, &bundles);
@@ -3032,8 +3033,8 @@ fn companion_on_shared_jobs() -> bool {
 
 /// Root commands that stop and remove the jobs the Companion shared with
 /// Desktop, while they start the Companion.
-fn leave_shared_jobs_commands() -> String {
-    if !companion_on_shared_jobs() {
+fn leave_shared_jobs_commands(old_agent: bool) -> String {
+    if !old_agent && !companion_on_shared_jobs() {
         return String::new();
     }
     let shared = job_names::stem(hbb_common::config::EXE_NAME, false);
