@@ -106,6 +106,9 @@ pub fn state_of(facts: &Facts) -> State {
     if facts.reason == "ipc_disconnected" {
         return State::NoService;
     }
+    if facts.reason == "proxy_unusable" {
+        return State::Offline;
+    }
     if facts.online == Online::Connecting {
         return State::Connecting;
     }
@@ -595,6 +598,10 @@ mod tests {
             ),
             (
                 facts(Online::NotReady, "offline", Standing::default()),
+                "[nd-tray-status-offline 10.10.10.74]",
+            ),
+            (
+                facts(Online::Connecting, "proxy_unusable", Standing::default()),
                 "[nd-tray-status-offline 10.10.10.74]",
             ),
             (

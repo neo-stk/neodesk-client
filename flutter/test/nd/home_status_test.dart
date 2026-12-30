@@ -83,6 +83,14 @@ void main() {
     expect(s.text, "Can't reach the proxy. Check it under Settings > Server.");
     expect(s.linkLabel, 'Proxy settings');
     expect(s.onLink, open);
+    // The service still reports connecting after the first failed attempt.
+    final first =
+        of(SvcStatus.connecting, 'proxy_unusable', onProxySettings: open);
+    expect(first.kind, NdStatusKind.bad);
+    expect(first.text, s.text);
+    expect(first.linkLabel, 'Proxy settings');
+    expect(first.onLink, open);
+    expect(of(SvcStatus.connecting, 'proxy_unusable').linkLabel, isNull);
     // Where the person can't change it, there is nothing to press
     expect(of(SvcStatus.notReady, 'proxy_unusable').linkLabel, isNull);
     // It works again
