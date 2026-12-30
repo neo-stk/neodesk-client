@@ -1,6 +1,6 @@
 //! A picture of the screen for the Companion: the person adds it to a
 //! message or a ticket ("Add a picture of my screen"). The window hides
-//! itself before it asks (flutter/lib/companion/companion_screenshot.dart),
+//! itself before it asks (flutter/lib/companion/companion_app.dart),
 //! so the picture shows what the person sees behind it. The main screen
 //! only, as a PNG file in a folder of its own in the temporary folder, which
 //! only this account can open.
@@ -147,6 +147,19 @@ mod tests {
         let mode = std::fs::metadata(dir).unwrap().permissions().mode();
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!((mode & 0o777, size), (0o700, 3));
+    }
+
+    // The Windows runners have a desktop, so this reads a real screen
+    #[cfg(windows)]
+    #[test]
+    fn the_main_screen_comes_as_a_png() {
+        let display = scrap::Display::primary().unwrap();
+        assert!(display.is_primary());
+        let png = super::take().unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        // The width and height stand at the start of the first chunk
+        let side = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!((side(16), side(20)), (display.width(), display.height()));
     }
 
     #[test]

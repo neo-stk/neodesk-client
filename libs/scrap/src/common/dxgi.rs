@@ -129,9 +129,14 @@ impl<'a> crate::TraitPixelBuffer for PixelBuffer<'a> {
 pub struct Display(dxgi::Display);
 
 impl Display {
+    /// The main screen, or the first one when none is marked as the main one.
     pub fn primary() -> io::Result<Display> {
-        // not implemented yet
-        Err(NotFound.into())
+        let mut displays = Self::all()?;
+        if displays.is_empty() {
+            return Err(NotFound.into());
+        }
+        let main = displays.iter().position(|d| d.is_primary()).unwrap_or(0);
+        Ok(displays.swap_remove(main))
     }
 
     pub fn all() -> io::Result<Vec<Display>> {
