@@ -82,6 +82,8 @@ runs:
         file-digest: SHA256
         timestamp-rfc3161: http://timestamp.acs.microsoft.com
         timestamp-digest: SHA256
+        # Get the tools from their publishers in every run
+        cache-dependencies: false
 
     - name: Sign (arm64)
       if: steps.list.outputs.count != '0' && runner.arch != 'X64'
