@@ -399,8 +399,18 @@ fn retire_trial_in(place: &Place, packaged: bool) -> ResultType<()> {
     let Some(_lock) = disk::lock(place)? else {
         return Ok(());
     };
-    if packaged && trial::read_trial(place)?.is_some() && !service::watcher_installed(place) {
-        watcher::stand_down_with(place, packaged)?;
+    if !packaged {
+        return Ok(());
+    }
+    match trial::read_trial(place)? {
+        Some(_) if !service::watcher_installed(place) => watcher::stand_down_with(place, true)?,
+        Some(_) => {}
+        None => {
+            // The service was stopped while waiting for sessions, before
+            // there was a trial or verifier. Only the download is left.
+            leave(place, &["waiting", "updating"]);
+            disk::remove(&place.stage())?;
+        }
     }
     Ok(())
 }
@@ -1270,6 +1280,27 @@ mod tests {
         // Packaged without an installed verifier: trial and stage are retired.
         retire_trial_in(&place, true).unwrap();
         assert!(trial::read_trial(&place).unwrap().is_none());
+        assert!(!place.stage().exists());
+        assert_eq!(trial::read_state(&place).state, "idle");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_packaged_install_clears_an_interrupted_download_without_a_trial() {
+        let root = std::env::temp_dir().join(format!("nd-interrupted-{}", uuid::Uuid::new_v4()));
+        let place = Place {
+            bin: root.join("bin").join(disk::PROGRAM),
+            units: root.join("units"),
+            data: root.join("data"),
+        };
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(&place.units).unwrap();
+        fs::write(&place.bin, "old").unwrap();
+        trial::fresh_stage(&place).unwrap();
+        fs::write(place.new_bin(), "new").unwrap();
+        trial::write_state(&place, &State::new("waiting", "1.7.2", WAITING_TEXT));
+        retire_trial_in(&place, true).unwrap();
         assert!(!place.stage().exists());
         assert_eq!(trial::read_state(&place).state, "idle");
         fs::remove_dir_all(&root).unwrap();

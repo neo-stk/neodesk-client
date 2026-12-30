@@ -802,6 +802,25 @@ def remove_with_verifier(c):
     assert c(f"[ ! -e /etc/systemd/system/multi-user.target.wants/{WATCHER}.service ] && echo y")
 
 
+@case("deb-while-waiting")
+def deb_waiting(c):
+    """Stop with a staged download before the trial exists."""
+    c.settings(first=12)
+    c("systemctl restart neodesk")
+    c.wait("the server hears from it", c.server_took_it)
+    c.world.console("POST", "/api/automation/commands", {
+        "device_id": c.id, "command_type": "shell", "payload": "touch /tmp/began; sleep 60"})
+    c.wait("a task is open", lambda: c("ls /tmp/began"))
+    c.policy("Y")
+    c.wait("the update waits", lambda: c.state()["state"] == "waiting", 35)
+    c("systemctl stop neodesk")
+    assert c(f"[ -f {STAGE}/new/neodesk ] && [ ! -e {DATA}/trial.json ] && echo y")
+    deb(c)
+    c.wait("the interrupted download is gone", lambda: c.state()["state"] == "idle"
+           and c(f"[ ! -e {STAGE} ] && echo y"))
+    assert c.running() == c.world.old
+
+
 @case("deb-over-previous-units")
 def deb_previous_units(c):
     units = ("neodesk.service", "neodesk-isolation.service")
