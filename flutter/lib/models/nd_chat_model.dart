@@ -450,6 +450,15 @@ class NdChatModel extends ChangeNotifier {
     _open();
   }
 
+  /// The device just got its token (right after a join), so try the chat now
+  /// instead of waiting out the no-token recheck (#587).
+  void reconnectNow() {
+    if (_disposed || _socket != null) return;
+    _attempt = 0;
+    _startTries = _startTriesMax;
+    _open();
+  }
+
   void _open() {
     _retry?.cancel();
     _retry = null;

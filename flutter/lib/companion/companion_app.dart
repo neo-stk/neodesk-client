@@ -250,7 +250,12 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
         child: CompanionSetup(
           service: widget.onboarding,
           logo: _logo(),
-          onJoined: tickets.load,
+          onJoined: () {
+            tickets.load();
+            // The device now has a token, so connect Messages at once instead
+            // of waiting out the no-token recheck (#587).
+            _chat.model.reconnectNow();
+          },
           onAllow: _allow,
           child: CompanionSession(
           service: widget.onboarding,
