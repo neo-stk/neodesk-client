@@ -325,7 +325,7 @@ pub fn reconcile(args: &Value, saved: &Saved, backend: &mut dyn Backend) -> (Sav
 
     let mut items = Vec::new();
     let mut desired = Vec::new();
-    for value in listed.iter().take(200) {
+    for value in &listed {
         match parse_resource(value) {
             Ok(resource) => desired.push(resource),
             Err((id, message)) => items.push(item(id, "error", message)),
@@ -1287,6 +1287,19 @@ mod tests {
         assert_eq!(fake.calls, vec!["remove 1"]);
         assert!(empty.applied.is_empty());
         assert_eq!(empty.revision, "r3");
+    }
+
+    #[test]
+    fn the_whole_resource_list_is_applied_before_acknowledging_it() {
+        let list = args(
+            "full",
+            (1..=201).map(|id| drive(id, r"\\srv\share")).collect(),
+        );
+        let mut fake = Fake::default();
+        let (saved, status, result) = reconcile(&list, &Saved::default(), &mut fake);
+        assert_eq!(status, "ok");
+        assert_eq!(saved.applied.len(), 201);
+        assert_eq!(result["items"][200]["id"], 201);
     }
 
     #[test]
