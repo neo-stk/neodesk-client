@@ -89,4 +89,37 @@ void main() {
     expect(service.calls, contains('dismissSupport'));
     expect(find.byKey(const ValueKey('rcv-home')), findsOneWidget);
   });
+
+  forBothThemes('a session that did not start says why, with Try again (#568)',
+      (tester, b) async {
+    const why = "The NeoDesk service isn't running on this computer.";
+    final service = FakeOnboardingService(
+        const OnboardingState(phase: OnboardingPhase.joined));
+    await pumpScreen(
+      tester,
+      CompanionSession(
+        service: service,
+        home: const Text('home', key: ValueKey('rcv-home')),
+        window: CompanionWindowActions(
+            toFront: () async {}, hide: () async {}, show: () async {}),
+      ),
+      size: const Size(440, 640),
+      brightness: b,
+    );
+    service.emit(const OnboardingState(
+      phase: OnboardingPhase.supportConnecting,
+      server: fernServer,
+      link: '7KQ4-M2XD',
+      errorKind: OnboardingError.noService,
+      error: why,
+    ));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text(why), findsOneWidget);
+    await shot(tester, 'companion-start-failed', b);
+    await tester.tap(find.text(translate('Cancel')));
+    expect(service.calls, contains('endSupport'));
+    await tester.tap(find.text(tr('nd-try-again')));
+    expect(service.calls, contains('redeemSupport:7KQ4-M2XD'));
+  });
 }

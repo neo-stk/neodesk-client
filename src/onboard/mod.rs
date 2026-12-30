@@ -1121,11 +1121,12 @@ pub fn note_file_transfer(to_this_computer: bool, path: &str, files: &[(String, 
 
 /// The state as JSON for the UI, with `inputActive` and `quickSupport`. In
 /// the installed Companion's window it is the state of the session in the
-/// service, and of a join, which runs in the window ([`shown_in_window`]).
+/// service, and of what the window does itself: a join, and a start of a
+/// session that failed before the service had one ([`shown_in_window`]).
 pub fn state_json() -> String {
     if companion::forwards_to_service() {
         if let Some(state) = companion::ask_service(json!({ "do": "state" })) {
-            if forgets_own_join(&state, &STATE.get()) {
+            if forgets_own(&state, &STATE.get()) {
                 STATE.update(|s| {
                     s.phase = Phase::NotSetUp;
                     s.clear_error();
@@ -1137,11 +1138,12 @@ pub fn state_json() -> String {
     local_state_json()
 }
 
-/// Whether the window drops its own finished or failed join because a session
-/// runs or just ended in the `service`: the join does not come back behind
-/// the session. A join still running stays, and a service that does not name a
-/// session phase (no answer, a refusal) changes nothing.
-fn forgets_own_join(service: &Value, own: &State) -> bool {
+/// Whether the window drops its own finished or failed join, or its own failed
+/// start of a session, because a session runs or just ended in the `service`:
+/// neither comes back behind the session. A join still running stays, and a
+/// service that does not name a session phase (no answer, a refusal) changes
+/// nothing.
+fn forgets_own(service: &Value, own: &State) -> bool {
     let in_session = [
         Phase::SupportWaiting,
         Phase::SupportConsent,
@@ -1152,16 +1154,33 @@ fn forgets_own_join(service: &Value, own: &State) -> bool {
     ]
     .iter()
     .any(|phase| service["phase"] == json!(phase));
-    matches!(own.phase, Phase::Joined | Phase::JoinFailed) && in_session
+    (matches!(own.phase, Phase::Joined | Phase::JoinFailed) || start_failed(own)) && in_session
+}
+
+/// Whether the window's `own` start of a session failed before the service
+/// had one. Without an error the phase only says that this window started a
+/// session once.
+fn start_failed(own: &State) -> bool {
+    own.phase == Phase::SupportConnecting && own.error.is_some()
+}
+
+/// Leaves the window's own failed start: its home shows again.
+fn dismiss_failed_start(state: &SharedState) {
+    state.update(|s| {
+        if start_failed(s) {
+            s.phase = Phase::NotSetUp;
+            s.clear_error();
+        }
+    });
 }
 
 /// What the installed Companion's window shows: the state of its `service`,
-/// with the window's `own` join in it while the service has no session. Only
-/// a join counts: the window's own phase of a session it started stays behind
-/// when the service ends that session.
+/// with the window's `own` join or failed start of a session in it while the
+/// service has no session. The window's own phase of a session that did start
+/// doesn't count: it stays behind when the service ends that session.
 fn shown_in_window(mut service: Value, own: &State) -> Value {
     let joins = matches!(own.phase, Phase::Joining | Phase::Joined | Phase::JoinFailed);
-    if joins && service["phase"] == json!(Phase::NotSetUp) {
+    if (joins || start_failed(own)) && service["phase"] == json!(Phase::NotSetUp) {
         if let (Some(shown), Ok(Value::Object(own))) = (service.as_object_mut(), serde_json::to_value(own)) {
             shown.extend(own);
         }
@@ -1828,7 +1847,16 @@ pub fn redeem_support(text: String) {
         Err(_) => return STATE.update(|s| s.fail(&OnboardError::NotALink)),
     };
     let Some(console) = invite.console.clone().or_else(known_console) else {
-        return STATE.update(|s| s.fail(&OnboardError::NeedsServer));
+        return STATE.update(|s| {
+            // The installed Companion's window shows it as a failed start,
+            // with Try again; the setup screens show it at the field
+            if companion::forwards_to_service() {
+                s.phase = Phase::SupportConnecting;
+                s.server = None;
+                s.link = Some(text.trim().to_owned());
+            }
+            s.fail(&OnboardError::NeedsServer);
+        });
     };
     // The installed Companion runs a link of its own server in its service
     if companion::forwards_to_service() {
@@ -1839,11 +1867,10 @@ pub fn redeem_support(text: String) {
                 s.link = Some(text.trim().to_owned());
                 s.clear_error();
             });
-            if companion::ask_service(json!({ "do": "start", "link": link }))
-                .and_then(|a| a.get("ok").and_then(Value::as_bool))
-                != Some(true)
-            {
-                STATE.update(|s| s.fail(&OnboardError::Unreachable));
+            match companion::ask_service(json!({ "do": "start", "link": link })) {
+                Some(answer) if answer["ok"] == json!(true) => {}
+                Some(_) => STATE.update(|s| s.fail(&OnboardError::Unreachable)),
+                None => STATE.update(|s| s.fail(&OnboardError::NoService)),
             }
             return;
         }
@@ -1924,6 +1951,7 @@ pub fn consent(allow: bool, grants: Grants) {
 /// the session waits for an answer of the console.
 pub fn end_support() {
     if companion::forwards_to_service() {
+        dismiss_failed_start(&STATE);
         companion::ask_service(json!({ "do": "end" }));
         return;
     }
@@ -2389,6 +2417,7 @@ fn open_installed_window() {
 /// again. Nothing changes while a session runs.
 pub fn dismiss_support() {
     if companion::forwards_to_service() {
+        dismiss_failed_start(&STATE);
         companion::ask_service(json!({ "do": "dismiss" }));
         return;
     }
