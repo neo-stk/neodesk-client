@@ -52,21 +52,99 @@ fn api_base() -> String {
 /// transfer is blocked or logged. `details` holds the action and a count, never
 /// a file name (a name is a later, opt-in slice).
 pub fn queue_event(event_type: &str, action: &str, details: Value) {
+    let event = json!({
+        "event_source": "file",
+        "event_type": event_type,
+        "action": action,
+        "details": details,
+    });
+    // Only the service keeps, persists and sends events (it runs the fetch loop
+    // and holds the device token). On Headless the gate runs in that same
+    // process, so queue it straight. In a session process (Desktop/Companion the
+    // gate runs apart from the service) hand it to the service over IPC; the
+    // block has already held, and the event waits here until the service takes
+    // it.
+    if IS_SERVICE.load(std::sync::atomic::Ordering::Relaxed) {
+        push_event(event);
+    } else {
+        if let Ok(mut b) = SESSION_BUFFER.lock() {
+            if b.len() >= 1000 {
+                b.remove(0);
+            }
+            b.push(event);
+        }
+    }
+}
+
+/// Puts an event in the service's queue (in memory + on disk). Called in the
+/// service process only — straight from the gate on Headless, or from the IPC
+/// handler for an event a session process handed over.
+pub fn push_event(event: Value) {
     if let Ok(mut q) = QUEUE.lock() {
         // Bound the queue so a long offline spell can't grow it without end.
         if q.len() >= 1000 {
             q.remove(0);
         }
-        q.push(json!({
-            "event_source": "file",
-            "event_type": event_type,
-            "action": action,
-            "details": details,
-        }));
+        q.push(event);
     }
     // Keep the queue across a restart, as resource_control keeps its drive
     // events (drives.rs): events raised offline are sent on the next reach.
     save_queue();
+}
+
+/// True in the process that runs the fetch loop (the service): set once `sync`
+/// runs. The gate reads it to decide whether to queue straight or hand over.
+static IS_SERVICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Events a session process raised but hasn't handed to the service yet.
+static SESSION_BUFFER: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+/// Hands the buffered events to the service over IPC (a session process only).
+/// The service (root) is the one that keeps and sends them; the protected
+/// `_service` channel it listens on already checks the caller (uid, executable,
+/// pid), so an unprivileged program can't feed it events or empty its queue.
+/// On failure the events go back to the buffer for a later try — the block has
+/// already held, so nothing leaks meanwhile.
+pub async fn hand_events_to_service() {
+    if IS_SERVICE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let events: Vec<Value> = {
+        let Ok(mut b) = SESSION_BUFFER.lock() else { return };
+        if b.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *b)
+    };
+    let mut conn = match crate::ipc::connect_service(1_000).await {
+        Ok(c) => c,
+        Err(_) => {
+            requeue_session(events);
+            return;
+        }
+    };
+    let mut handed = 0usize;
+    for ev in &events {
+        if conn
+            .send(&crate::ipc::Data::DataProtectionEvent(ev.to_string()))
+            .await
+            .is_ok()
+        {
+            handed += 1;
+        } else {
+            break;
+        }
+    }
+    if handed < events.len() {
+        requeue_session(events[handed..].to_vec());
+    }
+}
+
+fn requeue_session(mut events: Vec<Value>) {
+    if let Ok(mut b) = SESSION_BUFFER.lock() {
+        events.append(&mut b);
+        *b = events;
+    }
 }
 
 /// Where the queued-but-unsent events are kept, next to the config, so they
@@ -168,6 +246,10 @@ pub async fn sync() {
     if crate::onboard::is_quick_support() {
         return;
     }
+    // This process runs the fetch loop, so it is the one that keeps and sends
+    // events; the gate here queues straight, a gate in a session process hands
+    // over (queue_event).
+    IS_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
     // Pick up events kept from before a restart, once.
     load_queue();
     let base = api_base();
@@ -417,10 +499,13 @@ fn requeue(mut events: Vec<Value>) {
 }
 
 /// Takes and clears the queued events, for tests that drive the enforcement and
-/// check the (nameless) events it raised.
+/// check the (nameless) events it raised. Drains both the service queue and the
+/// session hand-over buffer, so the test sees the event whichever path it took.
 #[cfg(test)]
 pub(crate) fn take_queued_for_test() -> Vec<Value> {
-    std::mem::take(&mut *QUEUE.lock().unwrap())
+    let mut out = std::mem::take(&mut *QUEUE.lock().unwrap());
+    out.append(&mut std::mem::take(&mut *SESSION_BUFFER.lock().unwrap()));
+    out
 }
 
 async fn http_client(url: &str) -> Option<reqwest::Client> {

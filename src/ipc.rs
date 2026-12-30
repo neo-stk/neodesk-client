@@ -574,6 +574,11 @@ pub enum Data {
         enabled: bool,
     },
     SystemInfo(Option<String>),
+    /// A data protection event (#1464) a session process hands to the service,
+    /// the only one that keeps and sends them. The payload is the event's JSON
+    /// (nameless). Taken only on the protected `_service` channel, so an
+    /// unprivileged program can't feed the service made-up events.
+    DataProtectionEvent(String),
     ClickTime(i64),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     MouseMoveTime(i64),

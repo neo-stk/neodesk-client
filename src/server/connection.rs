@@ -5526,7 +5526,13 @@ impl Connection {
                                         // read job is never created, so nothing leaves this
                                         // computer. `file_send_gate` runs the gate and queues the
                                         // (nameless) event; the test drives the same function.
-                                        if let FileSendGate::Block(msg) = file_send_gate(&path) {
+                                        let gate = file_send_gate(&path);
+                                        // Hand any event the gate queued to the service, the one
+                                        // process that keeps and sends them (a no-op on Headless,
+                                        // where the gate already runs in that process).
+                                        crate::hbbs_http::data_protection::hand_events_to_service()
+                                            .await;
+                                        if let FileSendGate::Block(msg) = gate {
                                             self.send(fs::new_error(id, msg, -1)).await;
                                             return true;
                                         }
