@@ -3183,6 +3183,9 @@ pub fn remove_custom_client_staging_dir(staging_dir: &Path) -> ResultType<bool> 
 // 3. Err if any unexpected error occurs during file operations.
 pub fn prepare_custom_client_update() -> ResultType<bool> {
     let custom_client_staging_dir = get_custom_client_staging_dir();
+    if !verified_update::is_system_staging(&custom_client_staging_dir) {
+        return Ok(true);
+    }
     let current_exe = std::env::current_exe()?;
     let current_exe_dir = current_exe
         .parent()

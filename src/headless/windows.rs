@@ -470,7 +470,7 @@ pub fn write_install_file(text: &str) -> std::io::Result<()> {
     write_install_file_at(&install_file_path(), text)
 }
 
-fn write_install_file_at(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_install_file_at(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         own_folder(dir)?;
     }
