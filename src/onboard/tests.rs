@@ -4001,3 +4001,20 @@ fn an_unmanaged_desktop_reads_one_message() {
         assert!(!super::unmanaged_notice(why, right_key, true).contains("https://"));
     }
 }
+
+/// A Support Agent that upgrades in place sits in Desktop's old bundle, so it
+/// is not a Desktop and the Companion keeps the computer's ID. A real Desktop
+/// beside the Companion still counts, and a bundle that can't be told apart
+/// counts as a Desktop, as before (#597 follow-up).
+#[test]
+fn a_support_agent_in_the_old_bundle_is_not_a_desktop() {
+    let client = "/Applications/NeoDesk Client.app".to_owned();
+    let desktop = "/Applications/NeoDesk Desktop.app".to_owned();
+    assert!(!super::a_present_bundle_is_a_desktop(&[client.clone()], Some(&client)));
+    assert!(super::a_present_bundle_is_a_desktop(&[desktop.clone()], Some(&client)));
+    assert!(super::a_present_bundle_is_a_desktop(
+        &[client.clone(), desktop],
+        Some(&client)
+    ));
+    assert!(super::a_present_bundle_is_a_desktop(&[client], None));
+}
