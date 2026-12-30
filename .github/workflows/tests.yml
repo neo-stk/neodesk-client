@@ -12,7 +12,8 @@
 # The Rust tests build with the distribution's codec libraries
 # (linux-pkg-config) instead of vcpkg, and with a newer Rust than the
 # release builds: hbb_common's tests build webrtc-util, which needs one.
-# The Flutter tests need the generated bridge (bridge.yml).
+# The Flutter tests and the Rust tests with the flutter feature need the
+# generated bridge (bridge.yml).
 name: Tests
 
 on:
@@ -46,6 +47,7 @@ jobs:
       pull-requests: read
     outputs:
       rust: ${{ steps.parts.outputs.rust }}
+      rust_flutter: ${{ steps.parts.outputs.rust_flutter }}
       libraries: ${{ steps.parts.outputs.libraries }}
       flutter: ${{ steps.parts.outputs.flutter }}
       macos: ${{ steps.parts.outputs.macos }}
@@ -127,6 +129,45 @@ jobs:
           sudo env HOME=/root "$exe" file_helper:: a_link_into_another_account_is_not_the_persons_folder --nocapture 2>&1 | tee root-tests.txt
           grep -q 'test result: ok. [1-9]' root-tests.txt
           ! grep 'skipped: ' root-tests.txt
+
+  # Desktop's own code: sessions, file transfers and the connection manager
+  # are only compiled with the flutter feature, and so are their tests
+  rust-flutter:
+    name: cargo test, flutter feature (Linux)
+    needs: [changes, bridge]
+    if: "!cancelled() && needs.bridge.result == 'success' && needs.changes.outputs.rust_flutter == 'true'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          submodules: recursive
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Install prerequisites
+        run: bash .github/scripts/install-test-libraries.sh
+
+      # rustup installs the version of rust-toolchain.toml
+      - name: Install Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # No Rust cache, as in cargo test (Linux)
+      - name: NeoDesk with the flutter feature
+        shell: bash
+        run: xvfb-run -a cargo test --locked --features flutter,linux-pkg-config,drm --lib 2>&1 | tee "$RUNNER_TEMP/flutter-tests.txt"
+
+      # Fails when no test ran
+      - name: How many tests ran
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          grep -E '^test result: .* [1-9][0-9]* passed' "$RUNNER_TEMP/flutter-tests.txt" | tee -a "$GITHUB_STEP_SUMMARY"
 
   libraries:
     name: cargo test, libraries (Linux)
@@ -289,10 +330,11 @@ jobs:
   licences:
     uses: ./.github/workflows/licences.yml
 
-  # The Dart tests and the type checks need it
+  # The Dart tests, the Rust tests with the flutter feature and the type
+  # checks need it
   bridge:
     needs: changes
-    if: needs.changes.outputs.flutter == 'true' || needs.changes.outputs.macos == 'true' || needs.changes.outputs.windows == 'true'
+    if: needs.changes.outputs.flutter == 'true' || needs.changes.outputs.rust_flutter == 'true' || needs.changes.outputs.macos == 'true' || needs.changes.outputs.windows == 'true'
     uses: ./.github/workflows/bridge.yml
     with:
       matrix: >-

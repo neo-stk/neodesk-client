@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from changed_parts import EVERYTHING, SHARED, parts  # noqa: E402
+from changed_parts import EVERYTHING, SESSION, SHARED, parts  # noqa: E402
 
 
 class ChangedParts(unittest.TestCase):
@@ -14,6 +14,13 @@ class ChangedParts(unittest.TestCase):
         for path in ('src/client.rs', 'src/server/service.rs', 'src/platform/mod.rs', 'src/privacy_mode.rs'):
             self.assertEqual(parts([path]), SHARED, path)
         self.assertEqual(parts(['src/lang.rs']), SHARED | {'flutter'})
+
+    def test_session_code_runs_the_tests_with_the_flutter_feature(self):
+        for path in ('src/client/io_loop.rs', 'src/ui_cm_interface.rs', 'src/ui_session_interface.rs'):
+            self.assertEqual(parts([path]), SESSION, path)
+        for path in ('src/flutter.rs', 'src/flutter_ffi.rs'):
+            self.assertEqual(parts([path]), SESSION | {'flutter'}, path)
+        self.assertIn('rust_flutter', parts(['libs/hbb_common']))
 
     def test_every_mac_file_asks_for_the_mac(self):
         for path in ('src/fleet/wazuh/mac.rs', 'src/whiteboard/macos.rs', 'src/privacy_mode/macos.rs',
