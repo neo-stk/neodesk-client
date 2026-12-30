@@ -742,6 +742,46 @@ def deb_over(c):
     c.say("policy on, two looks due: no self-update, still joined")
 
 
+@case("deb-over-previous-units")
+def deb_previous_units(c):
+    units = ("neodesk.service", "neodesk-isolation.service")
+    c("sed -i '1,2d' /etc/systemd/system/neodesk.service")
+    c("""cat > /etc/systemd/system/neodesk-isolation.service <<'EOF'
+# NeoDesk's isolation at boot: while the device's IT isolates this
+# computer, the service saves its nftables rules to the script below on
+# every change and removes it on the release. This unit loads them before
+# any network interface comes up; the service takes over once it runs.
+#
+# The folder and the script are root's alone (another account on the host,
+# such as the NeoDesk server's, can't put a script there); the unit loads
+# nothing when either is a link, isn't root's or can be written by anyone
+# else. It runs after nftables.service and firewalld.service, whose start
+# flushes the ruleset.
+[Unit]
+Description=NeoDesk Headless isolation before the network
+Documentation=https://neode.sk/docs/console/servers-without-a-desktop
+DefaultDependencies=no
+Before=network-pre.target
+Wants=network-pre.target
+After=local-fs.target nftables.service firewalld.service
+ConditionPathExists=/var/lib/neodesk-isolation/isolation.nft
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'd=/var/lib/neodesk-isolation; f=$$d/isolation.nft; for p in $$d $$f; do if [ -L "$$p" ] || [ "$$(stat -c %%u "$$p")" != 0 ] || [ $$(( 0$$(stat -c %%a "$$p") & 022 )) -ne 0 ]; then echo "$$p is not root-only: the isolation is not loaded" >&2; exit 1; fi; done; [ -d "$$d" ] && [ -f "$$f" ] || exit 1; exec nft -f "$$f"'
+
+[Install]
+WantedBy=sysinit.target
+EOF""")
+    deb(c)
+    for unit in units:
+        assert c(f"systemctl show {unit} -p FragmentPath --value") == f"/usr/lib/systemd/system/{unit}"
+    c("cp /usr/lib/systemd/system/neodesk.service /etc/systemd/system/ && "
+      "echo '# local edit' >> /etc/systemd/system/neodesk.service")
+    deb(c)
+    assert c("tail -1 /etc/systemd/system/neodesk.service") == "# local edit"
+
+
 @case("deb-in-the-trial")
 def deb_trial(c):
     """apt takes the program over while a new version is on trial."""

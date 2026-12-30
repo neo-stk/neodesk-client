@@ -104,6 +104,27 @@ Description: NeoDesk Headless, remote shell and files for servers
  server from the command line and takes terminal and file sessions from
  the web console.
 EOF
+# Only byte-identical stock units may give way to the package's in /usr/lib.
+# Earlier releases shipped units without the update header or the shared-desktop
+# isolation wording.
+cat > "$WORK/stock-units" <<'EOF'
+for u in neodesk.service neodesk-isolation.service; do
+  file="/etc/systemd/system/$u"
+  [ -f "$file" ] || continue
+  if cmp -s "$file" "/usr/lib/systemd/system/$u"; then
+    rm -f "$file"
+    continue
+  fi
+  sum="$(sha256sum < "$file" 2>/dev/null | cut -d' ' -f1)"
+  case "$u:$sum" in
+    neodesk.service:142f6b3a69705b14c83e0940bdbfcfab8d7477e218bdf36d8c8ef5dbf0e456cd|\
+    neodesk-isolation.service:0e42da7e76eee3132d8de2fc0d00fe3e432aa8fc89103a51e8ae9a3af311ad03|\
+    neodesk-isolation.service:5d910306b88c71d72f19d033eaa6a7ea9e3866a6fd4fcc6c446230b9d46c86de)
+      rm -f "$file"
+      ;;
+  esac
+done
+EOF
 cat > "$DEB/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
@@ -132,14 +153,9 @@ if [ "$1" = configure ]; then
   chmod 0644 /etc/neodesk/install-kind
 fi
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
-  # A portable install leaves its units in /etc/systemd/system, which shadow
-  # the package's in /usr/lib. Drop a leftover copy that is unchanged from
-  # ours so the package's unit wins; keep one the admin edited.
-  for u in neodesk.service neodesk-isolation.service; do
-    if [ -f "/etc/systemd/system/$u" ] && cmp -s "/etc/systemd/system/$u" "/usr/lib/systemd/system/$u"; then
-      rm -f "/etc/systemd/system/$u"
-    fi
-  done
+EOF
+cat "$WORK/stock-units" >> "$DEB/DEBIAN/postinst"
+cat >> "$DEB/DEBIAN/postinst" <<'EOF'
   systemctl daemon-reload >/dev/null 2>&1 || :
   systemctl enable neodesk neodesk-isolation >/dev/null 2>&1 || :
   systemctl restart neodesk >/dev/null 2>&1 || :
@@ -242,13 +258,9 @@ neodesk_restore_system_folders
 mkdir -p -m 0755 /etc/neodesk
 echo rpm > /etc/neodesk/install-kind
 chmod 0644 /etc/neodesk/install-kind
-# Drop a portable install's leftover units when unchanged from ours, so the
-# package's units in /usr/lib win; keep ones the admin edited.
-for u in neodesk.service neodesk-isolation.service; do
-  if [ -f "/etc/systemd/system/$u" ] && cmp -s "/etc/systemd/system/$u" "/usr/lib/systemd/system/$u"; then
-    rm -f "/etc/systemd/system/$u"
-  fi
-done
+EOF
+  cat "$WORK/stock-units" >> "$RPM/SPECS/neodesk-headless.spec"
+  cat >> "$RPM/SPECS/neodesk-headless.spec" <<'EOF'
 systemctl daemon-reload >/dev/null 2>&1 || :
 systemctl enable neodesk neodesk-isolation >/dev/null 2>&1 || :
 systemctl restart neodesk >/dev/null 2>&1 || :
