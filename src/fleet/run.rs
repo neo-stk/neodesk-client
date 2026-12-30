@@ -861,6 +861,21 @@ exit $rc
     Ok((Shell::Sh, script))
 }
 
+fn installer_result(extension: &str, mut done: Done) -> Done {
+    use super::wazuh::acl::{msi_exit, msi_sentence, Msi};
+    if extension == "msi" && matches!(msi_exit(done.1), Msi::RestartNeeded | Msi::Restarting) {
+        let sentence = msi_sentence(done.1);
+        done.2 = if done.2.trim().is_empty() {
+            sentence.to_owned()
+        } else {
+            format!("{sentence}\n{}", done.2)
+        };
+        done.0 = "ok".to_owned();
+        done.1 = Some(0);
+    }
+    done
+}
+
 fn install(task: &Task) -> Result<Done, Refusal> {
     match parse_install(&task.script)? {
         Install::Package(name) => run_script(&package_script(&name), auto_shell(), task.timeout),
@@ -899,7 +914,7 @@ fn install(task: &Task) -> Result<Done, Refusal> {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = std::fs::set_permissions(&file.0, std::fs::Permissions::from_mode(0o700));
             }
-            let mut done = run_script(&script, shell, left)?;
+            let mut done = installer_result(&extension, run_script(&script, shell, left)?);
             done.2 = format!(
                 "Downloaded {name} ({size} bytes, sha256 {hash}).\n{}",
                 done.2
@@ -1414,6 +1429,20 @@ mod tests {
         let entries: Vec<_> = std::fs::read_dir(&apps).unwrap().collect();
         assert_eq!(entries.len(), 1);
         std::fs::remove_dir_all(&root.0).unwrap();
+    }
+
+    #[test]
+    fn only_msi_restart_codes_are_successful_installs() {
+        let failed = |code| ("error".to_owned(), Some(code), String::new(), None);
+        for code in [3010, 1641] {
+            let result = installer_result("msi", failed(code));
+            assert_eq!(result.0, "ok");
+            assert_eq!(result.1, Some(0));
+            assert!(result.2.contains(&code.to_string()) && result.2.contains("restart"));
+            assert!(!result.2.ends_with('\n'));
+            assert_eq!(installer_result("exe", failed(code)), failed(code));
+        }
+        assert_eq!(installer_result("msi", failed(1603)), failed(1603));
     }
 
     #[test]
