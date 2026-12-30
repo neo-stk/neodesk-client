@@ -192,6 +192,11 @@ pub struct Watch {
     /// The drives seen at the last look; None before the first look of
     /// a process that has nothing saved
     pub known: Option<Vec<String>>,
+    /// The list saved before Linux included the vendor and product IDs.
+    /// The rules can be saved again before the first scan.
+    #[cfg(target_os = "linux")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    legacy_usb: bool,
     /// Reports not sent yet
     pub pending: Vec<Value>,
     /// The server the pending reports are for
@@ -210,6 +215,8 @@ impl Watch {
         if let Ok(known) = serde_json::from_str::<Vec<String>>(text) {
             return Self {
                 known: Some(known),
+                #[cfg(target_os = "linux")]
+                legacy_usb: true,
                 ..Self::default()
             };
         }
@@ -233,6 +240,10 @@ impl Watch {
     pub fn set_rules(&mut self, logging: Logging) {
         if !(logging.usb || logging.optical) {
             self.known = Some(vec![]);
+            #[cfg(target_os = "linux")]
+            {
+                self.legacy_usb = false;
+            }
             self.pending.clear();
         }
         self.logging = Some(logging);
@@ -256,8 +267,19 @@ impl Watch {
             .filter(|d| logging.logs(d.kind))
             .map(Drive::id)
             .collect();
+        #[cfg(target_os = "linux")]
+        let legacy_usb = std::mem::take(&mut self.legacy_usb);
         if let Some(known) = &self.known {
             for drive in now.iter().filter(|d| logging.logs(d.kind)) {
+                #[cfg(target_os = "linux")]
+                if legacy_usb && drive.kind == Kind::Usb {
+                    let mut parts = drive.key.splitn(4, ':');
+                    if let (Some(port), Some(serial)) = (parts.next(), parts.nth(2)) {
+                        if known.contains(&format!("usb:{port}:{serial}")) {
+                            continue;
+                        }
+                    }
+                }
                 if !known.contains(&drive.id()) {
                     self.pending
                         .push(event(drive, logging.result(drive), seen_at));
@@ -623,6 +645,28 @@ mod tests {
         assert!(watch.pending.is_empty());
         watch.look(&[stick("a", 1, 2), stick("b", 1, 3)], &logging, "t2");
         assert_eq!(watch.pending.len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_upgrade_recognizes_the_stick_left_in_the_port_once() {
+        let usb = Logging {
+            usb: true,
+            ..Logging::default()
+        };
+        let mut watch = Watch::parse(r#"["usb:1-1:abc:123"]"#);
+        watch.set_rules(usb.clone());
+        let mut watch = Watch::parse(&watch.text());
+        let original = stick("1-1:0781:5583:abc:123", 0x0781, 0x5583);
+        assert!(watch.look(&[original.clone()], &usb, "upgrade"));
+        assert!(watch.pending.is_empty());
+        assert_eq!(watch.known, Some(vec![original.id()]));
+
+        let mut watch = Watch::parse(&watch.text());
+        let other = stick("1-1:0781:5584:abc:123", 0x0781, 0x5584);
+        watch.look(&[other], &usb, "later");
+        assert_eq!(watch.pending.len(), 1);
+        assert_eq!(watch.pending[0]["product_id"], "5584");
     }
 
     #[test]
