@@ -4,11 +4,12 @@
 Reads the changed paths from stdin, one per line, and prints a line
 "<part>=true" or "<part>=false" for the Tests workflow:
 
-  rust       the app's Rust tests on Linux
-  libraries  the tests of hbb_common, scrap and the portable launcher
-  flutter    the Flutter tests
-  macos      the type check for macOS
-  windows    the type check for Windows
+  rust         the app's Rust tests on Linux
+  rust_flutter the same tests with the flutter feature Desktop is built with
+  libraries    the tests of hbb_common, scrap and the portable launcher
+  flutter      the Flutter tests
+  macos        the type check for macOS
+  windows      the type check for Windows
 
 A path no rule names needs everything, so a new folder is checked until
 someone decides otherwise.
@@ -22,9 +23,11 @@ checked for macOS on main, after the merge.
 import re
 import sys
 
-PARTS = ('rust', 'libraries', 'flutter', 'macos', 'windows')
+PARTS = ('rust', 'rust_flutter', 'libraries', 'flutter', 'macos', 'windows')
 EVERYTHING = set(PARTS)
 SHARED = {'rust', 'windows'}
+# Sessions and file transfers, most of which only the flutter feature compiles
+SESSION = SHARED | {'rust_flutter'}
 
 # The first rule that matches a path decides
 RULES = [
@@ -35,7 +38,9 @@ RULES = [
     # Texts: languages_fit_test.dart and others read them
     (r'src/lang/.*', {'rust', 'flutter'}),
     # The Dart side of the bridge is made from these
-    (r'src/flutter[^/]*\.rs|src/lang\.rs', SHARED | {'flutter'}),
+    (r'src/flutter[^/]*\.rs', SESSION | {'flutter'}),
+    (r'src/lang\.rs', SHARED | {'flutter'}),
+    (r'src/client/.*|src/ui_(cm|session)_interface\.rs', SESSION),
     # Mac files, wherever they are; src/service.rs is the Mac's service program
     (r'src/(.*/)?mac(os)?(\.rs|\.mm|/.*)|src/platform/(privileges_scripts/.*|delegate\.rs)|src/service\.rs', {'rust', 'macos'}),
     (r'src/platform/windows.*|src/privacy_mode/win_.*|src/headless/windows\.rs', {'rust', 'windows'}),
