@@ -325,7 +325,7 @@ pub fn reconcile(args: &Value, saved: &Saved, backend: &mut dyn Backend) -> (Sav
 
     let mut items = Vec::new();
     let mut desired = Vec::new();
-    for value in listed.iter().take(200) {
+    for value in &listed {
         match parse_resource(value) {
             Ok(resource) => desired.push(resource),
             Err((id, message)) => items.push(item(id, "error", message)),
@@ -558,11 +558,9 @@ pub fn retry_dns() {
         .spawn(move || {
             let _lock = APPLY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
             let mut saved = load_saved();
-            let Some(before) = saved.dns.take().filter(|_| !saved.has_dns_items()) else {
-                return;
-            };
-            match put_dns_back(&mut *platform_backend(), &before) {
-                Ok(()) => host::store(
+            match restore_pending_dns(&mut saved, &mut *platform_backend()) {
+                Ok(false) => {}
+                Ok(true) => host::store(
                     STATE_OPTION,
                     serde_json::to_string(&saved).unwrap_or_default(),
                 ),
@@ -572,6 +570,17 @@ pub fn retry_dns() {
     if let Err(err) = spawned {
         log::error!("fleet DNS thread did not start: {err}");
     }
+}
+
+// Check again under APPLY_LOCK. A new DNS resource may have arrived
+// between the timer tick and the worker getting the lock.
+fn restore_pending_dns(saved: &mut Saved, backend: &mut dyn Backend) -> Result<bool, String> {
+    let Some(before) = saved.dns.as_ref().filter(|_| !saved.has_dns_items()) else {
+        return Ok(false);
+    };
+    put_dns_back(backend, before)?;
+    saved.dns = None;
+    Ok(true)
 }
 
 /// fleet.resources on this computer
@@ -1290,6 +1299,19 @@ mod tests {
     }
 
     #[test]
+    fn the_whole_resource_list_is_applied_before_acknowledging_it() {
+        let list = args(
+            "full",
+            (1..=201).map(|id| drive(id, r"\\srv\share")).collect(),
+        );
+        let mut fake = Fake::default();
+        let (saved, status, result) = reconcile(&list, &Saved::default(), &mut fake);
+        assert_eq!(status, "ok");
+        assert_eq!(saved.applied.len(), 201);
+        assert_eq!(result["items"][200]["id"], 201);
+    }
+
+    #[test]
     fn what_failed_or_is_unsupported_is_not_remembered_as_set_up() {
         let mut fake = Fake {
             fail_add: vec![2],
@@ -1482,6 +1504,48 @@ mod tests {
     }
 
     #[test]
+    fn dns_restores_only_the_ordered_list_written_to_that_adapter() {
+        let (mut fake, mut saved) = (machine(), Saved::default());
+        fake.dns(&mut saved, "1.1.1.1");
+        fake.machine().slots[2].1 = false;
+        fake.dns(&mut saved, "8.8.8.8, 9.9.9.9");
+        fake.machine().slots[2].0 = slot(WIFI, &["8.8.8.8", "9.9.9.9"]).0;
+        fake.machine().slots[0] = slot(LAN4, &["9.9.9.9", "8.8.8.8"]);
+        assert_eq!(fake.dns(&mut saved, ""), "ok");
+        assert_eq!(fake.servers(WIFI), "8.8.8.8 9.9.9.9");
+        assert_eq!(fake.servers(LAN4), "9.9.9.9 8.8.8.8");
+    }
+
+    #[test]
+    fn dns_snapshot_from_1_8_0_still_restores_adapters() {
+        let legacy: crate::fleet::dns::Before = serde_json::from_value(json!({
+            "ours": ["1.1.1.1"],
+            "slots": [
+                {"id": LAN4, "servers": ["10.0.0.1", "10.0.0.2"]},
+                {"id": WIFI, "servers": []}
+            ]
+        }))
+        .unwrap();
+        let mut fake = machine();
+        fake.machine().slots[0] = slot(LAN4, &["1.1.1.1"]);
+        fake.machine().slots[2] = slot(WIFI, &["1.1.1.1"]);
+        let mut saved = Saved {
+            dns: Some(legacy),
+            ..Default::default()
+        };
+        // Update while WIFI is offline: LAN4 switches to exact tracking while WIFI keeps legacy fallback.
+        fake.machine().slots[2].1 = false;
+        assert_eq!(fake.dns(&mut saved, "8.8.8.8, 9.9.9.9"), "ok");
+        assert_eq!(fake.servers(LAN4), "8.8.8.8 9.9.9.9");
+        assert_eq!(fake.servers(WIFI), "1.1.1.1");
+        // An administrator swaps the order on LAN4; WIFI still has the 1.8.0 server.
+        fake.machine().slots[0] = slot(LAN4, &["9.9.9.9", "8.8.8.8"]);
+        assert_eq!(fake.dns(&mut saved, ""), "ok");
+        assert_eq!(fake.servers(LAN4), "9.9.9.9 8.8.8.8");
+        assert_eq!(fake.servers(WIFI), "");
+    }
+
+    #[test]
     fn own_dns_servers_are_kept_until_all_are_back() {
         let (mut fake, mut saved) = (machine(), Saved::default());
         fake.dns(&mut saved, "1.1.1.1");
@@ -1496,6 +1560,23 @@ mod tests {
         assert_eq!(fake.dns(&mut saved, ""), "ok");
         assert_eq!(fake.machine().slots, machine().machine().slots);
         assert_eq!(saved.dns, None);
+    }
+
+    #[test]
+    fn pending_dns_can_be_restored_after_restart_without_fleet_results() {
+        let (mut fake, mut saved) = (machine(), Saved::default());
+        fake.dns(&mut saved, "1.1.1.1");
+        assert_eq!(restore_pending_dns(&mut saved, &mut fake), Ok(false));
+        fake.machine().broken = vec![LAN4];
+        assert_eq!(fake.dns(&mut saved, ""), "error");
+        let stored = serde_json::to_string(&saved).unwrap();
+        let mut saved = serde_json::from_str(&stored).unwrap();
+        assert!(restore_pending_dns(&mut saved, &mut fake).is_err());
+        fake.machine().broken.clear();
+        assert_eq!(restore_pending_dns(&mut saved, &mut fake), Ok(true));
+        assert_eq!(fake.machine().slots, machine().machine().slots);
+        assert_eq!(saved.dns, None);
+        assert_eq!(restore_pending_dns(&mut saved, &mut fake), Ok(false));
     }
 
     #[test]

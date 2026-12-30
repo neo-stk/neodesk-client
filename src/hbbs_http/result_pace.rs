@@ -82,6 +82,7 @@ impl Pace {
         let mut total = used;
         let count = waiting
             .iter()
+            .take(64) // Older servers look up at most 64 commands per heartbeat.
             .take_while(|result| {
                 let first = total == 0;
                 total += size(result);
@@ -144,6 +145,15 @@ mod tests {
 
     fn ids(results: &[Value]) -> Vec<i64> {
         results.iter().map(|r| r["id"].as_i64().unwrap()).collect()
+    }
+
+    #[test]
+    fn small_results_over_the_command_limit_wait_for_the_next_heartbeat() {
+        let pace = Pace::default();
+        let now = Instant::now();
+        let mut waiting = results(65, 1);
+        assert_eq!(pace.take(&mut waiting, 0, now).len(), 64);
+        assert_eq!(ids(&pace.take(&mut waiting, 0, now)), vec![64]);
     }
 
     #[test]

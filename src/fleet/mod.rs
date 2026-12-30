@@ -23,6 +23,7 @@ pub(crate) mod place;
 pub(crate) mod process;
 pub(crate) mod quote;
 mod resources;
+pub(crate) use resources::retry_dns;
 mod run;
 pub mod wazuh;
 #[cfg(windows)]
@@ -343,6 +344,8 @@ fn finish(job: (Server, Job), status: &str, result: Value) {
 /// (hbbs_http/result_pace.rs). A former server's are dropped: the new one
 /// would take them for its own commands with the same ids.
 pub fn take_results(server: &Server) -> Vec<Value> {
+    // On Unix the root service collects results independently of heartbeats.
+    #[cfg(not(windows))]
     resources::retry_dns();
     state()
         .queue

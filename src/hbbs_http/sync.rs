@@ -166,6 +166,9 @@ async fn start_hbbs_sync_async() {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
+            // Restore pending DNS even while connections are paused or the
+            // server was removed; neither path collects fleet results.
+            crate::fleet::retry_dns();
             crate::hbbs_http::resource_policy::sync().await;
         }
     });
