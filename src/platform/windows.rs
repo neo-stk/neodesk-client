@@ -1225,13 +1225,15 @@ pub fn run_exe_direct(
     }
 }
 
-/// The command of [`run_exe_direct`]. The setup file's name stays with the
-/// program it unpacked: with it the installed client would open the install page.
+/// The command of [`run_exe_direct`]. The setup file's name and quick-support
+/// flag stay with the program it unpacked: with them the installed client
+/// would reopen setup or start in quick-support mode.
 fn direct_command(exe: &str, args: &[&str], show: bool) -> std::process::Command {
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args);
     if !runs_as_installed(exe) {
-        cmd.env_remove(PORTABLE_APPNAME_RUNTIME_ENV_KEY);
+        cmd.env_remove(PORTABLE_APPNAME_RUNTIME_ENV_KEY)
+            .env_remove(crate::onboard::QUICK_SUPPORT_ENV);
     }
     if !show {
         cmd.creation_flags(CREATE_NO_WINDOW);
@@ -5577,8 +5579,9 @@ fn run_after_run_cmds(silent: bool) {
         args.extend(invite.iter().map(String::as_str));
         allow_err!(std::process::Command::new("cmd")
             .args(&args)
-            // The setup file's name is not the installed client's
+            // The setup file's name and quick-support flag are not the installed client's
             .env_remove(PORTABLE_APPNAME_RUNTIME_ENV_KEY)
+            .env_remove(crate::onboard::QUICK_SUPPORT_ENV)
             .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
             .spawn());
     }

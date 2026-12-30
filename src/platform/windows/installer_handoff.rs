@@ -267,17 +267,22 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// The setup file's name goes on only to the program it unpacked.
+    /// The setup file's name and quick-support flag go on only to the program it unpacked.
     #[test]
     fn the_installed_client_starts_without_the_setup_files_name() {
-        let key = std::ffi::OsStr::new(crate::common::PORTABLE_APPNAME_RUNTIME_ENV_KEY);
-        let takes_it_out = |exe: &str| {
-            super::super::direct_command(exe, &["--tray"], false)
-                .get_envs()
-                .any(|(name, value)| name == key && value.is_none())
-        };
-        assert!(takes_it_out(r"C:\Program Files\NeoDesk Companion\neodesk.exe"));
-        assert!(!takes_it_out(std::env::current_exe().unwrap().to_str().unwrap()));
+        for key in [
+            crate::common::PORTABLE_APPNAME_RUNTIME_ENV_KEY,
+            crate::onboard::QUICK_SUPPORT_ENV,
+        ] {
+            let key = std::ffi::OsStr::new(key);
+            let takes_it_out = |exe: &str| {
+                super::super::direct_command(exe, &["--tray"], false)
+                    .get_envs()
+                    .any(|(name, value)| name == key && value.is_none())
+            };
+            assert!(takes_it_out(r"C:\Program Files\NeoDesk Companion\neodesk.exe"));
+            assert!(!takes_it_out(std::env::current_exe().unwrap().to_str().unwrap()));
+        }
     }
 
     #[test]
