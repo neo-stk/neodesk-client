@@ -558,11 +558,9 @@ pub fn retry_dns() {
         .spawn(move || {
             let _lock = APPLY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
             let mut saved = load_saved();
-            let Some(before) = saved.dns.take().filter(|_| !saved.has_dns_items()) else {
-                return;
-            };
-            match put_dns_back(&mut *platform_backend(), &before) {
-                Ok(()) => host::store(
+            match restore_pending_dns(&mut saved, &mut *platform_backend()) {
+                Ok(false) => {}
+                Ok(true) => host::store(
                     STATE_OPTION,
                     serde_json::to_string(&saved).unwrap_or_default(),
                 ),
@@ -572,6 +570,17 @@ pub fn retry_dns() {
     if let Err(err) = spawned {
         log::error!("fleet DNS thread did not start: {err}");
     }
+}
+
+// Check again under APPLY_LOCK. A new DNS resource may have arrived
+// between the timer tick and the worker getting the lock.
+fn restore_pending_dns(saved: &mut Saved, backend: &mut dyn Backend) -> Result<bool, String> {
+    let Some(before) = saved.dns.as_ref().filter(|_| !saved.has_dns_items()) else {
+        return Ok(false);
+    };
+    put_dns_back(backend, before)?;
+    saved.dns = None;
+    Ok(true)
 }
 
 /// fleet.resources on this computer
@@ -1509,6 +1518,23 @@ mod tests {
         assert_eq!(fake.dns(&mut saved, ""), "ok");
         assert_eq!(fake.machine().slots, machine().machine().slots);
         assert_eq!(saved.dns, None);
+    }
+
+    #[test]
+    fn pending_dns_can_be_restored_after_restart_without_fleet_results() {
+        let (mut fake, mut saved) = (machine(), Saved::default());
+        fake.dns(&mut saved, "1.1.1.1");
+        assert_eq!(restore_pending_dns(&mut saved, &mut fake), Ok(false));
+        fake.machine().broken = vec![LAN4];
+        assert_eq!(fake.dns(&mut saved, ""), "error");
+        let stored = serde_json::to_string(&saved).unwrap();
+        let mut saved = serde_json::from_str(&stored).unwrap();
+        assert!(restore_pending_dns(&mut saved, &mut fake).is_err());
+        fake.machine().broken.clear();
+        assert_eq!(restore_pending_dns(&mut saved, &mut fake), Ok(true));
+        assert_eq!(fake.machine().slots, machine().machine().slots);
+        assert_eq!(saved.dns, None);
+        assert_eq!(restore_pending_dns(&mut saved, &mut fake), Ok(false));
     }
 
     #[test]

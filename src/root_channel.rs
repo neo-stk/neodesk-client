@@ -865,6 +865,7 @@ fn wait_for_server() -> Paired {
     let mut said = String::new();
     let mut without = Duration::ZERO;
     loop {
+        crate::fleet::retry_dns();
         let paired = paired_now();
         // A new file may be on its way. Without one an administrator took the
         // Mac away from its server, and nobody could end its isolation
