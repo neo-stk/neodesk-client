@@ -449,6 +449,13 @@ pub fn isolated() -> bool {
     ISOLATED.load(Ordering::SeqCst)
 }
 
+/// Whether this computer is isolated by its server, read from the state on
+/// disk so a short-lived command can tell without the service running
+/// (`neodesk --uninstall` warns that removing the app ends the isolation).
+pub fn isolated_offline() -> bool {
+    lasting_from_disk(now()).isolated()
+}
+
 /// Whether the device's servers may change only through an administrator
 /// of the device: while a block or an isolation is in force.
 pub fn servers_locked() -> bool {

@@ -46,6 +46,40 @@ flutter_build_dir_2 = f'flutter/{flutter_build_dir}'
 skip_cargo = False
 RELEASE_BUILD = os.environ.get('NEODESK_RELEASE_BUILD') == 'true'
 
+# The files and directories a NeoDesk desktop install places on Linux: the
+# single source of truth for `neodesk --uninstall` (neodeskapp/neodesk-client
+# #1478). build_flutter_deb writes them into the package as
+# /usr/share/neodesk/files.list, so an install that unpacked the archive under
+# / with no package record can still be removed. src/uninstall_linux.rs carries
+# the same list as a fallback for installs made before files.list shipped, and
+# scripts/validate_desktop_packaging.py keeps the two equal and checks that
+# every file the package stages is listed.
+UNINSTALL_FILES = [
+    "/usr/bin/neodesk",
+    "/usr/share/applications/neodesk.desktop",
+    "/usr/share/applications/neodesk-link.desktop",
+    "/usr/share/icons/hicolor/256x256/apps/neodesk.png",
+    "/usr/share/icons/hicolor/scalable/apps/neodesk.svg",
+    "/usr/lib/systemd/system/neodesk.service",
+    "/usr/lib/systemd/system/neodesk-isolation.service",
+]
+UNINSTALL_DIRS = [
+    "/usr/share/neodesk",
+    "/usr/lib/neodesk",
+    "/usr/share/fonts/truetype/neodesk",
+]
+
+
+def write_uninstall_files_list(path):
+    """Writes the install manifest `neodesk --uninstall` reads: one `f <path>`
+    line per installed file or symlink, one `d <path>` line per directory the
+    app owns whole."""
+    lines = ["# NeoDesk install manifest for `neodesk --uninstall`. Written by build.py."]
+    lines += ["f " + p for p in UNINSTALL_FILES]
+    lines += ["d " + p for p in UNINSTALL_DIRS]
+    with open(path, "w") as handle:
+        handle.write("\n".join(lines) + "\n")
+
 
 def get_deb_arch() -> str:
     custom_arch = os.environ.get("DEB_ARCH")
@@ -850,6 +884,9 @@ def build_flutter_deb(version, features):
         'cp ../res/marker-font/NeoDeskMarker.ttf tmpdeb/usr/share/fonts/truetype/neodesk/')
     system2(
         "echo \"#!/bin/sh\" >> tmpdeb/usr/share/neodesk/files/polkit && chmod a+x tmpdeb/usr/share/neodesk/files/polkit")
+    # The manifest `neodesk --uninstall` reads. It ships inside the package's
+    # own tree, so the Companion archive (dpkg-deb -x of this deb) carries it.
+    write_uninstall_files_list('tmpdeb/usr/share/neodesk/files.list')
     # Bundle libdrmtap.so only when this build actually enabled the `drm` feature (not with
     # --no-drm). The root service dlopens it in-process by absolute path.
     # `features` is the comma-joined string, so split it: a bare substring test would also match any
@@ -949,6 +986,9 @@ def build_deb_from_folder(version, binary_folder):
         'cp ../res/marker-font/NeoDeskMarker.ttf tmpdeb/usr/share/fonts/truetype/neodesk/')
     system2(
         "echo \"#!/bin/sh\" >> tmpdeb/usr/share/neodesk/files/polkit && chmod a+x tmpdeb/usr/share/neodesk/files/polkit")
+    # The manifest `neodesk --uninstall` reads. It ships inside the package's
+    # own tree, so the Companion archive (dpkg-deb -x of this deb) carries it.
+    write_uninstall_files_list('tmpdeb/usr/share/neodesk/files.list')
     # Where the capture library comes from for a `--package <folder>` drm build. Two shapes are
     # supported, because two exist in practice: a bundle that already carries libdrmtap.so.0.*
     # (someone staged it, e.g. a CI artifact), and a plain bundle, which is what every build path

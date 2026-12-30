@@ -729,6 +729,68 @@ except Exception as err:
 finally:
     sys.path.pop(0)
 
+# `neodesk --uninstall` (neodeskapp/neodesk-client#1478) removes an install no
+# package manager owns. It reads the install's own manifest from
+# /usr/share/neodesk/files.list, which build.py writes from UNINSTALL_FILES and
+# UNINSTALL_DIRS; src/uninstall_linux.rs carries the same two lists as a
+# fallback for installs made before the manifest shipped. Keep them equal, make
+# sure both deb builds ship the manifest, and make sure every file the package
+# stages is covered, so a new installed file can't be forgotten on removal.
+uninstall_rs = read("src/uninstall_linux.rs")
+
+
+def rust_str_list(const: str):
+    found = re.search(rf"{const}: &\[&str\] = &\[(.*?)\];", uninstall_rs, re.S)
+    if not found:
+        return None
+    return re.findall(r'"([^"]+)"', found.group(1))
+
+
+build_files = getattr(build_module, "UNINSTALL_FILES", None)
+build_dirs = getattr(build_module, "UNINSTALL_DIRS", None)
+rust_files = rust_str_list("FALLBACK_FILES")
+rust_dirs = rust_str_list("FALLBACK_DIRS")
+if not build_files or not build_dirs:
+    failures.append("build.py: UNINSTALL_FILES / UNINSTALL_DIRS are missing")
+elif rust_files is None or rust_dirs is None:
+    failures.append("src/uninstall_linux.rs: FALLBACK_FILES / FALLBACK_DIRS are missing")
+else:
+    if build_files != rust_files:
+        failures.append(
+            f"src/uninstall_linux.rs FALLBACK_FILES {rust_files} does not match build.py UNINSTALL_FILES {build_files}"
+        )
+    if build_dirs != rust_dirs:
+        failures.append(
+            f"src/uninstall_linux.rs FALLBACK_DIRS {rust_dirs} does not match build.py UNINSTALL_DIRS {build_dirs}"
+        )
+    # postinst makes these (the symlink and the two units), so no cp stages
+    # them, but the uninstaller still has to remove them.
+    for created in (
+        "/usr/bin/neodesk",
+        "/usr/lib/systemd/system/neodesk.service",
+        "/usr/lib/systemd/system/neodesk-isolation.service",
+    ):
+        if created not in build_files:
+            failures.append(f"build.py UNINSTALL_FILES: missing {created}, which postinst installs")
+
+    def uninstall_covers(path: str) -> bool:
+        return path in build_files or any(
+            path == d or path.startswith(d + "/") for d in build_dirs
+        )
+
+    # Every file either deb build copies into the package must be removable:
+    # listed outright, or under a directory the uninstaller removes whole.
+    for path in sorted(set(re.findall(r"tmpdeb(/usr/\S+\.\w+)", build))):
+        path = path.rstrip("'\"")
+        if "*" in path:
+            continue
+        if not uninstall_covers(path):
+            failures.append(
+                f"build.py stages {path} but neither UNINSTALL_FILES nor UNINSTALL_DIRS covers it for `neodesk --uninstall`"
+            )
+    if build.count("write_uninstall_files_list('tmpdeb/usr/share/neodesk/files.list')") != 2:
+        failures.append("build.py: both deb builds must write the uninstall manifest with write_uninstall_files_list")
+
 if failures:
     print("\n".join(failures), file=sys.stderr)
     sys.exit(1)
