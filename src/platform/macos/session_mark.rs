@@ -61,6 +61,11 @@ pub struct Program {
     /// Its audit session
     pub session: i32,
     pub parent: i32,
+    /// Its audit session is a login from another address, over SSH
+    pub remote: bool,
+    /// Root's own SSH service, by its name. What it started is a login too,
+    /// also before that has its audit session
+    pub sshd: bool,
     /// The account that started it, its real user ID. A program of the system
     /// that works for an account for a while keeps its own
     pub account: u32,
@@ -104,7 +109,7 @@ const SCREEN_AGE: Duration = Duration::from_millis(100);
 /// Ends the session of `note`: everything in its audit session and what
 /// descends from that. With `the_last` of its account it ends what else the
 /// account started since the session began, too, but nothing of a session at
-/// the screen: the one who signs in may use the same account. Never that for
+/// the screen or an independent SSH login, which may use the same account. Never that for
 /// root, as whom macOS itself runs.
 ///
 /// Ok once nothing of it runs any more. A program can start another one
@@ -125,6 +130,7 @@ pub fn end(programs: &impl Programs, note: &Noted, the_last: bool, pause: impl F
     let (began, first) = (Instant::now(), programs.now());
     let (mut screen, mut asked) = (None, None::<Instant>);
     let (mut stopped, mut ended) = (BTreeSet::new(), BTreeSet::new());
+    let mut ssh_sessions = BTreeSet::new();
     while began.elapsed() < programs.patience() {
         if whole_account && asked.map_or(true, |at| at.elapsed() >= SCREEN_AGE) {
             screen = programs.at_screen();
@@ -141,20 +147,46 @@ pub fn end(programs: &impl Programs, note: &Noted, the_last: bool, pause: impl F
         };
         look(programs, |pid, about| match about {
             Some(program) => {
-                let of_account = || whole_account && screen.as_ref().map_or(false, |screen| is_accounts(&program, note, screen, first));
-                if program.session == note.session || of_account() {
+                if program.session == note.session {
                     found(pid, &mut there);
                 } else {
-                    others.push((pid, program.parent));
+                    others.push((pid, program));
                 }
             }
             None => {
                 gone.insert(pid);
             }
         })?;
+        // An SSH login may have begun since this session opened. See its
+        // whole tree before stopping anything by account, in either PID order.
+        // Only a remote address speaks for the whole audit session. A name
+        // speaks for what descends from the program.
+        if let Some(screen) = &screen {
+            let mut ssh = BTreeSet::new();
+            ssh_sessions.extend(others.iter().filter(|(_, program)| program.remote && program.session > 0).map(|(_, program)| program.session));
+            loop {
+                let before = ssh.len();
+                for (pid, program) in &others {
+                    if program.remote || program.sshd || ssh.contains(&program.parent) || ssh_sessions.contains(&program.session) {
+                        ssh.insert(*pid);
+                    }
+                }
+                if ssh.len() == before {
+                    break;
+                }
+            }
+            others.retain(|(pid, program)| {
+                if !ssh.contains(pid) && is_accounts(program, note, screen, first) {
+                    found(*pid, &mut there);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         // A stopped program keeps its children, so a look finds one generation
         // after the other
-        while let Some(at) = others.iter().position(|(_, parent)| there.contains(parent)) {
+        while let Some(at) = others.iter().position(|(_, program)| there.contains(&program.parent)) {
             found(others.swap_remove(at).0, &mut there);
         }
         // One that had ended at the last look too starts nothing: it stays on
@@ -327,6 +359,8 @@ mod tests {
         account: u32,
         began: Option<u64>,
         stopped: bool,
+        remote: bool,
+        sshd: bool,
     }
 
     /// The account of the sessions, and when they began.
@@ -335,7 +369,7 @@ mod tests {
 
     /// A program of the system's, from before the session.
     fn one(pid: i32, session: i32) -> One {
-        One { pid, session, parent: 1, account: 0, began: Some(1), stopped: false }
+        One { pid, session, parent: 1, account: 0, began: Some(1), stopped: false, remote: false, sshd: false }
     }
 
     /// A Mac on which programs start others while their session is ended.
@@ -393,7 +427,7 @@ mod tests {
                 one.pid = next;
                 return Ok(None);
             }
-            Ok(Some(Program { session: one.session, parent: one.parent, account: one.account, began: one.began }))
+            Ok(Some(Program { session: one.session, parent: one.parent, account: one.account, began: one.began, remote: one.remote, sshd: one.sshd }))
         }
 
         fn at_screen(&self) -> Option<Screen> {
@@ -514,6 +548,28 @@ mod tests {
         ]);
         assert_eq!(end_it(&mac), Ok(()));
         assert_eq!(mac.alive(), [1, 430, 431, 440, 441]);
+    }
+
+    #[test]
+    fn closing_a_session_leaves_an_independent_ssh_login_and_its_jobs_running() {
+        for login in [SINCE - 1, SINCE + 1] {
+            let ops = |pid, session, parent| One { account: OPS, parent, began: Some(2000), ..one(pid, session) };
+            let mac = Mac::of(vec![
+                one(1, 0),
+                ops(400, 100_010, 90),
+                ops(401, 100_011, 400), // our own child with another session
+                ops(500, 100_030, 501), // an SSH job in another session
+                ops(502, 100_020, 1),   // detached from the SSH shell
+                One { began: Some(login), remote: true, ..ops(501, 100_020, 600) },
+                ops(503, 100_040, 600), // a login that has no address yet
+                One { sshd: true, ..one(600, 0) },
+                // The name alone doesn't speak for others in its session
+                One { sshd: true, ..one(700, 100_050) },
+                ops(701, 100_050, 1),
+            ]);
+            assert_eq!(end_it(&mac), Ok(()));
+            assert_eq!(mac.alive(), [1, 500, 502, 501, 503, 600, 700]);
+        }
     }
 
     /// macOS itself runs as root: of a session as root only what has its
