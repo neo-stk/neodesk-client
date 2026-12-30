@@ -327,3 +327,24 @@ fn elevation_answers() {
     assert_eq!(elevation_of("No permission"), Elevation::NoPermission);
     assert_eq!(elevation_of("Access is denied. (os error 5)"), Elevation::Failed);
 }
+
+/// The update check of Headless takes a service that ended by SIGTERM for one
+/// that was stopped, and one that exited for a version that doesn't work.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_stopped_service_ends_by_the_signal_also_when_it_was_handled() {
+    use hbb_common::libc;
+    extern "C" fn handled(_: libc::c_int) {}
+    let mut status = 0;
+    unsafe {
+        let child = libc::fork();
+        if child == 0 {
+            libc::signal(libc::SIGTERM, handled as extern "C" fn(libc::c_int) as libc::sighandler_t);
+            end_by_sigterm();
+            libc::_exit(0);
+        }
+        assert!(child > 0);
+        assert_eq!(libc::waitpid(child, &mut status, 0), child);
+    }
+    assert!(libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGTERM, "{status:#x}");
+}

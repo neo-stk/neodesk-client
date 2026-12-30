@@ -140,6 +140,13 @@ pub(crate) struct Seen {
     pid: u32,
     restarts: u32,
     job: bool,
+    result: String,
+    /// How the main process ended: 1 by itself, 2 by a signal, 0 when systemd
+    /// knows of none
+    ended: u32,
+    /// Its exit code, or the signal
+    status: i32,
+    enabled: String,
 }
 
 fn parse(shown: &str) -> Seen {
@@ -155,6 +162,10 @@ fn parse(shown: &str) -> Seen {
             "NRestarts" => seen.restarts = value.parse().unwrap_or(0),
             // Left out while there is none, 0 on some versions
             "Job" => seen.job = !matches!(value, "" | "0"),
+            "Result" => seen.result = value.to_owned(),
+            "ExecMainCode" => seen.ended = value.parse().unwrap_or(0),
+            "ExecMainStatus" => seen.status = value.parse().unwrap_or(0),
+            "UnitFileState" => seen.enabled = value.to_owned(),
             _ => {}
         }
     }
@@ -174,7 +185,7 @@ pub(crate) fn service(place: &Place) -> ResultType<(Service, u32, bool)> {
     let seen = parse(&systemctl(&[
         "show",
         SERVICE,
-        "--property=ActiveState,SubState,MainPID,NRestarts,Job",
+        "--property=ActiveState,SubState,MainPID,NRestarts,Job,Result,ExecMainCode,ExecMainStatus,UnitFileState",
     ])?);
     let outdated = seen.active == "active" && seen.pid > 0 && !runs_bin(place, seen.pid);
     Ok((stands(&seen, outdated), seen.restarts, outdated))
@@ -188,8 +199,35 @@ fn stands(seen: &Seen, outdated: bool) -> Service {
         "activating" if seen.sub == "auto-restart" => Service::Down,
         "activating" | "reloading" => Service::Starting,
         _ if seen.job => Service::Starting,
+        _ if was_stopped(seen) => Service::Stopped,
         _ => Service::Down,
     }
+}
+
+/// Whether an administrator stopped the service. A new version that ends by
+/// itself with status 0 is `inactive` as well, and that one has to go back, so
+/// only a sure sign counts.
+fn was_stopped(seen: &Seen) -> bool {
+    // It didn't end in time after a stop, so systemd killed it. Nothing else
+    // has a time limit in this unit
+    if seen.active == "failed" && seen.result == "timeout" {
+        return true;
+    }
+    if seen.active != "inactive" || seen.sub != "dead" {
+        return false;
+    }
+    // The service ends by SIGTERM only when it is told to
+    // (device_audit::stop_on_sigterm)
+    let told = seen.ended == 2 && seen.status == hbb_common::libc::SIGTERM;
+    // After a crash systemd starts it again, or it is `failed`: here somebody
+    // stopped it in between
+    let between_starts = matches!(
+        seen.result.as_str(),
+        "exit-code" | "signal" | "core-dump" | "timeout" | "watchdog"
+    );
+    // systemd forgets how a disabled service ended, and no boot starts it
+    let disabled = seen.enabled == "disabled" && seen.ended == 0;
+    told || between_starts || disabled
 }
 
 #[cfg(test)]
@@ -218,5 +256,29 @@ mod tests {
         assert_eq!(of("ActiveState=inactive\nSubState=dead\nJob=\n"), Service::Down);
         assert_eq!(of("ActiveState=failed\nSubState=failed\n"), Service::Down);
         assert_eq!(parse("NRestarts=2\nMainPID=31\n").restarts, 2);
+    }
+
+    /// What systemd 255 shows in each case.
+    #[test]
+    fn a_stop_is_told_from_a_service_that_ended_by_itself() {
+        let of = |active: &str, result: &str, code: u32, status: i32, enabled: &str| {
+            stands(
+                &parse(&format!(
+                    "Result={result}\nExecMainCode={code}\nExecMainStatus={status}\n{active}\nUnitFileState={enabled}\nJob=\n"
+                )),
+                false,
+            )
+        };
+        let dead = "ActiveState=inactive\nSubState=dead";
+        assert_eq!(of(dead, "success", 2, 15, "enabled"), Service::Stopped, "systemctl stop");
+        assert_eq!(of(dead, "exit-code", 1, 3, "enabled"), Service::Stopped, "between two starts");
+        assert_eq!(of(dead, "success", 0, 0, "disabled"), Service::Stopped, "disable --now");
+        assert_eq!(of(dead, "success", 1, 0, "enabled"), Service::Down, "ended by itself");
+        assert_eq!(of(dead, "success", 0, 0, "enabled"), Service::Down, "never started");
+        let failed = "ActiveState=failed\nSubState=failed";
+        assert_eq!(of(failed, "exit-code", 1, 3, "enabled"), Service::Down);
+        assert_eq!(of(failed, "timeout", 2, 9, "enabled"), Service::Stopped, "a stop it hung in");
+        let again = "ActiveState=activating\nSubState=auto-restart";
+        assert_eq!(of(again, "signal", 2, 9, "enabled"), Service::Down);
     }
 }
