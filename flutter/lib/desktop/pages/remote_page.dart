@@ -782,7 +782,25 @@ class _RemotePageState extends State<RemotePage>
           setRemoteState: setState,
         );
 
-    bodyWidget() {
+    // The toolbar, lifted above BlockableOverlay's middle catcher so its
+    // buttons act on the first click while the chat window blocks the middle
+    // (neodesk-client#580). In the underlying layer the catcher would eat that
+    // first click.
+    toolbarLayer(BuildContext context) => Obx(() =>
+        _ffi.inputModel.relativeMouseMode.value
+            ? const Offstage()
+            : _ffi.ffiModel.pi.isSet.isTrue
+                ? Overlay(initialEntries: [
+                    OverlayEntry(
+                        builder: (c) => FocusScope(
+                            node: _keyboard.toolbarScope,
+                            child: remoteToolbar(c)))
+                  ])
+                : FocusScope(
+                    node: _keyboard.toolbarScope,
+                    child: remoteToolbar(context)));
+
+    bodyWidget({bool toolbarLifted = false}) {
       return Stack(
         children: [
           Container(
@@ -841,18 +859,7 @@ class _RemotePageState extends State<RemotePage>
               // Use Overlay to enable rebuild every time on menu button click.
               // Hide toolbar when relative mouse mode is active to prevent
               // cursor from escaping to toolbar area.
-              Obx(() => _ffi.inputModel.relativeMouseMode.value
-                  ? const Offstage()
-                  : _ffi.ffiModel.pi.isSet.isTrue
-                      ? Overlay(initialEntries: [
-                          OverlayEntry(
-                              builder: (c) => FocusScope(
-                                  node: _keyboard.toolbarScope,
-                                  child: remoteToolbar(c)))
-                        ])
-                      : FocusScope(
-                          node: _keyboard.toolbarScope,
-                          child: remoteToolbar(context))),
+              toolbarLifted ? const Offstage() : toolbarLayer(context),
               _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
             ],
           ),
@@ -877,7 +884,8 @@ class _RemotePageState extends State<RemotePage>
           }
           // Block the whole `bodyWidget()` when dialog shows.
           return BlockableOverlay(
-            underlying: bodyWidget(),
+            underlying: bodyWidget(toolbarLifted: true),
+            upperLayer: [OverlayEntry(builder: (c) => toolbarLayer(c))],
             state: _blockableOverlayState,
           );
         } else {

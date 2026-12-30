@@ -276,7 +276,14 @@ class _ViewCameraPageState extends State<ViewCameraPage>
           setRemoteState: setState,
         );
 
-    bodyWidget() {
+    // Lifted above BlockableOverlay's middle catcher so the toolbar acts on
+    // the first click while the chat window blocks the middle
+    // (neodesk-client#580); the camera view shows the chat button too.
+    toolbarLayer(BuildContext context) => _ffi.ffiModel.pi.isSet.isTrue
+        ? Overlay(initialEntries: [OverlayEntry(builder: remoteToolbar)])
+        : remoteToolbar(context);
+
+    bodyWidget({bool toolbarLifted = false}) {
       return Stack(
         children: [
           Container(
@@ -306,10 +313,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                       }
                     }(),
               // Use Overlay to enable rebuild every time on menu button click.
-              _ffi.ffiModel.pi.isSet.isTrue
-                  ? Overlay(
-                      initialEntries: [OverlayEntry(builder: remoteToolbar)])
-                  : remoteToolbar(context),
+              toolbarLifted ? const Offstage() : toolbarLayer(context),
               _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
             ],
           ),
@@ -332,7 +336,8 @@ class _ViewCameraPageState extends State<ViewCameraPage>
           }
           // Block the whole `bodyWidget()` when dialog shows.
           return BlockableOverlay(
-            underlying: bodyWidget(),
+            underlying: bodyWidget(toolbarLifted: true),
+            upperLayer: [OverlayEntry(builder: (c) => toolbarLayer(c))],
             state: _blockableOverlayState,
           );
         } else {
