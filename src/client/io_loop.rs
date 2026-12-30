@@ -1239,33 +1239,33 @@ impl<T: InvokeUiSession> Remote<T> {
 
     async fn tick_read_jobs(&mut self, peer: &mut Stream) -> hbb_common::ResultType<()> {
         self.skip_unreadable_upload_files().await;
-        let before: Vec<(i32, i32, u64, String)> = self
+        let before: Vec<_> = self
             .read_jobs
             .iter()
             .filter(|job| !job.is_last_job)
-            .map(|job| {
-                (
-                    job.id(),
-                    job.file_num(),
-                    job.transferred(),
-                    self.resumes.save(job, self.skipped_files.nums(job.id())),
-                )
-            })
+            .map(|job| (self.resumes.state(job), job.transferred()))
             .collect();
         let (_, ended) = fs::handle_read_jobs_finished(&mut self.read_jobs, peer).await?;
-        for (id, before_file, before_transferred, saved_before) in before {
+        for (state, before_transferred) in before {
+            let id = state.meta.id;
             if let Some(job) = fs::get_job_immutable(id, &self.read_jobs) {
                 self.resumes.note_upload_progress(
                     id,
-                    before_file,
+                    state.meta.file_num,
                     job.file_num(),
                     job.transferred() > before_transferred,
                 );
             } else if ended.iter().any(|e| e.id == id && e.error.is_none()) {
                 // `handle_read_jobs_finished` removed the job as soon as Done
                 // was sent, before the peer saved the last file and replied.
-                self.resumes.note_upload_awaiting_done(id, saved_before);
+                let saved = self
+                    .resumes
+                    .save_state(state, self.skipped_files.nums(id));
+                self.resumes.note_upload_awaiting_done(id, saved);
             }
+        }
+        for job in &ended {
+            self.resumes.forget_listing(job.id);
         }
         self.update_jobs_status();
         Ok(())
@@ -3681,6 +3681,21 @@ mod tests {
                 );
                 assert_eq!(tree["single.bin"], single_bytes, "single upload bytes at cut {cut}");
             }
+        }
+
+        // Hashing a large folder takes longer than sending a block.
+        #[tokio::test]
+        async fn an_upload_hashes_its_folder_only_once() {
+            let root = TempDir::new("ul-once");
+            let src = root.0.join("src");
+            let dst = root.0.join("dst");
+            populate_source(&src);
+            std::fs::create_dir_all(&dst).unwrap();
+            let hashed = &transfer_resume::LISTINGS_HASHED;
+            hashed.with(|n| n.set(0));
+            drive_upload(&src, &dst, 1, None, None, false).await;
+            assert_trees_equal_byte_for_byte(&src, &dst, "upload");
+            assert_eq!(hashed.with(|n| n.get()), 1);
         }
 
         #[tokio::test]

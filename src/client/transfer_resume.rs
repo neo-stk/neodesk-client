@@ -7,13 +7,22 @@ use hbb_common::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const MAX_SAVED_NOT_DONE: usize = 256;
 
 type Listing = [u8; 32];
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread hashed a whole folder.
+    pub(super) static LISTINGS_HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn listing(files: &[FileEntry]) -> Listing {
+    #[cfg(test)]
+    LISTINGS_HASHED.with(|n| n.set(n.get() + 1));
     let mut hash = Sha256::new();
     for file in files {
         hash.update((file.name.len() as u64).to_le_bytes());
@@ -83,8 +92,19 @@ fn key(meta: TransferJobMeta) -> JobKey {
     )
 }
 
+/// What `Resumes::save_state` needs of a job, cheap enough to take before every
+/// block: the job itself is gone once it ended.
+pub(super) struct JobState {
+    pub meta: TransferJobMeta,
+    failed: bool,
+    listing: Option<Listing>,
+}
+
 #[derive(Default)]
 pub(super) struct Resumes {
+    // Hashing a large folder takes long, and a job's files stay the same while
+    // it runs. `restore` and `accepts` start over, as they see a new list.
+    hashed: RefCell<HashMap<i32, Listing>>,
     listings: HashMap<JobKey, Option<LoadedJob>>,
     // A second disconnect can happen before the download's list arrives.
     pending: HashMap<i32, Listing>,
@@ -176,30 +196,76 @@ impl Resumes {
             .is_some_and(|d| file_num < d.done_below && !d.not_done.contains(&file_num))
     }
 
+    fn hashed(&self, job: &TransferJob) -> Listing {
+        *self
+            .hashed
+            .borrow_mut()
+            .entry(job.id())
+            .or_insert_with(|| listing(job.files()))
+    }
+
+    pub fn forget_listing(&mut self, id: i32) {
+        self.hashed.get_mut().remove(&id);
+    }
+
+    pub fn state(&self, job: &TransferJob) -> JobState {
+        let listing = self
+            .pending
+            .get(&job.id())
+            .copied()
+            .or_else(|| {
+                self.pending_download_skip
+                    .get(&job.id())
+                    .and_then(|d| d.listing)
+            })
+            .or_else(|| {
+                job.files()
+                    .first()
+                    .filter(|f| !f.name.is_empty())
+                    .map(|_| self.hashed(job))
+            });
+        JobState {
+            meta: job.gen_meta(),
+            failed: !job.job_skipped() && job.job_error().is_some(),
+            listing,
+        }
+    }
+
     pub fn save(&self, job: &TransferJob, skipped: Option<&BTreeSet<i32>>) -> String {
-        let mut meta = job.gen_meta();
+        self.save_state(self.state(job), skipped)
+    }
+
+    pub fn save_state(&self, state: JobState, skipped: Option<&BTreeSet<i32>>) -> String {
+        let JobState {
+            mut meta,
+            failed,
+            listing,
+        } = state;
+        let id = meta.id;
         let first_skipped = skipped.and_then(|s| s.first().copied());
-        let first_failed = self.save_errors.get(&job.id()).copied().or_else(|| {
-            (!job.job_skipped() && job.job_error().is_some()).then_some(0)
-        });
+        let first_failed = self
+            .save_errors
+            .get(&id)
+            .copied()
+            .or_else(|| failed.then_some(0));
         let retry_from = match (first_skipped, first_failed) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        let (prior_done, prior_not_done): (i32, Option<&BTreeSet<i32>>) = if !job.is_remote {
+        let (prior_done, prior_not_done): (i32, Option<&BTreeSet<i32>>) = if !meta.is_remote {
             self.uploads
-                .get(&job.id())
+                .get(&id)
                 .map_or((0, None), |p| (p.done_below, Some(&p.not_done)))
-        } else if let Some(d) = self.downloads.get(&job.id()) {
+        } else if let Some(d) = self.downloads.get(&id) {
             (d.done_below, Some(&d.not_done))
-        } else if let Some(d) = self.pending_download_skip.get(&job.id()) {
+        } else if let Some(d) = self.pending_download_skip.get(&id) {
             (d.done_below, Some(&d.not_done))
         } else {
             (0, None)
         };
         let done_below_val = meta.file_num.max(prior_done);
-        if !job.is_remote {
-            if let Some(unfinalized) = self.uploads.get(&job.id()).and_then(|p| p.unfinalized) {
+        if !meta.is_remote {
+            if let Some(unfinalized) = self.uploads.get(&id).and_then(|p| p.unfinalized) {
                 meta.file_num = meta.file_num.min(unfinalized);
             }
         }
@@ -224,21 +290,6 @@ impl Resumes {
             not_done.clear();
             None
         };
-        let listing = self
-            .pending
-            .get(&job.id())
-            .copied()
-            .or_else(|| {
-                self.pending_download_skip
-                    .get(&job.id())
-                    .and_then(|d| d.listing)
-            })
-            .or_else(|| {
-                job.files()
-                    .first()
-                    .filter(|f| !f.name.is_empty())
-                    .map(|_| listing(job.files()))
-            });
         serde_json::to_string(&SavedJob {
             meta,
             listing,
@@ -267,13 +318,14 @@ impl Resumes {
     }
 
     pub fn restore(&mut self, job: &mut TransferJob) -> bool {
+        self.forget_listing(job.id());
         let loaded = self.listings.get(&key(job.gen_meta())).cloned().flatten();
         // Starting from the first file skips nothing even if the folder changed.
         if job.file_num <= 0 {
             if !job.is_remote {
                 let same_listing = loaded.as_ref().is_some_and(|l| {
                     l.listing
-                        .map_or(true, |expected| listing(job.files()) == expected)
+                        .map_or(true, |expected| self.hashed(job) == expected)
                 });
                 let (done_below, not_done) = if same_listing {
                     loaded.map_or((0, BTreeSet::new()), |l| (l.done_below, l.not_done))
@@ -335,7 +387,7 @@ impl Resumes {
                 );
             }
             true
-        } else if listing(job.files()) == expected {
+        } else if self.hashed(job) == expected {
             self.uploads.insert(
                 job.id(),
                 UploadProgress {
@@ -365,6 +417,7 @@ impl Resumes {
                 self.downloads.insert(id, skip);
             }
         }
+        self.hashed.get_mut().insert(id, actual);
         true
     }
 
@@ -377,6 +430,7 @@ impl Resumes {
     }
 
     pub fn finish(&mut self, id: i32) -> bool {
+        self.forget_listing(id);
         self.pending.remove(&id);
         self.pending_download_skip.remove(&id);
         self.downloads.remove(&id);
