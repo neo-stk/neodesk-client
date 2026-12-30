@@ -159,27 +159,28 @@ fn stored(bytes: u64) -> u64 {
 fn parse_saved(text: &str) -> Saved {
     let mut saved = disk_quota::parse_saved(text);
     for change in saved.values_mut() {
-        let set = stored(change.set);
-        if set != change.set
-            && change.hard != Some(change.set)
-            && change.hard.map(stored) == Some(set)
-        {
+        if change.hard.is_some_and(|hard| hard != change.set && reads_back_as(change.set, hard)) {
             change.hard = None;
         }
-        change.set = set;
     }
     saved
 }
 
-/// A limit up to 1.7.2 set reads back rounded to the file system's own
-/// block: it counts as the saved one.
-fn known_again(mut user: User, saved: &Saved) -> User {
-    if let Some(change) = saved.get(&user.id) {
-        if user.hard.map(stored) == Some(change.set) {
-            user.hard = Some(change.set);
+/// Only earlier versions saved an unaligned request. Round that request
+/// forward to a possible file system block, never the administrator's limit.
+fn reads_back_as(requested: u64, hard: u64) -> bool {
+    (0..=6).any(|shift| {
+        let block = BLOCK << shift;
+        requested.div_ceil(block).checked_mul(block) == Some(hard)
+    })
+}
+
+fn known_again(user: &User, saved: &mut Saved) {
+    if let (Some(change), Some(hard)) = (saved.get_mut(&user.id), user.hard) {
+        if reads_back_as(change.set, hard) {
+            change.set = hard;
         }
     }
-    user
 }
 
 fn set(special: &CString, uid: u32, hard: Option<u64>, soft: Option<u64>) -> Result<(), String> {
@@ -198,7 +199,7 @@ fn saved_path() -> std::path::PathBuf {
 }
 
 pub fn apply(limit: Option<u64>) -> Outcome {
-    let saved = parse_saved(&fs::read_to_string(saved_path()).unwrap_or_default());
+    let mut saved = parse_saved(&fs::read_to_string(saved_path()).unwrap_or_default());
     let mut ours: Vec<String> = fs::read_to_string(enforced_path())
         .unwrap_or_default()
         .lines()
@@ -244,7 +245,8 @@ pub fn apply(limit: Option<u64>) -> Outcome {
             match get(&special, uid) {
                 Ok(user) => {
                     device_of.insert(user.id.clone(), (special.clone(), uid));
-                    users.push(known_again(user, &saved));
+                    known_again(&user, &mut saved);
+                    users.push(user);
                 }
                 Err(_) => without_quotas += 1,
             }
@@ -345,6 +347,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lifting_a_quota_keeps_an_administrators_change_of_one_kib() {
+        let limit = stored(5_000_000_000);
+        let user = User { id: "1000".into(), used: 0, hard: Some(limit - BLOCK), soft: None };
+        for set in [limit, 5_000_000_000] {
+            let mut saved = parse_saved(&format!("1000\t-\t-\t{set}\n"));
+            known_again(&user, &mut saved);
+            assert!(disk_quota::plan(&[user.clone()], None, &saved, false).0.is_empty());
+        }
+    }
+
+    #[test]
     fn an_odd_limit_is_known_again_and_the_one_before_comes_back() {
         let limit = 5_000_000_000;
         let user = |hard| User {
@@ -383,8 +396,9 @@ mod tests {
             (10_000_000_000, 10_000_003_072),
         ] {
             for (hard, back) in [("53687091200".to_owned(), before), (read.to_string(), None)] {
-                let saved = parse_saved(&format!("1000\t{hard}\t-\t{set}\n"));
-                let now = [known_again(user(Some(read)), &saved)];
+                let mut saved = parse_saved(&format!("1000\t{hard}\t-\t{set}\n"));
+                let now = [user(Some(read))];
+                known_again(&now[0], &mut saved);
                 assert_eq!(
                     disk_quota::plan(&now, None, &saved, false).0,
                     restored(back)

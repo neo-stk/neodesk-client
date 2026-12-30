@@ -67,18 +67,26 @@ fn uuid_for(text: &str, point: &str) -> Option<String> {
     uuids_of(rule).pop().filter(|uuid| valid_uuid(uuid))
 }
 
-/// The file systems to hide at `points`: the one that is mounted there
-/// (`mounted`), else the one the rules file `before` has for it. And the
-/// points without either.
+/// The file systems to hide at `points`. The UUID saved for a point stays
+/// while nothing is mounted there, and while udev doesn't name the disk that
+/// is. A mounted share has no disk and goes in the list of unknowns.
 fn file_systems(
     points: &[String],
     before: &str,
+    mounts: &[readonly::Mount],
     mounted: impl Fn(&str) -> Option<String>,
 ) -> (Vec<Hidden>, Vec<String>) {
     let mut hide = Vec::new();
     let mut unknown = Vec::new();
     for point in points {
-        match mounted(point).or_else(|| uuid_for(before, point)) {
+        let uuid = mounted(point).or_else(|| {
+            if has_share(mounts, point) {
+                None
+            } else {
+                uuid_for(before, point)
+            }
+        });
+        match uuid {
             Some(uuid) => hide.push(Hidden {
                 point: point.clone(),
                 uuid,
@@ -95,6 +103,16 @@ fn is_mounted(mounts: &[readonly::Mount], point: &str) -> bool {
     mounts
         .iter()
         .any(|m| m.point == point && m.fs_type != "autofs")
+}
+
+/// Whether what is mounted at `point` has no block device, as a network share
+/// (major number 0).
+fn has_share(mounts: &[readonly::Mount], point: &str) -> bool {
+    mounts
+        .iter()
+        .rev()
+        .find(|m| m.point == point && m.fs_type != "autofs")
+        .is_some_and(|m| m.dev.starts_with("0:"))
 }
 
 fn valid_uuid(uuid: &str) -> bool {
@@ -120,7 +138,7 @@ pub fn apply(entries: &[String]) -> Outcome {
     let plan = hidden::linux(entries, &system);
     let before = fs::read_to_string(RULES_FILE).unwrap_or_default();
     let mounts = readonly::mounts(&fs::read_to_string("/proc/self/mountinfo").unwrap_or_default());
-    let (hide, unknown) = file_systems(&plan.hide, &before, |point| {
+    let (hide, unknown) = file_systems(&plan.hide, &before, &mounts, |point| {
         let mount = mounts.iter().rev().find(|m| m.point == point)?;
         sys::udev_properties(&format!("/sys/dev/block/{}", mount.dev))
             .into_iter()
@@ -231,16 +249,16 @@ mod tests {
         let points = ["/mnt/data".to_owned(), "/mnt/a b".to_owned()];
         let mounted =
             |point: &str| Some(if point == "/mnt/data" { "aaaa" } else { "bbbb" }.to_owned());
-        let before = rules_text(&file_systems(&points, "", mounted).0).unwrap();
+        let before = rules_text(&file_systems(&points, "", &[], mounted).0).unwrap();
 
-        let (hide, unknown) = file_systems(&points, &before, |_| None);
+        let (hide, unknown) = file_systems(&points, &before, &[], |_| None);
         assert_eq!(rules_text(&hide).unwrap(), before);
         assert!(unknown.is_empty());
         // Another file system mounted there takes its place
-        let (hide, _) = file_systems(&points[..1], &before, |_| Some("cccc".to_owned()));
+        let (hide, _) = file_systems(&points[..1], &before, &[], |_| Some("cccc".to_owned()));
         assert_eq!(uuids_of(&rules_text(&hide).unwrap()), ["cccc"]);
         // A point that left the rule is shown again, a new one waits
-        let (hide, unknown) = file_systems(&["/mnt/new".to_owned()], &before, |_| None);
+        let (hide, unknown) = file_systems(&["/mnt/new".to_owned()], &before, &[], |_| None);
         assert!(hide.is_empty());
         assert_eq!(unknown, ["/mnt/new"]);
     }
@@ -259,5 +277,25 @@ mod tests {
         assert!(!is_mounted(&mounts, "/mnt/later"));
         assert!(is_mounted(&mounts, "/mnt/used"));
         assert!(!is_mounted(&mounts, "/mnt/other"));
+
+        let points = ["/mnt/nas".to_owned(), "/mnt/later".to_owned()];
+        let before = rules_text(&[
+            Hidden { point: points[0].clone(), uuid: "aaaa".into() },
+            Hidden { point: points[1].clone(), uuid: "bbbb".into() },
+        ])
+        .unwrap();
+        let (hide, unknown) = file_systems(&points, &before, &mounts, |_| None);
+        assert_eq!(uuids_of(&rules_text(&hide).unwrap()), ["bbbb"]);
+        assert_eq!(unknown, ["/mnt/nas"]);
+    }
+
+    #[test]
+    fn a_disk_stays_hidden_while_udev_does_not_name_it() {
+        let points = ["/mnt/data".to_owned()];
+        let before = rules_text(&[Hidden { point: points[0].clone(), uuid: "aaaa".into() }]).unwrap();
+        let mounts = readonly::mounts("60 22 8:17 / /mnt/data rw,relatime - ext4 /dev/sdb1 rw\n");
+        let (hide, unknown) = file_systems(&points, &before, &mounts, |_| None);
+        assert_eq!(uuids_of(&rules_text(&hide).unwrap()), ["aaaa"]);
+        assert!(unknown.is_empty());
     }
 }
