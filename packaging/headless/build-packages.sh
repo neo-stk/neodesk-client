@@ -175,11 +175,11 @@ if [ "$1" = remove ] || [ "$1" = purge ]; then
     [ -d /run/systemd/system ] && systemctl daemon-reload >/dev/null 2>&1 || true
   fi
 fi
-if [ "$1" = purge ]; then
+if [ "$1" = purge ] && [ "$(cat /etc/neodesk/install-kind 2>/dev/null)" = deb ]; then
+  # A later purge can run after a portable install has taken over both files.
   # Delete the install file only when it is Headless's own (no product=desktop
   # line); a Desktop file this computer carried before or after is left alone
-  # (the packages conflict but can follow each other). install-kind is
-  # Headless's self-update marker and always goes.
+  # (the packages conflict but can follow each other).
   if ! grep -qi '^product=desktop$' /etc/neodesk/neodesk-install.txt 2>/dev/null; then
     rm -f /etc/neodesk/neodesk-install.txt
   fi
@@ -261,7 +261,9 @@ fi
 %postun
 systemctl daemon-reload >/dev/null 2>&1 || :
 if [ $1 -eq 0 ]; then
-  rm -f /etc/neodesk/install-kind
+  if [ "$(cat /etc/neodesk/install-kind 2>/dev/null)" = rpm ]; then
+    rm -f /etc/neodesk/install-kind
+  fi
   # Lift the isolation when no NeoDesk product is left, so the computer gets
   # its network back at once and after a restart. This runs only when neither
   # binary is present (Headless and Desktop share the table and the boot

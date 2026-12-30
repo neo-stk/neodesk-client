@@ -96,4 +96,13 @@ restarts="$(docker exec "$TAG" systemctl show neodesk -p NRestarts --value)"
 
 docker exec "$TAG" sh -c "$remove" >/dev/null || fail "the package doesn't remove"
 if docker exec "$TAG" systemctl is-active --quiet neodesk; then fail "the service still runs after the remove"; fi
+if [ "$kind" = deb ]; then
+  docker exec "$TAG" sh -ec '
+    echo portable > /etc/neodesk/install-kind
+    echo server=desk.example.org > /etc/neodesk/neodesk-install.txt
+    dpkg --purge neodesk-headless
+    test "$(cat /etc/neodesk/install-kind)" = portable
+    test "$(cat /etc/neodesk/neodesk-install.txt)" = server=desk.example.org
+  ' || fail "a delayed purge removed the portable installation's settings"
+fi
 echo "OK $IMAGE $FILE: installed, service active, ID $id, removed"
