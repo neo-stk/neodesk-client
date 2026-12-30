@@ -234,7 +234,12 @@ mod tests {
         let flags = hbb_common::libc::LOCK_EX | hbb_common::libc::LOCK_NB;
         assert_ne!(unsafe { hbb_common::libc::flock(other.as_raw_fd(), flags) }, 0);
         drop(guard);
-        assert_eq!(unsafe { hbb_common::libc::flock(other.as_raw_fd(), flags) }, 0);
+        // A process that another test starts has a copy of the lock until its exec
+        let free = (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            unsafe { hbb_common::libc::flock(other.as_raw_fd(), flags) == 0 }
+        });
+        assert!(free, "the lock outlives its guard");
         drop(other);
         // Symlink at takeover.lock is refused via O_NOFOLLOW.
         let decoy = root.join("decoy");
