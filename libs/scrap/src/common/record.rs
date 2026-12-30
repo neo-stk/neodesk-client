@@ -216,6 +216,10 @@ impl Recorder {
         }
     }
 
+    pub fn directory(&self) -> &str {
+        &self.ctx.dir
+    }
+
     pub fn write_frame(
         &mut self,
         frame: &video_frame::Union,
@@ -235,60 +239,36 @@ impl Recorder {
             log::error!("check failed: {:?}", res);
             res?;
         }
-        match frame {
-            video_frame::Union::Vp8s(vp8s) => {
-                for f in vp8s.frames.iter() {
-                    self.check_pts(f.pts, f.key, w, h, format)?;
-                    self.as_mut().map(|x| x.write_video(f));
-                }
-            }
-            video_frame::Union::Vp9s(vp9s) => {
-                for f in vp9s.frames.iter() {
-                    self.check_pts(f.pts, f.key, w, h, format)?;
-                    self.as_mut().map(|x| x.write_video(f));
-                }
-            }
-            video_frame::Union::Av1s(av1s) => {
-                for f in av1s.frames.iter() {
-                    self.check_pts(f.pts, f.key, w, h, format)?;
-                    self.as_mut().map(|x| x.write_video(f));
-                }
-            }
+        let frames = match frame {
+            video_frame::Union::Vp8s(v)
+            | video_frame::Union::Vp9s(v)
+            | video_frame::Union::Av1s(v) => &v.frames,
             #[cfg(feature = "hwcodec")]
-            video_frame::Union::H264s(h264s) => {
-                for f in h264s.frames.iter() {
-                    self.check_pts(f.pts, f.key, w, h, format)?;
-                    self.as_mut().map(|x| x.write_video(f));
-                }
-            }
-            #[cfg(feature = "hwcodec")]
-            video_frame::Union::H265s(h265s) => {
-                for f in h265s.frames.iter() {
-                    self.check_pts(f.pts, f.key, w, h, format)?;
-                    self.as_mut().map(|x| x.write_video(f));
-                }
-            }
+            video_frame::Union::H264s(v) | video_frame::Union::H265s(v) => &v.frames,
             _ => bail!("unsupported frame type"),
+        };
+        for f in frames.iter() {
+            // Starting between key frames is normal. The muxer cannot use those frames.
+            self.check_pts(f.pts, w, h, format)?;
+            if self.pts.is_none() && !f.key {
+                continue;
+            }
+            self.pts = Some(f.pts);
+            if !self.as_mut().is_some_and(|x| x.write_video(f)) {
+                bail!("failed to write video frame");
+            }
+        }
+        if self.pts.is_none() {
+            return Ok(());
         }
         self.send_state(RecordState::NewFrame);
         Ok(())
     }
 
-    fn check_pts(
-        &mut self,
-        pts: i64,
-        key: bool,
-        w: usize,
-        h: usize,
-        format: CodecFormat,
-    ) -> ResultType<()> {
+    fn check_pts(&mut self, pts: i64, w: usize, h: usize, format: CodecFormat) -> ResultType<()> {
         // https://stackoverflow.com/questions/76379101/how-to-create-one-playable-webm-file-from-two-different-video-tracks-with-same-c
-        if self.pts.is_none() && !key {
-            bail!("first frame is not key frame");
-        }
         let old_pts = self.pts;
-        self.pts = Some(pts);
-        if old_pts.clone().unwrap_or_default() > pts {
+        if old_pts.is_some_and(|old| old > pts) {
             log::info!("pts {:?} -> {}, change record filename", old_pts, pts);
             self.inner = None;
             self.ctx2 = None;
@@ -298,7 +278,6 @@ impl Recorder {
                 log::error!("check failed: {:?}", res);
                 res?;
             }
-            self.pts = Some(pts);
         }
         Ok(())
     }
@@ -475,7 +454,50 @@ impl Drop for HwRecorder {
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_filename_component;
+    use super::*;
+    use hbb_common::message_proto::EncodedVideoFrames;
+
+    #[test]
+    fn waiting_for_a_key_frame_is_not_a_write_failure() {
+        struct BrokenWriter;
+        impl RecorderApi for BrokenWriter {
+            fn new(_: RecorderContext, _: RecorderContext2) -> ResultType<Self> {
+                Ok(Self)
+            }
+            fn write_video(&mut self, _: &EncodedVideoFrame) -> bool {
+                false
+            }
+        }
+        let mut recorder = Recorder::new(RecorderContext {
+            server: false,
+            id: String::new(),
+            dir: String::new(),
+            display_idx: 0,
+            camera: false,
+            tx: None,
+            open: None,
+        })
+        .unwrap();
+        recorder.ctx2 = Some(RecorderContext2 {
+            filename: String::new(),
+            width: 640,
+            height: 480,
+            format: CodecFormat::VP9,
+        });
+        recorder.inner = Some(Box::new(BrokenWriter));
+        let frame = |key| {
+            video_frame::Union::Vp9s(EncodedVideoFrames {
+                frames: vec![EncodedVideoFrame {
+                    key,
+                    ..Default::default()
+                }]
+                .into(),
+                ..Default::default()
+            })
+        };
+        assert!(recorder.write_frame(&frame(false), 640, 480).is_ok());
+        assert!(recorder.write_frame(&frame(true), 640, 480).is_err());
+    }
 
     #[test]
     fn sanitize_recording_filename_component() {

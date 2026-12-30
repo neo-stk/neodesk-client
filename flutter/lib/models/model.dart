@@ -484,6 +484,22 @@ class FfiModel with ChangeNotifier {
             isMobile) {
           parent.target?.recordingModel.updateStatus(evt['start'] == 'true');
         }
+      } else if (name == "record_failed") {
+        parent.target?.dialogManager.show((setState, close, context) {
+          return CustomAlertDialog(
+            title: Text(translate('Recording')),
+            content: SelectableText(
+                "${translate('Display')} ${evt['display']}: ${translate('Failed')}\n${evt['dir']}"),
+            actions: [
+              dialogButton('Retry', onPressed: () async {
+                close();
+                await bind.sessionRecordScreen(sessionId: sessionId, start: true);
+                await sessionRefreshVideo(sessionId, pi);
+              }),
+              dialogButton('Cancel', onPressed: close),
+            ],
+          );
+        }, tag: 'record_failed');
       } else if (name == "printer_request") {
         _printJobs.add(PrintJob(
             id: evt['id'],
