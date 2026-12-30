@@ -2127,6 +2127,12 @@ pub(crate) async fn connect_unnamespaced(
     connect_with_path(ms_timeout, &own_ipc_names(Config::ipc_path(postfix))).await
 }
 
+/// The path `connect_unnamespaced` connects to, for diagnostics in callers'
+/// logs when a connection fails.
+pub(crate) fn unnamespaced_ipc_path(postfix: &str) -> String {
+    own_ipc_names(Config::ipc_path(postfix))
+}
+
 async fn connect_with_path(ms_timeout: u64, path: &str) -> ResultType<ConnectionTmpl<ConnClient>> {
     #[cfg(windows)]
     let client = timeout(ms_timeout, connect_pipe(path)).await??;
