@@ -5527,7 +5527,7 @@ impl Connection {
                                         // computer. `file_send_gate` runs the gate and queues the
                                         // (nameless) event; the test drives the same function.
                                         if let FileSendGate::Block(msg) =
-                                            file_send_gate(self.enable_file_transfer, &path)
+                                            file_send_gate(self.file, &path)
                                         {
                                             self.send(fs::new_error(id, msg, -1)).await;
                                             return true;
@@ -10109,15 +10109,17 @@ enum FileSendGate {
 
 /// Runs the SendFile gate for one outgoing file and queues the (nameless) event
 /// for a block or a log. Reads the kept policy first so the rules hold offline
-/// and before this run's first fetch. `enable_file_transfer` is the session's
-/// strategy permission: the stricter of it and the policy wins.
-fn file_send_gate(enable_file_transfer: bool, path: &str) -> FileSendGate {
+/// and before this run's first fetch. `file_transfer_allowed` is the session's
+/// file-transfer permission (`self.file`, from `OPTION_ENABLE_FILE_TRANSFER`,
+/// not the Windows/clipboard `enable_file_transfer` option): the stricter of it
+/// and the policy wins, so a session without the permission blocks every send.
+fn file_send_gate(file_transfer_allowed: bool, path: &str) -> FileSendGate {
     crate::hbbs_http::data_protection::load_kept();
     match crate::dataprotection::gate(
         crate::dataprotection::GateSite::SendFile,
         path,
         crate::dataprotection::Direction::Outgoing,
-        enable_file_transfer,
+        file_transfer_allowed,
     ) {
         crate::dataprotection::Decision::Block => {
             crate::hbbs_http::data_protection::queue_event(
