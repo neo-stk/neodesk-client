@@ -3,7 +3,8 @@ NeoDesk Companion 1.8.0 makes a computer that was set up with an invite's setup 
 ## Before you update
 
 - **Installed Companions** on Windows and macOS update themselves.
-- **Linux:** the download called Companion up to 1.7.3 was NeoDesk Desktop. Computers with it stay NeoDesk Desktop and are updated as such, with their settings. For the Companion, install it new and join again. Update your server to 4.3.6 first: its one-line install for Linux installs NeoDesk Desktop, as before.
+- **Windows, on a computer that a person without administrator rights joined:** the server may have to wait for an administrator before it can run tasks there again, set a password or connect without anybody's consent. Click **Allow** under **Get help** once, or run `neodesk --allow-server` as administrator. NeoDesk Server 4.3.7 shows in the console which computers wait.
+- **Linux:** the download called Companion up to 1.7.3 was NeoDesk Desktop. Computers with it stay NeoDesk Desktop. Don't install the Companion over it: it would get a new ID and lose its server. Update your server to 4.3.6 before you run its one-line install for Linux again, because older servers put the Companion over it. From 4.3.6 on it installs NeoDesk Desktop and keeps the settings.
 - **With a proxy in the settings:** check first that it works. The Companion connects only through it, and so does the support chat. A computer with a wrong one is offline until the setting is right.
 
 ## Added

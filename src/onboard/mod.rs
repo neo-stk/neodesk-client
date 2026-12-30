@@ -40,6 +40,8 @@ pub mod scam_guard;
 mod support;
 pub(crate) mod unattended;
 pub(crate) mod unattended_off;
+#[cfg(any(windows, test))]
+pub mod update_file;
 
 pub use caller::{caller_check_of, CallerCheck, Helper};
 pub use unattended::{Outcome as UnattendedOutcome, Unattended};
@@ -799,12 +801,14 @@ pub fn setup_file_install_file() -> Option<install_file::InstallFile> {
 /// of an embedded build makes the managed Companion; otherwise a setup
 /// file's join invite ([`setup_file_install_file`]). `installed`: the file of
 /// the app that is installed already, Some(None) when it has none.
-/// `left_over`: only its folder is there.
+/// `left_over`: only its folder is there. An install that runs with the
+/// service's settings takes the server in them when it is allowed there.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn install_time_file(
     installed: Option<Option<install_file::InstallFile>>,
     left_over: bool,
 ) -> Option<install_file::InstallFile> {
+    let service = runs_as_service();
     install_file::for_install(
         is_companion_package(),
         install_file::Sources {
@@ -812,7 +816,7 @@ pub fn install_time_file(
             invite: setup_file_install_file(),
             installed,
             left_over,
-            own: own_install_file(),
+            own: if service { allowed_install_file() } else { own_install_file() },
         },
     )
 }
@@ -960,16 +964,42 @@ pub fn mac_managed_hosts(file: &install_file::InstallFile) -> Option<String> {
 
 /// The install-time file `--update` adds to an install folder that has
 /// none ([`install_file::for_update`]): the server compiled in, or the one in
-/// the service's own settings, which the service's update reads. Another
-/// account's settings don't say which server the computer has.
+/// the service's own settings, which the service's update reads, when it is
+/// allowed there. Another account's settings don't say which server the
+/// computer has.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn update_install_file(msi: bool, has_file: bool) -> Option<install_file::InstallFile> {
+    install_file::for_update(is_companion_package(), msi, has_file, update_server(runs_as_service()))
+}
+
+/// Whether this process has the settings of the service on Windows.
+fn runs_as_service() -> bool {
+    #[cfg(test)]
+    if let Some(service) = TEST_SERVICE.with(|cell| cell.get()) {
+        return service;
+    }
     #[cfg(windows)]
-    let service = crate::platform::is_root();
+    return crate::platform::is_root();
     #[cfg(not(windows))]
-    let service = false;
-    let own = built_in_install_file().or_else(|| service.then(own_install_file).flatten());
-    install_file::for_update(is_companion_package(), msi, has_file, own)
+    return false;
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SERVICE: std::cell::Cell<Option<bool>> = std::cell::Cell::new(None);
+}
+
+/// [`own_install_file`] of the service's settings, when the server in them is
+/// allowed there.
+fn allowed_install_file() -> Option<install_file::InstallFile> {
+    crate::server_rights::allowed_by_note().then(own_install_file).flatten()
+}
+
+/// The server an update writes into the install-time file. `service`: the update
+/// runs with the service's settings.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn update_server(service: bool) -> Option<install_file::InstallFile> {
+    built_in_install_file().or_else(|| service.then(allowed_install_file).flatten())
 }
 
 /// [`setup_file_install_file`] for `invite`: the console's host as the ID

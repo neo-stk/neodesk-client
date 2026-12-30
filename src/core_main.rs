@@ -316,6 +316,8 @@ pub fn core_main() -> Option<CoreMainAction> {
         }
     }
     hbb_common::init_log(false, &log_name);
+    #[cfg(windows)]
+    crate::onboard::update_file::settle();
     // The renamed app's first start retires the bundle of its old name,
     // once the log is there for what it did
     #[cfg(target_os = "macos")]
