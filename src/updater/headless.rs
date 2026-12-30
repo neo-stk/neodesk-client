@@ -37,7 +37,7 @@ use super::{
     artifact::{HeadlessSource, VerifiedRelease},
     companion::joined_api,
     download::Source,
-    release::{update_channel, NewRelease},
+    release::{update_channel, NewRelease, UpdateChannel},
     schedule::Every,
 };
 use hbb_common::{
@@ -173,6 +173,11 @@ fn waits_for() -> Vec<&'static str> {
         ("audit_record", crate::server::audit_outbox::at_risk() == 0),
     ];
     over.into_iter().filter(|(_, over)| !over).map(|(what, _)| what).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn is_packaged() -> bool {
+    matches!(kind_in(Path::new(INSTALL_KIND)).as_deref(), Some("deb" | "rpm"))
 }
 
 #[cfg(target_os = "linux")]
@@ -361,7 +366,7 @@ pub(crate) fn start() {
     }
     let place = Place::system();
     match trial::read_trial(&place) {
-        Ok(Some(trial)) if waited_for(&trial, crate::VERSION) => {
+        Ok(Some(trial)) if is_portable() && waited_for(&trial, crate::VERSION) => {
             // The server has to say yes to this process, not to one before
             Config::set_key_confirmed(false);
             if let Err(err) = trial::forget_answers(&place) {
@@ -380,8 +385,44 @@ pub(crate) fn start() {
     }
 }
 
+/// The package stopped and disabled the verifier before starting us.
+#[cfg(target_os = "linux")]
+fn retire_trial(place: &Place) -> ResultType<()> {
+    retire_trial_in(place, is_packaged())
+}
+
+#[cfg(target_os = "linux")]
+fn retire_trial_in(place: &Place, packaged: bool) -> ResultType<()> {
+    if !place.data.exists() {
+        return Ok(());
+    }
+    let Some(_lock) = disk::lock(place)? else {
+        return Ok(());
+    };
+    if !packaged {
+        return Ok(());
+    }
+    match trial::read_trial(place)? {
+        Some(_) if !service::watcher_installed(place) => watcher::stand_down_with(place, true)?,
+        Some(_) => {}
+        None => {
+            // The service was stopped while waiting for sessions, before
+            // there was a trial or verifier. Only the download is left.
+            leave(place, &["waiting", "updating"]);
+            disk::remove(&place.stage())?;
+        }
+    }
+    Ok(())
+}
+
 fn run(place: &Place) {
     if !can_update(place) {
+        #[cfg(target_os = "linux")]
+        if is_packaged() && service::runs_bin(place, std::process::id()) {
+            if let Err(err) = retire_trial(place) {
+                log::warn!("The portable update could not be retired: {err:#}");
+            }
+        }
         log::info!("This install doesn't update itself");
         return;
     }
@@ -439,7 +480,16 @@ fn run(place: &Place) {
             continue;
         }
         stuck = false;
-        let done = update(place, asked);
+        let channel = update_channel();
+        let done = update(place, asked, channel);
+        if done.is_ok() && channel != update_channel() && !sessions_held() {
+            // Look on the new channel on the next tick, also for Update now.
+            if asked {
+                ASKED.store(true, Ordering::SeqCst);
+            }
+            schedule = Every::new(Instant::now(), Duration::ZERO, every);
+            continue;
+        }
         if let Err(err) = &done {
             log::error!("The update did not go through: {err:#}");
             leave(place, &["waiting", "updating"]);
@@ -542,7 +592,7 @@ fn abandon(place: &Place) -> ResultType<()> {
 
 /// Looks for a newer release and installs it. Ok when there is nothing to
 /// do, and when the watcher has it.
-fn update(place: &Place, asked: bool) -> ResultType<()> {
+fn update(place: &Place, asked: bool, channel: UpdateChannel) -> ResultType<()> {
     let Some(_lock) = disk::lock(place)? else {
         bail!("another update is running");
     };
@@ -553,7 +603,7 @@ fn update(place: &Place, asked: bool) -> ResultType<()> {
     let sources = sources(crate::server_rights::granted(), &joined_api());
     let mut release = None;
     for source in &sources {
-        match source.newest(update_channel()) {
+        match source.newest(channel) {
             Ok(newest) => {
                 release = Some(newest);
                 break;
@@ -584,7 +634,7 @@ fn update(place: &Place, asked: bool) -> ResultType<()> {
     // Before the download: a /usr that can't be written ends it here
     trial::fresh_stage(place)?;
     let result = fetch(place, &sources, &newest)
-        .and_then(|version| wait_and_swap(place, &version, asked));
+        .and_then(|version| wait_and_swap(place, &version, asked, channel));
     if trial::read_trial(place)?.is_none() {
         if let Err(err) = disk::remove(&place.stage()) {
             log::warn!("{err}");
@@ -741,17 +791,24 @@ fn unpack(place: &Place, package: &Path, release: &VerifiedRelease) -> ResultTyp
 
 /// Swaps once nobody has a session. Ends without that when the setting went
 /// off meanwhile, or when it took so long that there may be a newer release.
-fn wait_and_swap(place: &Place, version: &str, asked: bool) -> ResultType<()> {
+fn wait_and_swap(
+    place: &Place,
+    version: &str,
+    asked: bool,
+    channel: UpdateChannel,
+) -> ResultType<()> {
     let since = Instant::now();
     loop {
-        if !may(place, asked) {
+        if !may(place, asked) || channel != update_channel() {
             log::info!("The update to {version} is off");
             leave(place, &["waiting", "updating"]);
             return Ok(());
         }
         if let Some(hold) = Hold::take() {
             trial::write_state(place, &State::new("updating", version, ""));
-            if swap(place, version, asked).inspect_err(|err| cant_install(place, version, err))? {
+            if swap(place, version, asked, channel)
+                .inspect_err(|err| cant_install(place, version, err))?
+            {
                 hold.keep();
             }
             return Ok(());
@@ -769,7 +826,7 @@ fn wait_and_swap(place: &Place, version: &str, asked: bool) -> ResultType<()> {
 }
 
 /// True when the watcher has the update now, false when it was called off.
-fn swap(place: &Place, version: &str, asked: bool) -> ResultType<bool> {
+fn swap(place: &Place, version: &str, asked: bool, channel: UpdateChannel) -> ResultType<bool> {
     let trial = Trial {
         number: uuid::Uuid::new_v4().to_string(),
         from: crate::VERSION.to_owned(),
@@ -802,16 +859,21 @@ fn swap(place: &Place, version: &str, asked: bool) -> ResultType<bool> {
         }
         return Ok(false);
     }
-    take_place(place, &trial, asked)
+    take_place(place, &trial, asked, channel)
 }
 
 /// Nobody can replace a program that runs, so the watcher does it: it stops
 /// the service, this process too. Whether the update is still allowed is
 /// looked at right before that; the sessions are held since before the backup.
 #[cfg(windows)]
-fn take_place(place: &Place, trial: &Trial, asked: bool) -> ResultType<bool> {
+fn take_place(
+    place: &Place,
+    trial: &Trial,
+    asked: bool,
+    channel: UpdateChannel,
+) -> ResultType<bool> {
     let ready = service::check_watcher(place);
-    let allowed = may(place, asked);
+    let allowed = may(place, asked) && channel == update_channel();
     if ready.is_ok() && allowed {
         if let Err(err) = watcher::hand_over(place, trial) {
             service::stop_watcher();
@@ -830,8 +892,22 @@ fn take_place(place: &Place, trial: &Trial, asked: bool) -> ResultType<bool> {
 }
 
 #[cfg(target_os = "linux")]
-fn take_place(place: &Place, trial: &Trial, _asked: bool) -> ResultType<bool> {
+fn take_place(
+    place: &Place,
+    trial: &Trial,
+    asked: bool,
+    channel: UpdateChannel,
+) -> ResultType<bool> {
+    let install = disk::install_lock(place)?;
+    if !may(place, asked) || channel != update_channel() {
+        drop(install);
+        service::stop_watcher();
+        abandon(place)?;
+        leave(place, &["waiting", "updating"]);
+        return Ok(false);
+    }
     let committed = trial::commit(place, trial);
+    drop(install);
     if let Err(err) = committed {
         if trial::live(place, trial)? != Live::New {
             service::stop_watcher();
@@ -1104,6 +1180,26 @@ mod tests {
         assert_eq!(of(false), ["GitHub"]);
     }
 
+    #[test]
+    fn a_channel_change_cancels_a_waiting_update() {
+        let root = std::env::temp_dir().join(format!("nd-channel-{}", uuid::Uuid::new_v4()));
+        let place = Place {
+            bin: root.join("bin").join(disk::PROGRAM),
+            units: root.join("units"),
+            data: root.join("data"),
+        };
+        fs::create_dir_all(&place.data).unwrap();
+        trial::write_state(&place, &State::new("waiting", "1.8.1-rc.1", WAITING_TEXT));
+        let other = if update_channel() == UpdateChannel::Stable {
+            UpdateChannel::Beta
+        } else {
+            UpdateChannel::Stable
+        };
+        wait_and_swap(&place, "1.8.1-rc.1", false, other).unwrap();
+        assert_eq!(trial::read_state(&place).state, "idle");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn the_program_comes_out_of_the_package_whichever_slash_it_has() {
@@ -1157,5 +1253,56 @@ mod tests {
         std::os::unix::fs::symlink(&marker, &link).unwrap();
         assert_eq!(kind_in(&link), None);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_packaged_install_retires_an_unwatched_trial_but_unknown_owner_keeps_the_backup() {
+        let root = std::env::temp_dir().join(format!("nd-retire-{}", uuid::Uuid::new_v4()));
+        let place = Place {
+            bin: root.join("bin").join(disk::PROGRAM),
+            units: root.join("units"),
+            data: root.join("data"),
+        };
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(&place.units).unwrap();
+        fs::write(&place.bin, "new").unwrap();
+        trial::fresh_stage(&place).unwrap();
+        fs::write(place.old_bin(), "old").unwrap();
+        trial::write_trial(&place, &trial(0, None)).unwrap();
+        trial::write_state(&place, &State::new("updating", "1.7.2", ""));
+        // Unknown owner refuses to stand down and keeps the backup.
+        assert!(watcher::stand_down_with(&place, false).is_err());
+        assert!(place.old_bin().is_file());
+        // Not packaged: retire_trial_in leaves the trial alone.
+        retire_trial_in(&place, false).unwrap();
+        assert!(trial::read_trial(&place).unwrap().is_some());
+        // Packaged without an installed verifier: trial and stage are retired.
+        retire_trial_in(&place, true).unwrap();
+        assert!(trial::read_trial(&place).unwrap().is_none());
+        assert!(!place.stage().exists());
+        assert_eq!(trial::read_state(&place).state, "idle");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_packaged_install_clears_an_interrupted_download_without_a_trial() {
+        let root = std::env::temp_dir().join(format!("nd-interrupted-{}", uuid::Uuid::new_v4()));
+        let place = Place {
+            bin: root.join("bin").join(disk::PROGRAM),
+            units: root.join("units"),
+            data: root.join("data"),
+        };
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(&place.units).unwrap();
+        fs::write(&place.bin, "old").unwrap();
+        trial::fresh_stage(&place).unwrap();
+        fs::write(place.new_bin(), "new").unwrap();
+        trial::write_state(&place, &State::new("waiting", "1.7.2", WAITING_TEXT));
+        retire_trial_in(&place, true).unwrap();
+        assert!(!place.stage().exists());
+        assert_eq!(trial::read_state(&place).state, "idle");
+        fs::remove_dir_all(&root).unwrap();
     }
 }

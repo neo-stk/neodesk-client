@@ -62,4 +62,13 @@ for release, program in (("good", None), ("broken", "broken"), ("mute", "mute"))
     latest = work / "releases" / release / "latest/download"
     latest.mkdir(parents=True)
     (latest / "neodesk-desktop-releases.json").write_text(json.dumps([{"tag_name": tag, "prerelease": False, "draft": False}]))
+# The same package, listed as a prerelease only.
+beta = work / "releases/beta"
+(beta / "latest/download").mkdir(parents=True)
+if system == "windows":
+    shutil.copytree(work / "releases/good/download", beta / "download")
+else:
+    (beta / "download").symlink_to("../good/download")
+(beta / "latest/download/neodesk-desktop-releases.json").write_text(
+    json.dumps([{"tag_name": tag, "prerelease": True, "draft": False}]))
 print("releases:", ", ".join(p.name for p in (work / "releases").iterdir()))

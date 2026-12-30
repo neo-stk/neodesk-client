@@ -716,10 +716,27 @@ def read_only(c):
     c.ends(c.world.old, "cannot_update", reason="read-only /usr")
 
 
-def deb(c):
+def copy_deb(c):
     file = f"neodesk-headless_{c.world.old}_{'amd64' if os.uname().machine == 'x86_64' else 'arm64'}.deb"
     sh("docker", "cp", f"{c.world.work}/packages/{file}", f"{c.name}:/p.deb")
+
+
+def deb(c):
+    copy_deb(c)
     c("export DEBIAN_FRONTEND=noninteractive; dpkg -i --force-depends /p.deb 2>&1")
+
+
+@case("deb-that-fails-to-unpack")
+def deb_fails(c):
+    """The portable program stays, so it has to go on updating itself."""
+    copy_deb(c)
+    units = "/usr/lib/systemd/system"
+    c(f"mount -t tmpfs -o size=4k tmpfs {units}")
+    c("! dpkg --unpack /p.deb")
+    c(f"umount {units} && systemctl daemon-reload")
+    assert c("cat /etc/neodesk/install-kind") == "portable"
+    c.policy("Y")
+    c.ends(c.world.new)
 
 
 @case("deb-over-portable")
@@ -740,6 +757,108 @@ def deb_over(c):
     assert not mine, f"a deb looked for releases: {mine}"
     c.joined_since_now()
     c.say("policy on, two looks due: no self-update, still joined")
+
+
+@case("stable-before-the-swap", "beta")
+def stable_before_swap(c):
+    c.settings(stop_at="watched", every=600)
+    c("neodesk --option update-channel beta")
+    c.policy("Y")
+    c.stopped_at("watched")
+    c("neodesk --option update-channel stable")
+    since = time.time()
+    c.settings(every=600)
+    c.wait("a fresh release check", lambda: any(a["path"].endswith("releases.json")
+                                               for a in c.looked_for_releases(since)), 30)
+    assert c.version() == c.world.old and c.state()["state"] == "idle"
+    assert c(f"[ ! -e {DATA}/trial.json ] && [ ! -e {STAGE} ] && echo y")
+
+
+@case("deb-before-the-swap")
+def deb_before_swap(c):
+    """The pre-install step must already own the program before unpack."""
+    c.settings(stop_at="watched")
+    c.policy("Y")
+    c.stopped_at("watched")
+    copy_deb(c)
+    c("dpkg --unpack /p.deb")
+    assert c("cat /etc/neodesk/install-kind") == "deb"
+    c.settings()
+    c.wait("the pending swap is cancelled", lambda: c(f"[ ! -e {DATA}/trial.json ] && [ ! -e {STAGE} ] && echo y"))
+    assert c.version() == c.world.old
+    c("dpkg --configure --force-depends neodesk-headless")
+
+
+@case("remove-with-a-stopped-verifier")
+def remove_with_verifier(c):
+    c.settings(settle=600, total=600)
+    c.policy("Y")
+    c.wait("a trial", lambda: c.running() == c.world.new)
+    c(f"systemctl stop {WATCHER}")
+    deb(c)
+    c("dpkg --remove neodesk-headless")
+    c.power_loss()
+    assert c(f"systemctl show {WATCHER} -p LoadState --value") == "not-found"
+    assert c(f"[ ! -e /etc/systemd/system/multi-user.target.wants/{WATCHER}.service ] && echo y")
+
+
+@case("deb-while-waiting")
+def deb_waiting(c):
+    """Stop with a staged download before the trial exists."""
+    c.settings(first=12)
+    c("systemctl restart neodesk")
+    c.wait("the server hears from it", c.server_took_it)
+    c.world.console("POST", "/api/automation/commands", {
+        "device_id": c.id, "command_type": "shell", "payload": "touch /tmp/began; sleep 60"})
+    c.wait("a task is open", lambda: c("ls /tmp/began"))
+    c.policy("Y")
+    c.wait("the update waits", lambda: c.state()["state"] == "waiting", 35)
+    c("systemctl stop neodesk")
+    assert c(f"[ -f {STAGE}/new/neodesk ] && [ ! -e {DATA}/trial.json ] && echo y")
+    deb(c)
+    c.wait("the interrupted download is gone", lambda: c.state()["state"] == "idle"
+           and c(f"[ ! -e {STAGE} ] && echo y"))
+    assert c.running() == c.world.old
+
+
+@case("deb-over-previous-units")
+def deb_previous_units(c):
+    units = ("neodesk.service", "neodesk-isolation.service")
+    c("sed -i '1,2d' /etc/systemd/system/neodesk.service")
+    c("""cat > /etc/systemd/system/neodesk-isolation.service <<'EOF'
+# NeoDesk's isolation at boot: while the device's IT isolates this
+# computer, the service saves its nftables rules to the script below on
+# every change and removes it on the release. This unit loads them before
+# any network interface comes up; the service takes over once it runs.
+#
+# The folder and the script are root's alone (another account on the host,
+# such as the NeoDesk server's, can't put a script there); the unit loads
+# nothing when either is a link, isn't root's or can be written by anyone
+# else. It runs after nftables.service and firewalld.service, whose start
+# flushes the ruleset.
+[Unit]
+Description=NeoDesk Headless isolation before the network
+Documentation=https://neode.sk/docs/console/servers-without-a-desktop
+DefaultDependencies=no
+Before=network-pre.target
+Wants=network-pre.target
+After=local-fs.target nftables.service firewalld.service
+ConditionPathExists=/var/lib/neodesk-isolation/isolation.nft
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'd=/var/lib/neodesk-isolation; f=$$d/isolation.nft; for p in $$d $$f; do if [ -L "$$p" ] || [ "$$(stat -c %%u "$$p")" != 0 ] || [ $$(( 0$$(stat -c %%a "$$p") & 022 )) -ne 0 ]; then echo "$$p is not root-only: the isolation is not loaded" >&2; exit 1; fi; done; [ -d "$$d" ] && [ -f "$$f" ] || exit 1; exec nft -f "$$f"'
+
+[Install]
+WantedBy=sysinit.target
+EOF""")
+    deb(c)
+    for unit in units:
+        assert c(f"systemctl show {unit} -p FragmentPath --value") == f"/usr/lib/systemd/system/{unit}"
+    c("cp /usr/lib/systemd/system/neodesk.service /etc/systemd/system/ && "
+      "echo '# local edit' >> /etc/systemd/system/neodesk.service")
+    deb(c)
+    assert c("tail -1 /etc/systemd/system/neodesk.service") == "# local edit"
 
 
 @case("deb-in-the-trial")

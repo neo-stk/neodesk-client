@@ -104,6 +104,64 @@ Description: NeoDesk Headless, remote shell and files for servers
  server from the command line and takes terminal and file sessions from
  the web console.
 EOF
+# Claim a portable install before unpack, under the same short lock as
+# the swap and rollback. Never wait for a session to end. The portable marker
+# is kept until the package is set up: when unpacking fails, the portable
+# program is still the installed one and has to go on updating itself. dpkg
+# calls the deb's postrm then; rpm calls nothing, so the rpm's description
+# says how to put the marker back.
+cat > "$WORK/take-over" <<'EOF'
+if [ -f /etc/neodesk/install-kind ] &&
+   [ "$(cat /etc/neodesk/install-kind 2>/dev/null)" = portable ]; then
+  install -d -m 0700 /var/lib/neodesk-update || exit 1
+  old_umask=$(umask)
+  umask 077
+  exec 9>>/var/lib/neodesk-update/takeover.lock || exit 1
+  umask "$old_umask"
+  flock -x 9 || exit 1
+  cp -p /etc/neodesk/install-kind /etc/neodesk/install-kind.portable || exit 1
+  marker=$(mktemp /etc/neodesk/install-kind.XXXXXX) || exit 1
+  echo "$kind" > "$marker" && chmod 0644 "$marker" &&
+    mv -f "$marker" /etc/neodesk/install-kind || exit 1
+fi
+EOF
+{
+  echo '#!/bin/sh'; echo 'set -e'
+  # Not on abort-upgrade, which follows a failed unpack
+  echo 'case "$1" in install|upgrade) ;; *) exit 0 ;; esac'
+  echo 'kind=deb'; cat "$WORK/take-over"
+} > "$DEB/DEBIAN/preinst"
+chmod 0755 "$DEB/DEBIAN/preinst"
+# Retire the portable verifier even when it was stopped during the trial.
+cat > "$WORK/retire-verifier" <<'EOF'
+if [ -e /etc/systemd/system/neodesk-update-verify.service ] ||
+   [ -L /etc/systemd/system/multi-user.target.wants/neodesk-update-verify.service ]; then
+  systemctl disable --now neodesk-update-verify.service >/dev/null 2>&1 || :
+  rm -f /etc/systemd/system/multi-user.target.wants/neodesk-update-verify.service \
+        /etc/systemd/system/neodesk-update-verify.service
+fi
+EOF
+# Only byte-identical stock units may give way to the package's in /usr/lib.
+# Earlier releases shipped units without the update header or the shared-desktop
+# isolation wording.
+cat > "$WORK/stock-units" <<'EOF'
+for u in neodesk.service neodesk-isolation.service; do
+  file="/etc/systemd/system/$u"
+  [ -f "$file" ] || continue
+  if cmp -s "$file" "/usr/lib/systemd/system/$u"; then
+    rm -f "$file"
+    continue
+  fi
+  sum="$(sha256sum < "$file" 2>/dev/null | cut -d' ' -f1)"
+  case "$u:$sum" in
+    neodesk.service:142f6b3a69705b14c83e0940bdbfcfab8d7477e218bdf36d8c8ef5dbf0e456cd|\
+    neodesk-isolation.service:0e42da7e76eee3132d8de2fc0d00fe3e432aa8fc89103a51e8ae9a3af311ad03|\
+    neodesk-isolation.service:5d910306b88c71d72f19d033eaa6a7ea9e3866a6fd4fcc6c446230b9d46c86de)
+      rm -f "$file"
+      ;;
+  esac
+done
+EOF
 cat > "$DEB/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
@@ -130,16 +188,15 @@ if [ "$1" = configure ]; then
   mkdir -p -m 0755 /etc/neodesk
   echo deb > /etc/neodesk/install-kind
   chmod 0644 /etc/neodesk/install-kind
+  rm -f /etc/neodesk/install-kind.portable
+EOF
+cat "$WORK/retire-verifier" >> "$DEB/DEBIAN/postinst"
+cat >> "$DEB/DEBIAN/postinst" <<'EOF'
 fi
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
-  # A portable install leaves its units in /etc/systemd/system, which shadow
-  # the package's in /usr/lib. Drop a leftover copy that is unchanged from
-  # ours so the package's unit wins; keep one the admin edited.
-  for u in neodesk.service neodesk-isolation.service; do
-    if [ -f "/etc/systemd/system/$u" ] && cmp -s "/etc/systemd/system/$u" "/usr/lib/systemd/system/$u"; then
-      rm -f "/etc/systemd/system/$u"
-    fi
-  done
+EOF
+cat "$WORK/stock-units" >> "$DEB/DEBIAN/postinst"
+cat >> "$DEB/DEBIAN/postinst" <<'EOF'
   systemctl daemon-reload >/dev/null 2>&1 || :
   systemctl enable neodesk neodesk-isolation >/dev/null 2>&1 || :
   systemctl restart neodesk >/dev/null 2>&1 || :
@@ -148,6 +205,11 @@ EOF
 cat > "$DEB/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
+if [ "$1" = remove ]; then
+EOF
+cat "$WORK/retire-verifier" >> "$DEB/DEBIAN/prerm"
+cat >> "$DEB/DEBIAN/prerm" <<'EOF'
+fi
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
   systemctl stop neodesk >/dev/null 2>&1 || :
   /usr/bin/neodesk --lift-resource-rules || :
@@ -158,6 +220,15 @@ cat > "$DEB/DEBIAN/postrm" <<'EOF'
 #!/bin/sh
 set -e
 if [ -d /run/systemd/system ]; then systemctl daemon-reload >/dev/null 2>&1 || :; fi
+case "$1" in
+  abort-install|abort-upgrade)
+    # Unpacking failed and dpkg put the portable program back
+    if [ -f /etc/neodesk/install-kind.portable ]; then
+      mv -f /etc/neodesk/install-kind.portable /etc/neodesk/install-kind
+    fi
+    ;;
+  remove|purge) rm -f /etc/neodesk/install-kind.portable ;;
+esac
 if [ "$1" = remove ] || [ "$1" = purge ]; then
   # Lift the isolation when no NeoDesk product is left, so the computer gets
   # its network back at once and after a restart. This runs only when neither
@@ -175,11 +246,11 @@ if [ "$1" = remove ] || [ "$1" = purge ]; then
     [ -d /run/systemd/system ] && systemctl daemon-reload >/dev/null 2>&1 || true
   fi
 fi
-if [ "$1" = purge ]; then
+if [ "$1" = purge ] && [ "$(cat /etc/neodesk/install-kind 2>/dev/null)" = deb ]; then
+  # A later purge can run after a portable install has taken over both files.
   # Delete the install file only when it is Headless's own (no product=desktop
   # line); a Desktop file this computer carried before or after is left alone
-  # (the packages conflict but can follow each other). install-kind is
-  # Headless's self-update marker and always goes.
+  # (the packages conflict but can follow each other).
   if ! grep -qi '^product=desktop$' /etc/neodesk/neodesk-install.txt 2>/dev/null; then
     rm -f /etc/neodesk/neodesk-install.txt
   fi
@@ -209,6 +280,11 @@ Conflicts: neodesk
 The NeoDesk service for computers without a desktop. It joins a NeoDesk
 server from the command line and takes terminal and file sessions from
 the web console.
+
+If this package fails to unpack over a portable install, the portable
+program stays but no longer updates itself. Install the package again, or
+go back to the portable updates with:
+mv /etc/neodesk/install-kind.portable /etc/neodesk/install-kind
 %install
 mkdir -p %{buildroot}
 cp -a $RPM/root/. %{buildroot}/
@@ -218,6 +294,7 @@ cp -a $RPM/root/. %{buildroot}/
 /usr/lib/systemd/system/neodesk.service
 /usr/lib/systemd/system/neodesk-isolation.service
 EOF
+  { echo '%pre'; echo 'kind=rpm'; cat "$WORK/take-over"; } >> "$RPM/SPECS/neodesk-headless.spec"
   cat >> "$RPM/SPECS/neodesk-headless.spec" <<'EOF'
 %post
 # One copy of packaging/restore-system-folders.sh (GHSA-fj22-xvv8-4863),
@@ -242,18 +319,19 @@ neodesk_restore_system_folders
 mkdir -p -m 0755 /etc/neodesk
 echo rpm > /etc/neodesk/install-kind
 chmod 0644 /etc/neodesk/install-kind
-# Drop a portable install's leftover units when unchanged from ours, so the
-# package's units in /usr/lib win; keep ones the admin edited.
-for u in neodesk.service neodesk-isolation.service; do
-  if [ -f "/etc/systemd/system/$u" ] && cmp -s "/etc/systemd/system/$u" "/usr/lib/systemd/system/$u"; then
-    rm -f "/etc/systemd/system/$u"
-  fi
-done
+rm -f /etc/neodesk/install-kind.portable
+EOF
+  cat "$WORK/retire-verifier" >> "$RPM/SPECS/neodesk-headless.spec"
+  cat "$WORK/stock-units" >> "$RPM/SPECS/neodesk-headless.spec"
+  cat >> "$RPM/SPECS/neodesk-headless.spec" <<'EOF'
 systemctl daemon-reload >/dev/null 2>&1 || :
 systemctl enable neodesk neodesk-isolation >/dev/null 2>&1 || :
 systemctl restart neodesk >/dev/null 2>&1 || :
 %preun
 if [ $1 -eq 0 ]; then
+EOF
+  cat "$WORK/retire-verifier" >> "$RPM/SPECS/neodesk-headless.spec"
+  cat >> "$RPM/SPECS/neodesk-headless.spec" <<'EOF'
   systemctl stop neodesk >/dev/null 2>&1 || :
   /usr/bin/neodesk --lift-resource-rules || :
   systemctl disable neodesk neodesk-isolation >/dev/null 2>&1 || :
@@ -261,7 +339,9 @@ fi
 %postun
 systemctl daemon-reload >/dev/null 2>&1 || :
 if [ $1 -eq 0 ]; then
-  rm -f /etc/neodesk/install-kind
+  if [ "$(cat /etc/neodesk/install-kind 2>/dev/null)" = rpm ]; then
+    rm -f /etc/neodesk/install-kind
+  fi
   # Lift the isolation when no NeoDesk product is left, so the computer gets
   # its network back at once and after a restart. This runs only when neither
   # binary is present (Headless and Desktop share the table and the boot

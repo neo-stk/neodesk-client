@@ -190,3 +190,63 @@ pub(crate) fn lock(place: &Place) -> ResultType<Option<Lock>> {
     }
     Err(err.into())
 }
+
+/// The package pre-install scripts take this same short lock before
+/// claiming the installation. The trial lock can be held for hours.
+pub(crate) fn install_lock(place: &Place) -> ResultType<Lock> {
+    use std::os::fd::AsRawFd;
+    private_dir(&place.data)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(hbb_common::libc::O_NOFOLLOW)
+        .open(place.takeover_lock_file())?;
+    if unsafe { hbb_common::libc::flock(file.as_raw_fd(), hbb_common::libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(Lock(file))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+
+    #[test]
+    fn install_lock_serializes_in_private_dir_and_refuses_symlinks() {
+        let root = std::env::temp_dir().join(format!("nd-takeover-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let place = Place {
+            bin: root.join(PROGRAM),
+            units: root.join("units"),
+            data: root.join("update"),
+        };
+        let guard = install_lock(&place).unwrap();
+        assert_eq!(fs::metadata(&place.data).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(place.takeover_lock_file()).unwrap().mode() & 0o777,
+            0o600
+        );
+        // A second opener cannot take an exclusive flock while guard is held.
+        let other = fs::File::open(place.takeover_lock_file()).unwrap();
+        let flags = hbb_common::libc::LOCK_EX | hbb_common::libc::LOCK_NB;
+        assert_ne!(unsafe { hbb_common::libc::flock(other.as_raw_fd(), flags) }, 0);
+        drop(guard);
+        // A process that another test starts has a copy of the lock until its exec
+        let free = (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            unsafe { hbb_common::libc::flock(other.as_raw_fd(), flags) == 0 }
+        });
+        assert!(free, "the lock outlives its guard");
+        drop(other);
+        // Symlink at takeover.lock is refused via O_NOFOLLOW.
+        let decoy = root.join("decoy");
+        fs::write(&decoy, "").unwrap();
+        fs::remove_file(place.takeover_lock_file()).unwrap();
+        std::os::unix::fs::symlink(&decoy, place.takeover_lock_file()).unwrap();
+        assert!(install_lock(&place).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
