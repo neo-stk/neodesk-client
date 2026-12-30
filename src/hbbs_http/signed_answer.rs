@@ -25,6 +25,7 @@ pub enum Kind {
     ResourcePolicy,
     DevicePolicy,
     RecordingRule,
+    DlpPolicies,
     UnattendedCaller,
     SessionCaller,
     ShellCaller,
@@ -38,6 +39,7 @@ impl Kind {
             Kind::ResourcePolicy => "resource-policy",
             Kind::DevicePolicy => "device-policy",
             Kind::RecordingRule => "recording-rule",
+            Kind::DlpPolicies => "dlp-policies",
             Kind::UnattendedCaller => "unattended-caller",
             Kind::SessionCaller => "session-caller",
             Kind::ShellCaller => "shell-caller",
@@ -229,6 +231,7 @@ mod tests {
             Kind::ResourcePolicy,
             Kind::DevicePolicy,
             Kind::RecordingRule,
+            Kind::DlpPolicies,
             Kind::UnattendedCaller,
             Kind::SessionCaller,
             Kind::ShellCaller,
@@ -291,7 +294,7 @@ mod tests {
         let device_id = v["device_id"].as_str().unwrap();
         let nonce = b64(&v, "nonce");
         let at = v["signed_at"].as_u64().unwrap();
-        assert_eq!(v["answers"].as_array().unwrap().len(), 8);
+        assert_eq!(v["answers"].as_array().unwrap().len(), 9);
         for a in v["answers"].as_array().unwrap() {
             let kind = kind_of(a["kind"].as_str().unwrap());
             let request = a["request"].as_str().unwrap().as_bytes();

@@ -60,6 +60,13 @@
       "status": 200,
       "body": "{\"device_id\":\"123456789\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\",\"recheck\":true}",
       "signature": "AszmJGAh0iUdjRA/W9Zp3o0YX2aAgjXnWEa83WzftUZZE5YpzQLuzfrvlZN2szgY1EF2TVLgKhKHkXQ8Ex1UCQ=="
+    },
+    {
+      "kind": "dlp-policies",
+      "request": "",
+      "status": 200,
+      "body": "[{\"id\":1,\"name\":\"Büro 3\",\"policy_type\":\"file\",\"action\":\"block\",\"scope\":\"123456789\",\"rules\":[{\"type\":\"exe\",\"action\":\"block\"}]}]",
+      "signature": "RCczHT0weD5S7XoJKkjjvrc2NQmn7shwT5WZhCNdXPt1DjWt8+snvgZksdl9SfIwZNfS7IL5t9p0SHHjw3cbAA=="
     }
   ]
 }

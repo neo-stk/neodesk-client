@@ -66,15 +66,59 @@ pub fn queue_event(event_type: &str, action: &str, details: Value) {
     }
 }
 
+/// Remembers that the kept copy was found damaged, so it is reported once and
+/// not on every send; a good read clears it.
+static KEPT_DAMAGE_REPORTED: Mutex<bool> = Mutex::new(false);
+
 /// Loads the kept copy into the enforcement's cache at start, so the rules hold
-/// offline and across a restart before the first fetch of this run.
+/// offline and across a restart before the first fetch of this run. A missing
+/// copy is "no policy kept since the join" — transfers behave as today. A copy
+/// that is there but can't be read or doesn't parse is **damaged**: it is
+/// reported and the cache keeps whatever it already holds, never read as "no
+/// rules".
 pub fn load_kept() {
-    let Some(text) = std::fs::read_to_string(dataprotection::kept_path()).ok() else {
-        return;
-    };
-    if let Ok(answer) = serde_json::from_str::<Value>(&text) {
-        let parsed = dataprotection::parse(&answer);
-        dataprotection::set_file_policies(parsed.file_policies);
+    match kept_outcome(std::fs::read_to_string(dataprotection::kept_path())) {
+        KeptOutcome::Load(answer) => {
+            dataprotection::set_file_policies(dataprotection::parse(&answer).file_policies);
+            *KEPT_DAMAGE_REPORTED.lock().unwrap() = false;
+        }
+        KeptOutcome::Absent => {}
+        KeptOutcome::Damaged(why) => report_kept_damage(&why),
+    }
+}
+
+/// What a read of the kept copy means.
+enum KeptOutcome {
+    /// A good copy: apply its policies (an empty list is a real "no rules").
+    Load(Value),
+    /// No copy yet — nothing kept since the join.
+    Absent,
+    /// There but damaged (unreadable or not JSON): report, keep the cache.
+    Damaged(String),
+}
+
+fn kept_outcome(read: std::io::Result<String>) -> KeptOutcome {
+    match read {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(answer) => KeptOutcome::Load(answer),
+            Err(err) => KeptOutcome::Damaged(format!("doesn't parse: {err}")),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => KeptOutcome::Absent,
+        Err(err) => KeptOutcome::Damaged(format!("can't be read: {err}")),
+    }
+}
+
+/// Reports a kept copy that is there but damaged, once until a good read. The
+/// cache keeps its last rules, so a damaged copy never switches enforcement
+/// off; an administrator sees a computer that lost its rules file.
+fn report_kept_damage(why: &str) {
+    if !std::mem::replace(&mut *KEPT_DAMAGE_REPORTED.lock().unwrap(), true) {
+        hbb_common::log::warn!("[dataprotection] the kept copy {why}; keeping the last rules");
+        queue_event(
+            "policy_cache_unreadable",
+            "log",
+            json!({ "reason": "kept_copy_unreadable" }),
+        );
     }
 }
 
@@ -109,8 +153,10 @@ pub async fn sync() {
 }
 
 async fn fetch_and_apply(base: &str, device_id: &str, token: &str) {
-    let Some(text) = read_policies(base, device_id, token).await else {
-        // Unreachable or not the server's answer: keep the last rules in force.
+    let Some(text) = read_policies(base, token).await else {
+        // Unsigned, badly signed, replayed, foreign or unreachable: keep the
+        // last rules in force, never switch enforcement off on an unsigned
+        // answer.
         return;
     };
     let Ok(answer) = serde_json::from_str::<Value>(&text) else {
@@ -128,24 +174,53 @@ async fn fetch_and_apply(base: &str, device_id: &str, token: &str) {
     report_support(base, device_id, token, &parsed.support).await;
 }
 
-async fn read_policies(base: &str, device_id: &str, token: &str) -> Option<String> {
-    let url = format!("{base}/api/nd/dlp-policies");
-    let client = http_client(&url).await?;
-    let resp = client
-        .get(&url)
-        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-        .header("X-Device-Id", device_id)
-        .timeout(TIMEOUT)
-        .send()
-        .await
-        .map_err(|err| hbb_common::log::debug!("[dataprotection] policies skipped: {err}"))
-        .ok()?;
-    if !resp.status().is_success() || reqwest::Url::parse(&url).ok().as_ref() != Some(resp.url()) {
-        hbb_common::log::debug!("[dataprotection] policies HTTP {}", resp.status());
-        return None;
-    }
-    resp.text().await.ok()
+/// Reads the policies sealed and signed the same way `resource_policy` reads
+/// its rules (#1297): the answer is authenticated by the server's seal before
+/// it is acted on. Only a signed answer is taken; there is no unsigned
+/// fallback, since no released app reads these rules yet.
+async fn read_policies(base: &str, token: &str) -> Option<String> {
+    use super::signed_answer::{self, Kind};
+    let (_, nonce_text) = signed_answer::nonce();
+    let url = format!("{base}/api/nd/dlp-policies?nonce={nonce_text}");
+    policy_read_outcome(
+        super::sealed_rule::read(Kind::DlpPolicies, &url, "GET", None, token, TIMEOUT).await,
+    )
 }
+
+/// What to do with a sealed DLP read. Only a signed `2xx` answer is acted on;
+/// everything else keeps the rules already in force. The four ways an answer
+/// can fail all land here as "no answer": the server doesn't seal these
+/// (`Unsealed`), a badly signed, replayed or foreign answer (the seal won't
+/// open, so the read holds), and an unreachable server. An empty list counts
+/// only on a signed answer.
+fn policy_read_outcome(read: super::sealed_rule::Read) -> Option<String> {
+    use super::sealed_rule::Read;
+    match read {
+        Read::Opened { status, body } if (200..300).contains(&status) => {
+            *UNSEALED_REPORTED.lock().unwrap() = false;
+            Some(body)
+        }
+        Read::Opened { status, .. } => {
+            hbb_common::log::debug!("[dataprotection] policies HTTP {status}");
+            None
+        }
+        // The server doesn't seal these rules: keep the last copy, never read
+        // them unsigned, and say so once (a held bad/replayed/foreign answer is
+        // already logged by sealed_rule; an unreachable server is normal).
+        Read::Unsealed => {
+            if !std::mem::replace(&mut *UNSEALED_REPORTED.lock().unwrap(), true) {
+                hbb_common::log::warn!(
+                    "[dataprotection] the server doesn't sign the data protection rules; keeping the last copy"
+                );
+            }
+            None
+        }
+        Read::Hold | Read::Unreachable => None,
+    }
+}
+
+/// Reports once that the server left the rules unsigned, until a signed read.
+static UNSEALED_REPORTED: Mutex<bool> = Mutex::new(false);
 
 /// Reports which types this device can apply, so the page can show a type as
 /// unsupported instead of looking applied. Sent only when there is something to
@@ -168,7 +243,10 @@ async fn report_support(base: &str, device_id: &str, token: &str, support: &[dat
 }
 
 /// Sends the queued events to POST /api/nd/dlp-events, oldest first, keeping
-/// what it couldn't send for the next tick.
+/// what it couldn't send for the next tick. Each event is sealed the same way
+/// resource-policy's reports are (#1297): sealed when the server seals these
+/// calls, else over https. The events carry no file name, so the seal is for
+/// privacy on the wire, not a signature the device acts on.
 async fn flush_events(base: &str, device_id: &str, token: &str) {
     let events: Vec<Value> = {
         let Ok(mut q) = QUEUE.lock() else { return };
@@ -177,35 +255,53 @@ async fn flush_events(base: &str, device_id: &str, token: &str) {
         }
         std::mem::take(&mut *q)
     };
-    let url = format!("{base}/api/nd/dlp-events");
-    let Some(client) = http_client(&url).await else {
-        requeue(events);
-        return;
-    };
     let mut sent = 0usize;
     for event in &events {
-        let mut body = event.clone();
-        if let Value::Object(ref mut map) = body {
-            map.insert("device_id".into(), json!(device_id));
-        }
-        let ok = client
-            .post(&url)
-            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-            .header("X-Device-Id", device_id)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body.to_string())
-            .timeout(TIMEOUT)
-            .send()
-            .await
-            .map(|resp| resp.status().is_success())
-            .unwrap_or(false);
-        if !ok {
+        if send_event(base, device_id, token, event).await {
+            sent += 1;
+        } else {
             // Keep this one and the rest for the next tick, in order.
             requeue(events[sent..].to_vec());
             return;
         }
-        sent += 1;
     }
+}
+
+/// Sends one event, sealed when the server seals these calls, else over https.
+async fn send_event(base: &str, device_id: &str, token: &str, event: &Value) -> bool {
+    use super::signed_answer::Kind;
+    let url = format!("{base}/api/nd/dlp-events");
+    let body = event.to_string();
+    match super::sealed_rule::read(Kind::DlpPolicies, &url, "POST", Some(body.clone()), token, TIMEOUT)
+        .await
+    {
+        super::sealed_rule::Read::Opened { status, .. } if (200..300).contains(&status) => true,
+        super::sealed_rule::Read::Opened { status, .. } => {
+            hbb_common::log::debug!("[dataprotection] event HTTP {status}");
+            false
+        }
+        // Held or unreachable: keep the event for the next tick.
+        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => false,
+        // The server doesn't seal these: send it over https as before.
+        super::sealed_rule::Read::Unsealed => event_over_https(&url, device_id, token, &body).await,
+    }
+}
+
+async fn event_over_https(url: &str, device_id: &str, token: &str, body: &str) -> bool {
+    let Some(client) = http_client(url).await else {
+        return false;
+    };
+    client
+        .post(url)
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("X-Device-Id", device_id)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body.to_owned())
+        .timeout(TIMEOUT)
+        .send()
+        .await
+        .map(|resp| resp.status().is_success())
+        .unwrap_or(false)
 }
 
 fn requeue(mut events: Vec<Value>) {
@@ -253,5 +349,61 @@ mod tests {
         assert_eq!(q[0]["event_source"], "file");
         assert_eq!(q[0]["action"], "block");
         assert!(q[0].get("file_name").is_none() && q[0]["details"].get("name").is_none());
+    }
+
+    /// The four ways a policy answer can be wrong are all taken for "no answer",
+    /// so the rules already in force are kept. Only a signed 2xx answer is
+    /// acted on, and then an empty list is a real "no rules". Mirrors how
+    /// resource-policy reads its rules, minus the unsigned fallback.
+    #[test]
+    fn only_a_signed_answer_is_acted_on() {
+        use super::super::sealed_rule::Read;
+        let opened = |status, body: &str| Read::Opened { status, body: body.to_owned() };
+        // A signed 2xx answer is acted on, an empty list included.
+        assert_eq!(policy_read_outcome(opened(200, "[{\"policy_type\":\"file_transfer\"}]")).as_deref(),
+            Some("[{\"policy_type\":\"file_transfer\"}]"));
+        assert_eq!(policy_read_outcome(opened(200, "[]")).as_deref(), Some("[]"));
+        // A signed non-2xx answer (e.g. the device was removed) keeps the rules.
+        assert_eq!(policy_read_outcome(opened(403, "")), None);
+        // unsigned (the server doesn't seal these) -> keep.
+        assert_eq!(policy_read_outcome(Read::Unsealed), None);
+        // badly signed, replayed or foreign: the seal won't open, so the read
+        // holds -> keep.
+        assert_eq!(policy_read_outcome(Read::Hold), None);
+        // an unreachable server -> keep.
+        assert_eq!(policy_read_outcome(Read::Unreachable), None);
+    }
+
+    /// The kept copy: a good one loads (an empty list is a real "no rules"); a
+    /// missing one is nothing kept yet; one that is there but damaged or
+    /// unreadable is reported and never taken for "no rules".
+    #[test]
+    fn a_damaged_kept_copy_is_reported_not_taken_for_no_rules() {
+        use std::io::{Error, ErrorKind};
+        assert!(matches!(kept_outcome(Ok("[]".into())), KeptOutcome::Load(_)));
+        assert!(matches!(
+            kept_outcome(Ok("[{\"policy_type\":\"file_transfer\"}]".into())),
+            KeptOutcome::Load(_)
+        ));
+        assert!(matches!(
+            kept_outcome(Err(Error::from(ErrorKind::NotFound))),
+            KeptOutcome::Absent
+        ));
+        // There but can't be read, or there but not JSON: damaged, reported.
+        assert!(matches!(
+            kept_outcome(Err(Error::from(ErrorKind::PermissionDenied))),
+            KeptOutcome::Damaged(_)
+        ));
+        assert!(matches!(kept_outcome(Ok("not json".into())), KeptOutcome::Damaged(_)));
+
+        // The report is queued once and carries no file name.
+        let _ = take_queued_for_test();
+        *KEPT_DAMAGE_REPORTED.lock().unwrap() = false;
+        report_kept_damage("doesn't parse");
+        report_kept_damage("doesn't parse");
+        let events = take_queued_for_test();
+        assert_eq!(events.len(), 1, "reported once: {events:?}");
+        assert_eq!(events[0]["event_source"], "file");
+        assert!(events[0]["details"].get("name").is_none());
     }
 }
