@@ -80,8 +80,26 @@ hours, and a command sent again gets that result.
   the service starts its own program in the session at the screen, as the
   person, which calls macOS's `SACLockScreenImmediate`, and reads
   `CGSSessionScreenIsLocked` afterwards. The result
-  is `done` only when every session is locked, else `failed` with how many
-  were.
+  is `done` only when every session is locked. It is `failed` with the code
+  `failed` and how many were locked when one is known to be open, and with
+  the code `lock_unconfirmed` ("not known") when none is known to be open
+  but the desktop doesn't say whether it locked. Only Linux sends that one.
+- Whether a Linux screen is locked (`linux_lock.rs`): Xfce's locker and
+  light-locker never set `LockedHint`, so for every session without it the
+  running locker is asked `GetActive` over the session bus. The client
+  starts its own program for that (`--nd-lock-probe`) as the session's
+  account, with the uid from logind and no other group; it prints `locked`,
+  `open` or `unknown` and is ended after 5 seconds. An `unknown` is asked
+  once more a second later.
+  - Locked: any screen saver name on the bus says active.
+  - Open: none does, and a running locker says not active, under its own
+    name (Xfce, GNOME, KDE, Cinnamon, MATE) or under
+    `org.freedesktop.ScreenSaver` when the process that has that name is a
+    known locker.
+  - Not known: everything else, such as no locker, no answer in time, or a
+    service that only keeps the screen awake. Also an account with several
+    graphical sessions: they share one bus, so an answer there doesn't say
+    which session it is about.
 - The message window (Windows): `WTSSendMessageW` from the service into
   the signed-in session, on top, with one OK button, the title and the
   text as plain text, "From your IT" with the organization's name above
