@@ -132,6 +132,15 @@ EOF
   echo 'kind=deb'; cat "$WORK/take-over"
 } > "$DEB/DEBIAN/preinst"
 chmod 0755 "$DEB/DEBIAN/preinst"
+# Retire the portable verifier even when it was stopped during the trial.
+cat > "$WORK/retire-verifier" <<'EOF'
+if [ -e /etc/systemd/system/neodesk-update-verify.service ] ||
+   [ -L /etc/systemd/system/multi-user.target.wants/neodesk-update-verify.service ]; then
+  systemctl disable --now neodesk-update-verify.service >/dev/null 2>&1 || :
+  rm -f /etc/systemd/system/multi-user.target.wants/neodesk-update-verify.service \
+        /etc/systemd/system/neodesk-update-verify.service
+fi
+EOF
 # Only byte-identical stock units may give way to the package's in /usr/lib.
 # Earlier releases shipped units without the update header or the shared-desktop
 # isolation wording.
@@ -180,6 +189,9 @@ if [ "$1" = configure ]; then
   echo deb > /etc/neodesk/install-kind
   chmod 0644 /etc/neodesk/install-kind
   rm -f /etc/neodesk/install-kind.portable
+EOF
+cat "$WORK/retire-verifier" >> "$DEB/DEBIAN/postinst"
+cat >> "$DEB/DEBIAN/postinst" <<'EOF'
 fi
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
 EOF
@@ -193,6 +205,11 @@ EOF
 cat > "$DEB/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
+if [ "$1" = remove ]; then
+EOF
+cat "$WORK/retire-verifier" >> "$DEB/DEBIAN/prerm"
+cat >> "$DEB/DEBIAN/prerm" <<'EOF'
+fi
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
   systemctl stop neodesk >/dev/null 2>&1 || :
   /usr/bin/neodesk --lift-resource-rules || :
@@ -304,6 +321,7 @@ echo rpm > /etc/neodesk/install-kind
 chmod 0644 /etc/neodesk/install-kind
 rm -f /etc/neodesk/install-kind.portable
 EOF
+  cat "$WORK/retire-verifier" >> "$RPM/SPECS/neodesk-headless.spec"
   cat "$WORK/stock-units" >> "$RPM/SPECS/neodesk-headless.spec"
   cat >> "$RPM/SPECS/neodesk-headless.spec" <<'EOF'
 systemctl daemon-reload >/dev/null 2>&1 || :
@@ -311,6 +329,9 @@ systemctl enable neodesk neodesk-isolation >/dev/null 2>&1 || :
 systemctl restart neodesk >/dev/null 2>&1 || :
 %preun
 if [ $1 -eq 0 ]; then
+EOF
+  cat "$WORK/retire-verifier" >> "$RPM/SPECS/neodesk-headless.spec"
+  cat >> "$RPM/SPECS/neodesk-headless.spec" <<'EOF'
   systemctl stop neodesk >/dev/null 2>&1 || :
   /usr/bin/neodesk --lift-resource-rules || :
   systemctl disable neodesk neodesk-isolation >/dev/null 2>&1 || :

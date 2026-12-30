@@ -160,7 +160,7 @@ pub fn run() -> ResultType<()> {
     let Some(trial) = record(&place) else {
         return clean_up(&place);
     };
-    if !is_ready(&place, &trial) {
+    if !is_ready(&place, &trial) && super::is_portable() {
         // Until the swap the updater can still leave it. Afterwards the new
         // version is judged with or without the server
         let before = trial.back.is_none() && trial::live(&place, &trial)? == Live::Old;
@@ -181,11 +181,15 @@ pub fn run() -> ResultType<()> {
         }
     };
     let install = disk::install_lock(&place)?;
+    if !super::is_portable() {
+        drop(install);
+        return stand_down(&place);
+    }
     #[cfg_attr(target_os = "linux", allow(unused_mut))]
     let mut live = trial::live(&place, &trial)?;
     // First of all, also on the way back: a program that apt or a person
     // installed meanwhile is never replaced by the backup
-    if live == Live::Other || !super::is_portable() {
+    if live == Live::Other {
         drop(install);
         return stand_down(&place);
     }
@@ -475,7 +479,18 @@ fn settle(place: &Place, trial: &Trial, back: Back) {
 
 /// Somebody else looks after the program now, such as apt after a deb was
 /// installed: nothing of the update may touch it any more.
-fn stand_down(place: &Place) -> ResultType<()> {
+pub(super) fn stand_down(place: &Place) -> ResultType<()> {
+    #[cfg(target_os = "linux")]
+    let known = super::is_portable() || super::is_packaged();
+    #[cfg(windows)]
+    let known = true;
+    stand_down_with(place, known)
+}
+
+pub(super) fn stand_down_with(place: &Place, known_owner: bool) -> ResultType<()> {
+    if !known_owner {
+        hbb_common::bail!("the installation's owner is unknown, keeping the backup");
+    }
     log::info!("Another program was installed meanwhile, the update check ends");
     trial::write_state(place, &State::new("idle", "", ""));
     finish(place)

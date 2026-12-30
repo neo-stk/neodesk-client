@@ -176,6 +176,11 @@ fn waits_for() -> Vec<&'static str> {
 }
 
 #[cfg(target_os = "linux")]
+fn is_packaged() -> bool {
+    matches!(kind_in(Path::new(INSTALL_KIND)).as_deref(), Some("deb" | "rpm"))
+}
+
+#[cfg(target_os = "linux")]
 fn is_portable() -> bool {
     kind_in(Path::new(INSTALL_KIND)).as_deref() == Some("portable")
 }
@@ -361,7 +366,7 @@ pub(crate) fn start() {
     }
     let place = Place::system();
     match trial::read_trial(&place) {
-        Ok(Some(trial)) if waited_for(&trial, crate::VERSION) => {
+        Ok(Some(trial)) if is_portable() && waited_for(&trial, crate::VERSION) => {
             // The server has to say yes to this process, not to one before
             Config::set_key_confirmed(false);
             if let Err(err) = trial::forget_answers(&place) {
@@ -380,8 +385,34 @@ pub(crate) fn start() {
     }
 }
 
+/// The package stopped and disabled the verifier before starting us.
+#[cfg(target_os = "linux")]
+fn retire_trial(place: &Place) -> ResultType<()> {
+    retire_trial_in(place, is_packaged())
+}
+
+#[cfg(target_os = "linux")]
+fn retire_trial_in(place: &Place, packaged: bool) -> ResultType<()> {
+    if !place.data.exists() {
+        return Ok(());
+    }
+    let Some(_lock) = disk::lock(place)? else {
+        return Ok(());
+    };
+    if packaged && trial::read_trial(place)?.is_some() && !service::watcher_installed(place) {
+        watcher::stand_down_with(place, packaged)?;
+    }
+    Ok(())
+}
+
 fn run(place: &Place) {
     if !can_update(place) {
+        #[cfg(target_os = "linux")]
+        if is_packaged() && service::runs_bin(place, std::process::id()) {
+            if let Err(err) = retire_trial(place) {
+                log::warn!("The portable update could not be retired: {err:#}");
+            }
+        }
         log::info!("This install doesn't update itself");
         return;
     }
@@ -1212,5 +1243,35 @@ mod tests {
         std::os::unix::fs::symlink(&marker, &link).unwrap();
         assert_eq!(kind_in(&link), None);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_packaged_install_retires_an_unwatched_trial_but_unknown_owner_keeps_the_backup() {
+        let root = std::env::temp_dir().join(format!("nd-retire-{}", uuid::Uuid::new_v4()));
+        let place = Place {
+            bin: root.join("bin").join(disk::PROGRAM),
+            units: root.join("units"),
+            data: root.join("data"),
+        };
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(&place.units).unwrap();
+        fs::write(&place.bin, "new").unwrap();
+        trial::fresh_stage(&place).unwrap();
+        fs::write(place.old_bin(), "old").unwrap();
+        trial::write_trial(&place, &trial(0, None)).unwrap();
+        trial::write_state(&place, &State::new("updating", "1.7.2", ""));
+        // Unknown owner refuses to stand down and keeps the backup.
+        assert!(watcher::stand_down_with(&place, false).is_err());
+        assert!(place.old_bin().is_file());
+        // Not packaged: retire_trial_in leaves the trial alone.
+        retire_trial_in(&place, false).unwrap();
+        assert!(trial::read_trial(&place).unwrap().is_some());
+        // Packaged without an installed verifier: trial and stage are retired.
+        retire_trial_in(&place, true).unwrap();
+        assert!(trial::read_trial(&place).unwrap().is_none());
+        assert!(!place.stage().exists());
+        assert_eq!(trial::read_state(&place).state, "idle");
+        fs::remove_dir_all(&root).unwrap();
     }
 }

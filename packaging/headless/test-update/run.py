@@ -789,6 +789,19 @@ def deb_before_swap(c):
     c("dpkg --configure --force-depends neodesk-headless")
 
 
+@case("remove-with-a-stopped-verifier")
+def remove_with_verifier(c):
+    c.settings(settle=600, total=600)
+    c.policy("Y")
+    c.wait("a trial", lambda: c.running() == c.world.new)
+    c(f"systemctl stop {WATCHER}")
+    deb(c)
+    c("dpkg --remove neodesk-headless")
+    c.power_loss()
+    assert c(f"systemctl show {WATCHER} -p LoadState --value") == "not-found"
+    assert c(f"[ ! -e /etc/systemd/system/multi-user.target.wants/{WATCHER}.service ] && echo y")
+
+
 @case("deb-over-previous-units")
 def deb_previous_units(c):
     units = ("neodesk.service", "neodesk-isolation.service")
