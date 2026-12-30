@@ -1059,7 +1059,9 @@ fn handle_release_chord(key: Key, is_press: bool, scan_code: u32) -> bool {
     match action {
         GuardAction::FireAndDrop => {
             let session_id = flutter::get_cur_session_id();
-            flutter::push_session_event(&session_id, "release_keyboard", vec![]);
+            if let Some(session) = flutter::sessions::get_session_by_session_id(&session_id) {
+                session.push_event_to::<&str>("release_keyboard", &[], &[&session_id]);
+            }
             true
         }
         GuardAction::Drop => true,
