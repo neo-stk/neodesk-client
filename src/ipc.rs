@@ -98,8 +98,9 @@ use ipc_fs::{
 // Gated with the module that uses it, so a `drm`-less build does not carry an unused import.
 #[cfg(all(target_os = "linux", feature = "drm"))]
 use ipc_fs::remove_ipc_entry_via_secure_parent_fd;
+pub(crate) use parity_tokio_ipc::Incoming;
 use parity_tokio_ipc::{
-    Connection as Conn, ConnectionClient as ConnClient, Endpoint, Incoming, SecurityAttributes,
+    Connection as Conn, ConnectionClient as ConnClient, Endpoint, SecurityAttributes,
 };
 use serde_derive::{Deserialize, Serialize};
 #[cfg(any(target_os = "linux", target_os = "macos"))]

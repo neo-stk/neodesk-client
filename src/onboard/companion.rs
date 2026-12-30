@@ -939,15 +939,27 @@ pub async fn serve_handoffs(
     postfix: String,
     take: std::sync::Arc<dyn Fn(String) -> bool + Send + Sync>,
 ) {
-    #[allow(unused_imports)]
-    use hbb_common::futures::StreamExt as _;
-    let mut incoming = match crate::ipc::new_listener(&postfix).await {
+    let incoming = match crate::ipc::new_listener(&postfix).await {
         Ok(incoming) => incoming,
         Err(err) => {
             log::error!("The Companion takes no support links from other apps: {err}");
             return;
         }
     };
+    serve_handoff_connections(incoming, take).await;
+}
+
+/// Answers hand-off connections on an already-bound listener. Split from
+/// [`serve_handoffs`] so a caller can bind the listener first and know it is
+/// accepting before anything connects (the hand-off test relied on racing the
+/// listener's start-up against a retry budget, which failed on a busy runner,
+/// neodeskapp/neodesk-client#600).
+async fn serve_handoff_connections(
+    mut incoming: crate::ipc::Incoming,
+    take: std::sync::Arc<dyn Fn(String) -> bool + Send + Sync>,
+) {
+    #[allow(unused_imports)]
+    use hbb_common::futures::StreamExt as _;
     while let Some(conn) = incoming.next().await {
         let Ok(conn) = conn else {
             continue;
@@ -1370,7 +1382,13 @@ admission=3f9c"));
             .enable_all()
             .build()
             .unwrap();
-        runtime.spawn(serve_handoffs(postfix.clone(), take));
+        // Bind the listener before the hand-off runs, so the test does not
+        // depend on the listener task winning a scheduling slice within the
+        // retry budget: that race was the flake on a busy runner (#600).
+        let incoming = runtime
+            .block_on(crate::ipc::new_listener(&postfix))
+            .expect("bind the hand-off listener");
+        runtime.spawn(serve_handoff_connections(incoming, take));
         let link = "neodesk://support/support.example.com/K7Q2M9XD";
         let taken = runtime.block_on(async {
             for _ in 0..50 {
