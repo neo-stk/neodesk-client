@@ -19,9 +19,16 @@ pub struct Slot {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Before {
-    /// Every server set here since. An adapter that missed a change still has
-    /// earlier ones.
+    /// Legacy server pool from 1.8.0 and earlier, kept read-only for upgrades
+    /// so adapters not rewritten yet can still be restored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ours: Vec<IpAddr>,
+    /// The last complete list and a write that may have been interrupted,
+    /// each keyed by adapter and address family.
+    #[serde(default)]
+    written: Vec<Slot>,
+    #[serde(default)]
+    pending: Vec<Slot>,
     slots: Vec<Slot>,
 }
 
@@ -52,13 +59,42 @@ impl Before {
         Some(slot)
     }
 
-    /// What somebody else set since is not ours
-    fn is_ours(&self, slot: &Slot) -> bool {
-        !slot.servers.is_empty()
+    fn has_record(&self, id: &str) -> bool {
+        self.written
+            .iter()
+            .chain(&self.pending)
+            .any(|saved| saved.id == id)
+    }
+
+    fn matches(&self, slot: &Slot, copied: bool) -> bool {
+        if slot.servers.is_empty() {
+            return false;
+        }
+        let exact = self.written.iter().chain(&self.pending).any(|saved| {
+            (copied || saved.id == slot.id)
+                && saved.servers.len() == slot.servers.len()
+                && saved.servers.iter().zip(&slot.servers).all(|(a, b)| {
+                    a.parse::<IpAddr>()
+                        .is_ok_and(|ip| b.parse::<IpAddr>().ok() == Some(ip))
+                })
+        });
+        if exact {
+            return true;
+        }
+        // Snapshots saved by 1.8.0 and earlier only kept a flat server set.
+        // Fall back to it only for adapters without a per-adapter record yet.
+        !self.ours.is_empty()
+            && (copied
+                || (!self.has_record(&slot.id)
+                    && self.slots.iter().any(|saved| saved.id == slot.id)))
             && slot
                 .servers
                 .iter()
-                .all(|server| server.parse().map_or(false, |server| self.ours.contains(&server)))
+                .all(|server| server.parse().map_or(false, |ip| self.ours.contains(&ip)))
+    }
+
+    fn is_ours(&self, slot: &Slot) -> bool {
+        self.matches(slot, false)
     }
 }
 
@@ -97,14 +133,38 @@ pub fn set(
         let mut slot = slot.clone();
         // New since, with ours: a copy of another adapter. Without DHCP it
         // would have no servers later, so there they stay.
-        if next.is_ours(&slot) && adapters.has_dhcp(&slot.id) {
+        if next.matches(&slot, true) && adapters.has_dhcp(&slot.id) {
             slot.servers.clear();
         }
         next.slots.push(slot);
     }
-    for server in servers {
-        if !next.ours.contains(server) {
-            next.ours.push(*server);
+    let mut slots = Vec::new();
+    for (slot, _) in used {
+        let ours = next.is_ours(&slot);
+        // An earlier attempt may have changed only some adapters. Keep
+        // the list we found here until this write succeeds.
+        next.written.retain(|s| s.id != slot.id);
+        next.pending.retain(|s| s.id != slot.id);
+        if ours {
+            next.written.push(slot.clone());
+        }
+        let servers = part(&slot.id, servers);
+        if !servers.is_empty() {
+            let want = Slot { id: slot.id, servers };
+            if !next.is_ours(&want) {
+                next.pending.push(want.clone());
+            }
+            slots.push(want);
+        } else if ours {
+            // The policy no longer has servers of this address family.
+            if let Some(original) = next.slot(&slot.id) {
+                slots.push(original);
+            }
+        } else if !next.ours.is_empty() {
+            next.written.push(Slot {
+                id: slot.id,
+                servers: Vec::new(),
+            });
         }
     }
     if before.as_ref() != Some(&next) {
@@ -113,18 +173,22 @@ pub fn set(
         }
         *before = Some(next.clone());
     }
-    let slots: Vec<Slot> = used
-        .into_iter()
-        .filter_map(|(slot, _)| {
-            let servers = part(&slot.id, servers);
-            if !servers.is_empty() {
-                return Some(Slot { id: slot.id, servers });
-            }
-            // The list has none of this IP version any more
-            next.is_ours(&slot).then(|| next.slot(&slot.id)).flatten()
-        })
-        .collect();
-    adapters.write(&slots)
+    adapters.write(&slots)?;
+    for slot in slots {
+        next.written.retain(|s| s.id != slot.id);
+        next.pending.retain(|s| s.id != slot.id);
+        if !part(&slot.id, servers).is_empty() {
+            next.written.push(slot);
+        } else if !next.ours.is_empty() {
+            next.written.push(Slot {
+                id: slot.id,
+                servers: Vec::new(),
+            });
+        }
+    }
+    // The caller stores the completed snapshot with the applied resources.
+    *before = Some(next);
+    Ok(())
 }
 
 /// Puts back what was there, wherever ours still are. An adapter that is gone

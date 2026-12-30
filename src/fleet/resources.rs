@@ -1504,6 +1504,48 @@ mod tests {
     }
 
     #[test]
+    fn dns_restores_only_the_ordered_list_written_to_that_adapter() {
+        let (mut fake, mut saved) = (machine(), Saved::default());
+        fake.dns(&mut saved, "1.1.1.1");
+        fake.machine().slots[2].1 = false;
+        fake.dns(&mut saved, "8.8.8.8, 9.9.9.9");
+        fake.machine().slots[2].0 = slot(WIFI, &["8.8.8.8", "9.9.9.9"]).0;
+        fake.machine().slots[0] = slot(LAN4, &["9.9.9.9", "8.8.8.8"]);
+        assert_eq!(fake.dns(&mut saved, ""), "ok");
+        assert_eq!(fake.servers(WIFI), "8.8.8.8 9.9.9.9");
+        assert_eq!(fake.servers(LAN4), "9.9.9.9 8.8.8.8");
+    }
+
+    #[test]
+    fn dns_snapshot_from_1_8_0_still_restores_adapters() {
+        let legacy: crate::fleet::dns::Before = serde_json::from_value(json!({
+            "ours": ["1.1.1.1"],
+            "slots": [
+                {"id": LAN4, "servers": ["10.0.0.1", "10.0.0.2"]},
+                {"id": WIFI, "servers": []}
+            ]
+        }))
+        .unwrap();
+        let mut fake = machine();
+        fake.machine().slots[0] = slot(LAN4, &["1.1.1.1"]);
+        fake.machine().slots[2] = slot(WIFI, &["1.1.1.1"]);
+        let mut saved = Saved {
+            dns: Some(legacy),
+            ..Default::default()
+        };
+        // Update while WIFI is offline: LAN4 switches to exact tracking while WIFI keeps legacy fallback.
+        fake.machine().slots[2].1 = false;
+        assert_eq!(fake.dns(&mut saved, "8.8.8.8, 9.9.9.9"), "ok");
+        assert_eq!(fake.servers(LAN4), "8.8.8.8 9.9.9.9");
+        assert_eq!(fake.servers(WIFI), "1.1.1.1");
+        // An administrator swaps the order on LAN4; WIFI still has the 1.8.0 server.
+        fake.machine().slots[0] = slot(LAN4, &["9.9.9.9", "8.8.8.8"]);
+        assert_eq!(fake.dns(&mut saved, ""), "ok");
+        assert_eq!(fake.servers(LAN4), "9.9.9.9 8.8.8.8");
+        assert_eq!(fake.servers(WIFI), "");
+    }
+
+    #[test]
     fn own_dns_servers_are_kept_until_all_are_back() {
         let (mut fake, mut saved) = (machine(), Saved::default());
         fake.dns(&mut saved, "1.1.1.1");
