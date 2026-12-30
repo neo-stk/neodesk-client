@@ -1147,6 +1147,7 @@ impl<T: InvokeUiSession> Remote<T> {
         found: DigestCheckResult,
         peer: &mut Stream,
     ) {
+        let can_auto_skip = self.resumes.can_auto_skip_download(id, file_num);
         let Some(job) = fs::get_job(id, &mut self.write_jobs) else {
             return;
         };
@@ -1164,6 +1165,13 @@ impl<T: InvokeUiSession> Remote<T> {
                     file_transfer_send_confirm_request::Union::OffsetBlk(
                         digest.transferred_size as _,
                     )
+                } else if digest.is_identical
+                    && job.is_resume
+                    && digest.transferred_size == 0
+                    && can_auto_skip
+                    && job.files().len() > 1
+                {
+                    file_transfer_send_confirm_request::Union::Skip(true)
                 } else {
                     match job.default_overwrite_strategy() {
                         Some(true) => file_transfer_send_confirm_request::Union::OffsetBlk(0),
@@ -1224,7 +1232,7 @@ impl<T: InvokeUiSession> Remote<T> {
         {
             for (file_num, err) in job.skip_unreadable_files().await {
                 let name = job.files()[file_num as usize].name.clone();
-                self.skipped_files.note(job.id(), name, err);
+                self.skipped_files.note(job.id(), file_num, name, err);
             }
         }
     }
@@ -1240,7 +1248,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     job.id(),
                     job.file_num(),
                     job.transferred(),
-                    self.resumes.save(job),
+                    self.resumes.save(job, self.skipped_files.nums(job.id())),
                 )
             })
             .collect();
@@ -1266,14 +1274,14 @@ impl<T: InvokeUiSession> Remote<T> {
     fn snapshot_transfer_metas(&self) -> TransferSerde {
         let mut transfer_metas = TransferSerde::default();
         for job in self.read_jobs.iter() {
-            let json_str = self.resumes.save(job);
+            let json_str = self.resumes.save(job, self.skipped_files.nums(job.id()));
             transfer_metas.read_jobs.push(json_str);
         }
         for json_str in self.resumes.awaiting_upload_done() {
             transfer_metas.read_jobs.push(json_str.clone());
         }
         for job in self.write_jobs.iter() {
-            let json_str = self.resumes.save(job);
+            let json_str = self.resumes.save(job, self.skipped_files.nums(job.id()));
             transfer_metas.write_jobs.push(json_str);
         }
         transfer_metas
@@ -1991,15 +1999,27 @@ impl<T: InvokeUiSession> Remote<T> {
                         Some(file_response::Union::Block(block)) => {
                             let id = block.id;
                             let mut failed = None;
+                            let mut save_failed_at = None;
                             if let Some(job) = fs::get_job(id, &mut self.write_jobs) {
+                                let prev_file = job.file_num();
+                                let had_save_err =
+                                    !job.job_skipped() && job.job_error().is_some();
                                 let written = job.write(block).await;
+                                if !had_save_err && !job.job_skipped() && job.job_error().is_some()
+                                {
+                                    save_failed_at = Some(prev_file);
+                                }
                                 if job.r#type == fs::JobType::Generic {
                                     failed = written.err().map(|err| (job.file_num(), err));
                                     self.update_jobs_status();
                                 }
                             }
+                            if let Some(file_num) = save_failed_at {
+                                self.resumes.note_save_error(id, file_num);
+                            }
                             // The rest of the transfer would fail the same way
                             if let Some((file_num, err)) = failed {
+                                self.resumes.finish(id);
                                 self.cancel_transfer_job(id, peer).await;
                                 self.handle_job_status(id, file_num, Some(err.to_string()));
                             }
@@ -2070,7 +2090,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 .and_then(|job| job.files().get(e.file_num as usize))
                                 .map(|file| file.name.clone());
                             if let Some(name) = name {
-                                self.skipped_files.note(e.id, name, e.error);
+                                self.skipped_files.note(e.id, e.file_num, name, e.error);
                             }
                         }
                         Some(file_response::Union::Error(e)) => {
@@ -3787,6 +3807,169 @@ mod tests {
             assert!(!rejected);
             assert!(after_ul.read_jobs.is_empty());
             assert_trees_equal_byte_for_byte(&src, &ul_dst, "legacy upload fallback");
+        }
+
+        #[tokio::test]
+        async fn download_retries_failed_rename_byte_for_byte_across_cuts_at_every_step() {
+            let root = TempDir::new("dl-rename-cut");
+            let src = root.0.join("src");
+            populate_source(&src);
+            let files = fs::get_recursive_files(&src.to_string_lossy(), true).unwrap();
+            let first_name = files[0].name.clone();
+
+            let make_blocker = |dst: &Path| {
+                let blocker = dst.join(&first_name);
+                std::fs::create_dir_all(&blocker).unwrap();
+                std::fs::write(blocker.join("keep"), b"locked").unwrap();
+            };
+
+            let base_dst = root.0.join("baseline");
+            std::fs::create_dir_all(&base_dst).unwrap();
+            make_blocker(&base_dst);
+            let (total_steps, _, _) = drive_download(&src, &base_dst, 1, None, None).await;
+            assert!(total_steps > 10, "expected multi-step download, got {total_steps}");
+
+            for cut in 1..total_steps {
+                let dst = root.0.join(format!("cut-{cut}"));
+                std::fs::create_dir_all(&dst).unwrap();
+                make_blocker(&dst);
+                let (_, saved, _) = drive_download(&src, &dst, 1, None, Some(cut)).await;
+                std::fs::remove_dir_all(dst.join(&first_name)).ok();
+                if !saved.write_jobs.is_empty() {
+                    let (_, after, cancelled) =
+                        drive_download(&src, &dst, 2, Some(saved), None).await;
+                    assert!(!cancelled, "download cancelled at rename-retry cut {cut}");
+                    assert!(after.write_jobs.is_empty(), "download left job at cut {cut}");
+                }
+                assert_trees_equal_byte_for_byte(
+                    &src,
+                    &dst,
+                    &format!("download failed-rename cut {cut}"),
+                );
+            }
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn download_retries_unreadable_file_byte_for_byte_across_cuts_at_every_step() {
+            use std::os::unix::fs::PermissionsExt;
+
+            let root = TempDir::new("dl-unreadable-cut");
+            let src = root.0.join("src");
+            populate_source(&src);
+            let files = fs::get_recursive_files(&src.to_string_lossy(), true).unwrap();
+            let first_name = files[0].name.clone();
+            let blocked = src.join(&first_name);
+
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::File::open(&blocked).is_ok() {
+                // Running as root bypasses mode 0000 checks.
+                std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644)).ok();
+                return;
+            }
+
+            let base_dst = root.0.join("baseline");
+            std::fs::create_dir_all(&base_dst).unwrap();
+            let (total_steps, _, _) = drive_download(&src, &base_dst, 1, None, None).await;
+            assert!(total_steps > 6, "expected multi-step download, got {total_steps}");
+
+            for cut in 1..total_steps {
+                let dst = root.0.join(format!("cut-{cut}"));
+                std::fs::create_dir_all(&dst).unwrap();
+                std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000))
+                    .unwrap();
+                let (_, saved, _) = drive_download(&src, &dst, 1, None, Some(cut)).await;
+                std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644))
+                    .unwrap();
+                if !saved.write_jobs.is_empty() {
+                    let (_, after, cancelled) =
+                        drive_download(&src, &dst, 2, Some(saved), None).await;
+                    assert!(!cancelled, "download cancelled at unreadable cut {cut}");
+                    assert!(after.write_jobs.is_empty(), "download left job at cut {cut}");
+                }
+                assert_trees_equal_byte_for_byte(
+                    &src,
+                    &dst,
+                    &format!("download unreadable cut {cut}"),
+                );
+            }
+
+            // Even if the first file stays unreadable on reconnect, a later file
+            // with a partial .download must still finish intact without truncation.
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let mut found_partial = false;
+            for cut in 1..total_steps {
+                let dst = root.0.join(format!("still-blocked-{cut}"));
+                std::fs::create_dir_all(&dst).unwrap();
+                let (_, saved, _) = drive_download(&src, &dst, 1, None, Some(cut)).await;
+                let has_partial = snapshot_tree(&dst)
+                    .keys()
+                    .any(|k| k.ends_with(".download"));
+                if has_partial && !saved.write_jobs.is_empty() {
+                    found_partial = true;
+                    let (_, after, cancelled) =
+                        drive_download(&src, &dst, 2, Some(saved), None).await;
+                    assert!(!cancelled);
+                    assert!(after.write_jobs.is_empty());
+                    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644))
+                        .unwrap();
+                    let mut expected = snapshot_tree(&src);
+                    expected.remove(&first_name);
+                    let actual = snapshot_tree(&dst);
+                    assert_eq!(actual, expected, "still-blocked download corrupted later file at cut {cut}");
+                    break;
+                }
+            }
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644)).ok();
+            assert!(found_partial, "did not hit partial .download while first file was blocked");
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn upload_retries_unreadable_file_byte_for_byte_across_cuts_at_every_step() {
+            use std::os::unix::fs::PermissionsExt;
+
+            let root = TempDir::new("ul-unreadable-cut");
+            let src = root.0.join("src");
+            populate_source(&src);
+            let files = fs::get_recursive_files(&src.to_string_lossy(), true).unwrap();
+            let first_name = files[0].name.clone();
+            let blocked = src.join(&first_name);
+
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::File::open(&blocked).is_ok() {
+                std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644)).ok();
+                return;
+            }
+
+            let base_dst = root.0.join("baseline");
+            std::fs::create_dir_all(&base_dst).unwrap();
+            let (total_steps, _, _) =
+                drive_upload(&src, &base_dst, 1, None, None, false).await;
+            assert!(total_steps > 6, "expected multi-step upload, got {total_steps}");
+
+            for cut in 1..total_steps {
+                let dst = root.0.join(format!("cut-{cut}"));
+                std::fs::create_dir_all(&dst).unwrap();
+                std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000))
+                    .unwrap();
+                let (_, saved, _) =
+                    drive_upload(&src, &dst, 1, None, Some(cut), false).await;
+                std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644))
+                    .unwrap();
+                if !saved.read_jobs.is_empty() {
+                    let (_, after, rejected) =
+                        drive_upload(&src, &dst, 2, Some(saved), None, false).await;
+                    assert!(!rejected, "upload rejected at unreadable cut {cut}");
+                    assert!(after.read_jobs.is_empty(), "upload left job at cut {cut}");
+                }
+                assert_trees_equal_byte_for_byte(
+                    &src,
+                    &dst,
+                    &format!("upload unreadable cut {cut}"),
+                );
+            }
+            std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644)).ok();
         }
     }
 }

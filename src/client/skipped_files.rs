@@ -3,7 +3,7 @@
 //! ends with an error that names them.
 
 use hbb_common::message_proto::{file_action, message, Message, PeerInfo};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// platform_additions key of a device that leaves such files out
 pub const CAPABILITY_KEY: &str = "nd_skip_unreadable";
@@ -27,19 +27,33 @@ pub fn ask(mut msg: Message, device_goes_on: bool) -> Message {
     msg
 }
 
-/// The files left out so far, by job: how many, and the first few with the
-/// reason
+/// The files left out so far, by job.
 #[derive(Default)]
-pub struct SkippedFiles(HashMap<i32, (usize, Vec<(String, String)>)>);
+pub struct SkippedFiles(HashMap<i32, Skipped>);
+
+struct Skipped {
+    nums: BTreeSet<i32>,
+    count: usize,
+    shown: Vec<(String, String)>,
+}
 
 impl SkippedFiles {
-    pub fn note(&mut self, job: i32, name: String, reason: String) {
+    pub fn note(&mut self, job: i32, file_num: i32, name: String, reason: String) {
         const SHOWN: usize = 10;
-        let (count, shown) = self.0.entry(job).or_default();
-        *count += 1;
-        if shown.len() < SHOWN {
-            shown.push((name, reason.chars().take(200).collect()));
+        let files = self.0.entry(job).or_insert_with(|| Skipped {
+            nums: BTreeSet::new(),
+            count: 0,
+            shown: Vec::new(),
+        });
+        files.nums.insert(file_num);
+        files.count += 1;
+        if files.shown.len() < SHOWN {
+            files.shown.push((name, reason.chars().take(200).collect()));
         }
+    }
+
+    pub fn nums(&self, job: i32) -> Option<&BTreeSet<i32>> {
+        self.0.get(&job).map(|files| &files.nums)
     }
 
     pub fn forget(&mut self, job: i32) {
@@ -49,7 +63,7 @@ impl SkippedFiles {
     /// The error a finished job ends with: the names in the first line, the
     /// only one some views show, then each with the system's reason.
     pub fn take_error(&mut self, job: i32) -> Option<String> {
-        let (count, shown) = self.0.remove(&job)?;
+        let Skipped { count, shown, .. } = self.0.remove(&job)?;
         let names: Vec<&str> = shown.iter().map(|(name, _)| name.as_str()).collect();
         let mut text = names.join(", ");
         if count > shown.len() {
@@ -86,7 +100,7 @@ mod tests {
         let mut skipped = SkippedFiles::default();
         assert_eq!(skipped.take_error(1), None);
         for i in 0..12 {
-            skipped.note(1, format!("f{i}"), "in use".to_owned());
+            skipped.note(1, i, format!("f{i}"), "in use".to_owned());
         }
         let text = skipped.take_error(1).unwrap();
         let first = text.lines().next().unwrap();

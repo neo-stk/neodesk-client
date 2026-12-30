@@ -7,7 +7,9 @@ use hbb_common::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+const MAX_SAVED_NOT_DONE: usize = 256;
 
 type Listing = [u8; 32];
 
@@ -27,17 +29,24 @@ struct SavedJob {
     #[serde(flatten)]
     meta: TransferJobMeta,
     listing: Option<Listing>,
-    /// Upload only: files strictly below this index already finished sending in
-    /// the prior attempt, so an identical renamed copy on the peer can be
-    /// skipped without prompting again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sent_below: Option<i32>,
+    /// Files strictly below this index already finished in a prior attempt
+    /// (except those in `not_done`), so an identical renamed copy on the
+    /// receiving side can be skipped without prompting again.
+    #[serde(
+        default,
+        alias = "sent_below",
+        skip_serializing_if = "Option::is_none"
+    )]
+    done_below: Option<i32>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    not_done: BTreeSet<i32>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct LoadedJob {
     listing: Option<Listing>,
-    sent_below: i32,
+    done_below: i32,
+    not_done: BTreeSet<i32>,
 }
 
 #[derive(Default)]
@@ -50,7 +59,16 @@ struct UploadProgress {
     /// digest; `None` once any file in this attempt starts writing blocks.
     peer_resume_at: Option<i32>,
     /// Files below this index already finished sending in a prior attempt.
-    sent_below: i32,
+    done_below: i32,
+    /// Files below `done_below` that were skipped or not finished and must be retried.
+    not_done: BTreeSet<i32>,
+}
+
+#[derive(Clone, Default)]
+struct DownloadSkip {
+    listing: Option<Listing>,
+    done_below: i32,
+    not_done: BTreeSet<i32>,
 }
 
 type JobKey = (String, String, bool, bool, i32);
@@ -70,8 +88,15 @@ pub(super) struct Resumes {
     listings: HashMap<JobKey, Option<LoadedJob>>,
     // A second disconnect can happen before the download's list arrives.
     pending: HashMap<i32, Listing>,
+    // Downloads whose auto-skip range waits for `FileResponse::Dir` to confirm
+    // the folder listing is unchanged.
+    pending_download_skip: HashMap<i32, DownloadSkip>,
+    // Verified auto-skip ranges for resumed downloads after a rewind.
+    downloads: HashMap<i32, DownloadSkip>,
     // Done may already be on the wire when we cancel a changed folder.
     rejected: HashSet<i32>,
+    // Earliest file of a download whose rename failed.
+    save_errors: HashMap<i32, i32>,
     // Per-upload tracking so cuts before a file is renamed never lose it and
     // non-zero resume offsets are only sent when the peer can apply them.
     uploads: HashMap<i32, UploadProgress>,
@@ -132,36 +157,93 @@ impl Resumes {
             .is_some_and(|p| p.peer_resume_at == Some(file_num))
     }
 
+    pub fn note_save_error(&mut self, id: i32, file_num: i32) {
+        self.save_errors
+            .entry(id)
+            .and_modify(|first| *first = (*first).min(file_num))
+            .or_insert(file_num);
+    }
+
     pub fn can_auto_skip_upload(&self, id: i32, file_num: i32) -> bool {
         self.uploads
             .get(&id)
-            .is_some_and(|p| file_num < p.sent_below)
+            .is_some_and(|p| file_num < p.done_below && !p.not_done.contains(&file_num))
     }
 
-    pub fn save(&self, job: &TransferJob) -> String {
+    pub fn can_auto_skip_download(&self, id: i32, file_num: i32) -> bool {
+        self.downloads
+            .get(&id)
+            .is_some_and(|d| file_num < d.done_below && !d.not_done.contains(&file_num))
+    }
+
+    pub fn save(&self, job: &TransferJob, skipped: Option<&BTreeSet<i32>>) -> String {
         let mut meta = job.gen_meta();
-        let mut sent_below = None;
+        let first_skipped = skipped.and_then(|s| s.first().copied());
+        let first_failed = self.save_errors.get(&job.id()).copied().or_else(|| {
+            (!job.job_skipped() && job.job_error().is_some()).then_some(0)
+        });
+        let retry_from = match (first_skipped, first_failed) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let (prior_done, prior_not_done): (i32, Option<&BTreeSet<i32>>) = if !job.is_remote {
+            self.uploads
+                .get(&job.id())
+                .map_or((0, None), |p| (p.done_below, Some(&p.not_done)))
+        } else if let Some(d) = self.downloads.get(&job.id()) {
+            (d.done_below, Some(&d.not_done))
+        } else if let Some(d) = self.pending_download_skip.get(&job.id()) {
+            (d.done_below, Some(&d.not_done))
+        } else {
+            (0, None)
+        };
+        let done_below_val = meta.file_num.max(prior_done);
         if !job.is_remote {
-            let progress = self.uploads.get(&job.id());
-            let prior_sent = progress.map_or(0, |p| p.sent_below);
-            let done_below = meta.file_num.max(prior_sent);
-            if let Some(unfinalized) = progress.and_then(|p| p.unfinalized) {
+            if let Some(unfinalized) = self.uploads.get(&job.id()).and_then(|p| p.unfinalized) {
                 meta.file_num = meta.file_num.min(unfinalized);
             }
-            if done_below > meta.file_num {
-                sent_below = Some(done_below);
-            }
         }
-        let listing = self.pending.get(&job.id()).copied().or_else(|| {
-            job.files()
-                .first()
-                .filter(|f| !f.name.is_empty())
-                .map(|_| listing(job.files()))
-        });
+        if let Some(first) = retry_from {
+            // Retry unreadable files as well as any earlier failed rename.
+            meta.file_num = meta.file_num.min(first);
+        }
+        let mut not_done = BTreeSet::new();
+        if let Some(prev) = prior_not_done {
+            not_done.extend(prev.iter().copied());
+        }
+        if let Some(s) = skipped {
+            not_done.extend(s.iter().copied());
+        }
+        if let Some(f) = first_failed {
+            not_done.insert(f);
+        }
+        not_done.retain(|&n| n >= meta.file_num && n < done_below_val);
+        let done_below = if done_below_val > meta.file_num && not_done.len() <= MAX_SAVED_NOT_DONE {
+            Some(done_below_val)
+        } else {
+            not_done.clear();
+            None
+        };
+        let listing = self
+            .pending
+            .get(&job.id())
+            .copied()
+            .or_else(|| {
+                self.pending_download_skip
+                    .get(&job.id())
+                    .and_then(|d| d.listing)
+            })
+            .or_else(|| {
+                job.files()
+                    .first()
+                    .filter(|f| !f.name.is_empty())
+                    .map(|_| listing(job.files()))
+            });
         serde_json::to_string(&SavedJob {
             meta,
             listing,
-            sent_below,
+            done_below,
+            not_done,
         })
         .unwrap_or_default()
     }
@@ -173,7 +255,8 @@ impl Resumes {
             if let Ok(job) = serde_json::from_str::<SavedJob>(json) {
                 let loaded = LoadedJob {
                     listing: job.listing,
-                    sent_below: job.sent_below.unwrap_or(0),
+                    done_below: job.done_below.unwrap_or(0),
+                    not_done: job.not_done,
                 };
                 self.listings
                     .entry(key(job.meta))
@@ -184,32 +267,46 @@ impl Resumes {
     }
 
     pub fn restore(&mut self, job: &mut TransferJob) -> bool {
-        let loaded = self.listings.get(&key(job.gen_meta())).copied().flatten();
+        let loaded = self.listings.get(&key(job.gen_meta())).cloned().flatten();
         // Starting from the first file skips nothing even if the folder changed.
         if job.file_num <= 0 {
             if !job.is_remote {
-                let same_listing = loaded.map_or(false, |l| {
-                    l.listing.map_or(true, |expected| listing(job.files()) == expected)
+                let same_listing = loaded.as_ref().is_some_and(|l| {
+                    l.listing
+                        .map_or(true, |expected| listing(job.files()) == expected)
                 });
-                let sent_below = if same_listing {
-                    loaded.map_or(0, |l| l.sent_below)
+                let (done_below, not_done) = if same_listing {
+                    loaded.map_or((0, BTreeSet::new()), |l| (l.done_below, l.not_done))
                 } else {
-                    0
+                    (0, BTreeSet::new())
                 };
                 self.uploads.insert(
                     job.id(),
                     UploadProgress {
                         peer_resume_at: Some(job.file_num),
-                        sent_below,
+                        done_below,
+                        not_done,
                         ..Default::default()
                     },
                 );
+            } else if let Some(l) = loaded {
+                if l.done_below > 0 && l.listing.is_some() {
+                    self.pending_download_skip.insert(
+                        job.id(),
+                        DownloadSkip {
+                            listing: l.listing,
+                            done_below: l.done_below,
+                            not_done: l.not_done,
+                        },
+                    );
+                }
             }
             return true;
         }
         let Some(LoadedJob {
             listing: Some(expected),
-            sent_below,
+            done_below,
+            not_done,
         }) = loaded
         else {
             // Older versions saved only an index. Keep the per-file checks.
@@ -227,13 +324,24 @@ impl Resumes {
         };
         if job.is_remote {
             self.pending.insert(job.id(), expected);
+            if done_below > job.file_num {
+                self.pending_download_skip.insert(
+                    job.id(),
+                    DownloadSkip {
+                        listing: Some(expected),
+                        done_below,
+                        not_done,
+                    },
+                );
+            }
             true
         } else if listing(job.files()) == expected {
             self.uploads.insert(
                 job.id(),
                 UploadProgress {
                     peer_resume_at: Some(job.file_num),
-                    sent_below,
+                    done_below,
+                    not_done,
                     ..Default::default()
                 },
             );
@@ -244,10 +352,17 @@ impl Resumes {
     }
 
     pub fn accepts(&mut self, id: i32, files: &[FileEntry]) -> bool {
+        let actual = listing(files);
         if let Some(expected) = self.pending.remove(&id) {
-            if listing(files) != expected {
+            if actual != expected {
+                self.pending_download_skip.remove(&id);
                 self.rejected.insert(id);
                 return false;
+            }
+        }
+        if let Some(skip) = self.pending_download_skip.remove(&id) {
+            if skip.listing == Some(actual) {
+                self.downloads.insert(id, skip);
             }
         }
         true
@@ -263,6 +378,9 @@ impl Resumes {
 
     pub fn finish(&mut self, id: i32) -> bool {
         self.pending.remove(&id);
+        self.pending_download_skip.remove(&id);
+        self.downloads.remove(&id);
+        self.save_errors.remove(&id);
         self.uploads.remove(&id);
         self.awaiting_upload_done.remove(&id);
         !self.rejected.remove(&id)
@@ -306,11 +424,11 @@ mod tests {
         let mut resume = Resumes::default();
         let old = download(1).with_files(files.clone()).unwrap();
         let mut saved = TransferSerde::default();
-        saved.write_jobs.push(resume.save(&old));
+        saved.write_jobs.push(resume.save(&old, None));
         resume.load(&saved);
         let mut paused = download(2);
         assert!(resume.restore(&mut paused));
-        saved.write_jobs[0] = resume.save(&paused);
+        saved.write_jobs[0] = resume.save(&paused, None);
         let mut next = Resumes::default();
         next.load(&saved);
         assert!(next.restore(&mut download(3)));
@@ -322,6 +440,51 @@ mod tests {
     }
 
     #[test]
+    fn a_reconnected_job_retries_the_first_unreadable_file() {
+        let resume = Resumes::default();
+        let mut skipped = crate::client::skipped_files::SkippedFiles::default();
+        let job = download(1)
+            .with_files(vec![entry(".temp"), entry("movie")])
+            .unwrap();
+        skipped.note(1, 0, ".temp".into(), "in use".into());
+        let saved = |files: &crate::client::skipped_files::SkippedFiles| {
+            serde_json::from_str::<SavedJob>(&resume.save(&job, files.nums(1)))
+                .unwrap()
+                .meta
+                .file_num
+        };
+        assert_eq!(saved(&skipped), 0);
+        assert_eq!(
+            saved(&Default::default()),
+            1,
+            "a successful retry clears the failure"
+        );
+    }
+
+    #[test]
+    fn a_reconnected_job_retries_an_earlier_failed_rename() {
+        let mut resume = Resumes::default();
+        let mut skipped = crate::client::skipped_files::SkippedFiles::default();
+        let mut job = download(1)
+            .with_files(vec![entry("a"), entry("b"), entry("c")])
+            .unwrap();
+        job.file_num = 2;
+        resume.note_save_error(1, 1);
+        let saved_num = |r: &Resumes, s: &crate::client::skipped_files::SkippedFiles| {
+            serde_json::from_str::<SavedJob>(&r.save(&job, s.nums(1)))
+                .unwrap()
+                .meta
+                .file_num
+        };
+        assert_eq!(saved_num(&resume, &skipped), 1);
+        // Earlier skipped file wins over a later failed rename.
+        skipped.note(1, 0, "a".into(), "in use".into());
+        assert_eq!(saved_num(&resume, &skipped), 0);
+        resume.finish(1);
+        assert_eq!(saved_num(&resume, &Default::default()), 2);
+    }
+
+    #[test]
     fn an_upload_position_needs_the_same_order_names_sizes_and_times() {
         let mut old = download(1)
             .with_files(vec![entry("a"), entry("b")])
@@ -329,7 +492,7 @@ mod tests {
         old.is_remote = false;
         let mut resume = Resumes::default();
         let mut saved = TransferSerde::default();
-        saved.read_jobs.push(resume.save(&old));
+        saved.read_jobs.push(resume.save(&old, None));
         resume.load(&saved);
         assert!(resume.restore(&mut old));
         assert_eq!(old.file_num, 1);
@@ -367,7 +530,7 @@ mod tests {
         let mut old = download(1).with_files(files.clone()).unwrap();
         old.file_num = 0;
         let mut saved = TransferSerde::default();
-        saved.write_jobs.push(resume.save(&old));
+        saved.write_jobs.push(resume.save(&old, None));
         resume.load(&saved);
 
         let mut dl = download(2);
