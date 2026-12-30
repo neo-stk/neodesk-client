@@ -136,6 +136,7 @@ mod response;
 mod resource_control;
 #[cfg(target_os = "linux")]
 mod uninstall_linux;
+mod dataprotection;
 
 /// The monitor rule's screen helper on macOS (`--resource-screens`): Some
 /// exit code when `args`, without the program, ask for it. The root service
