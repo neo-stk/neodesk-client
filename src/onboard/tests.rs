@@ -1611,17 +1611,69 @@ fn the_companions_window_shows_its_join_and_the_services_session() {
         Phase::SupportEnded,
         Phase::SupportExpired,
     ] {
-        assert!(super::forgets_own_join(&service(session), &own(Phase::Joined)));
-        assert!(super::forgets_own_join(&service(session), &own(Phase::JoinFailed)));
+        assert!(super::forgets_own(&service(session), &own(Phase::Joined)));
+        assert!(super::forgets_own(&service(session), &own(Phase::JoinFailed)));
         // A join still running stays
-        assert!(!super::forgets_own_join(&service(session), &own(Phase::Joining)));
+        assert!(!super::forgets_own(&service(session), &own(Phase::Joining)));
     }
     // With no session the join still shows (the overlay above)
-    assert!(!super::forgets_own_join(&idle, &own(Phase::Joined)));
+    assert!(!super::forgets_own(&idle, &own(Phase::Joined)));
     // A service that gives no answer or refuses one has no session phase, so
     // the window keeps its join rather than forgetting it
-    assert!(!super::forgets_own_join(&json!({ "ok": false }), &own(Phase::Joined)));
-    assert!(!super::forgets_own_join(&json!({}), &own(Phase::JoinFailed)));
+    assert!(!super::forgets_own(&json!({ "ok": false }), &own(Phase::Joined)));
+    assert!(!super::forgets_own(&json!({}), &own(Phase::JoinFailed)));
+}
+
+/// Get help in the installed Companion fails before the service has a
+/// session: the window says why, with the link for Try again, until the
+/// person leaves it or a session runs (#568).
+#[test]
+fn the_companions_window_shows_why_its_session_did_not_start() {
+    // As the tests of the policy take them
+    let _policy = super::companion::tests::POLICY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _config = crate::ipc::device_key_tests::lock();
+    let _window = crate::ipc::device_key_tests::NotSecretsHolder::new();
+    let _here = super::companion::test_installed();
+    struct Companion;
+    impl Drop for Companion {
+        fn drop(&mut self) {
+            super::config::HARD_SETTINGS.write().unwrap().remove("companion");
+        }
+    }
+    let _companion = Companion;
+    super::config::HARD_SETTINGS.write().unwrap().insert("companion".to_owned(), "Y".to_owned());
+    assert!(super::companion::forwards_to_service());
+    let service = |phase: Phase| serde_json::to_value(State { phase, ..Default::default() }).unwrap();
+    let idle = service(Phase::NotSetUp);
+    let console = super::Config::get_option(super::OPTION_CONSOLE);
+    super::Config::set_option(super::OPTION_CONSOLE.to_owned(), String::new());
+    super::STATE.update(|s| *s = State::default());
+
+    // A code alone, and no server is known
+    super::redeem_support(" 7KQ4-M2XD ".to_owned());
+    let shown = super::shown_in_window(idle.clone(), &super::STATE.get());
+    super::Config::set_option(super::OPTION_CONSOLE.to_owned(), console);
+    assert_eq!(shown["phase"], "supportConnecting");
+    assert_eq!(shown["error"], OnboardError::NeedsServer.code());
+    assert_eq!(shown["link"], "7KQ4-M2XD");
+
+    // Cancel goes back to the start
+    super::end_support();
+    assert_eq!(super::shown_in_window(idle.clone(), &super::STATE.get()), idle);
+
+    // The service's own session goes first, and the failure doesn't come
+    // back behind it
+    let mut failed = State { phase: Phase::SupportConnecting, ..Default::default() };
+    assert!(!super::forgets_own(&service(Phase::SupportEnded), &failed));
+    failed.fail(&OnboardError::NoService);
+    assert_eq!(super::shown_in_window(idle.clone(), &failed)["error"], OnboardError::NoService.code());
+    for session in [Phase::SupportConnecting, Phase::SupportConsent, Phase::SupportEnded] {
+        let session = service(session);
+        assert_eq!(super::shown_in_window(session.clone(), &failed), session);
+        assert!(super::forgets_own(&session, &failed));
+    }
+    assert!(!super::forgets_own(&idle, &failed));
+    super::STATE.update(|s| *s = State::default());
 }
 
 #[test]
