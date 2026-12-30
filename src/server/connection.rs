@@ -707,6 +707,20 @@ struct NdAudit {
     terminals: HashSet<i32>,
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+fn nd_audit_operator(
+    unattended: Option<&crate::onboard::Unattended>,
+    caller: Option<&crate::onboard::Helper>,
+    signed_out: Option<&crate::signed_out::Granted>,
+) -> (bool, String) {
+    match (unattended, caller, signed_out) {
+        (_, _, Some(grant)) => (false, grant.helper.clone()),
+        (Some(u), _, _) => (true, u.username.clone()),
+        (_, Some(helper), _) => (false, helper.name.clone()),
+        _ => (false, String::new()),
+    }
+}
+
 /// Whether the device audit file records anything in this process now:
 /// checked before anything is built for it.
 #[inline]
@@ -2264,11 +2278,14 @@ impl Connection {
             return;
         }
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-        let (unattended, operator) = match (&self.nd_unattended, &self.nd_caller) {
-            (Some(u), _) => (true, u.username.clone()),
-            (None, Some(helper)) => (false, helper.name.clone()),
-            (None, None) => (false, String::new()),
-        };
+        let (unattended, operator) = nd_audit_operator(
+            self.nd_unattended.as_ref(),
+            self.nd_caller.as_ref(),
+            #[cfg(target_os = "macos")]
+            self.nd_signed_out.as_ref(),
+            #[cfg(not(target_os = "macos"))]
+            None,
+        );
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         let (unattended, operator) = (false, String::new());
         let kind = self.nd_audit_kind();
@@ -10451,6 +10468,18 @@ mod test {
 
     fn unauthorized_count() -> usize {
         UNAUTHORIZED_CONNS.lock().unwrap().len()
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_audit_names_the_helper_at_the_login_window() {
+        let grant = crate::signed_out::Granted {
+            helper: "Alex".into(),
+            run_as: "local-user".into(),
+            mark: String::new(),
+            sign_ins: 0,
+        };
+        assert_eq!(nd_audit_operator(None, None, Some(&grant)), (false, "Alex".into()));
     }
 
     #[test]
