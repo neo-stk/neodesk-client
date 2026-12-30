@@ -726,6 +726,19 @@ def deb(c):
     c("export DEBIAN_FRONTEND=noninteractive; dpkg -i --force-depends /p.deb 2>&1")
 
 
+@case("deb-that-fails-to-unpack")
+def deb_fails(c):
+    """The portable program stays, so it has to go on updating itself."""
+    copy_deb(c)
+    units = "/usr/lib/systemd/system"
+    c(f"mount -t tmpfs -o size=4k tmpfs {units}")
+    c("! dpkg --unpack /p.deb")
+    c(f"umount {units} && systemctl daemon-reload")
+    assert c("cat /etc/neodesk/install-kind") == "portable"
+    c.policy("Y")
+    c.ends(c.world.new)
+
+
 @case("deb-over-portable")
 def deb_over(c):
     deb(c)

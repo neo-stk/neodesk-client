@@ -105,7 +105,11 @@ Description: NeoDesk Headless, remote shell and files for servers
  the web console.
 EOF
 # Claim a portable install before unpack, under the same short lock as
-# the swap and rollback. Never wait for a session to end.
+# the swap and rollback. Never wait for a session to end. The portable marker
+# is kept until the package is set up: when unpacking fails, the portable
+# program is still the installed one and has to go on updating itself. dpkg
+# calls the deb's postrm then; rpm calls nothing, so the rpm's description
+# says how to put the marker back.
 cat > "$WORK/take-over" <<'EOF'
 if [ -f /etc/neodesk/install-kind ] &&
    [ "$(cat /etc/neodesk/install-kind 2>/dev/null)" = portable ]; then
@@ -115,12 +119,18 @@ if [ -f /etc/neodesk/install-kind ] &&
   exec 9>>/var/lib/neodesk-update/takeover.lock || exit 1
   umask "$old_umask"
   flock -x 9 || exit 1
+  cp -p /etc/neodesk/install-kind /etc/neodesk/install-kind.portable || exit 1
   marker=$(mktemp /etc/neodesk/install-kind.XXXXXX) || exit 1
   echo "$kind" > "$marker" && chmod 0644 "$marker" &&
     mv -f "$marker" /etc/neodesk/install-kind || exit 1
 fi
 EOF
-{ echo '#!/bin/sh'; echo 'set -e'; echo 'kind=deb'; cat "$WORK/take-over"; } > "$DEB/DEBIAN/preinst"
+{
+  echo '#!/bin/sh'; echo 'set -e'
+  # Not on abort-upgrade, which follows a failed unpack
+  echo 'case "$1" in install|upgrade) ;; *) exit 0 ;; esac'
+  echo 'kind=deb'; cat "$WORK/take-over"
+} > "$DEB/DEBIAN/preinst"
 chmod 0755 "$DEB/DEBIAN/preinst"
 # Only byte-identical stock units may give way to the package's in /usr/lib.
 # Earlier releases shipped units without the update header or the shared-desktop
@@ -169,6 +179,7 @@ if [ "$1" = configure ]; then
   mkdir -p -m 0755 /etc/neodesk
   echo deb > /etc/neodesk/install-kind
   chmod 0644 /etc/neodesk/install-kind
+  rm -f /etc/neodesk/install-kind.portable
 fi
 if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
 EOF
@@ -192,6 +203,15 @@ cat > "$DEB/DEBIAN/postrm" <<'EOF'
 #!/bin/sh
 set -e
 if [ -d /run/systemd/system ]; then systemctl daemon-reload >/dev/null 2>&1 || :; fi
+case "$1" in
+  abort-install|abort-upgrade)
+    # Unpacking failed and dpkg put the portable program back
+    if [ -f /etc/neodesk/install-kind.portable ]; then
+      mv -f /etc/neodesk/install-kind.portable /etc/neodesk/install-kind
+    fi
+    ;;
+  remove|purge) rm -f /etc/neodesk/install-kind.portable ;;
+esac
 if [ "$1" = remove ] || [ "$1" = purge ]; then
   # Lift the isolation when no NeoDesk product is left, so the computer gets
   # its network back at once and after a restart. This runs only when neither
@@ -243,6 +263,11 @@ Conflicts: neodesk
 The NeoDesk service for computers without a desktop. It joins a NeoDesk
 server from the command line and takes terminal and file sessions from
 the web console.
+
+If this package fails to unpack over a portable install, the portable
+program stays but no longer updates itself. Install the package again, or
+go back to the portable updates with:
+mv /etc/neodesk/install-kind.portable /etc/neodesk/install-kind
 %install
 mkdir -p %{buildroot}
 cp -a $RPM/root/. %{buildroot}/
@@ -277,6 +302,7 @@ neodesk_restore_system_folders
 mkdir -p -m 0755 /etc/neodesk
 echo rpm > /etc/neodesk/install-kind
 chmod 0644 /etc/neodesk/install-kind
+rm -f /etc/neodesk/install-kind.portable
 EOF
   cat "$WORK/stock-units" >> "$RPM/SPECS/neodesk-headless.spec"
   cat >> "$RPM/SPECS/neodesk-headless.spec" <<'EOF'

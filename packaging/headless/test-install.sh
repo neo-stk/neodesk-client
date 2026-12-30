@@ -104,5 +104,21 @@ if [ "$kind" = deb ]; then
     test "$(cat /etc/neodesk/install-kind)" = portable
     test "$(cat /etc/neodesk/neodesk-install.txt)" = server=desk.example.org
   ' || fail "a delayed purge removed the portable installation's settings"
+  # Unpacking fails on a full disk: the portable program stays, and with its
+  # marker it goes on updating itself. The next try takes over.
+  docker exec "$TAG" sh -ec '
+    units=/usr/lib/systemd/system
+    echo program > /usr/bin/neodesk
+    mount -t tmpfs -o size=4k tmpfs "$units"
+    if dpkg --unpack "/p/$1" >/dev/null 2>&1; then echo "it unpacked" >&2; exit 1; fi
+    umount "$units"
+    systemctl daemon-reload
+    test "$(cat /usr/bin/neodesk)" = program
+    test "$(cat /etc/neodesk/install-kind)" = portable
+    test "$(stat -c "%U %a" /etc/neodesk/install-kind)" = "root 644"
+    test ! -e /etc/neodesk/install-kind.portable
+    dpkg --unpack "/p/$1" >/dev/null 2>&1
+    test "$(cat /etc/neodesk/install-kind)" = deb
+  ' sh "$FILE" || fail "a failed unpack took the portable installation over"
 fi
 echo "OK $IMAGE $FILE: installed, service active, ID $id, removed"
