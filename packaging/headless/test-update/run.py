@@ -759,6 +759,21 @@ def deb_over(c):
     c.say("policy on, two looks due: no self-update, still joined")
 
 
+@case("stable-before-the-swap", "beta")
+def stable_before_swap(c):
+    c.settings(stop_at="watched", every=600)
+    c("neodesk --option update-channel beta")
+    c.policy("Y")
+    c.stopped_at("watched")
+    c("neodesk --option update-channel stable")
+    since = time.time()
+    c.settings(every=600)
+    c.wait("a fresh release check", lambda: any(a["path"].endswith("releases.json")
+                                               for a in c.looked_for_releases(since)), 30)
+    assert c.version() == c.world.old and c.state()["state"] == "idle"
+    assert c(f"[ ! -e {DATA}/trial.json ] && [ ! -e {STAGE} ] && echo y")
+
+
 @case("deb-before-the-swap")
 def deb_before_swap(c):
     """The pre-install step must already own the program before unpack."""

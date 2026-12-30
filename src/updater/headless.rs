@@ -37,7 +37,7 @@ use super::{
     artifact::{HeadlessSource, VerifiedRelease},
     companion::joined_api,
     download::Source,
-    release::{update_channel, NewRelease},
+    release::{update_channel, NewRelease, UpdateChannel},
     schedule::Every,
 };
 use hbb_common::{
@@ -439,7 +439,16 @@ fn run(place: &Place) {
             continue;
         }
         stuck = false;
-        let done = update(place, asked);
+        let channel = update_channel();
+        let done = update(place, asked, channel);
+        if done.is_ok() && channel != update_channel() && !sessions_held() {
+            // Look on the new channel on the next tick, also for Update now.
+            if asked {
+                ASKED.store(true, Ordering::SeqCst);
+            }
+            schedule = Every::new(Instant::now(), Duration::ZERO, every);
+            continue;
+        }
         if let Err(err) = &done {
             log::error!("The update did not go through: {err:#}");
             leave(place, &["waiting", "updating"]);
@@ -542,7 +551,7 @@ fn abandon(place: &Place) -> ResultType<()> {
 
 /// Looks for a newer release and installs it. Ok when there is nothing to
 /// do, and when the watcher has it.
-fn update(place: &Place, asked: bool) -> ResultType<()> {
+fn update(place: &Place, asked: bool, channel: UpdateChannel) -> ResultType<()> {
     let Some(_lock) = disk::lock(place)? else {
         bail!("another update is running");
     };
@@ -553,7 +562,7 @@ fn update(place: &Place, asked: bool) -> ResultType<()> {
     let sources = sources(crate::server_rights::granted(), &joined_api());
     let mut release = None;
     for source in &sources {
-        match source.newest(update_channel()) {
+        match source.newest(channel) {
             Ok(newest) => {
                 release = Some(newest);
                 break;
@@ -584,7 +593,7 @@ fn update(place: &Place, asked: bool) -> ResultType<()> {
     // Before the download: a /usr that can't be written ends it here
     trial::fresh_stage(place)?;
     let result = fetch(place, &sources, &newest)
-        .and_then(|version| wait_and_swap(place, &version, asked));
+        .and_then(|version| wait_and_swap(place, &version, asked, channel));
     if trial::read_trial(place)?.is_none() {
         if let Err(err) = disk::remove(&place.stage()) {
             log::warn!("{err}");
@@ -741,17 +750,24 @@ fn unpack(place: &Place, package: &Path, release: &VerifiedRelease) -> ResultTyp
 
 /// Swaps once nobody has a session. Ends without that when the setting went
 /// off meanwhile, or when it took so long that there may be a newer release.
-fn wait_and_swap(place: &Place, version: &str, asked: bool) -> ResultType<()> {
+fn wait_and_swap(
+    place: &Place,
+    version: &str,
+    asked: bool,
+    channel: UpdateChannel,
+) -> ResultType<()> {
     let since = Instant::now();
     loop {
-        if !may(place, asked) {
+        if !may(place, asked) || channel != update_channel() {
             log::info!("The update to {version} is off");
             leave(place, &["waiting", "updating"]);
             return Ok(());
         }
         if let Some(hold) = Hold::take() {
             trial::write_state(place, &State::new("updating", version, ""));
-            if swap(place, version, asked).inspect_err(|err| cant_install(place, version, err))? {
+            if swap(place, version, asked, channel)
+                .inspect_err(|err| cant_install(place, version, err))?
+            {
                 hold.keep();
             }
             return Ok(());
@@ -769,7 +785,7 @@ fn wait_and_swap(place: &Place, version: &str, asked: bool) -> ResultType<()> {
 }
 
 /// True when the watcher has the update now, false when it was called off.
-fn swap(place: &Place, version: &str, asked: bool) -> ResultType<bool> {
+fn swap(place: &Place, version: &str, asked: bool, channel: UpdateChannel) -> ResultType<bool> {
     let trial = Trial {
         number: uuid::Uuid::new_v4().to_string(),
         from: crate::VERSION.to_owned(),
@@ -802,16 +818,21 @@ fn swap(place: &Place, version: &str, asked: bool) -> ResultType<bool> {
         }
         return Ok(false);
     }
-    take_place(place, &trial, asked)
+    take_place(place, &trial, asked, channel)
 }
 
 /// Nobody can replace a program that runs, so the watcher does it: it stops
 /// the service, this process too. Whether the update is still allowed is
 /// looked at right before that; the sessions are held since before the backup.
 #[cfg(windows)]
-fn take_place(place: &Place, trial: &Trial, asked: bool) -> ResultType<bool> {
+fn take_place(
+    place: &Place,
+    trial: &Trial,
+    asked: bool,
+    channel: UpdateChannel,
+) -> ResultType<bool> {
     let ready = service::check_watcher(place);
-    let allowed = may(place, asked);
+    let allowed = may(place, asked) && channel == update_channel();
     if ready.is_ok() && allowed {
         if let Err(err) = watcher::hand_over(place, trial) {
             service::stop_watcher();
@@ -830,9 +851,14 @@ fn take_place(place: &Place, trial: &Trial, asked: bool) -> ResultType<bool> {
 }
 
 #[cfg(target_os = "linux")]
-fn take_place(place: &Place, trial: &Trial, _asked: bool) -> ResultType<bool> {
+fn take_place(
+    place: &Place,
+    trial: &Trial,
+    asked: bool,
+    channel: UpdateChannel,
+) -> ResultType<bool> {
     let install = disk::install_lock(place)?;
-    if !can_update(place) {
+    if !may(place, asked) || channel != update_channel() {
         drop(install);
         service::stop_watcher();
         abandon(place)?;
@@ -1111,6 +1137,26 @@ mod tests {
         let of = |granted| sources(granted, "https://desk").iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(of(true), ["GitHub", "the server https://desk"]);
         assert_eq!(of(false), ["GitHub"]);
+    }
+
+    #[test]
+    fn a_channel_change_cancels_a_waiting_update() {
+        let root = std::env::temp_dir().join(format!("nd-channel-{}", uuid::Uuid::new_v4()));
+        let place = Place {
+            bin: root.join("bin").join(disk::PROGRAM),
+            units: root.join("units"),
+            data: root.join("data"),
+        };
+        fs::create_dir_all(&place.data).unwrap();
+        trial::write_state(&place, &State::new("waiting", "1.8.1-rc.1", WAITING_TEXT));
+        let other = if update_channel() == UpdateChannel::Stable {
+            UpdateChannel::Beta
+        } else {
+            UpdateChannel::Stable
+        };
+        wait_and_swap(&place, "1.8.1-rc.1", false, other).unwrap();
+        assert_eq!(trial::read_state(&place).state, "idle");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(windows)]
