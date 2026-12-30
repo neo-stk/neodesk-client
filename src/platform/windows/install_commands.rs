@@ -705,7 +705,7 @@ pub fn launcher_to_spare(
 }
 
 /// The exit code of a script whose administrator didn't allow the server.
-pub const SERVER_DECLINED: u32 = 0x5253_0009;
+pub const SERVER_DECLINED: u32 = 0x5253_0011;
 
 /// The first step of an install that would allow the server in the install-time
 /// `file`: this version's program `exe` asks the administrator about it
