@@ -438,6 +438,26 @@ void main() {
       });
     });
 
+    test('a token after a no-token wait reconnects at once (#587)', () {
+      fakeAsync((async) {
+        final server = Server();
+        final m = model(server);
+        async.flushMicrotasks();
+        server.last.drop(kNdChatNoToken);
+        async.flushMicrotasks();
+        expect(m.availability, NdChatAvailability.off);
+        async.elapse(const Duration(seconds: 5));
+        expect(server.sockets, hasLength(1),
+            reason: 'still waiting out the no-token recheck');
+        m.reconnectNow();
+        async.flushMicrotasks();
+        expect(server.sockets, hasLength(2),
+            reason: 'the token arrived, so the chat connects at once');
+        open(async, server);
+        expect(m.showEntry, isTrue);
+      });
+    });
+
     test('a 404 right after a drop is a server starting: short tries keep the entry, then the long wait', () {
       fakeAsync((async) {
         final server = Server();
