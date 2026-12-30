@@ -4619,6 +4619,9 @@ mod tests {
                 .write()
                 .unwrap()
                 .insert("api-server".to_owned(), api.to_owned());
+            // The fallback decision reads the api server from ui_interface's
+            // options cache, so it has to reflect the overwrite we just set.
+            crate::ui_interface::refresh_options();
             TestApiServer(guard)
         }
     }
@@ -4932,6 +4935,7 @@ mod tests {
                 .write()
                 .unwrap()
                 .remove("api-server");
+            crate::ui_interface::refresh_options();
         }
     }
 
