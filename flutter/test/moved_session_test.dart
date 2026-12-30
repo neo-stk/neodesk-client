@@ -1,5 +1,6 @@
 import 'package:dash_chat_2/dash_chat_2.dart';
 import 'package:flutter_hbb/common.dart' show SessionID, translateForTest;
+import 'package:flutter_hbb/consts.dart' show kAllDisplayValue;
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +15,24 @@ final _session = _Session();
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('moving a tab keeps the monitor selection separate from the primary',
+      () {
+    final peer = PeerInfo()..primaryDisplay = 0;
+    peer.displays.addAll([Display(), Display()]);
+    final cache = CachedPeerData();
+    for (final selected in [1, kAllDisplayValue]) {
+      final moved =
+          CachedPeerData.fromString(cache.encode(movedDisplay: selected))!;
+      peer.restoreMovedDisplay(moved.movedDisplay!);
+      expect(peer.currentDisplay, selected);
+      expect(peer.primaryDisplay, 0);
+      expect(peer.displayForInit, selected == 1 ? 1 : 0);
+    }
+    peer.restoreMovedDisplay(2);
+    expect(peer.currentDisplay, 0);
+    expect(CachedPeerData.fromString(cache.toString())!.movedDisplay, isNull);
+  });
 
   test('a moved chat keeps authors, times, order and the unsent draft', () {
     translateForTest = (text) => text;

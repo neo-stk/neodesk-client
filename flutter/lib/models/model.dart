@@ -68,17 +68,19 @@ class CachedPeerData {
   String streamType = '';
 
   Map<String, dynamic>? movedChat;
+  int? movedDisplay;
 
   CachedPeerData();
 
   @override
   String toString() => encode();
 
-  String encode({Map<String, dynamic>? movedChat}) {
+  String encode({Map<String, dynamic>? movedChat, int? movedDisplay}) {
     return jsonEncode({
       'updatePrivacyMode': updatePrivacyMode,
       'peerInfo': peerInfo,
       if (movedChat != null) 'movedChat': movedChat,
+      if (movedDisplay != null) 'movedDisplay': movedDisplay,
       'cursorDataList': cursorDataList,
       'lastCursorId': lastCursorId,
       'permissions': permissions,
@@ -97,6 +99,8 @@ class CachedPeerData {
       data.movedChat = map['movedChat'] is Map
           ? Map<String, dynamic>.from(map['movedChat'])
           : null;
+      data.movedDisplay =
+          map['movedDisplay'] is int ? map['movedDisplay'] as int : null;
       for (final cursorData in map['cursorDataList']) {
         data.cursorDataList.add(cursorData);
       }
@@ -327,7 +331,8 @@ class FfiModel with ChangeNotifier {
     }, sessionId, peerId);
     updatePrivacyMode(data.updatePrivacyMode, sessionId, peerId);
     setConnectionType(peerId, data.secure, data.direct, data.streamType);
-    await handlePeerInfo(data.peerInfo, peerId, true);
+    await handlePeerInfo(data.peerInfo, peerId, true,
+        movedDisplay: data.movedDisplay);
     for (final element in data.cursorDataList) {
       updateLastCursorId(element);
       await handleCursorData(element);
@@ -1273,7 +1278,8 @@ class FfiModel with ChangeNotifier {
   }
 
   /// Handle the peer info event based on [evt].
-  handlePeerInfo(Map<String, dynamic> evt, String peerId, bool isCache) async {
+  handlePeerInfo(Map<String, dynamic> evt, String peerId, bool isCache,
+      {int? movedDisplay}) async {
     parent.target?.chatModel.voiceCallStatus.value = VoiceCallStatus.notStarted;
 
     // Map clone is required here, otherwise "evt" may be changed by other threads through the reference.
@@ -1355,6 +1361,16 @@ class FfiModel with ChangeNotifier {
       }
       _pi.displays.value = newDisplays;
       _pi.displaysCount.value = _pi.displays.length;
+      if (movedDisplay != null && newDisplays.isNotEmpty) {
+        _pi.restoreMovedDisplay(movedDisplay);
+        lastUserDisplay = _pi.currentDisplay;
+        try {
+          CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
+        } catch (e) {
+          //
+        }
+        parent.target?.textureModel.updateCurrentDisplay(_pi.currentDisplay);
+      }
       if (_pi.currentDisplay < _pi.displays.length) {
         // now replaced to _updateCurDisplay
         updateCurDisplay(sessionId);
@@ -3812,7 +3828,9 @@ class FFI {
       }
       ffiModel.pi.currentDisplay = display;
     }
-    if (isDesktop && connType == ConnType.defaultConn) {
+    if (isDesktop &&
+        connType == ConnType.defaultConn &&
+        (isNewPeer || display != null)) {
       textureModel.updateCurrentDisplay(display ?? 0);
     }
     // FIXME: separate cameras displays or shift all indices.
@@ -3888,7 +3906,7 @@ class FFI {
           await ffiModel.handleCachedPeerData(data, id);
           await sessionRefreshVideo(sessionId, ffiModel.pi);
           await bind.sessionRequestNewDisplayInitMsgs(
-              sessionId: sessionId, display: ffiModel.pi.currentDisplay);
+              sessionId: sessionId, display: ffiModel.pi.displayForInit);
         });
         isToNewWindowNotified.value = true;
       }
@@ -4163,6 +4181,21 @@ class PeerInfo with ChangeNotifier {
   bool get forceTextureRender => currentDisplay == kAllDisplayValue;
 
   bool get cursorEmbedded => tryGetDisplay()?.cursorEmbedded ?? false;
+
+  // The initial query takes one unsigned display index, even in All monitors.
+  int get displayForInit {
+    if (currentDisplay >= 0 && currentDisplay < displays.length) {
+      return currentDisplay;
+    }
+    return primaryDisplay >= 0 && primaryDisplay < displays.length
+        ? primaryDisplay
+        : 0;
+  }
+
+  void restoreMovedDisplay(int display) {
+    currentDisplay = display;
+    if (display != kAllDisplayValue) currentDisplay = displayForInit;
+  }
 
   bool get isRustDeskIdd =>
       platformAdditions[kPlatformAdditionsIddImpl] == 'rustdesk_idd';

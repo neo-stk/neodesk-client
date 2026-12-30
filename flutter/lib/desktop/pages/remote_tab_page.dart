@@ -496,7 +496,8 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
             .page as RemotePage;
         final ffi = remotePage.ffi;
         returnValue = ffi.ffiModel.cachedPeerData.encode(
-            movedChat: close ? ffi.chatModel.chatForMove(id) : null);
+            movedChat: close ? ffi.chatModel.chatForMove(id) : null,
+            movedDisplay: close ? ffi.ffiModel.pi.currentDisplay : null);
       } catch (e) {
         debugPrint('Failed to get cached session data: $e');
       }
