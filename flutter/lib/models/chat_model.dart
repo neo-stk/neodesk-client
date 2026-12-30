@@ -176,6 +176,53 @@ class ChatModel with ChangeNotifier {
     );
   }
 
+  Map<String, dynamic>? chatForMove(String peerId) {
+    final messages = _messages[MessageKey(peerId, clientModeID)]?.chatMessages;
+    final draft = textController.text;
+    if ((messages == null || messages.isEmpty) && draft.isEmpty) {
+      return null;
+    }
+    return {
+      'draft': draft,
+      'messages': [
+        for (final m in messages ?? const <ChatMessage>[])
+          {
+            'mine': m.user.id == me.id,
+            'name': m.user.firstName,
+            'text': m.text,
+            'time': m.createdAt.microsecondsSinceEpoch,
+          },
+      ],
+    };
+  }
+
+  void restoreMovedChat(String peerId, Map<String, dynamic> chat) {
+    final key = MessageKey(peerId, clientModeID);
+    final messages = chat['messages'] as List? ?? const [];
+    final firstPeerName = messages
+        .cast<Map>()
+        .firstWhereOrNull((m) => m['mine'] != true && m['name'] != null)?['name']
+        as String?;
+    final body = _messages.putIfAbsent(
+        key, () => MessageBody(ChatUser(id: peerId, firstName: firstPeerName), []));
+    // New arrivals in this window are already at the front of the list.
+    for (final m in messages) {
+      body.chatMessages.add(ChatMessage(
+        user: m['mine'] == true
+            ? me
+            : ChatUser(id: peerId, firstName: m['name']),
+        text: m['text'],
+        createdAt: DateTime.fromMicrosecondsSinceEpoch(m['time']),
+      ));
+    }
+    _currentKey = key;
+    final draft = chat['draft'] as String? ?? '';
+    if (textController.text.isEmpty && draft.isNotEmpty) {
+      textController.text = draft;
+    }
+    notifyListeners();
+  }
+
   ChatUser? get currentUser => _messages[_currentKey]?.chatUser;
 
   showChatIconOverlay({Offset offset = const Offset(200, 50)}) {

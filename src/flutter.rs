@@ -245,6 +245,7 @@ pub struct FlutterHandler {
     session_handlers: Arc<RwLock<HashMap<SessionID, SessionHandler>>>,
     display_rgbas: Arc<RwLock<HashMap<usize, RgbaData>>>,
     peer_info: Arc<RwLock<PeerInfo>>,
+    voice_call_event: Arc<RwLock<Option<&'static str>>>,
     use_texture_render: Arc<AtomicBool>,
 }
 
@@ -254,6 +255,7 @@ impl Default for FlutterHandler {
             session_handlers: Default::default(),
             display_rgbas: Default::default(),
             peer_info: Default::default(),
+            voice_call_event: Default::default(),
             use_texture_render: Arc::new(
                 AtomicBool::new(crate::ui_interface::use_texture_render()),
             ),
@@ -891,6 +893,7 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     fn set_peer_info(&self, pi: &PeerInfo) {
+        *self.voice_call_event.write().unwrap() = None;
         let displays = Self::make_displays_msg(&pi.displays);
         let mut features: HashMap<&str, bool> = Default::default();
         for ref f in pi.features.iter() {
@@ -1069,14 +1072,17 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     fn on_voice_call_started(&self) {
+        *self.voice_call_event.write().unwrap() = Some("on_voice_call_started");
         self.push_event::<&str>("on_voice_call_started", &[], &[]);
     }
 
     fn on_voice_call_closed(&self, reason: &str) {
-        let _res = self.push_event("on_voice_call_closed", &[("reason", reason)], &[]);
+        *self.voice_call_event.write().unwrap() = None;
+        self.push_event("on_voice_call_closed", &[("reason", reason)], &[]);
     }
 
     fn on_voice_call_waiting(&self) {
+        *self.voice_call_event.write().unwrap() = Some("on_voice_call_waiting");
         self.push_event::<&str>("on_voice_call_waiting", &[], &[]);
     }
 
@@ -1417,6 +1423,9 @@ pub fn session_start_(
                 let round = session.connection_round_state.lock().unwrap().new_round();
                 io_loop(session, round);
             });
+        } else if let Some(event) = *session.voice_call_event.read().unwrap() {
+            // Moving a tab replaces the event stream while the call keeps running.
+            session.push_event_to::<&str>(event, &[], &[session_id]);
         }
         Ok(())
     } else {
@@ -2455,6 +2464,27 @@ pub(super) mod async_tasks {
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attached_windows_share_the_call_until_hangup_or_reconnect() {
+        let session = FlutterHandler::default();
+        let other = session.clone();
+        session.on_voice_call_waiting();
+        assert_eq!(
+            *other.voice_call_event.read().unwrap(),
+            Some("on_voice_call_waiting")
+        );
+        session.on_voice_call_started();
+        assert_eq!(
+            *other.voice_call_event.read().unwrap(),
+            Some("on_voice_call_started")
+        );
+        other.on_voice_call_closed("");
+        assert!(session.voice_call_event.read().unwrap().is_none());
+        session.on_voice_call_started();
+        session.set_peer_info(&PeerInfo::default());
+        assert!(other.voice_call_event.read().unwrap().is_none());
+    }
 
     #[test]
     fn closing_outgoing_sessions_inside_a_runtime_does_not_panic() {

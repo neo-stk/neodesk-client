@@ -1702,7 +1702,9 @@ class _DisplayMenuState extends State<_DisplayMenu> {
           : <TToggleMenu>[];
 
       return <Widget>[
-        if (!isWeb && isDefaultConn)
+        if (!isWeb &&
+            isDefaultConn &&
+            ffi.chatModel.voiceCallStatus.value == VoiceCallStatus.notStarted)
           MenuButton(
             child: Text(tr('nd-tb-voice-call')),
             ffi: ffi,

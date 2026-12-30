@@ -290,7 +290,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           style: style,
         ),
         proc: () => showRestartRemoteDevice(
-            pi, peerId ?? '', sessionId, ffi.dialogManager),
+            pi, key, sessionId, ffi.dialogManager),
         padding: padding,
         dismissOnClicked: true,
         dismissCallback: cancelFunc,
@@ -494,7 +494,10 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         remotePage = tabController.state.value.tabs
             .firstWhere((tab) => tab.key == id)
             .page as RemotePage;
-        returnValue = remotePage.ffi.ffiModel.cachedPeerData.toString();
+        final ffi = remotePage.ffi;
+        returnValue = ffi.ffiModel.cachedPeerData.encode(
+            movedChat: close ? ffi.chatModel.chatForMove(id) : null,
+            movedDisplay: close ? ffi.ffiModel.pi.currentDisplay : null);
       } catch (e) {
         debugPrint('Failed to get cached session data: $e');
       }
