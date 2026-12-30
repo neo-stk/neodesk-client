@@ -632,6 +632,55 @@ for way in ("power", "kill9"):
     cut("restored", way, "old", "broken", "failed", WATCHER)
 
 
+def stays_stopped(c):
+    """Longer than a service may be down in a trial (FAST), and the check
+    waits: nothing starts the service, and no version is marked failed."""
+    c("systemctl stop neodesk")
+    time.sleep(FAST["down"] + 10)
+    assert c("systemctl is-active neodesk", check=False) == "inactive", c.standing()
+    assert not c.failed(), f"marked failed: {c.failed()}"
+    c.say(f"stopped for {FAST['down'] + 10} s and still down, version {c.version()}")
+
+
+@case("stopped-after-the-swap")
+def stopped_after_swap(c):
+    """Before the watcher's first look, which would restart the service."""
+    c.settings(stop_at="committed")
+    c.policy("Y")
+    c.stopped_at("committed")
+    c.settings(first=864000)
+    stays_stopped(c)
+    assert c.version() == c.world.new
+    c("systemctl start neodesk")
+    c.ends(c.world.new)
+
+
+@case("stopped-in-trial")
+def stopped_in_trial(c):
+    c.settings(settle=25)
+    c.policy("Y")
+    c.wait("the new version is accepted, not settled", lambda: c(f"cat {DATA}/accepted.json") and c(f"cat {DATA}/trial.json"))
+    stays_stopped(c)
+    assert c(f"cat {DATA}/trial.json"), "the check is over"
+    c("systemctl start neodesk")
+    c.ends(c.world.new, within=90)
+
+
+@case("stopped-on-the-way-back", "broken")
+def stopped_on_way_back(c):
+    c.settings(stop_at="restored")
+    c.policy("Y")
+    c.stopped_at("restored")
+    c("systemctl stop neodesk")
+    c.settings(first=864000)
+    c.wait("the way back is done", lambda: c(f"[ ! -e {DATA}/trial.json ] && [ ! -e {STAGE} ] && echo y"))
+    time.sleep(5)
+    assert c("systemctl is-active neodesk", check=False) == "inactive", c.standing()
+    c.say(f"{c.version()} is back and still stopped")
+    c("systemctl start neodesk")
+    c.ends(c.world.old, "failed", reason="did not keep running")
+
+
 @case("power-in-trial")
 def trial_power(c):
     c.settings(settle=25, first=864000)

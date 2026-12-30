@@ -44,6 +44,10 @@ pub(crate) enum Service {
     /// The system is about to start it, such as at boot before the network is up
     Starting,
     Down,
+    /// An administrator stopped it, and it stays down until somebody starts
+    /// it. Windows doesn't tell that from a service that ended by itself
+    #[cfg_attr(windows, allow(dead_code))]
+    Stopped,
 }
 
 /// One look at the computer.
@@ -103,6 +107,12 @@ impl Judge {
     /// ago the trial began by the clock: a watcher that was stopped, or can't
     /// write anything down, still comes to an end.
     pub fn look(&mut self, passed: Duration, age: Duration, look: Look) -> Option<Verdict> {
+        // No word against the version. Once somebody starts the service it is
+        // judged from the beginning
+        if look.service == Service::Stopped {
+            *self = Judge::new(self.limits);
+            return None;
+        }
         self.waited += passed;
         // An answer, so no clock has to run out. It says nothing about the
         // version: today's servers refuse a device that is blocked, deleted
@@ -246,6 +256,25 @@ mod tests {
         assert_eq!(judge(|_| Look { restarts: 3, ..UP }).0, failed);
         // Also while the server is away
         assert_eq!(judge(|_| Look { service: Service::Down, server: false, ..UP }).0, failed);
+    }
+
+    #[test]
+    fn a_service_an_administrator_stopped_is_judged_once_it_runs_again() {
+        // Far over the limit of the whole trial
+        let again = 2 * 60 * 60;
+        let stopped = |at| (10..again).contains(&at);
+        let (verdict, secs) = judge(|at| Look {
+            service: if stopped(at) { Service::Stopped } else { Service::Up },
+            accepted: at >= again + 30,
+            ..UP
+        });
+        assert_eq!((verdict, secs), (Verdict::Healthy, again + 45));
+        // A new version that doesn't work still goes back then
+        let (verdict, secs) = judge(|at| Look {
+            service: if stopped(at) { Service::Stopped } else { Service::Down },
+            ..UP
+        });
+        assert_eq!((verdict, secs), (Verdict::Back(Back::Failed, NOT_RUNNING), again + 55));
     }
 
     #[test]

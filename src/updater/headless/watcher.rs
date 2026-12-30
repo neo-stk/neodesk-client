@@ -257,6 +257,22 @@ pub fn run() -> ResultType<()> {
     }
 }
 
+/// Whether the service is told to restart for the version on trial. `told`:
+/// how long ago it was told already.
+fn tells(service: Service, outdated: bool, told: Option<Duration>) -> bool {
+    match told {
+        // It still runs the old program, or it ended before it got here
+        None => outdated || service == Service::Down,
+        Some(ago) => outdated && ago >= RESTART_EVERY,
+    }
+}
+
+/// Whether the version that is back has to be started. Not when an
+/// administrator stopped the service.
+fn starts_old(service: Service) -> bool {
+    !matches!(service, Service::Up | Service::Stopped)
+}
+
 /// Whether the program is another file than `before`: every install puts
 /// another one there. On Windows a scanner may also take it away, which is no
 /// install: the service is down then, and the old version comes back.
@@ -274,17 +290,13 @@ fn watch(place: &Place, trial: &Trial, limits: Limits) -> Option<Verdict> {
     let mut asked: Option<(Instant, bool)> = None;
     let mut told: Option<Instant> = None;
     let mut restarts_before: Option<u32> = None;
+    let mut stopped = false;
     loop {
         if replaced(place, judged) || !super::is_portable() {
             return None;
         }
         let (mut service, mut restarts, outdated) = seen(place);
-        let tell = match told {
-            // It still runs the old program, or it ended before it got here
-            None => outdated || service == Service::Down,
-            Some(at) => outdated && at.elapsed() >= RESTART_EVERY,
-        };
-        if tell {
+        if tells(service, outdated, told.map(|at| at.elapsed())) {
             told = Some(Instant::now());
             log::info!("Restarting {SERVICE} for {}", trial.to);
             if let Err(err) = service::restart() {
@@ -298,6 +310,10 @@ fn watch(place: &Place, trial: &Trial, limits: Limits) -> Option<Verdict> {
             restarts_before = None;
             (service, restarts, _) = seen(place);
         }
+        if stopped != (service == Service::Stopped) {
+            stopped = !stopped;
+            log::info!("{SERVICE} {}", if stopped { "was stopped, the check waits" } else { "is started again" });
+        }
         // Counted from the first look: the old version may have had some
         let restarts = restarts.map_or(0, |now| {
             let before = restarts_before.map_or(now, |before| before.min(now));
@@ -309,6 +325,7 @@ fn watch(place: &Place, trial: &Trial, limits: Limits) -> Option<Verdict> {
         let server = match asked {
             Some((at, answer)) if at.elapsed() < ASK_EVERY => answer,
             _ if accepted || rejected => true,
+            _ if stopped => false,
             _ => {
                 let answer = server_answers();
                 asked = Some((Instant::now(), answer));
@@ -361,6 +378,11 @@ fn ask_old(place: &Place, trial: &Trial, limits: Limits) -> Option<(Back, &'stat
         if replaced(place, old) || !super::is_portable() {
             return None;
         }
+        // The version before can't register while the service is stopped
+        if seen(place).0 == Service::Stopped {
+            last = Instant::now();
+            continue;
+        }
         let said = |answer| says(place, trial, &trial.from, answer);
         let (accepted, rejected) = (said(Answer::Accepted), said(Answer::Rejected));
         let passed = last.elapsed();
@@ -387,7 +409,7 @@ fn go_back(place: &Place, mut trial: Trial, mut back: Back, limits: Limits) -> R
         settle(place, &trial, back);
     }
     super::test_step("restored");
-    if seen(place).0 != Service::Up {
+    if starts_old(seen(place).0) {
         service::restart()?;
     }
     #[cfg(windows)]
@@ -442,10 +464,25 @@ fn clean_up(place: &Place) -> ResultType<()> {
     service::remove_watcher(place)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_service_an_administrator_stopped_is_not_started() {
+        // Right after the swap, and when the version before is back
+        assert!(!tells(Service::Stopped, false, None));
+        assert!(!starts_old(Service::Stopped));
+        // One that ended by itself is, or nobody reaches the computer any more
+        assert!(tells(Service::Down, false, None));
+        assert!(starts_old(Service::Down) && starts_old(Service::Starting));
+        assert!(!starts_old(Service::Up), "it keeps its sessions");
+        // Still the old program
+        assert!(tells(Service::Starting, true, None));
+        assert!(!tells(Service::Starting, true, Some(Duration::from_secs(5))));
+    }
+
+    #[cfg(windows)]
     #[test]
     fn the_word_to_swap_ends_with_the_process_that_gave_it() {
         assert!(holds(1000, 1000, Some(900)) && holds(1000, 1059, Some(1000)));

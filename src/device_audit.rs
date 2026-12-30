@@ -267,7 +267,9 @@ pub fn service_stopped() {
 
 /// On Linux and macOS a service is stopped with SIGTERM, which ends the
 /// process before any code of its own runs. This writes the stop first,
-/// then ends the process as SIGTERM would.
+/// then ends the process as SIGTERM would. Headless ends by the signal
+/// itself: its update check tells a stop from a service that ended on its own
+/// by that (updater/headless/systemd.rs).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn stop_on_sigterm() {
     static TERM: AtomicBool = AtomicBool::new(false);
@@ -285,11 +287,24 @@ pub fn stop_on_sigterm() {
         .spawn(|| loop {
             if TERM.load(Ordering::SeqCst) {
                 service_stopped();
+                if crate::headless::ENABLED {
+                    end_by_sigterm();
+                }
                 std::process::exit(0);
             }
             std::thread::sleep(Duration::from_millis(100));
         })
         .ok();
+}
+
+/// Ends the process by SIGTERM, whatever handles that signal so far. Returns
+/// only for the first process of a container, which the signal can't end.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn end_by_sigterm() {
+    unsafe {
+        hbb_common::libc::signal(hbb_common::libc::SIGTERM, hbb_common::libc::SIG_DFL);
+        hbb_common::libc::raise(hbb_common::libc::SIGTERM);
+    }
 }
 
 /// The settings the watcher compares, as parsed values: servers as
