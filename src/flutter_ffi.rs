@@ -1444,8 +1444,11 @@ pub fn main_set_input_source(session_id: SessionID, value: String) {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         change_input_source(session_id, value);
-        if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-            try_sync_peer_option(&session, &session_id, "input_source", None);
+        // The native keyboard hook is shared by all remote desktops.
+        for session in sessions::get_sessions() {
+            if session.is_default() {
+                try_sync_peer_option(&session, &session_id, "input_source", None);
+            }
         }
     }
 }

@@ -385,6 +385,10 @@ impl<T: InvokeUiSession> Session<T> {
             self.send(Data::ToggleClipboardFile);
         }
         if let Some(msg) = msg {
+            // Older peers only reply when blocking or unblocking fails.
+            if matches!(name.as_str(), "block-input" | "unblock-input") {
+                self.update_block_input_state(name == "block-input");
+            }
             self.send(Data::Message(msg));
         }
     }

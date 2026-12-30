@@ -466,7 +466,7 @@ class _RemotePageState extends State<RemotePage>
       _cursorOverImage.value = true;
     }
     _macOSLocalFocusLost = false;
-    stateGlobal.getInputSource(force: true);
+    _refreshInputSource();
     _syncMacOSKeyboardGrab(reassert: true, allowInactiveLifecycle: true);
   }
 
@@ -559,6 +559,13 @@ class _RemotePageState extends State<RemotePage>
     }
   }
 
+  void _refreshInputSource() {
+    final previous = stateGlobal.getInputSource();
+    if (stateGlobal.getInputSource(force: true) != previous) {
+      _ffi.inputModel.updateKeyboardMode();
+    }
+  }
+
   @override
   void onWindowFocus() {
     super.onWindowFocus();
@@ -566,7 +573,7 @@ class _RemotePageState extends State<RemotePage>
     if (isWindows || isMacOS) {
       _isWindowBlur = false;
     }
-    if (isMacOS) stateGlobal.getInputSource(force: true);
+    _refreshInputSource();
     stateGlobal.isFocused.value = true;
 
     // Normal macOS windows wait for PointerEnter or PointerDown. A focused
@@ -934,7 +941,7 @@ class _RemotePageState extends State<RemotePage>
     // See [onWindowBlur].
     if (isMacOS) {
       _macOSLocalFocusLost = false;
-      stateGlobal.getInputSource(force: true);
+      _refreshInputSource();
       _syncMacOSKeyboardGrab(reassert: true, allowInactiveLifecycle: true);
     } else if (isWindows) {
       // Blur unfocuses this node and nothing restores it, so the keyboard stayed
@@ -1022,7 +1029,7 @@ class _RemotePageState extends State<RemotePage>
           }
           _cursorOverImage.value = true;
           _macOSLocalFocusLost = false;
-          stateGlobal.getInputSource(force: true);
+          _refreshInputSource();
           _syncMacOSKeyboardGrab(
               reassert: !isInputSourceFlutter, allowInactiveLifecycle: true);
         } else if (!_rawKeyFocusNode.hasFocus) {
