@@ -731,6 +731,17 @@ pub fn settle_companion_id() {
     }
 }
 
+/// Of the installed Desktop bundles `present`, whether any is a real Desktop.
+/// A Support Agent that upgrades in place sits in Desktop's old bundle, so when
+/// `support_agent` names that bundle it does not count; a bundle that can't be
+/// told apart counts as a Desktop, as before.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn a_present_bundle_is_a_desktop(present: &[String], support_agent: Option<&str>) -> bool {
+    present
+        .iter()
+        .any(|app| Some(app.as_str()) != support_agent)
+}
+
 /// Whether NeoDesk Desktop, or NeoDesk Client before the rename, is
 /// installed on this computer.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -739,13 +750,30 @@ fn desktop_installed() -> bool {
     let mut names = vec![DESKTOP];
     names.extend(config::app_rename::old_app_name(DESKTOP));
     #[cfg(windows)]
+    // A Support Agent installs under its own name ("NeoDesk Support Agent"),
+    // never Desktop's old "NeoDesk Client", so a folder here is a Desktop.
     return names
         .iter()
         .any(|name| crate::platform::windows::install_exe_of(name).exists());
     #[cfg(target_os = "macos")]
-    return names
-        .iter()
-        .any(|name| std::path::Path::new(&format!("/Applications/{name}.app")).exists());
+    {
+        let present: Vec<String> = names
+            .iter()
+            .map(|name| format!("/Applications/{name}.app"))
+            .filter(|app| std::path::Path::new(app).exists())
+            .collect();
+        // A Support Agent that upgrades in place is installed under Desktop's
+        // old bundle. Its daemon plist names the product in its log path, which
+        // tells it apart from a real Desktop (#597); without
+        // such a plist the bundle counts as a Desktop, as before.
+        use crate::platform::macos::job_names;
+        let plists = [
+            format!("/Library/LaunchDaemons/{}_service.plist", crate::get_full_name()),
+            job_names::daemon_plist(&job_names::stem(config::EXE_NAME, is_companion_package())),
+            job_names::daemon_plist(&job_names::stem(config::EXE_NAME, false)),
+        ];
+        return a_present_bundle_is_a_desktop(&present, job_names::old_support_agent(&plists));
+    }
     #[cfg(target_os = "linux")]
     {
         // Desktop's packages install its service. The Companion's tar.gz
