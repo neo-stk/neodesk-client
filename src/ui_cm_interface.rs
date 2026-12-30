@@ -1267,7 +1267,12 @@ pub(crate) async fn handle_fs(
                     }
                     _ => return,
                 };
-                let checked = job.check_write(is_resume, &path, &digest);
+                // Only the entry write_job is currently at honors a seek offset.
+                let checked = job.check_write(
+                    is_resume && job.file_num() == file_num,
+                    &path,
+                    &digest,
+                );
                 if checked.is_ok() {
                     job.set_digest(file_size, last_modified);
                 }

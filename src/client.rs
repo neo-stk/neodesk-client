@@ -102,6 +102,7 @@ mod login_method;
 pub mod print_pace;
 pub mod screenshot;
 pub mod skipped_files;
+mod transfer_resume;
 
 pub const MILLI1: Duration = Duration::from_millis(1);
 pub const SEC30: Duration = Duration::from_secs(30);
@@ -4380,6 +4381,7 @@ pub enum Data {
     ToggleClipboardFile,
     NewRDP,
     SetConfirmOverrideFile((i32, i32, bool, bool, bool)),
+    RestoreJobs(hbb_common::config::TransferSerde),
     AddJob((i32, JobType, String, String, i32, bool, bool)),
     ResumeJob((i32, bool)),
     RecordScreen(bool),

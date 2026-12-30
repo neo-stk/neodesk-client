@@ -1654,5 +1654,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The other computer can't show your pointer. On Linux it needs the library libxkbcommon-x11.", ""),
         ("nd-install-lead-managed", ""),
         ("nd-rcv-waits", ""),
+        ("nd-transfer-folder-changed", ""),
     ].iter().cloned().collect();
 }

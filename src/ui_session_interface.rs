@@ -1443,6 +1443,8 @@ impl<T: InvokeUiSession> Session<T> {
             // no last jobs
             return;
         }
+        // Keep the saved listings in Rust before the UI assigns the new job ids.
+        self.send(Data::RestoreJobs(pc.transfer.clone()));
         let reconnect_count_thr = if cfg!(feature = "flutter") { 0 } else { 1 };
         let is_reconnected = self.reconnect_count.load(Ordering::SeqCst) > reconnect_count_thr;
         // TODO: can add a confirm dialog

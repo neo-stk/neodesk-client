@@ -1660,5 +1660,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The other computer can't show your pointer. On Linux it needs the library libxkbcommon-x11.", "המחשב השני לא יכול להציג את הסמן שלך. ב-Linux הוא צריך את הספרייה libxkbcommon-x11."),
         ("nd-install-lead-managed", "אחרי ההתקנה, המחשב הזה יצטרף אל {}. השרת הזה יקבע אז את הכללים של NeoDesk כאן. התחברות בלעדיך, הגדרת סיסמה או הרצת משימות דורשות קודם אישור של מנהל מערכת במחשב הזה. NeoDesk מופעל יחד עם Windows."),
         ("nd-rcv-waits", "השרת הזה קובע את הכללים של NeoDesk במחשב הזה, אבל הוא יכול להתחבר בלעדיך, להגדיר סיסמה או להריץ משימות רק אחרי שמנהל מערכת יבחר כאן ב\"אשר\"."),
+        ("nd-transfer-folder-changed", "תוכן התיקייה השתנה. יש להתחיל את ההעברה מחדש."),
     ].iter().cloned().collect();
 }

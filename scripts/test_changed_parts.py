@@ -11,12 +11,12 @@ from changed_parts import EVERYTHING, SESSION, SHARED, parts  # noqa: E402
 
 class ChangedParts(unittest.TestCase):
     def test_shared_rust_is_checked_for_windows_and_waits_for_no_mac(self):
-        for path in ('src/client.rs', 'src/server/service.rs', 'src/platform/mod.rs', 'src/privacy_mode.rs'):
+        for path in ('src/server/service.rs', 'src/platform/mod.rs', 'src/privacy_mode.rs'):
             self.assertEqual(parts([path]), SHARED, path)
         self.assertEqual(parts(['src/lang.rs']), SHARED | {'flutter'})
 
     def test_session_code_runs_the_tests_with_the_flutter_feature(self):
-        for path in ('src/client/io_loop.rs', 'src/ui_cm_interface.rs', 'src/ui_session_interface.rs'):
+        for path in ('src/client.rs', 'src/client/io_loop.rs', 'src/ui_cm_interface.rs', 'src/ui_session_interface.rs'):
             self.assertEqual(parts([path]), SESSION, path)
         for path in ('src/flutter.rs', 'src/flutter_ffi.rs'):
             self.assertEqual(parts([path]), SESSION | {'flutter'}, path)

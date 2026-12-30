@@ -1660,5 +1660,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The other computer can't show your pointer. On Linux it needs the library libxkbcommon-x11.", "S'àteru elaboradore non podet mustrare su cursore tuo. In Linux tenet bisòngiu de sa libreria libxkbcommon-x11."),
         ("nd-install-lead-managed", "A pustis de s'installatzione, custu elaboradore aderit a {}. Cussu serbidore istabilit tando sas règulas de NeoDesk inoghe. Pro si connètere sena tue, impostare una crae o esecutare atividades serbit in antis su eja de un'amministradore in custu elaboradore. NeoDesk s'aviat cun Windows."),
         ("nd-rcv-waits", "Custu serbidore istabilit sas règulas de NeoDesk in custu elaboradore, ma si podet connètere sena tue, impostare una crae o esecutare atividades petzi a pustis chi un'amministradore at seberadu Permite inoghe."),
+        ("nd-transfer-folder-changed", "Su cuntenutu de sa cartella est cambiadu. Torra a incumintzare su trasferimentu."),
     ].iter().cloned().collect();
 }
