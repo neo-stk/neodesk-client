@@ -146,16 +146,27 @@ pub fn lock_screen() -> Outcome {
     lock_platform()
 }
 
-/// The result of a lock over `total` signed-in sessions of which
-/// `locked` are locked afterwards (wire format 3.2: every signed-in user's
-/// session).
-pub fn lock_result(total: usize, locked: usize) -> Outcome {
+/// The result of a lock over `total` signed-in sessions of which `locked`
+/// are confirmed locked and `open` are confirmed still open afterwards
+/// (wire format 3.2: every signed-in user's session). The rest, neither
+/// locked nor open, are sessions no running locker reports the state of.
+///
+/// Done when every session is locked. One session a running locker says is
+/// still open means the lock didn't take: failed. Otherwise the lock ran but
+/// no locker says whether the screen is locked: `lock_unconfirmed`, which the
+/// console shows as "not known", never as failed.
+pub fn lock_result(total: usize, locked: usize, open: usize) -> Outcome {
     if total == 0 {
         Outcome::refused(code::NO_USER_SESSION)
     } else if locked >= total {
         Outcome::done(json!({"locked": locked}))
-    } else {
+    } else if open > 0 {
         Outcome::failed(code::FAILED, &format!("{locked} of {total} sessions locked."))
+    } else {
+        Outcome::failed(
+            code::LOCK_UNCONFIRMED,
+            "The screen was asked to lock, but this desktop doesn't say whether it did.",
+        )
     }
 }
 
@@ -232,7 +243,8 @@ fn lock_platform() -> Outcome {
     loop {
         let locked = sessions.iter().filter(|s| win::session_locked(**s)).count();
         if locked == sessions.len() || start.elapsed() >= Duration::from_secs(8) {
-            return lock_result(sessions.len(), locked);
+            // Windows reports a session's lock state for sure, so the rest are open
+            return lock_result(sessions.len(), locked, sessions.len() - locked);
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -307,7 +319,7 @@ fn lock_platform() -> Outcome {
         crate::platform::linux::is_login_screen_account(&uid.to_string())
     });
     if sessions.is_empty() {
-        return lock_result(0, 0);
+        return lock_result(0, 0, 0);
     }
     for id in &sessions {
         loginctl(&["lock-session", id]);
@@ -326,7 +338,7 @@ fn lock_platform() -> Outcome {
     loop {
         let locked = locked_now();
         if locked == sessions.len() {
-            return lock_result(sessions.len(), locked);
+            return lock_result(sessions.len(), locked, 0);
         }
         if start.elapsed() >= Duration::from_secs(5) {
             // Every session got the request but none reports itself locked.
@@ -338,7 +350,7 @@ fn lock_platform() -> Outcome {
                     "Linux doesn't report a locked screen. This desktop may have no screen locker running.",
                 );
             }
-            return lock_result(sessions.len(), locked);
+            return lock_result(sessions.len(), locked, sessions.len() - locked);
         }
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -350,7 +362,7 @@ fn lock_platform() -> Outcome {
 fn lock_platform() -> Outcome {
     use crate::platform::macos as mac;
     if mac::is_prelogin() || mac::get_active_userid().is_empty() {
-        return lock_result(0, 0);
+        return lock_result(0, 0, 0);
     }
     if !mac::is_locked() {
         if let Err(err) = mac::lock_console_session() {
@@ -360,11 +372,12 @@ fn lock_platform() -> Outcome {
     let start = Instant::now();
     while !mac::is_locked() {
         if start.elapsed() >= Duration::from_secs(8) {
-            return lock_result(1, 0);
+            // macOS reports the lock for sure, so an unlocked screen is open
+            return lock_result(1, 0, 1);
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    lock_result(1, 1)
+    lock_result(1, 1, 0)
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -598,15 +611,23 @@ mod tests {
 
     #[test]
     fn a_lock_is_done_only_when_every_session_is_locked() {
-        assert_eq!(lock_result(0, 0).code, code::NO_USER_SESSION);
-        assert_eq!(lock_result(2, 2).outcome, "done");
-        assert_eq!(lock_result(2, 2).data["locked"], 2);
-        // One session of two stayed open (a desktop without a locker, a
-        // second RDP session): not done
-        let partly = lock_result(2, 1);
-        assert_eq!(partly.outcome, "failed");
-        assert_eq!(partly.message, "1 of 2 sessions locked.");
-        assert_eq!(lock_result(1, 0).outcome, "failed");
+        assert_eq!(lock_result(0, 0, 0).code, code::NO_USER_SESSION);
+        assert_eq!(lock_result(2, 2, 0).outcome, "done");
+        assert_eq!(lock_result(2, 2, 0).data["locked"], 2);
+        // A session a running locker says is still open (a desktop without a
+        // locker, a second RDP session): a real failure
+        let open = lock_result(2, 1, 1);
+        assert_eq!(open.outcome, "failed");
+        assert_eq!(open.code, code::FAILED);
+        assert_eq!(open.message, "1 of 2 sessions locked.");
+        // One open, one that can't be told: still a failure, not "not known"
+        assert_eq!(lock_result(2, 0, 1).code, code::FAILED);
+        // Nobody says the screen is open and no locker confirms the lock: the
+        // result is not known, shown as that and never as failed
+        let unknown = lock_result(1, 0, 0);
+        assert_eq!(unknown.outcome, "failed");
+        assert_eq!(unknown.code, code::LOCK_UNCONFIRMED);
+        assert!(unknown.message.contains("doesn't say whether"), "{}", unknown.message);
     }
 
     /// The window says once who sends it, in its title; the body is the
