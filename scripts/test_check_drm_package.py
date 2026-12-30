@@ -101,6 +101,28 @@ class PackageContents(unittest.TestCase):
         self.assertTrue(cdp.rpm_glibc_problems('libc.so.6(GLIBC_2.28)(64bit)\n'))
 
 
+class Checksums(unittest.TestCase):
+    """What build.py lists in DEBIAN/md5sums."""
+
+    def test_a_symlink_is_not_listed(self):
+        # dpkg -V cannot check a link: a checksum for one shows as a change on a clean install.
+        b = load_build_py()
+        with tempfile.TemporaryDirectory() as folder:
+            good_tree(os.path.join(folder, 'tmpdeb'))
+            os.mkdir(os.path.join(folder, 'tmpdeb', 'DEBIAN'))
+            cwd = os.getcwd()
+            os.chdir(folder)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    b.md5_file_folder('tmpdeb/')
+                with open('tmpdeb/DEBIAN/md5sums') as f:
+                    listed = {line.split()[1] for line in f}
+            finally:
+                os.chdir(cwd)
+        self.assertIn('/usr/lib/neodesk/libdrmtap.so.0.5.12', listed)
+        self.assertNotIn('/usr/lib/neodesk/libdrmtap.so.0', listed)
+
+
 class Features(unittest.TestCase):
     """Which Linux builds compile DRM capture in: every Flutter package path that carries libdrmtap."""
 
