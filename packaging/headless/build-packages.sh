@@ -104,6 +104,24 @@ Description: NeoDesk Headless, remote shell and files for servers
  server from the command line and takes terminal and file sessions from
  the web console.
 EOF
+# Claim a portable install before unpack, under the same short lock as
+# the swap and rollback. Never wait for a session to end.
+cat > "$WORK/take-over" <<'EOF'
+if [ -f /etc/neodesk/install-kind ] &&
+   [ "$(cat /etc/neodesk/install-kind 2>/dev/null)" = portable ]; then
+  install -d -m 0700 /var/lib/neodesk-update || exit 1
+  old_umask=$(umask)
+  umask 077
+  exec 9>>/var/lib/neodesk-update/takeover.lock || exit 1
+  umask "$old_umask"
+  flock -x 9 || exit 1
+  marker=$(mktemp /etc/neodesk/install-kind.XXXXXX) || exit 1
+  echo "$kind" > "$marker" && chmod 0644 "$marker" &&
+    mv -f "$marker" /etc/neodesk/install-kind || exit 1
+fi
+EOF
+{ echo '#!/bin/sh'; echo 'set -e'; echo 'kind=deb'; cat "$WORK/take-over"; } > "$DEB/DEBIAN/preinst"
+chmod 0755 "$DEB/DEBIAN/preinst"
 # Only byte-identical stock units may give way to the package's in /usr/lib.
 # Earlier releases shipped units without the update header or the shared-desktop
 # isolation wording.
@@ -234,6 +252,7 @@ cp -a $RPM/root/. %{buildroot}/
 /usr/lib/systemd/system/neodesk.service
 /usr/lib/systemd/system/neodesk-isolation.service
 EOF
+  { echo '%pre'; echo 'kind=rpm'; cat "$WORK/take-over"; } >> "$RPM/SPECS/neodesk-headless.spec"
   cat >> "$RPM/SPECS/neodesk-headless.spec" <<'EOF'
 %post
 # One copy of packaging/restore-system-folders.sh (GHSA-fj22-xvv8-4863),

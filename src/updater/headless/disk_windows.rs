@@ -328,6 +328,13 @@ pub(crate) fn settle_rights(_place: &Place, _trial: &Trial) {}
 /// An exclusive lock that ends with the process at the latest.
 pub(crate) struct Lock(#[allow(dead_code)] fs::File);
 
+/// Only Linux has package pre-install scripts that race with the swap.
+pub(crate) struct InstallLock;
+
+pub(crate) fn install_lock(_place: &Place) -> ResultType<InstallLock> {
+    Ok(InstallLock)
+}
+
 /// None while somebody else has it.
 pub(crate) fn lock(place: &Place) -> ResultType<Option<Lock>> {
     private_dir(&place.data)?;

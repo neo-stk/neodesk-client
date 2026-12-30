@@ -831,7 +831,16 @@ fn take_place(place: &Place, trial: &Trial, asked: bool) -> ResultType<bool> {
 
 #[cfg(target_os = "linux")]
 fn take_place(place: &Place, trial: &Trial, _asked: bool) -> ResultType<bool> {
+    let install = disk::install_lock(place)?;
+    if !can_update(place) {
+        drop(install);
+        service::stop_watcher();
+        abandon(place)?;
+        leave(place, &["waiting", "updating"]);
+        return Ok(false);
+    }
     let committed = trial::commit(place, trial);
+    drop(install);
     if let Err(err) = committed {
         if trial::live(place, trial)? != Live::New {
             service::stop_watcher();

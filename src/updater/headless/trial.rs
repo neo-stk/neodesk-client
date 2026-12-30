@@ -141,6 +141,13 @@ impl Place {
     pub fn lock_file(&self) -> PathBuf {
         self.data.join("lock")
     }
+
+    /// Short lock shared with deb/rpm pre-install scripts before claiming a
+    /// portable install.
+    #[cfg(target_os = "linux")]
+    pub fn takeover_lock_file(&self) -> PathBuf {
+        self.data.join("takeover.lock")
+    }
 }
 
 /// The server's answer to a registration.

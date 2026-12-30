@@ -180,14 +180,17 @@ pub fn run() -> ResultType<()> {
             None => std::thread::sleep(Duration::from_millis(200)),
         }
     };
+    let install = disk::install_lock(&place)?;
     #[cfg_attr(target_os = "linux", allow(unused_mut))]
     let mut live = trial::live(&place, &trial)?;
     // First of all, also on the way back: a program that apt or a person
     // installed meanwhile is never replaced by the backup
     if live == Live::Other || !super::is_portable() {
+        drop(install);
         return stand_down(&place);
     }
     if let Some(back) = trial.back {
+        drop(install);
         return go_back(&place, trial, back, limits);
     }
     #[cfg(windows)]
@@ -204,6 +207,7 @@ pub fn run() -> ResultType<()> {
         }
         live = trial::live(&place, &trial)?;
         if live == Live::Old {
+            drop(install);
             match swapped {
                 Err(err) => super::cant_install(&place, &trial.to, &err),
                 Ok(_) => trial::write_state(&place, &State::new("idle", "", "")),
@@ -214,6 +218,7 @@ pub fn run() -> ResultType<()> {
     }
     match live {
         Live::Old => {
+            drop(install);
             log::info!("{} is installed, there is nothing to undo", trial.from);
             // Put back by a watcher that could not write that down
             if service::service(&place).map_or(false, |(_, _, outdated)| outdated) {
@@ -224,6 +229,7 @@ pub fn run() -> ResultType<()> {
         }
         #[cfg(windows)]
         Live::Gone => {
+            drop(install);
             let back = Back::Failed;
             let mut trial = trial;
             (trial.back, trial.reason) = (Some(back), super::judge::NOT_RUNNING.to_owned());
@@ -236,6 +242,7 @@ pub fn run() -> ResultType<()> {
     // What the updater didn't get to
     may_fail("The new units", trial::commit_units(&place, &trial));
     disk::settle_rights(&place, &trial);
+    drop(install);
     may_fail("The new units", service::reload());
     match watch(&place, &trial, limits) {
         Some(Verdict::Healthy) => {
@@ -398,11 +405,24 @@ fn ask_old(place: &Place, trial: &Trial, limits: Limits) -> Option<(Back, &'stat
 fn go_back(place: &Place, mut trial: Trial, mut back: Back, limits: Limits) -> ResultType<()> {
     #[cfg(windows)]
     let busy = service::busy();
-    if trial::live(place, &trial)? != Live::Old {
-        trial::restore_bin(place, &trial)?;
+    let install = disk::install_lock(place)?;
+    if !super::is_portable() {
+        drop(install);
+        return stand_down(place);
+    }
+    match trial::live(place, &trial)? {
+        Live::Other => {
+            drop(install);
+            return stand_down(place);
+        }
+        Live::New => trial::restore_bin(place, &trial)?,
+        #[cfg(windows)]
+        Live::Gone => trial::restore_bin(place, &trial)?,
+        Live::Old => {}
     }
     let units = trial::restore_units(place, &trial);
     disk::settle_rights(place, &trial);
+    drop(install);
     may_fail("The old units", service::reload());
     // Before the old version starts: it tells the console
     if back != Back::AskOld {
@@ -416,8 +436,15 @@ fn go_back(place: &Place, mut trial: Trial, mut back: Back, limits: Limits) -> R
     drop(busy);
     log::info!("{} is back", trial.from);
     if units.is_err() {
+        let install = disk::install_lock(place)?;
+        if !super::is_portable() {
+            drop(install);
+            return stand_down(place);
+        }
         // The program that ended gave its space back
-        may_fail("The old units", trial::restore_units(place, &trial).and_then(|_| service::reload()));
+        let restored = trial::restore_units(place, &trial);
+        drop(install);
+        may_fail("The old units", restored.and_then(|_| service::reload()));
     }
     if back == Back::AskOld {
         let Some((answer, reason)) = ask_old(place, &trial, limits) else {

@@ -716,9 +716,13 @@ def read_only(c):
     c.ends(c.world.old, "cannot_update", reason="read-only /usr")
 
 
-def deb(c):
+def copy_deb(c):
     file = f"neodesk-headless_{c.world.old}_{'amd64' if os.uname().machine == 'x86_64' else 'arm64'}.deb"
     sh("docker", "cp", f"{c.world.work}/packages/{file}", f"{c.name}:/p.deb")
+
+
+def deb(c):
+    copy_deb(c)
     c("export DEBIAN_FRONTEND=noninteractive; dpkg -i --force-depends /p.deb 2>&1")
 
 
@@ -740,6 +744,21 @@ def deb_over(c):
     assert not mine, f"a deb looked for releases: {mine}"
     c.joined_since_now()
     c.say("policy on, two looks due: no self-update, still joined")
+
+
+@case("deb-before-the-swap")
+def deb_before_swap(c):
+    """The pre-install step must already own the program before unpack."""
+    c.settings(stop_at="watched")
+    c.policy("Y")
+    c.stopped_at("watched")
+    copy_deb(c)
+    c("dpkg --unpack /p.deb")
+    assert c("cat /etc/neodesk/install-kind") == "deb"
+    c.settings()
+    c.wait("the pending swap is cancelled", lambda: c(f"[ ! -e {DATA}/trial.json ] && [ ! -e {STAGE} ] && echo y"))
+    assert c.version() == c.world.old
+    c("dpkg --configure --force-depends neodesk-headless")
 
 
 @case("deb-over-previous-units")
