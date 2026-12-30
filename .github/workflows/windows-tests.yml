@@ -40,9 +40,11 @@ on:
       - "src/nd_screenshot.rs"
       - "libs/clipboard/**"
       - "libs/remote_printer/**"
+      - "libs/hbb_common"
       - "src/fleet/place.rs"
       - "src/fleet/wazuh/win.rs"
       - "src/headless.rs"
+      - "src/onboard/update_file.rs"
       - "src/headless/**"
       - "src/server/file_helper.rs"
       - "src/server/file_helper/**"
@@ -149,7 +151,7 @@ jobs:
           cargo test --locked --features headless --lib -- --show-output
           "server::clipboard_service::" "privacy_mode::" "reg_display_settings::" "virtual_display_manager::"
           "ipc::portable::" "ipc::cm_pipe::" "server::portable_service::" "platform::windows::acl::"
-          "fleet::place::" "fleet::wazuh::win::"
+          "fleet::place::" "fleet::wazuh::win::" "onboard::update_file::"
           "platform::windows::install" "platform::windows::verified_update" "update_hash::"
           "headless::" "file_helper::" "nd_screenshot::"
 
@@ -169,3 +171,11 @@ jobs:
         shell: bash
         timeout-minutes: 10
         run: cargo test --locked -p clipboard -p remote_printer --lib -- --show-output
+
+      # A runner has the rights every one of them needs, so none may skip
+      - name: Run the tests of the service's settings folder
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          cargo test --locked -p hbb_common --lib -- --show-output "config::service_dir::" "config::app_rename::" | tee service-dir.txt
+          ! grep "skipped: " service-dir.txt

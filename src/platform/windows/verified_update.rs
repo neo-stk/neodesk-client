@@ -1,7 +1,8 @@
 mod file;
 
 use super::{
-    get_custom_client_staging_dir, get_reg_of_hkcr, handle_custom_client_staging_dir_before_update,
+    admins_alone, get_custom_client_staging_dir, get_reg_of_hkcr,
+    handle_custom_client_staging_dir_before_update,
     installer_files::ProtectedInstallFile,
     installer_handoff::{run_cmds, InstallCommands},
     installer_shell::path_for_cmd_environment,
@@ -17,6 +18,25 @@ const VERIFIED_EXE_FILENAME: &str = "update.exe";
 const VERIFIED_MSI_FILENAME: &str = "update.msi";
 const VERIFIED_UPDATE_COPY_FAILURE_EXIT_CODE: u32 = 0x5253_0009;
 const VERIFIED_EXE_LAUNCH_FAILURE_EXIT_CODE: u32 = 0x5253_000C;
+
+/// Whether `dir`, the custom client staging directory, the folder it is in
+/// and its `custom.txt` belong to the system and administrators alone.
+pub(super) fn is_system_staging(dir: &Path) -> bool {
+    let folders = [dir.parent().unwrap_or(dir), dir];
+    let checked = folders
+        .iter()
+        .try_for_each(|folder| {
+            if !std::fs::symlink_metadata(folder)?.is_dir() {
+                bail!("{} is not a folder", folder.display());
+            }
+            admins_alone(folder)
+        })
+        .and_then(|()| admins_alone(&dir.join("custom.txt")));
+    if let Err(err) = &checked {
+        log::info!("The update takes no staged custom client file: {err}");
+    }
+    checked.is_ok()
+}
 
 pub fn update_to_verified(file: &str, expected_sha256: &str, expected_size: u64) -> ResultType<()> {
     let extension = file::update_file_extension(file).unwrap_or_default();
@@ -219,6 +239,31 @@ mod tests {
         ] {
             assert!(!should_schedule_verified_update_cleanup(Path::new(path)));
         }
+    }
+
+    /// The part with a folder of the system needs administrator rights.
+    #[test]
+    fn an_update_takes_staged_settings_from_the_system_s_folder() {
+        let root = std::env::temp_dir().join(format!("nd-staging-{}", hbb_common::rand::random::<u64>()));
+        let dir = root.join("CustomClientStaging");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("custom.txt"), b"custom client").unwrap();
+        let person = is_system_staging(&dir);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(!person);
+
+        if !crate::platform::is_elevated(None).unwrap_or(false) {
+            assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "a runner is elevated");
+            eprintln!("skipped: the folder belongs to administrators");
+            return;
+        }
+        crate::headless::windows::make_private_dir(&root).unwrap();
+        crate::headless::windows::make_private_dir(&dir).unwrap();
+        let empty = is_system_staging(&dir);
+        crate::headless::windows::write_install_file_at(&dir.join("custom.txt"), "custom client").unwrap();
+        let system = is_system_staging(&dir);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(!empty && system);
     }
 
     #[test]

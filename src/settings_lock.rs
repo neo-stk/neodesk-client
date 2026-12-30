@@ -112,7 +112,7 @@ pub const SERVER_OPTIONS: &[&str] = &[
 ];
 
 /// What of a locked option comes from everybody's profile on an install.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Copy, Debug)]
 pub enum Narrowing {
     /// This value.
@@ -131,7 +131,7 @@ pub enum Narrowing {
 /// takes an open setting; any other value comes from an administrator's
 /// ([`leave_locked`]). "auto-disconnect-timeout" goes with
 /// "allow-auto-disconnect".
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub const NARROWING: &[(&str, Narrowing)] = &[
     ("access-mode", Narrowing::Value("view")),
     ("enable-keyboard", Narrowing::Value("N")),
@@ -158,13 +158,13 @@ pub const NARROWING: &[(&str, Narrowing)] = &[
     ("allow-only-conn-window-open", Narrowing::Value("Y")),
 ];
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 const AUTO_DISCONNECT: &str = "allow-auto-disconnect";
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 const AUTO_DISCONNECT_TIMEOUT: &str = "auto-disconnect-timeout";
 
 /// Whether `value` is the one of the option `name` that only narrows.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn narrows(name: &str, value: &str) -> bool {
     use crate::server::{ip_lists, is_id_rule, is_id_rule_for_everybody};
     let entries: Vec<_> = value.split(',').map(str::trim).filter(|entry| !entry.is_empty()).collect();
@@ -186,7 +186,7 @@ fn narrows(name: &str, value: &str) -> bool {
 /// service that has the options `own`. What only narrows stays in
 /// ([`NARROWING`]). Whether something was taken out that the service has no
 /// value for.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn leave_locked(options: &mut HashMap<String, String>, own: &HashMap<String, String>) -> bool {
     // The time counts only with the switch it belongs to
     let disconnects = !own.contains_key(AUTO_DISCONNECT)
@@ -203,7 +203,7 @@ pub fn leave_locked(options: &mut HashMap<String, String>, own: &HashMap<String,
 }
 
 /// What an install does with the proxy of a person's profile.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProfileProxy {
     /// There is none.
@@ -217,7 +217,7 @@ pub enum ProfileProxy {
 /// What a new install does with `proxy`, from the profile of a person who is no
 /// administrator, for a service that has the options `options` then. It comes
 /// over when the API address in effect is https, or there is no server.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn profile_proxy(proxy: &str, options: &HashMap<String, String>) -> ProfileProxy {
     if proxy.trim().is_empty() {
         return ProfileProxy::Unset;
@@ -230,7 +230,7 @@ pub fn profile_proxy(proxy: &str, options: &HashMap<String, String>) -> ProfileP
 
 /// Whether the API address in effect with `options` is https, or there is no
 /// server at all. The address is the one the app uses ([`crate::get_api_server`]).
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn api_takes_proxy(options: &HashMap<String, String>) -> bool {
     use hbb_common::config::{DEFAULT_SETTINGS, OVERWRITE_SETTINGS};
     // As Config::get_option reads them
@@ -251,7 +251,7 @@ fn api_takes_proxy(options: &HashMap<String, String>) -> bool {
 
 /// The host and the port of a proxy as the settings hold it: a URL, or
 /// `host:port` for SOCKS5. None for one that can't be read so.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn proxy_host_and_port(proxy: &str) -> Option<String> {
     let proxy = proxy.trim();
     let url = if proxy.contains("://") { proxy.to_owned() } else { format!("socks5://{proxy}") };

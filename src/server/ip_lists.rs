@@ -44,14 +44,14 @@ fn entries(option: &str) -> Vec<String> {
 }
 
 /// Whether the entry is an address or a network.
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub fn is_rule(entry: &str) -> bool {
     IpCidr::from_str(entry).is_ok()
 }
 
 /// Whether the entry lets every IPv4 or every IPv6 address in: [`EVERYBODY`], or
 /// a network with the first and the last one in it.
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub fn is_for_everybody(entry: &str) -> bool {
     let holds = |first: IpAddr, last: IpAddr| names(entry, first) && names(entry, last);
     entry == EVERYBODY
