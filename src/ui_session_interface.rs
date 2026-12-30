@@ -1755,6 +1755,13 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     #[cfg(feature = "flutter")]
     fn is_multi_ui_session(&self) -> bool;
     fn update_record_status(&self, start: bool);
+    fn has_other_recording(&self, _failed: &[usize]) -> bool {
+        false
+    }
+    fn recording_failed(&self, display: usize, dir: &str) {
+        let text = format!("{}\n{dir}", display + 1);
+        self.msgbox("custom-error", "Recording", &text, "", false);
+    }
     fn update_empty_dirs(&self, _res: ReadEmptyDirsResponse) {}
     /// Asks for a printer. `too_many`: although it prints right away otherwise.
     fn printer_request(&self, id: i32, path: String, too_many: bool);

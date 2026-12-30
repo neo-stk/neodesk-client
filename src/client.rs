@@ -1654,8 +1654,8 @@ pub struct VideoHandler {
     decoder: Decoder,
     pub rgb: ImageRgb,
     pub texture: ImageTexture,
-    recorder: Arc<Mutex<Option<Recorder>>>,
-    record: bool,
+    recorder: Option<(Uuid, Recorder)>,
+    record_error: Option<(Uuid, String)>,
     _display: usize, // useful for debug
     fail_counter: usize,
     first_frame: bool,
@@ -1687,7 +1687,7 @@ impl VideoHandler {
             rgb: ImageRgb::new(rgba_format, crate::get_dst_align_rgba()),
             texture: Default::default(),
             recorder: Default::default(),
-            record: false,
+            record_error: None,
             _display,
             fail_counter: 0,
             first_frame: true,
@@ -1732,15 +1732,17 @@ impl VideoHandler {
                     }
                 }
                 self.first_frame = false;
-                if self.record {
-                    self.recorder.lock().unwrap().as_mut().map(|r| {
-                        let (w, h) = if *pixelbuffer {
-                            (self.rgb.w, self.rgb.h)
-                        } else {
-                            (self.texture.w, self.texture.h)
-                        };
-                        r.write_frame(frame, w, h).ok();
-                    });
+                if let Some((attempt, recorder)) = self.recorder.as_mut() {
+                    let (w, h) = if *pixelbuffer {
+                        (self.rgb.w, self.rgb.h)
+                    } else {
+                        (self.texture.w, self.texture.h)
+                    };
+                    if let Err(err) = recorder.write_frame(frame, w, h) {
+                        log::error!("Recording display {}: {err}", self._display);
+                        self.record_error = Some((*attempt, recorder.directory().to_owned()));
+                        self.recorder = None;
+                    }
                 }
                 res
             }
@@ -1764,24 +1766,27 @@ impl VideoHandler {
     }
 
     /// Start or stop screen record.
-    pub fn record_screen(&mut self, start: bool, id: String, display_idx: usize, camera: bool) {
-        self.record = false;
-        if start {
-            self.recorder = Recorder::new(RecorderContext {
+    fn record_screen(&mut self, attempt: Option<Uuid>, id: String, camera: bool) {
+        self.recorder = None;
+        self.record_error = None;
+        if let Some(attempt) = attempt {
+            let dir = crate::ui_interface::video_save_directory(false);
+            match Recorder::new(RecorderContext {
                 server: false,
                 id,
-                dir: crate::ui_interface::video_save_directory(false),
-                display_idx,
+                dir: dir.clone(),
+                display_idx: self._display,
                 camera,
                 tx: None,
                 open: None,
-            })
-            .map_or(Default::default(), |r| Arc::new(Mutex::new(Some(r))));
-        } else {
-            self.recorder = Default::default();
+            }) {
+                Ok(recorder) => self.recorder = Some((attempt, recorder)),
+                Err(err) => {
+                    log::error!("Starting recording: {err}");
+                    self.record_error = Some((attempt, dir));
+                }
+            }
         }
-
-        self.record = start;
     }
 }
 
@@ -3288,7 +3293,7 @@ pub enum MediaData {
     AudioFrame(Box<AudioFrame>),
     AudioFormat(AudioFormat),
     Reset,
-    RecordScreen(bool),
+    RecordScreen(Option<Uuid>),
 }
 
 pub type MediaSender = mpsc::Sender<MediaData>;
@@ -3300,7 +3305,6 @@ pub type MediaSender = mpsc::Sender<MediaData>;
 /// * `video_callback` - The callback for video frame. Being called when a video frame is ready.
 pub fn start_video_thread<F, T>(
     session: Session<T>,
-    display: usize,
     video_receiver: mpsc::Receiver<MediaData>,
     video_queue: Arc<RwLock<ArrayQueue<VideoFrame>>>,
     fps: Arc<RwLock<Option<usize>>>,
@@ -3320,6 +3324,7 @@ pub fn start_video_thread<F, T>(
         sync_cpu_usage();
         get_hwcodec_config();
         let mut video_handler = None;
+        let mut record_attempt = None;
         let mut count = 0;
         let mut duration = std::time::Duration::ZERO;
         let mut skip_beginning = 0;
@@ -3352,12 +3357,8 @@ pub fn start_video_thread<F, T>(
                         let format = CodecFormat::from(&vf);
                         if video_handler.is_none() {
                             let mut handler = VideoHandler::new(format, display);
-                            let record_state = session.lc.read().unwrap().record_state;
-                            let record_permission = session.lc.read().unwrap().record_permission;
                             let id = session.lc.read().unwrap().id.clone();
-                            if record_state && record_permission {
-                                handler.record_screen(true, id, display, is_view_camera);
-                            }
+                            handler.record_screen(record_attempt, id, is_view_camera);
                             video_handler = Some(handler);
                         }
                         if let Some(handler) = video_handler.as_mut() {
@@ -3434,13 +3435,19 @@ pub fn start_video_thread<F, T>(
                             handler.reset(None);
                         }
                     }
-                    MediaData::RecordScreen(start) => {
-                        let id = session.lc.read().unwrap().id.clone();
+                    MediaData::RecordScreen(attempt) => {
+                        record_attempt = attempt;
                         if let Some(handler) = video_handler.as_mut() {
-                            handler.record_screen(start, id, display, is_view_camera);
+                            let id = session.lc.read().unwrap().id.clone();
+                            handler.record_screen(attempt, id, is_view_camera);
                         }
                     }
                     _ => {}
+                }
+                if let Some(handler) = video_handler.as_mut() {
+                    if let Some((attempt, dir)) = handler.record_error.take() {
+                        session.send(Data::RecordFailed(attempt, handler._display, dir));
+                    }
                 }
             } else {
                 break;
@@ -4385,6 +4392,7 @@ pub enum Data {
     AddJob((i32, JobType, String, String, i32, bool, bool)),
     ResumeJob((i32, bool)),
     RecordScreen(bool),
+    RecordFailed(Uuid, usize, String),
     ElevateDirect,
     ElevateWithLogon(String, String),
     NewVoiceCall,

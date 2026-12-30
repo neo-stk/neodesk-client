@@ -1111,6 +1111,30 @@ impl InvokeUiSession for FlutterHandler {
         self.push_event("record_status", &[("start", &start.to_string())], &[]);
     }
 
+    fn has_other_recording(&self, failed: &[usize]) -> bool {
+        self.session_handlers.read().unwrap().values().any(|h| {
+            h.event_stream.is_some() && h.displays.iter().any(|d| !failed.contains(d))
+        })
+    }
+
+    fn recording_failed(&self, display: usize, dir: &str) {
+        let target = self
+            .session_handlers
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|(_, h)| h.event_stream.is_some())
+            .max_by_key(|(_, h)| h.displays.contains(&display))
+            .map(|(id, _)| *id);
+        if let Some(id) = target {
+            self.push_event_to(
+                "record_failed",
+                &[("display", json!(display + 1)), ("dir", json!(dir))],
+                &[&id],
+            );
+        }
+    }
+
     fn printer_request(&self, id: i32, path: String, too_many: bool) {
         self.push_event(
             "printer_request",

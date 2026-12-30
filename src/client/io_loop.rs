@@ -94,7 +94,8 @@ pub struct Remote<T: InvokeUiSession> {
     peer_info: ParsedPeerInfo,
     video_threads: HashMap<usize, VideoThread>,
     chroma: Arc<RwLock<Option<Chroma>>>,
-    last_record_state: bool,
+    record_attempt: Option<uuid::Uuid>,
+    failed_recordings: Vec<usize>,
     sent_close_reason: bool,
 }
 
@@ -146,7 +147,8 @@ impl<T: InvokeUiSession> Remote<T> {
             peer_info: Default::default(),
             video_threads: Default::default(),
             chroma: Default::default(),
-            last_record_state: false,
+            record_attempt: None,
+            failed_recordings: Vec::new(),
             sent_close_reason: false,
         }
     }
@@ -1022,6 +1024,19 @@ impl<T: InvokeUiSession> Remote<T> {
             Data::RecordScreen(start) => {
                 self.handler.lc.write().unwrap().record_state = start;
                 self.update_record_state();
+            }
+            Data::RecordFailed(attempt, display, dir) => {
+                // A video thread can finish an old write after a stop or a retry.
+                if self.record_attempt == Some(attempt) {
+                    if !self.failed_recordings.contains(&display) {
+                        self.failed_recordings.push(display);
+                    }
+                    if !self.handler.has_other_recording(&self.failed_recordings) {
+                        self.handler.lc.write().unwrap().record_state = false;
+                        self.update_record_state();
+                    }
+                    self.handler.recording_failed(display, &dir);
+                }
             }
             Data::ElevateDirect => {
                 let mut request = ElevationRequest::new();
@@ -2793,7 +2808,6 @@ impl<T: InvokeUiSession> Remote<T> {
         let handler = self.handler.ui_handler.clone();
         crate::client::start_video_thread(
             self.handler.clone(),
-            display,
             video_receiver,
             video_queue,
             decode_fps,
@@ -2818,6 +2832,10 @@ impl<T: InvokeUiSession> Remote<T> {
                 LocalConfig::get_bool_option(config::keys::OPTION_ALLOW_AUTO_RECORD_OUTGOING);
             self.handler.lc.write().unwrap().record_state = auto_record;
             self.update_record_state();
+        } else if self.record_attempt.is_some() {
+            let _ = self.video_threads[&display]
+                .video_sender
+                .send(MediaData::RecordScreen(self.record_attempt));
         }
     }
 
@@ -2829,14 +2847,24 @@ impl<T: InvokeUiSession> Remote<T> {
         }
         let state = self.handler.lc.read().unwrap().record_state;
         let start = state && permission;
-        if self.last_record_state == start {
+        if self.record_attempt.is_some() == start {
+            // Retry just the failed displays, without splitting the other files.
+            for display in self.failed_recordings.drain(..) {
+                if let Some(thread) = self.video_threads.get(&display) {
+                    let _ = thread
+                        .video_sender
+                        .send(MediaData::RecordScreen(self.record_attempt));
+                }
+            }
             return;
         }
-        self.last_record_state = start;
+        self.record_attempt = start.then(uuid::Uuid::new_v4);
+        self.failed_recordings.clear();
         log::info!("record screen start: {start}");
-        // update local
-        for (_, v) in self.video_threads.iter_mut() {
-            v.video_sender.send(MediaData::RecordScreen(start)).ok();
+        for v in self.video_threads.values() {
+            let _ = v
+                .video_sender
+                .send(MediaData::RecordScreen(self.record_attempt));
         }
         self.handler.update_record_status(start);
         // update remote
@@ -2924,6 +2952,32 @@ mod tests {
         let (sender, receiver) = mpsc::unbounded_channel::<Data>();
         let remote = Remote::new(Session::<FlutterHandler>::default(), receiver, sender);
         (remote, peer.unwrap(), far)
+    }
+
+    #[tokio::test]
+    async fn failed_recording_stops_both_indicators_but_not_a_later_attempt() {
+        let (mut remote, mut peer, _) = remote_and_peer().await;
+        remote.handler.lc.write().unwrap().record_permission = true;
+        remote
+            .handle_msg_from_ui(Data::RecordScreen(true), &mut peer)
+            .await;
+        let failure = Data::RecordFailed(remote.record_attempt.unwrap(), 0, "videos".into());
+        remote.handle_msg_from_ui(failure.clone(), &mut peer).await;
+        assert!(!remote.handler.is_recording());
+        for expected in [true, false] {
+            let Data::Message(msg) = remote.receiver.try_recv().unwrap() else {
+                panic!("expected recording status");
+            };
+            assert!(matches!(
+                msg.misc().union,
+                Some(misc::Union::ClientRecordStatus(value)) if value == expected
+            ));
+        }
+        remote
+            .handle_msg_from_ui(Data::RecordScreen(true), &mut peer)
+            .await;
+        remote.handle_msg_from_ui(failure, &mut peer).await;
+        assert!(remote.handler.is_recording());
     }
 
     async fn arrives(far: &mut Stream) -> bool {
