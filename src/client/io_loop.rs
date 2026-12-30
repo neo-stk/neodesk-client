@@ -6,6 +6,7 @@ use crate::{
     client::{
         self, new_voice_call_request,
         skipped_files::{self, SkippedFiles},
+        transfer_resume::{self, Resumes},
         Client, Data, Interface, MediaData, MediaSender, QualityStatus, MILLI1, SEC30,
     },
     common::get_default_sound_input,
@@ -78,6 +79,7 @@ pub struct Remote<T: InvokeUiSession> {
     write_jobs: Vec<fs::TransferJob>,
     remove_jobs: HashMap<i32, RemoveJob>,
     skipped_files: SkippedFiles,
+    resumes: Resumes,
     /// The device goes on past a file of an upload that is left out
     device_goes_on: bool,
     timer: crate::RustDeskInterval,
@@ -128,6 +130,7 @@ impl<T: InvokeUiSession> Remote<T> {
             write_jobs: Vec::new(),
             remove_jobs: Default::default(),
             skipped_files: Default::default(),
+            resumes: Default::default(),
             device_goes_on: false,
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             last_update_jobs_status: (Instant::now(), Default::default()),
@@ -309,12 +312,10 @@ impl<T: InvokeUiSession> Remote<T> {
                                 break;
                             }
                             if !self.read_jobs.is_empty() {
-                                self.skip_unreadable_upload_files().await;
-                                if let Err(err) = fs::handle_read_jobs(&mut self.read_jobs, &mut peer).await {
+                                if let Err(err) = self.tick_read_jobs(&mut peer).await {
                                     self.handler.msgbox("error", "Connection Error", &err.to_string(), "");
                                     break;
                                 }
-                                self.update_jobs_status();
                             } else {
                                 self.timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
                             }
@@ -723,6 +724,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
             }
+            Data::RestoreJobs(saved) => self.resumes.load(&saved),
             Data::AddJob((id, r#type, path, to, file_num, include_hidden, is_remote)) => {
                 let od = can_enable_overwrite_detection(self.handler.lc.read().unwrap().version);
                 if is_remote {
@@ -742,6 +744,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         is_remote,
                         od,
                     );
+                    self.resumes.restore(&mut job);
                     job.is_last_job = true;
                     self.write_jobs.push(job);
                 } else {
@@ -759,6 +762,14 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handle_job_status(id, -1, Some(err.to_string()));
                         }
                         Ok(mut job) => {
+                            if !self.resumes.restore(&mut job) {
+                                self.handle_job_status(
+                                    id,
+                                    -1,
+                                    Some(transfer_resume::changed_folder()),
+                                );
+                                return true;
+                            }
                             log::debug!(
                                 "new read waiting job {}, read {} to remote {}, {} files",
                                 id,
@@ -849,6 +860,7 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             Data::SetConfirmOverrideFile((id, file_num, need_override, remember, is_upload)) => {
                 if is_upload {
+                    self.resumes.note_upload_confirm(id, file_num, false);
                     if let Some(job) = fs::get_job(id, &mut self.read_jobs) {
                         if remember {
                             job.set_overwrite_strategy(Some(need_override));
@@ -928,6 +940,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
             }
             Data::CancelJob(id) => {
+                self.resumes.finish(id);
                 self.cancel_transfer_job(id, peer).await;
             }
             Data::RemoveDir((id, path)) => {
@@ -1143,7 +1156,11 @@ impl<T: InvokeUiSession> Remote<T> {
                 file_transfer_send_confirm_request::Union::OffsetBlk(0)
             }
             DigestCheckResult::NeedConfirm(digest) => {
-                if digest.is_identical && job.is_resume && digest.transferred_size > 0 {
+                if digest.is_identical
+                    && job.is_resume
+                    && digest.transferred_size > 0
+                    && job.file_num() == file_num
+                {
                     file_transfer_send_confirm_request::Union::OffsetBlk(
                         digest.transferred_size as _,
                     )
@@ -1212,20 +1229,62 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    async fn tick_read_jobs(&mut self, peer: &mut Stream) -> hbb_common::ResultType<()> {
+        self.skip_unreadable_upload_files().await;
+        let before: Vec<(i32, i32, u64, String)> = self
+            .read_jobs
+            .iter()
+            .filter(|job| !job.is_last_job)
+            .map(|job| {
+                (
+                    job.id(),
+                    job.file_num(),
+                    job.transferred(),
+                    self.resumes.save(job),
+                )
+            })
+            .collect();
+        let (_, ended) = fs::handle_read_jobs_finished(&mut self.read_jobs, peer).await?;
+        for (id, before_file, before_transferred, saved_before) in before {
+            if let Some(job) = fs::get_job_immutable(id, &self.read_jobs) {
+                self.resumes.note_upload_progress(
+                    id,
+                    before_file,
+                    job.file_num(),
+                    job.transferred() > before_transferred,
+                );
+            } else if ended.iter().any(|e| e.id == id && e.error.is_none()) {
+                // `handle_read_jobs_finished` removed the job as soon as Done
+                // was sent, before the peer saved the last file and replied.
+                self.resumes.note_upload_awaiting_done(id, saved_before);
+            }
+        }
+        self.update_jobs_status();
+        Ok(())
+    }
+
+    fn snapshot_transfer_metas(&self) -> TransferSerde {
+        let mut transfer_metas = TransferSerde::default();
+        for job in self.read_jobs.iter() {
+            let json_str = self.resumes.save(job);
+            transfer_metas.read_jobs.push(json_str);
+        }
+        for json_str in self.resumes.awaiting_upload_done() {
+            transfer_metas.read_jobs.push(json_str.clone());
+        }
+        for job in self.write_jobs.iter() {
+            let json_str = self.resumes.save(job);
+            transfer_metas.write_jobs.push(json_str);
+        }
+        transfer_metas
+    }
+
     pub async fn sync_jobs_status_to_local(&mut self) -> bool {
         if !self.is_connected {
             return false;
         }
         let mut config: PeerConfig = self.handler.load_config();
-        let mut transfer_metas = TransferSerde::default();
-        for job in self.read_jobs.iter() {
-            let json_str = serde_json::to_string(&job.gen_meta()).unwrap_or_default();
-            transfer_metas.read_jobs.push(json_str);
-        }
-        for job in self.write_jobs.iter() {
-            let json_str = serde_json::to_string(&job.gen_meta()).unwrap_or_default();
-            transfer_metas.write_jobs.push(json_str);
-        }
+        let transfer_metas = self.snapshot_transfer_metas();
         log::info!("meta: {:?}", transfer_metas);
         if config.transfer != transfer_metas {
             config.transfer = transfer_metas;
@@ -1759,7 +1818,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             let mut set_files_err = None;
                             if let Some(job) = fs::get_job(fd.id, &mut self.write_jobs) {
                                 log::info!("job set_files: {:?}", entries);
-                                if let Err(err) = job.set_files(entries) {
+                                if !self.resumes.accepts(fd.id, &entries) {
+                                    set_files_err = Some(transfer_resume::changed_folder());
+                                } else if let Err(err) = job.set_files(entries) {
                                     set_files_err = Some(err.to_string());
                                 } else {
                                     job.set_finished_size_on_resume();
@@ -1784,7 +1845,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                             if let Some(err) = set_files_err {
                                 log::warn!(
-                                    "Rejected unsafe file list from remote peer for job {}: {}",
+                                    "Rejected file list from remote peer for job {}: {}",
                                     fd.id,
                                     err
                                 );
@@ -1794,6 +1855,15 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         Some(file_response::Union::Digest(digest)) => {
                             if digest.is_upload {
+                                self.resumes
+                                    .note_upload_peer_reply(digest.id, digest.file_num);
+                                let can_resume_here = self
+                                    .resumes
+                                    .can_resume_upload_at(digest.id, digest.file_num);
+                                let can_auto_skip = self
+                                    .resumes
+                                    .can_auto_skip_upload(digest.id, digest.file_num);
+                                let mut confirmed_skip = None;
                                 if let Some(job) = fs::get_job(digest.id, &mut self.read_jobs) {
                                     if let Some(file) = job.files().get(digest.file_num as usize) {
                                         if let fs::DataSource::FilePath(p) = &job.data_source {
@@ -1805,10 +1875,18 @@ impl<T: InvokeUiSession> Remote<T> {
                                             if digest.is_identical && job.is_resume {
                                                 if digest.transferred_size > 0 {
                                                     overwrite_strategy = Some(true);
-                                                    offset = digest.transferred_size as _;
+                                                    if can_resume_here {
+                                                        offset = digest.transferred_size as _;
+                                                    }
+                                                } else if can_auto_skip {
+                                                    // Single-file jobs turn Skip into an error;
+                                                    // re-sending from 0 finishes cleanly with Done.
+                                                    overwrite_strategy =
+                                                        Some(job.files().len() == 1);
                                                 }
                                             }
                                             if let Some(overwrite) = overwrite_strategy {
+                                                confirmed_skip = Some(!overwrite);
                                                 let req = FileTransferSendConfirmRequest {
                                                     id: digest.id,
                                                     file_num: digest.file_num,
@@ -1836,6 +1914,13 @@ impl<T: InvokeUiSession> Remote<T> {
                                         }
                                     }
                                 }
+                                if let Some(skipped) = confirmed_skip {
+                                    self.resumes.note_upload_confirm(
+                                        digest.id,
+                                        digest.file_num,
+                                        skipped,
+                                    );
+                                }
                             } else {
                                 if let Some(job) = fs::get_job(digest.id, &mut self.write_jobs) {
                                     if let Some(file) = job.files().get(digest.file_num as usize) {
@@ -1848,8 +1933,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                                 crate::is_support_file_transfer_resume_num(
                                                     peer_ver,
                                                 );
+                                            // Only the entry write_job is at honors a seek offset.
                                             let checked = job.check_write(
-                                                is_support_resume && job.is_resume,
+                                                is_support_resume
+                                                    && job.is_resume
+                                                    && job.file_num() == digest.file_num,
                                                 &write_path,
                                                 &digest,
                                             );
@@ -1917,6 +2005,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         Some(file_response::Union::Done(d)) => {
+                            if !self.resumes.finish(d.id) {
+                                return true;
+                            }
                             let mut err: Option<String> = None;
                             let mut job_type = fs::JobType::Generic;
                             let mut printer_data = None;
@@ -1983,6 +2074,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         Some(file_response::Union::Error(e)) => {
+                            if !self.resumes.finish(e.id) {
+                                return true;
+                            }
                             self.skipped_files.forget(e.id);
                             let job_type = fs::remove_job(e.id, &mut self.write_jobs)
                                 .or_else(|| fs::remove_job(e.id, &mut self.read_jobs))
@@ -2269,6 +2363,12 @@ impl<T: InvokeUiSession> Remote<T> {
                         _ => {}
                     },
                     Some(file_action::Union::SendConfirm(c)) => {
+                        self.resumes.note_upload_peer_reply(c.id, c.file_num);
+                        self.resumes.note_upload_confirm(
+                            c.id,
+                            c.file_num,
+                            matches!(c.union, Some(file_transfer_send_confirm_request::Union::Skip(true))),
+                        );
                         if let Some(job) = fs::get_job(c.id, &mut self.read_jobs) {
                             job.confirm(&c).await;
                         }
@@ -2848,6 +2948,846 @@ mod tests {
             arrives(&mut far).await,
             "a clipboard after the login was held back"
         );
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    mod transfer_cut_tests {
+        use super::*;
+        use hbb_common::{
+            config::TransferSerde,
+            fs::{self, JobType, TransferJobMeta},
+            message_proto::{file_action, file_response, message, Message},
+            protobuf::Message as ProtoMessage,
+        };
+        use std::collections::BTreeMap;
+        use std::path::Path;
+
+        struct TempDir(PathBuf);
+
+        impl TempDir {
+            fn new(prefix: &str) -> Self {
+                let path = std::env::temp_dir()
+                    .join(format!("nd-{prefix}-{}", uuid::Uuid::new_v4()));
+                std::fs::create_dir_all(&path).unwrap();
+                Self(path)
+            }
+        }
+
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).ok();
+            }
+        }
+
+        fn pattern_bytes(len: usize, seed: u8) -> Vec<u8> {
+            (0..len)
+                .map(|i| seed.wrapping_add((i as u8).wrapping_mul(31)).wrapping_add((i >> 8) as u8))
+                .collect()
+        }
+
+        fn populate_source(dir: &Path) {
+            std::fs::create_dir_all(dir.join("sub")).unwrap();
+            std::fs::write(dir.join("a.bin"), pattern_bytes(150_000, 1)).unwrap();
+            std::fs::write(dir.join("sub/b.bin"), pattern_bytes(280_000, 2)).unwrap();
+            std::fs::write(dir.join("c.bin"), pattern_bytes(40_000, 3)).unwrap();
+            std::fs::write(dir.join("empty.bin"), b"").unwrap();
+        }
+
+        fn snapshot_tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+            fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+                for entry in std::fs::read_dir(dir).unwrap() {
+                    let entry = entry.unwrap();
+                    let path = entry.path();
+                    if path.is_dir() {
+                        walk(base, &path, out);
+                    } else {
+                        let rel = path
+                            .strip_prefix(base)
+                            .unwrap()
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        out.insert(rel, std::fs::read(&path).unwrap());
+                    }
+                }
+            }
+            let mut out = BTreeMap::new();
+            walk(root, root, &mut out);
+            out
+        }
+
+        fn assert_trees_equal_byte_for_byte(src: &Path, dst: &Path, label: &str) {
+            let expected = snapshot_tree(src);
+            let actual = snapshot_tree(dst);
+            let expected_keys: Vec<_> = expected.keys().cloned().collect();
+            let actual_keys: Vec<_> = actual.keys().cloned().collect();
+            assert_eq!(actual_keys, expected_keys, "file set mismatch at {label}");
+            for (name, want) in expected {
+                let got = &actual[&name];
+                assert_eq!(
+                    got.len(),
+                    want.len(),
+                    "size mismatch for {name} at {label}"
+                );
+                assert_eq!(got, &want, "byte mismatch for {name} at {label}");
+            }
+        }
+
+        async fn connected_remote() -> (Remote<FlutterHandler>, Stream, Stream) {
+            let (mut remote, peer, far) = remote_and_peer().await;
+            remote.is_connected = true;
+            remote.device_goes_on = true;
+            remote.handler.lc.write().unwrap().version =
+                hbb_common::get_version_number("1.8.0");
+            (remote, peer, far)
+        }
+
+        async fn handle_server_download_msg(
+            bytes: &[u8],
+            far: &mut Stream,
+            read_jobs: &mut Vec<fs::TransferJob>,
+        ) -> bool {
+            let Ok(msg) = Message::parse_from_bytes(bytes) else {
+                return false;
+            };
+            let Some(message::Union::FileAction(fa)) = msg.union else {
+                return false;
+            };
+            match fa.union {
+                Some(file_action::Union::Send(s)) => {
+                    let mut job = fs::TransferJob::new_read(
+                        s.id,
+                        JobType::Generic,
+                        String::new(),
+                        fs::DataSource::FilePath(PathBuf::from(&s.path)),
+                        s.file_num,
+                        s.include_hidden,
+                        true,
+                        true,
+                    )
+                    .unwrap();
+                    job.skip_unreadable = s.skip_unreadable;
+                    let files = job.files().clone();
+                    far.send(&fs::new_dir(s.id, s.path, files)).await.unwrap();
+                    read_jobs.push(job);
+                    false
+                }
+                Some(file_action::Union::SendConfirm(r)) => {
+                    if let Some(job) = fs::get_job(r.id, read_jobs) {
+                        job.confirm(&r).await;
+                    }
+                    false
+                }
+                Some(file_action::Union::NdContentHash(r)) => {
+                    if let Some(job) = fs::get_job(r.id, read_jobs) {
+                        let answer = job.answer_content_hash(&r).await;
+                        far.send(&answer).await.unwrap();
+                    }
+                    false
+                }
+                Some(file_action::Union::Cancel(c)) => {
+                    let _ = fs::remove_job(c.id, read_jobs);
+                    true
+                }
+                _ => false,
+            }
+        }
+
+        /// Runs a download until completion or until `cut_after` steps elapse.
+        /// Returns `(steps_run, saved_state, server_cancelled)`.
+        async fn drive_download(
+            src: &Path,
+            dst: &Path,
+            job_id: i32,
+            saved: Option<TransferSerde>,
+            cut_after: Option<usize>,
+        ) -> (usize, TransferSerde, bool) {
+            let (mut remote, mut peer, mut far) = connected_remote().await;
+            let src_s = src.to_string_lossy().to_string();
+            let dst_s = dst.to_string_lossy().to_string();
+            if let Some(s) = saved {
+                let meta: TransferJobMeta =
+                    serde_json::from_str(&s.write_jobs[0]).unwrap();
+                remote
+                    .handle_msg_from_ui(Data::RestoreJobs(s), &mut peer)
+                    .await;
+                remote
+                    .handle_msg_from_ui(
+                        Data::AddJob((
+                            job_id,
+                            JobType::Generic,
+                            meta.remote,
+                            meta.to,
+                            meta.file_num,
+                            meta.show_hidden,
+                            meta.is_remote,
+                        )),
+                        &mut peer,
+                    )
+                    .await;
+                remote
+                    .handle_msg_from_ui(Data::ResumeJob((job_id, true)), &mut peer)
+                    .await;
+            } else {
+                remote
+                    .handle_msg_from_ui(
+                        Data::SendFiles((
+                            job_id,
+                            JobType::Generic,
+                            src_s,
+                            dst_s,
+                            0,
+                            true,
+                            true,
+                        )),
+                        &mut peer,
+                    )
+                    .await;
+            }
+
+            let mut server_read_jobs: Vec<fs::TransferJob> = Vec::new();
+            let mut steps = 0usize;
+            let mut cancelled = false;
+            loop {
+                if cut_after.is_some_and(|limit| steps >= limit) {
+                    break;
+                }
+                if remote.write_jobs.is_empty() && server_read_jobs.is_empty() {
+                    break;
+                }
+                assert!(steps < 500, "download stalled after {steps} steps");
+
+                let mut progressed = false;
+                if let Ok(d) = remote.receiver.try_recv() {
+                    remote.handle_msg_from_ui(d, &mut peer).await;
+                    steps += 1;
+                    progressed = true;
+                } else if let Ok(Some(Ok(bytes))) = hbb_common::timeout(2, peer.next()).await {
+                    remote.handle_msg_from_peer(&bytes, &mut peer).await;
+                    steps += 1;
+                    progressed = true;
+                } else if let Ok(Some(Ok(bytes))) = hbb_common::timeout(2, far.next()).await {
+                    if handle_server_download_msg(&bytes, &mut far, &mut server_read_jobs).await {
+                        cancelled = true;
+                    }
+                    steps += 1;
+                    progressed = true;
+                } else if server_read_jobs
+                    .iter()
+                    .any(|j| !j.file_is_waiting() || j.file_confirmed())
+                {
+                    fs::handle_read_jobs(&mut server_read_jobs, &mut far)
+                        .await
+                        .unwrap();
+                    steps += 1;
+                    progressed = true;
+                }
+
+                if !progressed {
+                    tokio::select! {
+                        Some(d) = remote.receiver.recv() => {
+                            remote.handle_msg_from_ui(d, &mut peer).await;
+                            steps += 1;
+                        }
+                        Some(Ok(bytes)) = peer.next() => {
+                            remote.handle_msg_from_peer(&bytes, &mut peer).await;
+                            steps += 1;
+                        }
+                        Some(Ok(bytes)) = far.next() => {
+                            if handle_server_download_msg(&bytes, &mut far, &mut server_read_jobs).await {
+                                cancelled = true;
+                            }
+                            steps += 1;
+                        }
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {
+                            panic!("download timed out at step {steps}");
+                        }
+                    }
+                }
+            }
+            let metas = remote.snapshot_transfer_metas();
+            (steps, metas, cancelled)
+        }
+
+        async fn forward_upload_msg_to_cm(
+            bytes: &[u8],
+            write_jobs: &mut Vec<fs::TransferJob>,
+            read_jobs: &mut Vec<fs::TransferJob>,
+            tx: &mpsc::UnboundedSender<crate::ipc::Data>,
+            legacy_server_resume: bool,
+        ) {
+            let Ok(msg) = Message::parse_from_bytes(bytes) else {
+                return;
+            };
+            match msg.union {
+                Some(message::Union::FileAction(fa)) => match fa.union {
+                    Some(file_action::Union::Receive(r)) => {
+                        crate::ui_cm_interface::handle_fs(
+                            crate::ipc::FS::NewWrite {
+                                path: r.path,
+                                id: r.id,
+                                file_num: r.file_num,
+                                files: r
+                                    .files
+                                    .into_iter()
+                                    .map(|f| (f.name, f.modified_time))
+                                    .collect(),
+                                overwrite_detection: true,
+                                total_size: r.total_size,
+                                conn_id: 1,
+                            },
+                            write_jobs,
+                            read_jobs,
+                            tx,
+                            None,
+                            1,
+                        )
+                        .await;
+                    }
+                    Some(file_action::Union::SendConfirm(r)) => {
+                        crate::ui_cm_interface::handle_fs(
+                            crate::ipc::FS::SendConfirm(r.write_to_bytes().unwrap()),
+                            write_jobs,
+                            read_jobs,
+                            tx,
+                            None,
+                            1,
+                        )
+                        .await;
+                    }
+                    Some(file_action::Union::Cancel(c)) => {
+                        crate::ui_cm_interface::handle_fs(
+                            crate::ipc::FS::CancelWrite { id: c.id },
+                            write_jobs,
+                            read_jobs,
+                            tx,
+                            None,
+                            1,
+                        )
+                        .await;
+                    }
+                    _ => {}
+                },
+                Some(message::Union::FileResponse(fr)) => match fr.union {
+                    Some(file_response::Union::Digest(d)) => {
+                        if legacy_server_resume {
+                            // Simulate an older 1.8.0 server that checks resume
+                            // even when write_job.file_num() != d.file_num.
+                            if let Some(job) = fs::get_job(d.id, write_jobs) {
+                                if let (fs::DataSource::FilePath(p), Some(file)) =
+                                    (&job.data_source, job.files().get(d.file_num as usize))
+                                {
+                                    let path = get_string(&fs::TransferJob::join(p, &file.name));
+                                    let digest = FileTransferDigest {
+                                        id: d.id,
+                                        file_num: d.file_num,
+                                        last_modified: d.last_modified,
+                                        file_size: d.file_size,
+                                        nd_content_hash: false,
+                                        ..Default::default()
+                                    };
+                                    job.set_digest(d.file_size, d.last_modified);
+                                    let found = fs::is_write_need_confirmation(
+                                        d.is_resume,
+                                        &path,
+                                        &digest,
+                                    )
+                                    .unwrap();
+                                    let reply = match found {
+                                        fs::DigestCheckResult::NeedConfirm(mut nd) => {
+                                            nd.is_upload = true;
+                                            let mut fr = FileResponse::new();
+                                            fr.set_digest(nd);
+                                            let mut out = Message::new();
+                                            out.set_file_response(fr);
+                                            out
+                                        }
+                                        fs::DigestCheckResult::IsSame => new_send_confirm(
+                                            FileTransferSendConfirmRequest {
+                                                id: d.id,
+                                                file_num: d.file_num,
+                                                union: Some(
+                                                    file_transfer_send_confirm_request::Union::Skip(
+                                                        true,
+                                                    ),
+                                                ),
+                                                ..Default::default()
+                                            },
+                                        ),
+                                        fs::DigestCheckResult::NoSuchFile => new_send_confirm(
+                                            FileTransferSendConfirmRequest {
+                                                id: d.id,
+                                                file_num: d.file_num,
+                                                union: Some(
+                                                    file_transfer_send_confirm_request::Union::OffsetBlk(0),
+                                                ),
+                                                ..Default::default()
+                                            },
+                                        ),
+                                    };
+                                    tx.send(crate::ipc::Data::RawMessage(
+                                        reply.write_to_bytes().unwrap(),
+                                    ))
+                                    .ok();
+                                }
+                            }
+                        } else {
+                            crate::ui_cm_interface::handle_fs(
+                                crate::ipc::FS::CheckDigest {
+                                    id: d.id,
+                                    file_num: d.file_num,
+                                    file_size: d.file_size,
+                                    last_modified: d.last_modified,
+                                    is_upload: true,
+                                    is_resume: d.is_resume,
+                                    content_hash: d.nd_content_hash,
+                                },
+                                write_jobs,
+                                read_jobs,
+                                tx,
+                                None,
+                                1,
+                            )
+                            .await;
+                        }
+                    }
+                    Some(file_response::Union::NdContentHash(h)) => {
+                        crate::ui_cm_interface::handle_fs(
+                            crate::ipc::FS::ContentHash(h.write_to_bytes().unwrap()),
+                            write_jobs,
+                            read_jobs,
+                            tx,
+                            None,
+                            1,
+                        )
+                        .await;
+                    }
+                    Some(file_response::Union::Block(b)) => {
+                        crate::ui_cm_interface::handle_fs(
+                            crate::ipc::FS::WriteBlock {
+                                id: b.id,
+                                file_num: b.file_num,
+                                data: b.data,
+                                compressed: b.compressed,
+                            },
+                            write_jobs,
+                            read_jobs,
+                            tx,
+                            None,
+                            1,
+                        )
+                        .await;
+                    }
+                    Some(file_response::Union::Done(d)) => {
+                        crate::ui_cm_interface::handle_fs(
+                            crate::ipc::FS::WriteDone {
+                                id: d.id,
+                                file_num: d.file_num,
+                            },
+                            write_jobs,
+                            read_jobs,
+                            tx,
+                            None,
+                            1,
+                        )
+                        .await;
+                    }
+                    Some(file_response::Union::Error(e)) => {
+                        crate::ui_cm_interface::handle_fs(
+                            crate::ipc::FS::WriteError {
+                                id: e.id,
+                                file_num: e.file_num,
+                                err: e.error,
+                            },
+                            write_jobs,
+                            read_jobs,
+                            tx,
+                            None,
+                            1,
+                        )
+                        .await;
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+
+        /// Runs an upload until completion or until `cut_after` steps elapse.
+        /// Returns `(steps_run, saved_state, restore_rejected)`.
+        async fn drive_upload(
+            src: &Path,
+            dst: &Path,
+            job_id: i32,
+            saved: Option<TransferSerde>,
+            cut_after: Option<usize>,
+            legacy_server_resume: bool,
+        ) -> (usize, TransferSerde, bool) {
+            let (mut remote, mut peer, mut far) = connected_remote().await;
+            let src_s = src.to_string_lossy().to_string();
+            let dst_s = dst.to_string_lossy().to_string();
+            if let Some(s) = saved {
+                let meta: TransferJobMeta = serde_json::from_str(&s.read_jobs[0]).unwrap();
+                remote
+                    .handle_msg_from_ui(Data::RestoreJobs(s), &mut peer)
+                    .await;
+                remote
+                    .handle_msg_from_ui(
+                        Data::AddJob((
+                            job_id,
+                            JobType::Generic,
+                            meta.to,
+                            meta.remote,
+                            meta.file_num,
+                            meta.show_hidden,
+                            meta.is_remote,
+                        )),
+                        &mut peer,
+                    )
+                    .await;
+                if remote.read_jobs.is_empty() {
+                    return (0, remote.snapshot_transfer_metas(), true);
+                }
+                remote
+                    .handle_msg_from_ui(Data::ResumeJob((job_id, false)), &mut peer)
+                    .await;
+            } else {
+                remote
+                    .handle_msg_from_ui(
+                        Data::SendFiles((
+                            job_id,
+                            JobType::Generic,
+                            src_s,
+                            dst_s,
+                            0,
+                            true,
+                            false,
+                        )),
+                        &mut peer,
+                    )
+                    .await;
+            }
+
+            let mut server_write_jobs: Vec<fs::TransferJob> = Vec::new();
+            let mut server_read_jobs: Vec<fs::TransferJob> = Vec::new();
+            let (cm_tx, mut cm_rx) = mpsc::unbounded_channel::<crate::ipc::Data>();
+            let mut steps = 0usize;
+            let mut saw_done = false;
+            loop {
+                if cut_after.is_some_and(|limit| steps >= limit) {
+                    break;
+                }
+                if saw_done
+                    && remote.read_jobs.is_empty()
+                    && server_write_jobs.is_empty()
+                    && remote.resumes.awaiting_upload_done().next().is_none()
+                {
+                    break;
+                }
+                assert!(steps < 600, "upload stalled after {steps} steps");
+
+                let mut progressed = false;
+                if let Ok(d) = remote.receiver.try_recv() {
+                    remote.handle_msg_from_ui(d, &mut peer).await;
+                    steps += 1;
+                    progressed = true;
+                } else if let Ok(ipc_msg) = cm_rx.try_recv() {
+                    if let crate::ipc::Data::RawMessage(bytes) = ipc_msg {
+                        if let Ok(msg) = Message::parse_from_bytes(&bytes) {
+                            if matches!(
+                                msg.union,
+                                Some(message::Union::FileResponse(ref fr))
+                                    if matches!(fr.union, Some(file_response::Union::Done(_)))
+                            ) {
+                                saw_done = true;
+                            }
+                            far.send(&msg).await.unwrap();
+                        }
+                    }
+                    steps += 1;
+                    progressed = true;
+                } else if let Ok(Some(Ok(bytes))) = hbb_common::timeout(2, peer.next()).await {
+                    remote.handle_msg_from_peer(&bytes, &mut peer).await;
+                    steps += 1;
+                    progressed = true;
+                } else if let Ok(Some(Ok(bytes))) = hbb_common::timeout(2, far.next()).await {
+                    forward_upload_msg_to_cm(
+                        &bytes,
+                        &mut server_write_jobs,
+                        &mut server_read_jobs,
+                        &cm_tx,
+                        legacy_server_resume,
+                    )
+                    .await;
+                    steps += 1;
+                    progressed = true;
+                } else if remote
+                    .read_jobs
+                    .iter()
+                    .any(|j| !j.is_last_job && (!j.file_is_waiting() || j.file_confirmed()))
+                {
+                    remote.tick_read_jobs(&mut peer).await.unwrap();
+                    steps += 1;
+                    progressed = true;
+                }
+
+                if !progressed {
+                    tokio::select! {
+                        Some(d) = remote.receiver.recv() => {
+                            remote.handle_msg_from_ui(d, &mut peer).await;
+                            steps += 1;
+                        }
+                        Some(ipc_msg) = cm_rx.recv() => {
+                            if let crate::ipc::Data::RawMessage(bytes) = ipc_msg {
+                                if let Ok(msg) = Message::parse_from_bytes(&bytes) {
+                                    if matches!(
+                                        msg.union,
+                                        Some(message::Union::FileResponse(ref fr))
+                                            if matches!(fr.union, Some(file_response::Union::Done(_)))
+                                    ) {
+                                        saw_done = true;
+                                    }
+                                    far.send(&msg).await.unwrap();
+                                }
+                            }
+                            steps += 1;
+                        }
+                        Some(Ok(bytes)) = peer.next() => {
+                            remote.handle_msg_from_peer(&bytes, &mut peer).await;
+                            steps += 1;
+                        }
+                        Some(Ok(bytes)) = far.next() => {
+                            forward_upload_msg_to_cm(
+                                &bytes,
+                                &mut server_write_jobs,
+                                &mut server_read_jobs,
+                                &cm_tx,
+                                legacy_server_resume,
+                            )
+                            .await;
+                            steps += 1;
+                        }
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {
+                            panic!("upload timed out at step {steps}");
+                        }
+                    }
+                }
+            }
+            let metas = remote.snapshot_transfer_metas();
+            (steps, metas, false)
+        }
+
+        #[tokio::test]
+        async fn download_resumes_byte_for_byte_across_cuts_at_every_step() {
+            let root = TempDir::new("dl-cut");
+            let src = root.0.join("src");
+            let baseline_dst = root.0.join("baseline");
+            populate_source(&src);
+            std::fs::create_dir_all(&baseline_dst).unwrap();
+
+            let (total_steps, _, _) = drive_download(&src, &baseline_dst, 1, None, None).await;
+            assert!(total_steps > 10, "expected multi-step transfer, got {total_steps}");
+            assert_trees_equal_byte_for_byte(&src, &baseline_dst, "baseline");
+
+            for cut in 1..total_steps {
+                let dst = root.0.join(format!("cut-{cut}"));
+                std::fs::create_dir_all(&dst).unwrap();
+                let (_, saved, _) = drive_download(&src, &dst, 1, None, Some(cut)).await;
+                if !saved.write_jobs.is_empty() {
+                    let (_, after, cancelled) =
+                        drive_download(&src, &dst, 2, Some(saved), None).await;
+                    assert!(!cancelled, "download unexpectedly cancelled at cut {cut}");
+                    assert!(after.write_jobs.is_empty(), "download left job at cut {cut}");
+                }
+                assert_trees_equal_byte_for_byte(&src, &dst, &format!("download cut {cut}"));
+            }
+        }
+
+        #[tokio::test]
+        async fn upload_resumes_byte_for_byte_across_cuts_at_every_step() {
+            let root = TempDir::new("ul-cut");
+            let src = root.0.join("src");
+            let baseline_dst = root.0.join("baseline");
+            populate_source(&src);
+            std::fs::create_dir_all(&baseline_dst).unwrap();
+
+            let (total_steps, _, _) =
+                drive_upload(&src, &baseline_dst, 1, None, None, false).await;
+            assert!(total_steps > 10, "expected multi-step upload, got {total_steps}");
+            assert_trees_equal_byte_for_byte(&src, &baseline_dst, "baseline");
+
+            for cut in 1..total_steps {
+                let dst = root.0.join(format!("cut-{cut}"));
+                std::fs::create_dir_all(&dst).unwrap();
+                let (_, saved, _) =
+                    drive_upload(&src, &dst, 1, None, Some(cut), false).await;
+                if !saved.read_jobs.is_empty() {
+                    let (_, after, rejected) =
+                        drive_upload(&src, &dst, 2, Some(saved), None, false).await;
+                    assert!(!rejected, "upload unexpectedly rejected at cut {cut}");
+                    assert!(after.read_jobs.is_empty(), "upload left job at cut {cut}");
+                }
+                assert_trees_equal_byte_for_byte(&src, &dst, &format!("upload cut {cut}"));
+            }
+
+            // Single-file upload cut at every step (including after WriteDone is
+            // sent and after the server has renamed the file).
+            let single_src = root.0.join("single.bin");
+            let single_bytes = pattern_bytes(200_000, 9);
+            std::fs::write(&single_src, &single_bytes).unwrap();
+            let base_dir = root.0.join("single-base");
+            std::fs::create_dir_all(&base_dir).unwrap();
+            let base_dst = base_dir.join("single.bin");
+            let (single_steps, _, _) =
+                drive_upload(&single_src, &base_dst, 10, None, None, false).await;
+            assert!(single_steps > 4, "expected multi-step single upload");
+            assert_eq!(std::fs::read(&base_dst).unwrap(), single_bytes);
+            for cut in 1..single_steps {
+                let dir = root.0.join(format!("single-cut-{cut}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let dst = dir.join("single.bin");
+                let (_, saved, _) =
+                    drive_upload(&single_src, &dst, 10, None, Some(cut), false).await;
+                if !saved.read_jobs.is_empty() {
+                    let (_, after, rejected) =
+                        drive_upload(&single_src, &dst, 11, Some(saved), None, false).await;
+                    assert!(!rejected, "single upload rejected at cut {cut}");
+                    assert!(after.read_jobs.is_empty(), "single upload left job at cut {cut}");
+                }
+                let tree = snapshot_tree(&dir);
+                assert_eq!(
+                    tree.keys().cloned().collect::<Vec<_>>(),
+                    vec!["single.bin".to_string()],
+                    "single upload leftover files at cut {cut}"
+                );
+                assert_eq!(tree["single.bin"], single_bytes, "single upload bytes at cut {cut}");
+            }
+        }
+
+        #[tokio::test]
+        async fn changed_folder_stops_resumed_transfer_and_legacy_fallback_keeps_all_bytes() {
+            // Download: cut after file 1 is mid-transfer (file_num > 0).
+            let root = TempDir::new("dl-changed");
+            let src = root.0.join("src");
+            populate_source(&src);
+            let files = fs::get_recursive_files(&src.to_string_lossy(), true).unwrap();
+            assert_eq!(files.len(), 4);
+            let first_name = files[0].name.clone();
+
+            let mut saved_at_mid = None;
+            let mut dst_at_mid = None;
+            for cut in 1..80 {
+                let dst = root.0.join(format!("find-{cut}"));
+                std::fs::create_dir_all(&dst).unwrap();
+                let (_, saved, _) = drive_download(&src, &dst, 1, None, Some(cut)).await;
+                if let Some(json) = saved.write_jobs.first() {
+                    let meta: TransferJobMeta = serde_json::from_str(json).unwrap();
+                    let partial_exists = snapshot_tree(&dst)
+                        .keys()
+                        .any(|k| k.ends_with(".download"));
+                    if meta.file_num >= 1 && partial_exists {
+                        saved_at_mid = Some(saved);
+                        dst_at_mid = Some(dst);
+                        break;
+                    }
+                }
+            }
+            let saved = saved_at_mid.expect("did not reach mid-transfer download cut");
+            let dst = dst_at_mid.unwrap();
+
+            // 1. Removing the first file stops the resumed download and cancels it.
+            let changed_src = root.0.join("src-changed");
+            populate_source(&changed_src);
+            std::fs::remove_file(changed_src.join(&first_name)).unwrap();
+            let mut changed_saved = saved.clone();
+            let mut val: serde_json::Value =
+                serde_json::from_str(&changed_saved.write_jobs[0]).unwrap();
+            val["remote"] = serde_json::json!(changed_src.to_string_lossy().to_string());
+            changed_saved.write_jobs[0] = val.to_string();
+            let (_, after_changed, cancelled) =
+                drive_download(&changed_src, &dst, 2, Some(changed_saved), None).await;
+            assert!(cancelled, "resumed download of changed folder must cancel");
+            assert!(after_changed.write_jobs.is_empty());
+
+            // 2. Legacy 1.8.0 snapshot (no listing) falls back to file 0 and must
+            //    not truncate the already-partial later file.
+            let mut legacy = saved.clone();
+            let meta: TransferJobMeta = serde_json::from_str(&legacy.write_jobs[0]).unwrap();
+            legacy.write_jobs[0] = serde_json::to_string(&meta).unwrap();
+            // Remove the already-finished first file so file 0 re-downloads before
+            // reaching the partial .download of file 1.
+            std::fs::remove_file(dst.join(&first_name)).ok();
+            let (_, after_legacy, cancelled) =
+                drive_download(&src, &dst, 3, Some(legacy), None).await;
+            assert!(!cancelled);
+            assert!(after_legacy.write_jobs.is_empty());
+            assert_trees_equal_byte_for_byte(&src, &dst, "legacy download fallback");
+
+            // Upload: cut after file 1 has a partial .download on the peer.
+            let mut ul_saved = None;
+            let mut ul_dst = None;
+            for cut in 1..120 {
+                let dst = root.0.join(format!("ul-find-{cut}"));
+                std::fs::create_dir_all(&dst).unwrap();
+                let (_, saved, _) =
+                    drive_upload(&src, &dst, 1, None, Some(cut), false).await;
+                let tree = snapshot_tree(&dst);
+                let has_first = tree.contains_key(&first_name);
+                let has_second_partial = tree
+                    .keys()
+                    .any(|k| k.ends_with(".download") && !k.starts_with(&first_name));
+                if has_first && has_second_partial && !saved.read_jobs.is_empty() {
+                    ul_saved = Some(saved);
+                    ul_dst = Some(dst);
+                    break;
+                }
+            }
+            let ul_saved = ul_saved.expect("did not reach mid-transfer upload cut");
+            let ul_dst = ul_dst.unwrap();
+
+            // 3. Changing a file in the upload folder rejects AddJob when file_num > 0.
+            let mut ul_saved_gt0 = None;
+            for cut in 1..200 {
+                let dst = root.0.join(format!("ul-gt0-{cut}"));
+                std::fs::create_dir_all(&dst).unwrap();
+                let (_, saved, _) =
+                    drive_upload(&src, &dst, 1, None, Some(cut), false).await;
+                if let Some(json) = saved.read_jobs.first() {
+                    let meta: TransferJobMeta = serde_json::from_str(json).unwrap();
+                    if meta.file_num >= 1 {
+                        ul_saved_gt0 = Some((saved, dst));
+                        break;
+                    }
+                }
+            }
+            let (ul_gt0, ul_gt0_dst) =
+                ul_saved_gt0.expect("did not reach upload cut with file_num >= 1");
+            let mut mutated = ul_gt0;
+            let mutated_src = root.0.join("ul-mutated");
+            populate_source(&mutated_src);
+            std::fs::write(mutated_src.join(&first_name), b"changed").unwrap();
+            let mut val: serde_json::Value =
+                serde_json::from_str(&mutated.read_jobs[0]).unwrap();
+            val["to"] = serde_json::json!(mutated_src.to_string_lossy().to_string());
+            mutated.read_jobs[0] = val.to_string();
+            let (_, _, rejected) =
+                drive_upload(&mutated_src, &ul_gt0_dst, 2, Some(mutated), None, false).await;
+            assert!(rejected, "resumed upload of changed folder must be rejected");
+
+            // 4. Legacy 1.8.0 upload snapshot against an older 1.8.0 server:
+            //    file 0 re-uploads while file 1 has a partial .download; file 1 must
+            //    still arrive byte-for-byte intact.
+            let mut ul_legacy = ul_saved;
+            let mut meta: TransferJobMeta =
+                serde_json::from_str(&ul_legacy.read_jobs[0]).unwrap();
+            meta.file_num = 1;
+            ul_legacy.read_jobs[0] = serde_json::to_string(&meta).unwrap();
+            std::fs::remove_file(ul_dst.join(&first_name)).ok();
+            let (_, after_ul, rejected) =
+                drive_upload(&src, &ul_dst, 3, Some(ul_legacy), None, true).await;
+            assert!(!rejected);
+            assert!(after_ul.read_jobs.is_empty());
+            assert_trees_equal_byte_for_byte(&src, &ul_dst, "legacy upload fallback");
+        }
     }
 }
 

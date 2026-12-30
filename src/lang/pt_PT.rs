@@ -815,5 +815,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-proxy-taken", "As ligações deste computador passam pelo proxy {}."),
         ("nd-install-lead-managed", "Após a instalação, este computador junta-se a {}. Esse servidor passa a definir as regras do NeoDesk aqui. Ligar-se sem si, definir uma palavra-passe ou executar tarefas precisa primeiro do sim de um administrador neste computador. O NeoDesk inicia com o Windows."),
         ("nd-rcv-waits", "Este servidor define as regras do NeoDesk neste computador, mas só pode ligar-se sem si, definir uma palavra-passe ou executar tarefas depois de um administrador escolher Permitir aqui."),
+        ("nd-transfer-folder-changed", "O conteúdo da pasta mudou. Reinicie a transferência."),
     ].iter().cloned().collect();
 }
