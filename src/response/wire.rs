@@ -28,6 +28,9 @@ pub mod code {
     pub const NO_USER_SESSION: &str = "no_user_session";
     pub const BUSY: &str = "busy";
     pub const FAILED: &str = "failed";
+    /// A lock whose screen no running locker reports the state of: shown as
+    /// "not known", never "failed" (docs/response-actions.md).
+    pub const LOCK_UNCONFIRMED: &str = "lock_unconfirmed";
     pub const NOT_CONFIRMED: &str = "not_confirmed";
     pub const SERVER_UNRESOLVED: &str = "server_unresolved";
     pub const FIREWALL_UNAVAILABLE: &str = "firewall_unavailable";

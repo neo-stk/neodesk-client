@@ -1600,6 +1600,28 @@ fn the_companions_window_shows_its_join_and_the_services_session() {
     }
     let refused = json!({ "ok": false });
     assert_eq!(super::shown_in_window(refused.clone(), &own(Phase::Joined)), refused);
+
+    // A session behind a finished or failed join makes the window forget it,
+    // so it does not come back once the session ends
+    for session in [
+        Phase::SupportWaiting,
+        Phase::SupportConsent,
+        Phase::SupportConnecting,
+        Phase::SupportInSession,
+        Phase::SupportEnded,
+        Phase::SupportExpired,
+    ] {
+        assert!(super::forgets_own_join(&service(session), &own(Phase::Joined)));
+        assert!(super::forgets_own_join(&service(session), &own(Phase::JoinFailed)));
+        // A join still running stays
+        assert!(!super::forgets_own_join(&service(session), &own(Phase::Joining)));
+    }
+    // With no session the join still shows (the overlay above)
+    assert!(!super::forgets_own_join(&idle, &own(Phase::Joined)));
+    // A service that gives no answer or refuses one has no session phase, so
+    // the window keeps its join rather than forgetting it
+    assert!(!super::forgets_own_join(&json!({ "ok": false }), &own(Phase::Joined)));
+    assert!(!super::forgets_own_join(&json!({}), &own(Phase::JoinFailed)));
 }
 
 #[test]

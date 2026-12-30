@@ -43,6 +43,7 @@ In NeoDesk Desktop 1.8.0 the chat under the session bar takes text again, joinin
 ## Known issues
 
 - Linux: video is decoded in software on computers with an NVIDIA card (neo-stk/neodesk#1273).
+- Linux (Xfce): the console can report a failed screen lock although the screen is locked (#589).
 
 > [!WARNING]
 > **Beware of support scams.** Only install NeoDesk if you asked for help yourself, from your own IT team or a company you already work with. If someone calls or messages you out of the blue and asks you to install it, for example claiming to be from Microsoft, your bank or the police, hang up and don't give them your ID or password.

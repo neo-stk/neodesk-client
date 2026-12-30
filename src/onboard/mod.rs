@@ -1125,10 +1125,34 @@ pub fn note_file_transfer(to_this_computer: bool, path: &str, files: &[(String, 
 pub fn state_json() -> String {
     if companion::forwards_to_service() {
         if let Some(state) = companion::ask_service(json!({ "do": "state" })) {
+            if forgets_own_join(&state, &STATE.get()) {
+                STATE.update(|s| {
+                    s.phase = Phase::NotSetUp;
+                    s.clear_error();
+                });
+            }
             return shown_in_window(state, &STATE.get()).to_string();
         }
     }
     local_state_json()
+}
+
+/// Whether the window drops its own finished or failed join because a session
+/// runs or just ended in the `service`: the join does not come back behind
+/// the session. A join still running stays, and a service that does not name a
+/// session phase (no answer, a refusal) changes nothing.
+fn forgets_own_join(service: &Value, own: &State) -> bool {
+    let in_session = [
+        Phase::SupportWaiting,
+        Phase::SupportConsent,
+        Phase::SupportConnecting,
+        Phase::SupportInSession,
+        Phase::SupportEnded,
+        Phase::SupportExpired,
+    ]
+    .iter()
+    .any(|phase| service["phase"] == json!(phase));
+    matches!(own.phase, Phase::Joined | Phase::JoinFailed) && in_session
 }
 
 /// What the installed Companion's window shows: the state of its `service`,

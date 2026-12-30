@@ -49,6 +49,10 @@ pub fn core_main() -> Option<CoreMainAction> {
     unsafe {
         hbb_common::libc::signal(hbb_common::libc::SIGPIPE, hbb_common::libc::SIG_IGN);
     }
+    // The lock probe runs as the signed-in person and prints one word: before
+    // anything reads the config or writes a log
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    crate::response::linux_lock::dispatch_probe();
     // Before global_init: with drm its is_x11() can read Config (allow-drm-login-screen), and
     // Config loads from a path named after the custom client's app name. The probe dispatch runs
     // first, because the probe child must not get past it; global_init repeats it.

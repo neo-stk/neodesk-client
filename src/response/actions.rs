@@ -146,16 +146,27 @@ pub fn lock_screen() -> Outcome {
     lock_platform()
 }
 
-/// The result of a lock over `total` signed-in sessions of which
-/// `locked` are locked afterwards (wire format 3.2: every signed-in user's
-/// session).
-pub fn lock_result(total: usize, locked: usize) -> Outcome {
+/// The result of a lock over `total` signed-in sessions of which `locked`
+/// are confirmed locked and `open` are confirmed still open afterwards
+/// (wire format 3.2: every signed-in user's session). The rest, neither
+/// locked nor open, are sessions no running locker reports the state of.
+///
+/// Done when every session is locked. One session a running locker says is
+/// still open means the lock didn't take: failed. Otherwise the lock ran but
+/// no locker says whether the screen is locked: `lock_unconfirmed`, which the
+/// console shows as "not known", never as failed.
+pub fn lock_result(total: usize, locked: usize, open: usize) -> Outcome {
     if total == 0 {
         Outcome::refused(code::NO_USER_SESSION)
     } else if locked >= total {
         Outcome::done(json!({"locked": locked}))
-    } else {
+    } else if open > 0 {
         Outcome::failed(code::FAILED, &format!("{locked} of {total} sessions locked."))
+    } else {
+        Outcome::failed(
+            code::LOCK_UNCONFIRMED,
+            "The screen was asked to lock, but this desktop doesn't say whether it did.",
+        )
     }
 }
 
@@ -232,18 +243,19 @@ fn lock_platform() -> Outcome {
     loop {
         let locked = sessions.iter().filter(|s| win::session_locked(**s)).count();
         if locked == sessions.len() || start.elapsed() >= Duration::from_secs(8) {
-            return lock_result(sessions.len(), locked);
+            // Windows reports a session's lock state for sure, so the rest are open
+            return lock_result(sessions.len(), locked, sessions.len() - locked);
         }
         std::thread::sleep(Duration::from_millis(200));
     }
 }
 
-/// The ids of the graphical sessions someone is signed in to: no login
+/// The graphical sessions someone is signed in to: no login
 /// screen, also not one logind classes like a person's
 /// (platform/linux/account.rs), and none that is closing. systemd gives
 /// root's session the class `user-early`.
 #[cfg(target_os = "linux")]
-fn graphical_sessions(sessions: Vec<Session>, is_login_screen: impl Fn(u32) -> bool) -> Vec<String> {
+fn graphical_sessions(sessions: Vec<Session>, is_login_screen: impl Fn(u32) -> bool) -> Vec<Session> {
     sessions
         .into_iter()
         .filter(|s| {
@@ -252,7 +264,6 @@ fn graphical_sessions(sessions: Vec<Session>, is_login_screen: impl Fn(u32) -> b
                 && s.state != "closing"
                 && !is_login_screen(s.uid)
         })
-        .map(|s| s.id)
         .collect()
 }
 
@@ -260,7 +271,7 @@ fn graphical_sessions(sessions: Vec<Session>, is_login_screen: impl Fn(u32) -> b
 /// service runs it (`elevated`), else only the running person's own (`me`),
 /// since a non-root process can lock no one else's session.
 #[cfg(target_os = "linux")]
-fn sessions_to_lock(described: Vec<Session>, elevated: bool, me: u32, is_login: impl Fn(u32) -> bool) -> Vec<String> {
+fn sessions_to_lock(described: Vec<Session>, elevated: bool, me: u32, is_login: impl Fn(u32) -> bool) -> Vec<Session> {
     if elevated {
         graphical_sessions(described, is_login)
     } else {
@@ -289,13 +300,12 @@ fn describe_sessions() -> Option<Vec<Session>> {
 /// The current person's own graphical sessions: what this non-root process may
 /// lock without root.
 #[cfg(target_os = "linux")]
-fn own_graphical_sessions() -> Vec<String> {
+fn own_graphical_sessions() -> Vec<Session> {
     let me = unsafe { hbb_common::libc::getuid() } as u32;
     sessions_to_lock(describe_sessions().unwrap_or_default(), false, me, |uid| {
         crate::platform::linux::is_login_screen_account(&uid.to_string())
     })
 }
-
 
 #[cfg(target_os = "linux")]
 fn lock_platform() -> Outcome {
@@ -307,41 +317,43 @@ fn lock_platform() -> Outcome {
         crate::platform::linux::is_login_screen_account(&uid.to_string())
     });
     if sessions.is_empty() {
-        return lock_result(0, 0);
+        return lock_result(0, 0, 0);
     }
-    for id in &sessions {
-        loginctl(&["lock-session", id]);
+    for session in &sessions {
+        loginctl(&["lock-session", &session.id]);
     }
-    // Done only for sessions logind says are locked: a desktop without a
-    // locker ignores the request
-    let locked_now = || {
-        sessions
-            .iter()
-            .filter(|id| {
-                loginctl(&["show-session", id, "-p", "LockedHint", "--value"]).map_or(false, |v| v.trim() == "yes")
-            })
-            .count()
+    let hinted = |s: &Session| {
+        loginctl(&["show-session", &s.id, "-p", "LockedHint", "--value"]).map_or(false, |v| v.trim() == "yes")
     };
     let start = Instant::now();
-    loop {
-        let locked = locked_now();
-        if locked == sessions.len() {
-            return lock_result(sessions.len(), locked);
-        }
-        if start.elapsed() >= Duration::from_secs(5) {
-            // Every session got the request but none reports itself locked.
-            // logind only knows a lock a locker tells it about, so this may
-            // be a locker that doesn't report one as much as none at all.
-            if locked == 0 {
-                return Outcome::failed(
-                    code::FAILED,
-                    "Linux doesn't report a locked screen. This desktop may have no screen locker running.",
-                );
-            }
-            return lock_result(sessions.len(), locked);
+    let rest = loop {
+        let rest: Vec<&Session> = sessions.iter().filter(|s| !hinted(s)).collect();
+        if rest.is_empty() || start.elapsed() >= Duration::from_secs(5) {
+            break rest;
         }
         std::thread::sleep(Duration::from_millis(250));
-    }
+    };
+    // logind only knows a lock a locker tells it about, and some never do:
+    // the lockers of the other sessions are asked themselves
+    let (locked, open) = ask_lockers(&rest, &sessions);
+    lock_result(sessions.len(), sessions.len() - rest.len() + locked, open)
+}
+
+/// How many of the sessions `rest` their screen lockers say are locked and
+/// how many are open (linux_lock.rs), out of the sessions `all`.
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn ask_lockers(rest: &[&Session], all: &[Session]) -> (usize, usize) {
+    use super::linux_lock::{screens, Screen};
+    let uids: Vec<u32> = rest.iter().map(|s| s.uid).collect();
+    let all: Vec<u32> = all.iter().map(|s| s.uid).collect();
+    let screens = screens(&uids, &all);
+    let count = |screen| screens.iter().filter(|s| **s == screen).count();
+    (count(Screen::Locked), count(Screen::Open))
+}
+
+#[cfg(all(target_os = "linux", not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+fn ask_lockers(_rest: &[&Session], _all: &[Session]) -> (usize, usize) {
+    (0, 0)
 }
 
 /// The session at the screen: one someone switched away from is behind the
@@ -350,7 +362,7 @@ fn lock_platform() -> Outcome {
 fn lock_platform() -> Outcome {
     use crate::platform::macos as mac;
     if mac::is_prelogin() || mac::get_active_userid().is_empty() {
-        return lock_result(0, 0);
+        return lock_result(0, 0, 0);
     }
     if !mac::is_locked() {
         if let Err(err) = mac::lock_console_session() {
@@ -360,11 +372,12 @@ fn lock_platform() -> Outcome {
     let start = Instant::now();
     while !mac::is_locked() {
         if start.elapsed() >= Duration::from_secs(8) {
-            return lock_result(1, 0);
+            // macOS reports the lock for sure, so an unlocked screen is open
+            return lock_result(1, 0, 1);
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    lock_result(1, 1)
+    lock_result(1, 1, 0)
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -598,15 +611,23 @@ mod tests {
 
     #[test]
     fn a_lock_is_done_only_when_every_session_is_locked() {
-        assert_eq!(lock_result(0, 0).code, code::NO_USER_SESSION);
-        assert_eq!(lock_result(2, 2).outcome, "done");
-        assert_eq!(lock_result(2, 2).data["locked"], 2);
-        // One session of two stayed open (a desktop without a locker, a
-        // second RDP session): not done
-        let partly = lock_result(2, 1);
-        assert_eq!(partly.outcome, "failed");
-        assert_eq!(partly.message, "1 of 2 sessions locked.");
-        assert_eq!(lock_result(1, 0).outcome, "failed");
+        assert_eq!(lock_result(0, 0, 0).code, code::NO_USER_SESSION);
+        assert_eq!(lock_result(2, 2, 0).outcome, "done");
+        assert_eq!(lock_result(2, 2, 0).data["locked"], 2);
+        // A session a running locker says is still open (a desktop without a
+        // locker, a second RDP session): a real failure
+        let open = lock_result(2, 1, 1);
+        assert_eq!(open.outcome, "failed");
+        assert_eq!(open.code, code::FAILED);
+        assert_eq!(open.message, "1 of 2 sessions locked.");
+        // One open, one that can't be told: still a failure, not "not known"
+        assert_eq!(lock_result(2, 0, 1).code, code::FAILED);
+        // Nobody says the screen is open and no locker confirms the lock: the
+        // result is not known, shown as that and never as failed
+        let unknown = lock_result(1, 0, 0);
+        assert_eq!(unknown.outcome, "failed");
+        assert_eq!(unknown.code, code::LOCK_UNCONFIRMED);
+        assert!(unknown.message.contains("doesn't say whether"), "{}", unknown.message);
     }
 
     /// The window says once who sends it, in its title; the body is the
@@ -624,6 +645,11 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    fn ids(sessions: Vec<Session>) -> Vec<String> {
+        sessions.into_iter().map(|s| s.id).collect()
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn only_a_persons_graphical_sessions_are_locked() {
         let session = |id: &str, uid: u32, kind: &str, class: &str, state: &str| {
@@ -638,7 +664,7 @@ mod tests {
             // The login screen of a display manager that sets no class
             session("c2", 985, "x11", "user", "active"),
         ];
-        assert_eq!(graphical_sessions(sessions, |uid| uid == 985), vec!["2", "3"]);
+        assert_eq!(ids(graphical_sessions(sessions, |uid| uid == 985)), vec!["2", "3"]);
     }
 
     /// Without root a person's process locks only their own graphical session
@@ -660,8 +686,8 @@ mod tests {
         };
         let is_login = |uid: u32| uid == 985;
         // Not elevated: only uid 1000's graphical session.
-        assert_eq!(sessions_to_lock(sessions(), false, 1000, is_login), vec!["2"]);
+        assert_eq!(ids(sessions_to_lock(sessions(), false, 1000, is_login)), vec!["2"]);
         // The root service: every signed-in person's, still not the login screen.
-        assert_eq!(sessions_to_lock(sessions(), true, 0, is_login), vec!["2", "5"]);
+        assert_eq!(ids(sessions_to_lock(sessions(), true, 0, is_login)), vec!["2", "5"]);
     }
 }

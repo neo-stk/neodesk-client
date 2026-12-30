@@ -1,9 +1,10 @@
 # The Windows-only unit tests of privacy mode, its registry recovery, the
 # virtual display, the portable service's pipe, shared memory and file
-# rights, where the fleet tasks write files, the file clipboard, Headless's
-# shell and file helper, which start as another account, and its updater. The
-# Tests workflow runs on Linux and can't run them. This job builds the library's
-# test binary once, without optimisation, and runs only these modules.
+# rights, where the fleet tasks write files, the file clipboard, the picture
+# of the screen for a ticket, Headless's shell and file helper, which start
+# as another account, and its updater. The Tests workflow runs on Linux and
+# can't run them. This job builds the library's test binary once, without
+# optimisation, and runs only these modules.
 #
 # Runs on pull requests that touch the tested code or what it calls, and
 # by hand.
@@ -35,6 +36,8 @@ on:
       - "src/server/connection.rs"
       - "src/server/display_service.rs"
       - "libs/scrap/src/dxgi/**"
+      - "libs/scrap/src/common/dxgi.rs"
+      - "src/nd_screenshot.rs"
       - "libs/clipboard/**"
       - "libs/remote_printer/**"
       - "libs/hbb_common"
@@ -150,7 +153,7 @@ jobs:
           "ipc::portable::" "ipc::cm_pipe::" "server::portable_service::" "platform::windows::acl::"
           "fleet::place::" "fleet::wazuh::win::" "onboard::update_file::"
           "platform::windows::install" "platform::windows::verified_update" "update_hash::"
-          "headless::" "file_helper::"
+          "headless::" "file_helper::" "nd_screenshot::"
 
       - name: Tests as SYSTEM
         shell: pwsh

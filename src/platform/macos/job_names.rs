@@ -94,6 +94,23 @@ pub fn on_shared_jobs(shared_daemon: Option<&str>, own_daemon_exists: bool, own_
         })
 }
 
+/// The bundle of Desktop under its old name, and of a Support Agent that was
+/// installed from its tarball. The log path in the daemon's plist tells them
+/// apart: it holds the app's name.
+pub const CLIENT: &str = "/Applications/NeoDesk Client.app";
+const SUPPORT_LOG: &str = "/var/log/neodesk support agent_service.err";
+
+/// [`CLIENT`] when one of the daemon's `plists` starts a Support Agent there.
+pub fn old_support_agent(plists: &[String]) -> Option<&'static str> {
+    plists.iter().any(|path| {
+        std::fs::read_to_string(path).is_ok_and(|body| runs_old_support_agent(&body))
+    }).then_some(CLIENT)
+}
+
+fn runs_old_support_agent(plist: &str) -> bool {
+    plist.contains(&format!("{CLIENT}/Contents/MacOS/")) && plist.contains(SUPPORT_LOG)
+}
+
 /// The part of the install's root script that sets `$new_install` to
 /// `--new-install`, or to nothing when one of the daemon's `plists` starts one of
 /// the app's `bundles`: a service of the app was there. It runs before the
@@ -104,9 +121,13 @@ pub fn new_install_commands(plists: &[String], bundles: &[String]) -> String {
     };
     format!(
         "new_install=--new-install; for plist in {}; do for bundle in {}; do \
+         if [ \"$bundle\" = '{CLIENT}' ]; then \
+         support=no; if /usr/bin/grep -qsF '{SUPPORT_LOG}' \"$plist\"; then support=yes; fi; \
+         if [ \"$support\" != '{companion}' ]; then continue; fi; fi; \
          if /usr/bin/grep -qsF \"$bundle/Contents/MacOS/\" \"$plist\"; then new_install=; fi; done; done; ",
         quoted(plists),
-        quoted(bundles)
+        quoted(bundles),
+        companion = if bundles.iter().any(|b| b == "/Applications/NeoDesk Support Agent.app") { "yes" } else { "no" }
     )
 }
 
@@ -114,7 +135,11 @@ pub fn new_install_commands(plists: &[String], bundles: &[String]) -> String {
 /// password.
 pub fn is_new_install(plists: &[String], bundles: &[String]) -> bool {
     !plists.iter().filter_map(|plist| std::fs::read_to_string(plist).ok()).any(|plist| {
-        bundles.iter().any(|bundle| plist.contains(&format!("{bundle}/Contents/MacOS/")))
+        let companion = bundles.iter().any(|b| b == "/Applications/NeoDesk Support Agent.app");
+        bundles.iter().any(|bundle| {
+            (bundle != CLIENT || runs_old_support_agent(&plist) == companion)
+                && plist.contains(&format!("{bundle}/Contents/MacOS/"))
+        })
     })
 }
 
@@ -269,7 +294,14 @@ mod tests {
                 std::fs::remove_file(plist).ok();
             }
             if let Some(app) = starts {
-                std::fs::write(&plists[plist], DAEMON.replace("/Applications/RustDesk.app", &format!("/Applications/{app}.app"))).unwrap();
+                let (app, product) = app.split_once('|').unwrap_or((app, app));
+                let body = DAEMON.replace("/Applications/RustDesk.app", &format!("/Applications/{app}.app"))
+                    .replace("rustdesk", &product.to_lowercase());
+                std::fs::write(&plists[plist], body).unwrap();
+            }
+            let mut bundles = bundles.to_vec();
+            if let Some(old) = old_support_agent(&plists) {
+                bundles.push(old.to_owned());
             }
             let script = format!("{}printf %s \"$new_install\"", new_install_commands(&plists, &bundles));
             let out = std::process::Command::new("/bin/sh").args(["-c", &script]).output().unwrap();
@@ -280,6 +312,8 @@ mod tests {
         assert_eq!(new_install(0, None), "--new-install");
         assert_eq!(new_install(0, Some("NeoDesk Companion")), "");
         assert_eq!(new_install(1, Some("NeoDesk Support Agent")), "");
+        assert_eq!(new_install(1, Some("NeoDesk Client|NeoDesk Support Agent")), "");
+        assert_eq!(new_install(1, Some("NeoDesk Client")), "--new-install");
         // Desktop's service isn't the Companion's
         assert_eq!(new_install(1, Some("NeoDesk Desktop")), "--new-install");
         std::fs::remove_dir_all(&folder).unwrap();
