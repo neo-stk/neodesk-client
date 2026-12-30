@@ -598,6 +598,18 @@ pub fn core_main() -> Option<CoreMainAction> {
                 std::fs::remove_file(&args[1]).ok();
                 return None;
             }
+        } else if args[0] == "--uninstall" {
+            // Linux only: remove an install no package manager owns (the
+            // one-line Companion archive unpacked under /). Windows handles
+            // --uninstall in its own block above; macOS and others ignore it.
+            #[cfg(target_os = "linux")]
+            {
+                let purge = args[1..].iter().any(|a| a == "--purge");
+                let assume_yes = args[1..].iter().any(|a| a == "--yes" || a == "-y");
+                crate::uninstall_linux::run(purge, assume_yes);
+            }
+            #[cfg(not(target_os = "linux"))]
+            return None;
         } else if args[0] == "--tray" {
             if !crate::check_process("--tray", true) {
                 crate::tray::start_tray();

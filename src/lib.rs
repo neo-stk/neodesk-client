@@ -128,6 +128,8 @@ mod root_channel;
 mod response;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod resource_control;
+#[cfg(target_os = "linux")]
+mod uninstall_linux;
 
 /// The monitor rule's screen helper on macOS (`--resource-screens`): Some
 /// exit code when `args`, without the program, ask for it. The root service
