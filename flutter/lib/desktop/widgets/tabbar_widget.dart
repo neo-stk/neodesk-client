@@ -74,6 +74,15 @@ class DesktopTabState {
 
   TabInfo get selectedTabInfo => tabs[selected];
 
+  String removeAt(int index) {
+    final closed = tabs.removeAt(index);
+    if (index < selected) selected--;
+    // Closing the active tab selects its right neighbour, or the last tab.
+    selected = min(selected, max(0, tabs.length - 1));
+    scrollController.itemCount = tabs.length;
+    return closed.key;
+  }
+
   DesktopTabState() {
     scrollController.itemCount = tabs.length;
   }
@@ -140,17 +149,8 @@ class DesktopTabController {
     if (!isDesktop) return;
     final len = state.value.tabs.length;
     if (index < 0 || index > len - 1) return;
-    final key = state.value.tabs[index].key;
-    final currentSelected = state.value.selected;
-    int toIndex = 0;
-    if (index == len - 1) {
-      toIndex = max(0, currentSelected - 1);
-    } else if (index < len - 1 && index < currentSelected) {
-      toIndex = max(0, currentSelected - 1);
-    }
-    state.value.tabs.removeAt(index);
-    state.value.scrollController.itemCount = state.value.tabs.length;
-    jumpTo(toIndex);
+    final key = state.value.removeAt(index);
+    jumpTo(state.value.selected);
     onRemoved?.call(index, key);
   }
 
