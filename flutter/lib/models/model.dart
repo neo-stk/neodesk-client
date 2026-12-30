@@ -67,13 +67,18 @@ class CachedPeerData {
   bool direct = false;
   String streamType = '';
 
+  Map<String, dynamic>? movedChat;
+
   CachedPeerData();
 
   @override
-  String toString() {
+  String toString() => encode();
+
+  String encode({Map<String, dynamic>? movedChat}) {
     return jsonEncode({
       'updatePrivacyMode': updatePrivacyMode,
       'peerInfo': peerInfo,
+      if (movedChat != null) 'movedChat': movedChat,
       'cursorDataList': cursorDataList,
       'lastCursorId': lastCursorId,
       'permissions': permissions,
@@ -89,6 +94,9 @@ class CachedPeerData {
       final data = CachedPeerData();
       data.updatePrivacyMode = map['updatePrivacyMode'];
       data.peerInfo = map['peerInfo'];
+      data.movedChat = map['movedChat'] is Map
+          ? Map<String, dynamic>.from(map['movedChat'])
+          : null;
       for (final cursorData in map['cursorDataList']) {
         data.cursorDataList.add(cursorData);
       }
@@ -3872,6 +3880,9 @@ class FFI {
           if (data == null) {
             debugPrint('Unreachable, the cached data cannot be decoded.');
             return;
+          }
+          if (data.movedChat != null) {
+            chatModel.restoreMovedChat(id, data.movedChat!);
           }
           ffiModel.setPermissions(data.permissions);
           await ffiModel.handleCachedPeerData(data, id);
