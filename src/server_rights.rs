@@ -335,6 +335,10 @@ pub fn keep_way(sent: &mut HashMap<String, String>, current: &HashMap<String, St
 /// the note names its key, or there is none yet, as [`settle`] takes it.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn allowed_by_note() -> bool {
+    #[cfg(windows)]
+    if crate::onboard::update_file::has_others_settings() {
+        return false;
+    }
     import_allows(true, &Config::get_option(OPTION), &Config::get_option(OPTION_KEY))
 }
 

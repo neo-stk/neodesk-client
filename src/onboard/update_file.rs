@@ -19,8 +19,8 @@ use super::{companion, install_file::InstallFile, OPTION_CONSOLE};
 use hbb_common::{
     bail,
     chrono::{DateTime, Duration, Utc},
-    config::{keys, Config},
-    log, ResultType,
+    config::{self, keys, Config},
+    log, toml, ResultType,
 };
 use std::{path::Path, sync::Mutex};
 
@@ -47,6 +47,9 @@ struct Found {
     folder: String,
     text: String,
     written: DateTime<Utc>,
+    /// The settings came from the folder of the app's old name, and it isn't as
+    /// the app keeps one ([`Others::Same`]).
+    others: bool,
     /// The service's own logs of its updates, none that others can change.
     logs: Vec<String>,
 }
@@ -64,9 +67,10 @@ fn came_by_update(found: &Found) -> bool {
         && is_plain(&found.text)
         && same(&found.server, &file.server)
         && same(&found.key, &file.key)
-        && found.logs.iter().flat_map(|log| log.lines()).any(|line| {
-            added_at(line, &found.folder).is_some_and(|at| in_that_run(found.written, at))
-        })
+        && (found.others
+            || found.logs.iter().flat_map(|log| log.lines()).any(|line| {
+                added_at(line, &found.folder).is_some_and(|at| in_that_run(found.written, at))
+            }))
 }
 
 /// Whether `text` is line by line what an update writes, and nothing else.
@@ -88,14 +92,20 @@ fn plain(file: &InstallFile) -> InstallFile {
 
 /// When the update that logged `line` added the file to `folder`.
 fn added_at(line: &str, folder: &str) -> Option<DateTime<Utc>> {
-    let (time, rest) = line.strip_prefix('[')?.split_once("] ")?;
-    let (_, message) = rest.strip_prefix("INFO [")?.split_once("] ")?;
+    let (time, message) = info(line)?;
     let normal = |path: &str| path.trim().trim_end_matches('\\').to_lowercase();
     if normal(message.strip_prefix(LOGGED)?) != normal(folder) {
         return None;
     }
     let time = DateTime::parse_from_str(time, "%Y-%m-%d %H:%M:%S%.f %:z").ok()?;
     Some(time.with_timezone(&Utc))
+}
+
+/// The time and the message of a log's `line` of information.
+fn info(line: &str) -> Option<(&str, &str)> {
+    let (time, rest) = line.strip_prefix('[')?.split_once("] ")?;
+    let (_, message) = rest.strip_prefix("INFO [")?.split_once("] ")?;
+    Some((time, message))
 }
 
 /// Whether a file `written` then is the one of the update that logged `at`.
@@ -129,9 +139,16 @@ fn service_process() -> bool {
 
 #[cfg(windows)]
 fn find(text: &str) -> Option<Found> {
-    let note = Config::get_option_from_disk(crate::server_rights::OPTION);
+    let mut note = Config::get_option_from_disk(crate::server_rights::OPTION);
     // Nearly every computer is done here, without a look at the logs
-    if note != crate::server_rights::OPEN || !is_plain(text) {
+    if !is_plain(text) {
+        return None;
+    }
+    let others = others_settings();
+    if others != Others::No {
+        note = crate::server_rights::OPEN.to_owned();
+    }
+    if note != crate::server_rights::OPEN {
         return None;
     }
     let path = install_file_path()?;
@@ -141,6 +158,7 @@ fn find(text: &str) -> Option<Found> {
             && !crate::common::has_embedded_support_config()
             && crate::platform::windows::is_msi_installed().is_ok_and(|msi| !msi),
         note,
+        others: others == Others::Same,
         server: Config::get_option_from_disk(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER),
         key: Config::get_option_from_disk(keys::OPTION_KEY),
         folder: path.parent()?.to_string_lossy().into_owned(),
@@ -173,6 +191,209 @@ fn update_logs(folder: &Path) -> Vec<String> {
         .filter_map(|path| std::fs::read(path).ok())
         .map(|log| String::from_utf8_lossy(&log).into_owned())
         .collect()
+}
+
+/// The file beside the service's settings that says [`settle_settings`] is done,
+/// and what it found. Not one of the settings, which can come from the folder of
+/// the app's old name.
+const SETTLED: &str = "settings-settled.txt";
+
+/// Whether the service took its settings from a folder of the app's old name
+/// that isn't as the app keeps one. They count as a person's profile then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Others {
+    No,
+    /// A log says that it took settings, and that folder isn't there.
+    Logged,
+    /// Such a folder has the service's own key pair.
+    Same,
+}
+
+/// [`others_settings`], as a yes or no.
+#[cfg(windows)]
+pub fn has_others_settings() -> bool {
+    others_settings() != Others::No
+}
+
+/// Asked until [`settle_settings`] is done.
+#[cfg(windows)]
+fn others_settings() -> Others {
+    let name = crate::get_app_name();
+    let Some(old_name) = config::app_rename::old_app_name(&name) else {
+        return Others::No;
+    };
+    match Config::log_path().parent() {
+        Some(root) if root.join(SETTLED).symlink_metadata().is_err() => {
+            others_settings_in(root, old_name, &Config::file())
+        }
+        _ => Others::No,
+    }
+}
+
+/// [`others_settings`] for the service's folder `root` and its file `own` with
+/// the key pair.
+#[cfg(windows)]
+fn others_settings_in(root: &Path, old_name: &str, own: &Path) -> Others {
+    let (old, name) = (root.with_file_name(old_name), old_name.to_owned());
+    // A program that uses the folder can keep this from ending
+    let (done, looked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(kept(&old, &name)));
+    let same = match looked.recv_timeout(std::time::Duration::from_secs(2)) {
+        Ok(Kept::AsMade) => return Others::No,
+        Ok(Kept::Changed(text)) => std::fs::read_to_string(own).is_ok_and(|own| same_key_pair(&own, &text)),
+        _ => false,
+    };
+    if same {
+        Others::Same
+    } else if first_logs(&root.join("log")).iter().any(|log| took_config_of(log, old_name)) {
+        Others::Logged
+    } else {
+        Others::No
+    }
+}
+
+/// Whether the settings files `own` and `other` have the same key pair.
+fn same_key_pair(own: &str, other: &str) -> bool {
+    let key_pair = |text: &str| -> Option<toml::Value> {
+        let pair = text.parse::<toml::Table>().ok()?.remove("key_pair")?;
+        let whole = pair.as_array()?.iter().all(|key| key.as_array().is_some_and(|key| !key.is_empty()));
+        whole.then_some(pair)
+    };
+    key_pair(own).is_some_and(|own| Some(own) == key_pair(other))
+}
+
+/// What the folder of the app's old name holds.
+#[cfg(windows)]
+enum Kept {
+    /// Settings, the system's and administrators' alone.
+    AsMade,
+    /// Something else, with the text of the settings file there.
+    Changed(String),
+    /// No settings.
+    Without,
+}
+
+#[cfg(windows)]
+fn kept(old: &Path, old_name: &str) -> Kept {
+    use crate::platform::windows::admins_alone;
+    use std::{io::Read, os::windows::fs::OpenOptionsExt};
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const MOST: u64 = 1024 * 1024;
+    let config = old.join("config");
+    let file = config.join(format!("{old_name}.toml"));
+    let mut alone = true;
+    // From the top, so nothing is looked up through a link
+    for (path, folder) in [(old, true), (config.as_path(), true), (file.as_path(), false)] {
+        match path.symlink_metadata() {
+            Ok(found) if found.is_dir() == folder && !found.is_symlink() => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Kept::Without,
+            _ => return Kept::Changed(String::new()),
+        }
+        alone = alone && admins_alone(path).is_ok();
+    }
+    if alone {
+        return Kept::AsMade;
+    }
+    let mut text = Vec::new();
+    if let Ok(file) = std::fs::OpenOptions::new().read(true).custom_flags(OPEN_REPARSE_POINT).open(&file) {
+        file.take(MOST).read_to_end(&mut text).ok();
+    }
+    Kept::Changed(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// The first lines of each log in the service's log folder `logs` and the
+/// folders in it: what a process did with the settings stands there.
+#[cfg(windows)]
+fn first_logs(logs: &Path) -> Vec<String> {
+    use crate::platform::windows::admins_alone;
+    use std::io::Read;
+    const FIRST: u64 = 64 * 1024;
+    if !logs.ancestors().take(2).all(|folder| admins_alone(folder).is_ok()) {
+        return Vec::new();
+    }
+    let entries = |folder: &Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(folder).map_or(Vec::new(), |all| all.flatten().map(|entry| entry.path()).collect())
+    };
+    let (folders, files): (Vec<_>, Vec<_>) = entries(logs).into_iter().partition(|path| path.is_dir());
+    files
+        .into_iter()
+        .chain(folders.iter().flat_map(|folder| entries(folder)))
+        .filter(|path| path.extension().is_some_and(|kind| kind == "log"))
+        .filter_map(|path| {
+            let mut text = Vec::new();
+            std::fs::File::open(path).ok()?.take(FIRST).read_to_end(&mut text).ok()?;
+            Some(String::from_utf8_lossy(&text).into_owned())
+        })
+        .collect()
+}
+
+/// Whether `log` says that the service took the settings of the app `old_name`
+/// (hbb_common config/service_dir.rs).
+fn took_config_of(log: &str, old_name: &str) -> bool {
+    let line = format!("The service took the config of {old_name}");
+    log.lines().filter_map(info).any(|(_, message)| message.trim_end() == line)
+}
+
+/// Once, at the start of the service, before anything goes online: settings that
+/// count as a person's profile ([`has_others_settings`]) stay as an install
+/// takes one over.
+#[cfg(windows)]
+pub fn settle_settings() {
+    if !service_process() || config::app_rename::old_app_name(&crate::get_app_name()).is_none() {
+        return;
+    }
+    if let Some(root) = Config::log_path().parent() {
+        settle_settings_in(&root.join(SETTLED), has_others_settings);
+    }
+}
+
+/// [`settle_settings`] with its file `done`, which comes last.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn settle_settings_in(done: &Path, others: impl FnOnce() -> bool) {
+    if done.symlink_metadata().is_ok() {
+        return;
+    }
+    let others = others();
+    if others {
+        leave_as_a_profile();
+        if Config::get_option_from_disk(crate::server_rights::OPTION) != crate::server_rights::OPEN {
+            log::error!("The settings can't be written, the next start tries it again");
+            return;
+        }
+        log::info!("The service keeps its settings like those of a person's profile: the server of this computer waits for an administrator to allow it");
+    }
+    let found = if others { "Settings kept like those of a person's profile" } else { "Settings kept" };
+    if let Err(err) = std::fs::write(done, format!("{found}\n{}\n", crate::VERSION)) {
+        log::error!("{} can't be written: {err}", done.display());
+    }
+}
+
+/// Leaves of the service's settings what an install takes from the profile of a
+/// person who is no administrator (settings_lock.rs leave_locked): the server,
+/// the ID, the key, the open settings and what only narrows access.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn leave_as_a_profile() {
+    /// The device audit file only adds a record.
+    const AUDIT_FILE: &str = "nd-audit-file";
+    use crate::settings_lock::{leave_locked, profile_proxy, ProfileProxy};
+    crate::hbbs_http::sync::handle_no_strategy();
+    let mut options = Config::get_options();
+    let audit_file = options.get(AUDIT_FILE).filter(|value| *value == "Y").cloned();
+    leave_locked(&mut options, &Default::default());
+    if let Some(value) = audit_file {
+        options.insert(AUDIT_FILE.to_owned(), value);
+    }
+    options.remove(super::OPTION_ORG_MANAGED);
+    options.insert(crate::server_rights::OPTION.to_owned(), crate::server_rights::OPEN.to_owned());
+    let proxy = Config::get_socks().map(|socks| socks.proxy).unwrap_or_default();
+    if profile_proxy(&proxy, &options) == ProfileProxy::Stays {
+        Config::set_socks(None);
+    }
+    Config::set_permanent_password("");
+    Config::set_unlock_pin("");
+    Config::clear_trusted_devices();
+    // Last, as it says that the rest is done
+    Config::set_options(options);
 }
 
 /// Writes the file anew that this process took as one that waits, before
@@ -234,6 +455,7 @@ mod tests {
             folder: FOLDER.to_owned(),
             text: TEXT.to_owned(),
             written: time("2026-12-20T09:11:13Z"),
+            others: false,
             logs: vec![
                 line("2026-12-10 10:00:00.000000 +01:00", FOLDER),
                 format!(
@@ -299,12 +521,157 @@ mod tests {
     }
 
     #[test]
+    fn a_file_beside_a_person_s_settings_needs_no_line() {
+        let others = || Found { others: true, logs: Vec::new(), ..found() };
+        assert!(came_by_update(&others()));
+        for other in [
+            Found { by_setup: false, ..others() },
+            Found { key: "b3RoZXI=".to_owned(), ..others() },
+            Found { text: format!("{TEXT}token=t\n"), ..others() },
+        ] {
+            assert!(!came_by_update(&other));
+        }
+    }
+
+    #[test]
+    fn two_settings_files_have_the_same_key_pair() {
+        let own = "enc_id = 'x'\nkey_pair = [[1, 2], [3, 4]]\n";
+        assert!(same_key_pair(own, "key_pair = [[1,2],[3,4]]\npassword = 'p'\n"));
+        for other in ["", "enc_id = 'x'", "key_pair = [[1, 2], [3, 5]]", "key_pair = [[], []]", "key_pair = ["] {
+            assert!(!same_key_pair(own, other), "{other}");
+        }
+        assert!(!same_key_pair("key_pair = [[], []]", "key_pair = [[], []]"));
+        // As the app writes it
+        let text = toml::to_string(&Config::default()).unwrap();
+        assert!(text.contains("key_pair = [[], []]"), "{text}");
+    }
+
+    #[test]
     fn a_file_written_at_another_time_than_the_update_stays() {
         for written in ["2026-12-20T09:11:10Z", "2026-12-20T09:11:23Z", "2026-12-20T10:11:13Z", "2026-12-21T09:11:13Z"] {
             stays(|found| found.written = time(written));
         }
         for written in ["2026-12-20T09:11:12.110Z", "2026-12-20T09:11:22Z"] {
             assert!(came_by_update(&Found { written: time(written), ..found() }), "{written}");
+        }
+    }
+
+    #[test]
+    fn the_service_s_log_says_whose_settings_it_took() {
+        const OLD: &str = "NeoDesk Support Agent";
+        let line = |level: &str, text: &str| {
+            format!("[2026-12-20 10:11:12.123456 +01:00] {level} [src\\config\\service_dir.rs:34] {text}\r\n")
+        };
+        let took = format!("The service took the config of {OLD}");
+        assert!(took_config_of(&format!("{}{}", line("DEBUG", "start"), line("INFO", &took)), OLD));
+        for other in [
+            line("INFO", "The service took the config of NeoDesk Client"),
+            line("INFO", &format!("{took} 2")),
+            line("DEBUG", &took),
+            line("INFO", &format!("said: {took}")),
+            took.clone(),
+        ] {
+            assert!(!took_config_of(&other, OLD), "{other}");
+        }
+    }
+
+    /// What an administrator says later stays.
+    #[test]
+    fn settings_like_a_profile_s_are_settled_once() {
+        use crate::hbbs_http::sync::{OPTION_SERVER_MANAGED, OPTION_SERVER_MANAGED_OWN};
+        const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _service = test_installed(true);
+        let set = |name: &str, value: &str| Config::set_option(name.to_owned(), value.to_owned());
+        let dir = std::env::temp_dir().join(format!("neodesk-settled-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, value) in [
+            ("custom-rendezvous-server", "desk.example.com"),
+            ("key", KEY),
+            (OPTION, KEY),
+            (super::super::OPTION_ORG_MANAGED, "Y"),
+            ("approve-mode", "password"),
+            ("verification-method", "use-both-passwords"),
+            ("2fa", "secret"),
+            ("enable-terminal", "N"),
+            ("theme", "dark"),
+            ("nd-audit-file", "Y"),
+            ("allow-auto-update", "N"),
+            (OPTION_SERVER_MANAGED, "allow-auto-update"),
+            (OPTION_SERVER_MANAGED_OWN, r#"{"allow-auto-update":"Y"}"#),
+        ] {
+            set(name, value);
+        }
+        assert!(Config::set_permanent_password("a long password"));
+        Config::set_unlock_pin("1234");
+        let id = Config::get_id();
+
+        settle_settings_in(&dir.join("kept"), || false);
+        assert!(granted() && Config::has_permanent_password() && dir.join("kept").exists());
+
+        let done = dir.join("done");
+        settle_settings_in(&done, || true);
+        assert!(!granted() && !Config::has_permanent_password() && done.exists());
+        assert_eq!(Config::get_unlock_pin(), "");
+        let names = ["key", super::super::OPTION_ORG_MANAGED, "approve-mode", "verification-method", "2fa"];
+        assert_eq!(names.map(Config::get_option_from_disk), [KEY, "", "", "", ""]);
+        let names = ["custom-rendezvous-server", "enable-terminal", "theme", "allow-auto-update", "nd-audit-file"];
+        assert_eq!(names.map(Config::get_option_from_disk), ["desk.example.com", "N", "dark", "Y", "Y"]);
+        assert_eq!(Config::get_id(), id);
+
+        set(OPTION, KEY);
+        assert!(Config::set_permanent_password("another password"));
+        settle_settings_in(&done, || true);
+        assert!(granted() && Config::has_permanent_password());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Needs administrator rights, which a runner has.
+    #[cfg(windows)]
+    #[test]
+    fn the_settings_of_the_old_folder_are_the_service_s_as_the_app_keeps_it() {
+        use crate::headless::windows::{make_private_dir, write_install_file_at};
+        const OLD: &str = "NeoDesk Support Agent";
+        if !crate::platform::is_elevated(None).unwrap_or(false) {
+            assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "a runner is elevated");
+            eprintln!("skipped: the folders belong to administrators");
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("nd-settled-{}", uuid::Uuid::new_v4()));
+        let (root, old) = (base.join("NeoDesk Companion"), base.join(OLD));
+        let log = root.join("log").join("service");
+        std::fs::create_dir_all(&base).unwrap();
+        for folder in [&root, &root.join("log"), &log] {
+            make_private_dir(folder).unwrap();
+        }
+        const OWN: &str = "key_pair = [[1, 2], [3, 4]]\n";
+        let own = root.join("own.toml");
+        std::fs::write(&own, OWN).unwrap();
+        let file = old.join("config").join(format!("{OLD}.toml"));
+        let found = || others_settings_in(&root, OLD, &own);
+        let mut all = vec![("no folder and no line", found(), Others::No)];
+        let took = format!("[2026-12-20 10:11:12.123456 +01:00] INFO [src\\a.rs:1] The service took the config of {OLD}\n");
+        let line = log.join("neodesk_rCURRENT.log");
+        std::fs::write(&line, &took).unwrap();
+        all.push(("no folder", found(), Others::Logged));
+        make_private_dir(&old).unwrap();
+        all.push(("an empty folder", found(), Others::Logged));
+        make_private_dir(&old.join("config")).unwrap();
+        write_install_file_at(&file, OWN).unwrap();
+        all.push(("the folder as the app keeps it", found(), Others::No));
+        let users = std::process::Command::new("icacls").arg(&old).args(["/grant", "*S-1-5-32-545:(M)"]).status();
+        all.push(("with other rights", found(), Others::Same));
+        std::fs::remove_file(&line).unwrap();
+        all.push(("without the line", found(), Others::Same));
+        std::fs::write(&file, "key_pair = [[1, 2], [3, 5]]\n").unwrap();
+        all.push(("with another key pair", found(), Others::No));
+        std::fs::write(&line, &took).unwrap();
+        all.push(("with another key pair and the line", found(), Others::Logged));
+        std::fs::remove_dir_all(&base).ok();
+        assert!(users.unwrap().success());
+        for (what, found, expected) in all {
+            assert_eq!(found, expected, "{what}");
         }
     }
 
