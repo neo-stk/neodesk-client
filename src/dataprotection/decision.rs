@@ -105,8 +105,9 @@ pub fn parse_dirs(value: &str) -> Vec<Direction> {
     out
 }
 
-/// What the device does with one transfer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the device does with one transfer. Ordered Allow &lt; Log &lt; Block, so the
+/// strictest of several wins (a rename is judged both ways and takes the max).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Decision {
     Allow,
     Log,
@@ -148,6 +149,34 @@ pub fn type_supported(policy_type: &str) -> bool {
     )
     // usb, clipboard and screen_sharing come in later slices; until then they
     // are reported unsupported by the caller, not applied.
+}
+
+/// The name to judge, as the file really lands on this computer, so a dressed-up
+/// name can't slip a blocked ending past the gate. The transfer writes to
+/// "<final>.download" first, so the final name is judged, not the temp one.
+/// Windows reaches the same file by names that hide its ending — an alternate
+/// data stream (`report.exe:x`, `report.exe::$DATA`) and trailing dots or spaces
+/// (`report.exe. `) all open `report.exe` — so those are taken off on Windows.
+/// On Linux and macOS a colon and a trailing dot or space are part of the name
+/// and are kept, so `windows` says which rules to apply.
+pub fn judge_name(path: &str, windows: bool) -> String {
+    let mut name = base_name(path).to_string();
+    // The temporary download name "<final>.download" (NeoDesk/RustDesk, every
+    // platform). Only stripped when a real name is in front, so a file actually
+    // named ".download" keeps its name.
+    const TEMP: &str = ".download";
+    if name.len() > TEMP.len() && name.to_ascii_lowercase().ends_with(TEMP) {
+        name.truncate(name.len() - TEMP.len());
+    }
+    if windows {
+        // An NTFS alternate data stream: "name:stream" / "name::$DATA" is "name".
+        if let Some(colon) = name.find(':') {
+            name.truncate(colon);
+        }
+        // Windows ignores trailing dots and spaces in a file name.
+        name.truncate(name.trim_end_matches(['.', ' ']).len());
+    }
+    name
 }
 
 /// Whether a rule key is one this slice applies. An unknown key → unsupported.
@@ -250,6 +279,28 @@ mod tests {
             decide(&[pol(Action::Block, &[".exe"], &[])], "x.exe", Direction::Outgoing, true),
             Decision::Block
         );
+    }
+
+    #[test]
+    fn the_judged_name_is_the_final_name_as_written_here() {
+        // The temp download name is dropped (every platform).
+        assert_eq!(judge_name("report.exe.download", false), "report.exe");
+        assert_eq!(judge_name("/tmp/report.exe.download", true), "report.exe");
+        // A file truly named ".download" keeps its name.
+        assert_eq!(judge_name(".download", false), ".download");
+        // Windows hides an ending behind a stream or trailing dots/spaces.
+        assert_eq!(judge_name("report.exe:x", true), "report.exe");
+        assert_eq!(judge_name("report.exe::$DATA", true), "report.exe");
+        assert_eq!(judge_name("report.exe. ", true), "report.exe");
+        assert_eq!(judge_name("C:\\dir\\setup.EXE.", true), "setup.EXE");
+        // On Linux/macOS a colon and a trailing dot are part of the name.
+        assert_eq!(judge_name("a:b.exe", false), "a:b.exe");
+        assert_eq!(judge_name("weird.name.", false), "weird.name.");
+        // A dressed-up blocked ending is caught once judged (Windows).
+        let exts = parse_exts(".exe");
+        assert!(ending_matches(&judge_name("setup.exe:x", true), &exts));
+        assert!(ending_matches(&judge_name("setup.exe. ", true), &exts));
+        assert!(ending_matches(&judge_name("setup.exe.download", true), &exts));
     }
 
     #[test]

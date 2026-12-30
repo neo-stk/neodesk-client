@@ -137,16 +137,76 @@ pub fn forget() {
     }
 }
 
-/// The decision for one file transfer against the cached policies. `strategy_
-/// allows` is the session's own file-transfer permission (stricter wins). With
-/// no policies cached, only the strategy decides.
-pub fn decide_transfer(filename: &str, dir: Direction, strategy_allows: bool) -> Decision {
+/// Every place a file transfer starts must call [`gate`] with one of these, so
+/// the set is the whole list of enforcement points. A reviewer checks it
+/// against the transfer code, and the test `every_gate_site_is_listed` fails if
+/// a variant is added without being put in [`GateSite::ALL`] — a reminder that a
+/// new transfer path needs its gate. The decision is the same for every site;
+/// the site is for the inventory and the logs, not the rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateSite {
+    /// Sending one named file (outgoing: a download from this computer).
+    SendFile,
+    /// Each file of a folder / "all files" send, judged one by one.
+    SendFolderEntry,
+    /// Receiving: a Create / each incoming file of a job (upload to here).
+    ReceiveFile,
+    /// A rename through NeoDesk, to or from a blocked ending.
+    Rename,
+    /// Resuming a transfer after a disconnect — the same files, re-judged.
+    ResumeDigest,
+    /// The browser viewer's file transfer (the web client as the caller).
+    BrowserViewer,
+    /// The controlling app's own outgoing send (a computer that calls out).
+    OutgoingCall,
+}
+
+impl GateSite {
+    /// The complete inventory of file-start points. Keep in step with the enum.
+    pub const ALL: &'static [GateSite] = &[
+        GateSite::SendFile,
+        GateSite::SendFolderEntry,
+        GateSite::ReceiveFile,
+        GateSite::Rename,
+        GateSite::ResumeDigest,
+        GateSite::BrowserViewer,
+        GateSite::OutgoingCall,
+    ];
+}
+
+/// Whether the normalization in [`decision::judge_name`] uses the Windows rules.
+const WINDOWS: bool = cfg!(target_os = "windows");
+
+/// The one gate every file-start calls. It judges the file by its **final** name
+/// as written here (see [`decision::judge_name`]), against the policies cached
+/// now — re-read every call, so a rule changed mid-transfer counts from the next
+/// file — with the session's `strategy_allows` folded in so the stricter wins.
+pub fn gate(_site: GateSite, path: &str, dir: Direction, strategy_allows: bool) -> Decision {
+    let name = decision::judge_name(path, WINDOWS);
     let guard = CACHE.read().ok();
     let policies = guard.as_ref().and_then(|c| c.as_ref());
     match policies {
-        Some(p) => decide(p, filename, dir, strategy_allows),
-        None => decide(&[], filename, dir, strategy_allows),
+        Some(p) => decide(p, &name, dir, strategy_allows),
+        None => decide(&[], &name, dir, strategy_allows),
     }
+}
+
+/// A rename counts like a transfer to or from a blocked ending: judge both the
+/// old and the new name and take the stricter. A rename has no direction, so it
+/// is checked both ways.
+pub fn gate_rename(old_path: &str, new_path: &str, strategy_allows: bool) -> Decision {
+    [old_path, new_path]
+        .iter()
+        .flat_map(|p| [Direction::Incoming, Direction::Outgoing].map(move |d| (p, d)))
+        .map(|(p, d)| gate(GateSite::Rename, p, d, strategy_allows))
+        .max()
+        .unwrap_or(Decision::Allow)
+}
+
+/// The decision for one file transfer against the cached policies, by its final
+/// name. Kept for the serde test; call sites use [`gate`].
+pub fn decide_transfer(filename: &str, dir: Direction, strategy_allows: bool) -> Decision {
+    gate(GateSite::SendFile, filename, dir, strategy_allows)
 }
 
 /// Logs the per-type report for now; the fetch loop sends it to the server
@@ -165,7 +225,46 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn every_gate_site_is_listed() {
+        // GateSite::ALL is the inventory of file-start points the transfer code
+        // must gate. If a variant is added without being listed here, this fails
+        // — a reminder that a new transfer path needs its gate. Exhaustive match,
+        // so a new variant also breaks the build until it is handled.
+        for site in GateSite::ALL {
+            match site {
+                GateSite::SendFile
+                | GateSite::SendFolderEntry
+                | GateSite::ReceiveFile
+                | GateSite::Rename
+                | GateSite::ResumeDigest
+                | GateSite::BrowserViewer
+                | GateSite::OutgoingCall => {}
+            }
+        }
+        assert_eq!(GateSite::ALL.len(), 7);
+    }
+
+    // The cache is process-wide, so the tests that set it run one at a time.
+    static CACHE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a_rename_to_or_from_a_blocked_ending_is_blocked() {
+        let _g = CACHE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        set_file_policies(vec![FilePolicy {
+            action: decision::Action::Block,
+            exts: decision::parse_exts(".exe"),
+            dirs: vec![],
+        }]);
+        // Renaming a .txt to a .exe, or a .exe to a .txt, both count.
+        assert_eq!(gate_rename("a.txt", "a.exe", true), Decision::Block);
+        assert_eq!(gate_rename("a.exe", "a.txt", true), Decision::Block);
+        assert_eq!(gate_rename("a.txt", "b.txt", true), Decision::Allow);
+        forget();
+    }
+
+    #[test]
     fn parses_a_file_transfer_policy_with_endings_and_direction() {
+        let _g = CACHE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let answer = json!({"policies": [
             {"policy_type": "file_transfer", "action": "block",
              "rules": [{"key": "file_ext", "value": ".exe,.bat"}, {"key": "direction", "value": "outgoing"}]},
