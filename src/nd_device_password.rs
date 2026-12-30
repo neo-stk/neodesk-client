@@ -312,6 +312,10 @@ pub fn mark_server() {
 /// computer.
 pub fn note_answer(push: Option<&Value>, server_key: &str, approved: bool) {
     let before = current_fingerprint();
+    // Whether a caller may already get in with the console password, to tell
+    // if this answer changes that
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let let_in_before = console_password_active();
     let former = load().and_then(|taken| {
         if taken.of_former_server(server_key) && (taken.former_fp.is_empty() || taken.fp == before) {
             Some(taken.fp)
@@ -329,6 +333,13 @@ pub fn note_answer(push: Option<&Value>, server_key: &str, approved: bool) {
         end_former(former_fp, server_key);
     }
     publish();
+    // On an installed Companion, when this answer changed whether the console
+    // password lets a caller in, the way in follows it at once instead of
+    // waiting for the next policy read
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if console_password_active() != let_in_before && crate::onboard::is_installed_companion() {
+        crate::onboard::companion::apply_connection_options();
+    }
     if current_fingerprint() != before {
         pass_password_to_service();
     }
@@ -747,6 +758,58 @@ mod tests {
         assert_eq!(current_fingerprint(), fp_of("of-a"));
 
         config::Status::set(STATUS_KEY, String::new());
+    }
+
+    /// On an installed Companion a console password takes effect at once: the
+    /// way in becomes the console password without waiting for a policy read.
+    #[test]
+    fn an_installed_companion_follows_the_console_password_at_once() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _allowed = crate::server_rights::test_granted(true);
+        struct Forget;
+        impl Drop for Forget {
+            fn drop(&mut self) {
+                config::HARD_SETTINGS.write().unwrap().remove("companion");
+                config::Status::set(STATUS_KEY, String::new());
+            }
+        }
+        let _forget = Forget;
+        config::HARD_SETTINGS.write().unwrap().insert("companion".to_owned(), "Y".to_owned());
+        assert!(crate::onboard::is_installed_companion());
+        Config::set_option(config::keys::OPTION_KEY.to_owned(), "server-a".to_owned());
+        config::Status::set(STATUS_KEY, String::new());
+        // Without a console password the Companion waits for the person's click
+        Config::set_option("approve-mode".to_owned(), "click".to_owned());
+        Config::set_option("verification-method".to_owned(), "use-temporary-password".to_owned());
+        note_answer(Some(&push_of("from-console", 5)), "server-a", true);
+        assert!(console_password_active());
+        assert_eq!(Config::get_option("approve-mode"), "", "a caller gets in without the click");
+        assert_eq!(Config::get_option("verification-method"), "use-permanent-password");
+        config::Status::set(STATUS_KEY, String::new());
+        Config::set_option("approve-mode".to_owned(), String::new());
+        Config::set_option("verification-method".to_owned(), String::new());
+    }
+
+    /// A full desktop is no Companion: its own way in stays after an answer
+    /// that carries a console password, which only a Companion follows.
+    #[test]
+    fn a_desktop_keeps_its_own_way_in_after_a_console_password() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _allowed = crate::server_rights::test_granted(true);
+        assert!(!crate::onboard::is_installed_companion());
+        Config::set_option(config::keys::OPTION_KEY.to_owned(), "server-a".to_owned());
+        config::Status::set(STATUS_KEY, String::new());
+        // The person's own way in
+        Config::set_option("approve-mode".to_owned(), "password".to_owned());
+        Config::set_option("verification-method".to_owned(), "use-both-passwords".to_owned());
+        note_answer(Some(&push_of("from-console", 5)), "server-a", true);
+        assert_eq!(Config::get_option("approve-mode"), "password", "the person's way in stays");
+        assert_eq!(Config::get_option("verification-method"), "use-both-passwords");
+        config::Status::set(STATUS_KEY, String::new());
+        Config::set_option("approve-mode".to_owned(), String::new());
+        Config::set_option("verification-method".to_owned(), String::new());
     }
 
     /// Nobody changes the permanent password until the guard goes.
