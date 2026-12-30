@@ -542,6 +542,7 @@ class _NdChatPageState extends State<NdChatPage> {
                   const EdgeInsets.symmetric(horizontal: NdSize.control + 4),
               child: _ComposeContext(
                 key: const ValueKey('nd-chat-compose-context'),
+                connections: _m.connections,
                 icon: editing != null ? NdIcons.edit : NdIcons.reply,
                 title: editing != null
                     ? tr('nd-chat-editing')
@@ -1072,24 +1073,60 @@ class _Picture extends StatefulWidget {
   State<_Picture> createState() => _PictureState();
 }
 
-class _PictureState extends State<_Picture> {
-  late Future<Uint8List?> _bytes = _load();
+/// Keep a successful picture across reconnects. A request on the old
+/// connection may fail only after the new one is already up.
+abstract class _ChatPictureState<T extends StatefulWidget> extends State<T> {
+  String? get imageId;
+  int get connections;
+  Future<Uint8List?> download();
+
+  late Future<Uint8List?> _bytes;
+  String? _id;
+  int _started = 0;
+  int _request = 0;
   bool _missing = false;
 
-  Future<Uint8List?> _load() async {
-    final bytes = await widget.actions.picture(widget.file);
-    _missing = bytes == null;
-    return bytes;
+  @override
+  void initState() {
+    super.initState();
+    _bytes = _load(++_request);
   }
 
   @override
-  void didUpdateWidget(_Picture old) {
+  void didUpdateWidget(T old) {
     super.didUpdateWidget(old);
-    if (_missing && old.connections != widget.connections) {
-      _missing = false;
-      _bytes = _load();
+    if (_id != imageId || (_missing && _started != connections)) {
+      _bytes = _load(++_request);
     }
   }
+
+  Future<Uint8List?> _load(int request) async {
+    _id = imageId;
+    _missing = false;
+    if (_id == null) return null;
+    do {
+      _started = connections;
+      Uint8List? bytes;
+      try {
+        bytes = await download();
+      } catch (_) {
+        bytes = null;
+      }
+      if (!mounted || request != _request) return null;
+      if (bytes != null) return bytes;
+    } while (_started != connections);
+    _missing = true;
+    return null;
+  }
+}
+
+class _PictureState extends _ChatPictureState<_Picture> {
+  @override
+  String get imageId => widget.file.id;
+  @override
+  int get connections => widget.connections;
+  @override
+  Future<Uint8List?> download() => widget.actions.picture(widget.file);
 
   Size get _size {
     final w = (widget.file.width ?? 1).toDouble();
@@ -1340,6 +1377,7 @@ class _ComposeContext extends StatelessWidget {
     required this.stopLabel,
     required this.onStop,
     required this.actions,
+    required this.connections,
     this.italic = false,
     this.file,
   });
@@ -1348,6 +1386,7 @@ class _ComposeContext extends StatelessWidget {
   final String title;
   final String text;
   final bool italic;
+  final int connections;
   final NdChatFile? file;
   final NdChatPageActions actions;
   final String stopLabel;
@@ -1375,7 +1414,7 @@ class _ComposeContext extends StatelessWidget {
           if (f != null && f.isPicture)
             Padding(
               padding: const EdgeInsets.only(top: 6, bottom: 6, right: 8),
-              child: _Thumb(file: f, actions: actions),
+              child: _Thumb(file: f, actions: actions, connections: connections),
             ),
           Expanded(
             child: Padding(
@@ -1443,7 +1482,9 @@ class _ComposeContext extends StatelessWidget {
 
 /// A picture's small square preview in the reply banner.
 class _Thumb extends StatefulWidget {
-  const _Thumb({required this.file, required this.actions});
+  const _Thumb(
+      {required this.file, required this.actions, required this.connections});
+  final int connections;
   final NdChatFile file;
   final NdChatPageActions actions;
 
@@ -1451,16 +1492,13 @@ class _Thumb extends StatefulWidget {
   State<_Thumb> createState() => _ThumbState();
 }
 
-class _ThumbState extends State<_Thumb> {
-  late Future<Uint8List?> _bytes = widget.actions.picture(widget.file);
-
+class _ThumbState extends _ChatPictureState<_Thumb> {
   @override
-  void didUpdateWidget(_Thumb old) {
-    super.didUpdateWidget(old);
-    if (old.file.id != widget.file.id) {
-      _bytes = widget.actions.picture(widget.file);
-    }
-  }
+  String get imageId => widget.file.id;
+  @override
+  int get connections => widget.connections;
+  @override
+  Future<Uint8List?> download() => widget.actions.picture(widget.file);
 
   @override
   Widget build(BuildContext context) {
@@ -1601,47 +1639,19 @@ class _HelperAvatar extends StatefulWidget {
   State<_HelperAvatar> createState() => _HelperAvatarState();
 }
 
-class _HelperAvatarState extends State<_HelperAvatar> {
-  Uint8List? _bytes;
-  String? _loaded;
-  bool _missing = false;
-
+class _HelperAvatarState extends _ChatPictureState<_HelperAvatar> {
   @override
-  void initState() {
-    super.initState();
-    _fetch();
-  }
-
+  String? get imageId => widget.load == null ? null : widget.version;
   @override
-  void didUpdateWidget(_HelperAvatar old) {
-    super.didUpdateWidget(old);
-    final again = _missing && old.connections != widget.connections;
-    if (again) _loaded = null;
-    if (again || old.version != widget.version) _fetch();
-  }
-
-  void _fetch() {
-    final version = widget.version;
-    final load = widget.load;
-    _missing = false;
-    if (version == null || load == null) {
-      _bytes = null;
-      _loaded = null;
-      return;
-    }
-    if (_loaded == version) return;
-    _loaded = version;
-    load(version).then((bytes) {
-      if (!mounted || _loaded != version) return;
-      _missing = bytes == null;
-      setState(() => _bytes = bytes);
-    }, onError: (_) {});
-  }
+  int get connections => widget.connections;
+  @override
+  Future<Uint8List?> download() => widget.load!(widget.version!);
 
   @override
   Widget build(BuildContext context) => ExcludeSemantics(
-      child: NdAvatar(
-          name: widget.name,
-          size: 32,
-          picture: widget.version == null ? null : _bytes));
+      child: FutureBuilder<Uint8List?>(
+          key: ValueKey(imageId),
+          future: _bytes,
+          builder: (context, snap) =>
+              NdAvatar(name: widget.name, size: 32, picture: snap.data)));
 }

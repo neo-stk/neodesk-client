@@ -30,6 +30,7 @@ class Actions {
 
   /// Holds the helper's picture until it is completed.
   Completer<void>? helperHold;
+  Completer<Uint8List?>? pictureHold;
   final picturesAsked = <String>[];
   Uint8List? pictureBytes;
   String? saveTo = '/home/me/Downloads/report.pdf';
@@ -42,6 +43,7 @@ class Actions {
         },
         picture: (f) async {
           picturesAsked.add(f.name);
+          if (pictureHold != null) return pictureHold!.future;
           return pictureBytes;
         },
         openLink: opened.add,
@@ -665,6 +667,51 @@ void main() {
       expect(chat.actions.picturesAsked, ['error.png', 'error.png']);
       expect(chat.actions.helperAsked, ['v1', 'v1']);
       expect(find.byKey(const ValueKey('nd-avatar-picture')), findsOneWidget);
+    });
+  });
+
+  testWidgets('a late failure retries the picture, reply and avatar once',
+      (tester) async {
+    await withChat(tester, (chat) async {
+      void open() {
+        chat.open(messages: [
+          {
+            ...msg(1, text: ''),
+            'attachments': [file('error.png', 48213, picture: true)]
+          },
+        ]);
+        chat.serve({
+          'type': 'helper',
+          'name': 'Anna Weber',
+          'state': 'open',
+          'picture': 'v1'
+        });
+      }
+
+      final pending = Completer<Uint8List?>();
+      chat.actions.pictureHold = pending;
+      chat.actions.helperHold = Completer<void>();
+      open();
+      await tester.pump();
+      await tester.tap(find.bySemanticsLabel('Message options'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('Reply'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(chat.actions.picturesAsked, hasLength(2));
+      chat.server.last.drop();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      open();
+      await tester.pump();
+      expect(chat.actions.picturesAsked, hasLength(2));
+      chat.actions.pictureHold = null;
+      pending.complete(null);
+      chat.actions.helperHold!.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(chat.actions.helperAsked, ['v1', 'v1']);
+      expect(chat.actions.picturesAsked, hasLength(4));
     });
   });
 

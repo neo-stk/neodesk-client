@@ -128,16 +128,16 @@ HomeStatus homeStatusOf(
         linkLabel: onStartService == null ? null : tr('nd-home-start-service'),
         onLink: onStartService);
   }
-  if (facts.status == SvcStatus.connecting) {
-    return HomeStatus(
-        NdStatusKind.wait, tr('nd-home-status-connecting', [server]));
-  }
   if (facts.reason == 'proxy_unusable') {
     // Without the address: one that can't be read may hold a password.
     return HomeStatus(NdStatusKind.bad, tr('nd-home-status-proxy-unusable'),
         linkLabel:
             onProxySettings == null ? null : tr('nd-home-proxy-settings'),
         onLink: onProxySettings);
+  }
+  if (facts.status == SvcStatus.connecting) {
+    return HomeStatus(
+        NdStatusKind.wait, tr('nd-home-status-connecting', [server]));
   }
   if (facts.proxy.isNotEmpty) {
     return HomeStatus(NdStatusKind.bad,

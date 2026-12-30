@@ -250,7 +250,7 @@ pub fn merge_device_identity(target: &mut Value) {
 }
 
 lazy_static::lazy_static! {
-    static ref BRANDING_POLLS: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+    static ref BRANDING_POLLS: Mutex<BrandingPolls> = Mutex::new(BrandingPolls::default());
     static ref BRANDING_FROM: Mutex<BrandingFrom> = Mutex::new(BrandingFrom::Any);
     /// The logo address that gave no answer the last time, to log it once.
     static ref BRANDING_LOGO_MISSED: Mutex<String> = Mutex::new(String::new());
@@ -1640,6 +1640,15 @@ fn apply_text_fields(payload: &BrandingPayload) {
     );
 }
 
+fn keep_existing_logo(
+    logo_known: bool,
+    server_managed: bool,
+    synced_api: &str,
+    base: &str,
+) -> bool {
+    !logo_known && server_managed && synced_api == base
+}
+
 /// `logo_known`: whether the answer's logo is the one to show ([`fetch_logo`]).
 /// Otherwise the one that is there stays, and the revision isn't kept, so the
 /// next request gets the whole answer and tries again.
@@ -1660,7 +1669,12 @@ fn apply_branding_payload(base: &str, payload: BrandingPayload, logo_known: bool
 
     apply_text_fields(&payload);
 
-    let mut has_logo = !logo_known && is_server_managed();
+    let mut has_logo = keep_existing_logo(
+        logo_known,
+        is_server_managed(),
+        &LocalConfig::get_option(OPTION_BRANDING_SYNCED_API),
+        base,
+    );
     if let Some(logo) = payload.logo.as_ref() {
         if !logo.data_base64.is_empty() {
             match write_logo_payload(logo) {
@@ -1735,6 +1749,7 @@ impl BrandingFrom {
 /// [`take_branding_of_invite`].
 pub fn drop_branding_for_invite() {
     *BRANDING_FROM.lock().unwrap() = BrandingFrom::Nobody;
+    BRANDING_POLLS.lock().unwrap().clear();
     clear_server_branding();
 }
 
@@ -1743,6 +1758,39 @@ pub fn drop_branding_for_invite() {
 pub fn take_branding_of_invite() {
     *BRANDING_FROM.lock().unwrap() = BrandingFrom::Only(api_base());
     BRANDING_POLLS.lock().unwrap().clear();
+}
+
+/// Changing servers or starting a newer poll invalidates requests still
+/// waiting for a reply, even when the new server has no branding yet.
+#[derive(Default)]
+struct BrandingPolls {
+    selected: String,
+    generation: u64,
+    asked: Vec<(String, Instant)>,
+}
+
+impl BrandingPolls {
+    fn clear(&mut self) {
+        self.generation += 1;
+        self.asked.clear();
+    }
+
+    fn select(&mut self, base: &str) -> u64 {
+        if self.selected != base {
+            self.selected = base.to_owned();
+            self.clear();
+        }
+        self.generation
+    }
+
+    fn start_poll(&mut self, base: &str, now: Instant) -> Option<u64> {
+        self.select(base);
+        if !branding_poll_due(&mut self.asked, base, now) {
+            return None;
+        }
+        self.generation += 1;
+        Some(self.generation)
+    }
 }
 
 /// Whether to ask the API at `base` for its branding now, and notes that it
@@ -1766,25 +1814,30 @@ pub async fn sync_client_branding_from(base: &str) {
     if !BRANDING_FROM.lock().unwrap().takes(&base) {
         return;
     }
-    if base.is_empty() || crate::is_public(&base) {
-        if is_server_managed() {
-            clear_server_branding();
-        } else {
-            LocalConfig::set_option(OPTION_BRANDING_SYNCED_API.to_owned(), "".to_owned());
-            LocalConfig::set_option(OPTION_BRANDING_REVISION.to_owned(), "".to_owned());
+    let (generation, synced) = {
+        let mut polls = BRANDING_POLLS.lock().unwrap();
+        polls.select(&base);
+        if base.is_empty() || crate::is_public(&base) {
+            if is_server_managed() {
+                clear_server_branding();
+            } else {
+                LocalConfig::set_option(OPTION_BRANDING_SYNCED_API.to_owned(), "".to_owned());
+                LocalConfig::set_option(OPTION_BRANDING_REVISION.to_owned(), "".to_owned());
+            }
+            return;
         }
-        return;
-    }
 
-    let synced = LocalConfig::get_option(OPTION_BRANDING_SYNCED_API);
-    if !synced.is_empty() && synced != base {
-        // API host changed — drop previous server branding.
-        clear_server_branding();
-    }
+        let synced = LocalConfig::get_option(OPTION_BRANDING_SYNCED_API);
+        if !synced.is_empty() && synced != base {
+            // API host changed — drop previous server branding.
+            clear_server_branding();
+        }
 
-    if !branding_poll_due(&mut BRANDING_POLLS.lock().unwrap(), &base, Instant::now()) {
-        return;
-    }
+        let Some(generation) = polls.start_poll(&base, Instant::now()) else {
+            return;
+        };
+        (generation, LocalConfig::get_option(OPTION_BRANDING_SYNCED_API))
+    };
 
     let full = branding_answer::needs_full_answer(
         is_server_managed(),
@@ -1813,11 +1866,15 @@ pub async fn sync_client_branding_from(base: &str) {
     {
         return;
     }
-    let synced = LocalConfig::get_option(OPTION_BRANDING_SYNCED_API);
+    if BRANDING_POLLS.lock().unwrap().generation != generation {
+        return;
+    }
     let logo_known = fetch_logo(&mut payload).await;
     // An invite may have come in while the answer was on its way, or the app
     // moved to another server
-    if !BRANDING_FROM.lock().unwrap().takes(&base)
+    let polls = BRANDING_POLLS.lock().unwrap();
+    if polls.generation != generation
+        || !BRANDING_FROM.lock().unwrap().takes(&base)
         || LocalConfig::get_option(OPTION_BRANDING_SYNCED_API) != synced
     {
         return;
@@ -1860,6 +1917,34 @@ mod tests {
         assert!(!BrandingFrom::Nobody.takes(old));
         let invite = BrandingFrom::Only(new.to_owned());
         assert!(invite.takes(new) && !invite.takes(old) && !invite.takes(""));
+    }
+
+    #[test]
+    fn a_late_branding_reply_expires_on_server_switch_or_newer_poll() {
+        let mut polls = BrandingPolls::default();
+        let start = Instant::now();
+        let first = polls.start_poll("https://a.example", start).unwrap();
+        // A throttled poll does not invalidate the in-flight request.
+        assert_eq!(polls.start_poll("https://a.example", start + Duration::from_secs(1)), None);
+        assert_eq!(polls.generation, first);
+        // A later poll to the same server supersedes an earlier slow reply.
+        let renewed = polls
+            .start_poll("https://a.example", start + BRANDING_POLL_INTERVAL)
+            .unwrap();
+        assert_ne!(renewed, first);
+        // Switching servers invalidates any in-flight reply, even when switching back.
+        let second = polls.select("https://b.example");
+        assert_ne!(second, renewed);
+        assert_ne!(polls.select("https://a.example"), renewed);
+    }
+
+    #[test]
+    fn a_failed_logo_download_does_not_keep_another_servers_logo() {
+        assert!(keep_existing_logo(false, true, "https://a.example", "https://a.example"));
+        assert!(!keep_existing_logo(false, true, "https://a.example", "https://b.example"));
+        assert!(!keep_existing_logo(false, true, "", "https://b.example"));
+        assert!(!keep_existing_logo(true, true, "https://a.example", "https://a.example"));
+        assert!(!keep_existing_logo(false, false, "https://a.example", "https://a.example"));
     }
 
     #[test]
