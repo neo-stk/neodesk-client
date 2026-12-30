@@ -14,7 +14,13 @@ use std::time::Duration;
 /// What the console's chat (PROTOCOL.md) needs a wait for before asking
 /// again: no chat of version 3 on the server, or an older server.
 const NO_CHAT_RECHECK: Duration = Duration::from_secs(600);
-const NO_TOKEN_RECHECK: Duration = Duration::from_secs(120);
+/// A device has no token for the first few seconds after it joins. The
+/// process that holds the token answers "no token" from its own config,
+/// without asking the server, so the tray asks it again on this short
+/// interval. A token stored right after a join then reconnects the chat
+/// within seconds instead of after a long wait, and the wait does not grow,
+/// so a join long after the app started is caught just as fast (#612).
+const NO_TOKEN_RECHECK: Duration = Duration::from_secs(10);
 const CHAT_OFF_RECHECK: Duration = Duration::from_secs(600);
 const TOO_MANY_WAIT: Duration = Duration::from_secs(30);
 /// After 401 or 403: the service holds the refusal and asks the server
@@ -583,7 +589,7 @@ mod tests {
         assert_eq!(chat.entry(), None);
         chat.frame(&welcome()).unwrap();
         assert_eq!(chat.entry(), Some(0));
-        assert_eq!(chat.closed(crate::nd_chat::NO_TOKEN, 0, 0.5), Some(secs(120)));
+        assert_eq!(chat.closed(crate::nd_chat::NO_TOKEN, 0, 0.5), Some(NO_TOKEN_RECHECK));
         assert_eq!(chat.closed(crate::nd_chat::CHAT_OFF, 450, 0.5), Some(secs(450)));
         assert_eq!(chat.entry(), None, "no chat entry while chat is off");
         assert_eq!(chat.closed(crate::nd_chat::CHAT_OFF, 0, 0.5), Some(secs(600)));
@@ -619,7 +625,14 @@ mod tests {
             );
             assert_eq!(chat.entry(), Some(0), "{status}: the entry stays while it starts");
             let settled = chat.closed(status, 0, 0.5).unwrap();
-            assert!(settled >= Duration::from_secs(60), "{status}: then the long wait, {settled:?}");
+            // The start tries end; then each status waits its own recheck. No
+            // token is retried within seconds (#612), the others wait longer.
+            let floor = if status == crate::nd_chat::NO_TOKEN {
+                NO_TOKEN_RECHECK
+            } else {
+                Duration::from_secs(60)
+            };
+            assert!(settled >= floor, "{status}: then the recheck, {settled:?}");
             assert_eq!(chat.entry(), None, "{status}");
         }
     }
@@ -658,5 +671,26 @@ mod tests {
         chat.frame(&welcome()).unwrap();
         assert_eq!(chat.closed(0, 0, 0.0).unwrap().as_millis(), 800);
         assert_eq!(chat.closed(500, 0, 1.0).unwrap().as_millis(), 2400);
+    }
+
+    // A device has no token for the first few seconds after it joins. The
+    // tray must ask the token holder again within seconds (a local answer, no
+    // server round-trip), so a token stored then reconnects the chat at once
+    // instead of after a long wait. The wait is flat and does not grow, so a
+    // join long after the app started is caught just as fast (#612).
+    #[test]
+    fn a_no_token_close_is_retried_within_seconds_and_the_wait_does_not_grow() {
+        assert!(
+            NO_TOKEN_RECHECK <= Duration::from_secs(10),
+            "a no-token close must be retried within seconds, not after a long wait"
+        );
+        let mut chat = TrayChat::default();
+        for n in 1..=5 {
+            assert_eq!(
+                chat.closed(crate::nd_chat::NO_TOKEN, 0, 0.5),
+                Some(NO_TOKEN_RECHECK),
+                "no-token try {n} is retried within seconds and the wait stays flat"
+            );
+        }
     }
 }
