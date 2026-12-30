@@ -215,6 +215,13 @@ fn requeue(mut events: Vec<Value>) {
     }
 }
 
+/// Takes and clears the queued events, for tests that drive the enforcement and
+/// check the (nameless) events it raised.
+#[cfg(test)]
+pub(crate) fn take_queued_for_test() -> Vec<Value> {
+    std::mem::take(&mut *QUEUE.lock().unwrap())
+}
+
 async fn http_client(url: &str) -> Option<reqwest::Client> {
     if url.to_ascii_lowercase().starts_with("https://") {
         super::create_http_client_async_with_url_strict(url)

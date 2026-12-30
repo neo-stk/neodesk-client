@@ -5522,37 +5522,15 @@ impl Connection {
                                 match job_type {
                                     JobType::Generic => {
                                         // Data protection (#1464): judge the file by its final
-                                        // name before any byte is read or sent — block = the read
-                                        // job is never created, so nothing leaves this computer.
-                                        crate::hbbs_http::data_protection::load_kept();
-                                        match crate::dataprotection::gate(
-                                            crate::dataprotection::GateSite::SendFile,
-                                            &path,
-                                            crate::dataprotection::Direction::Outgoing,
-                                            self.enable_file_transfer,
-                                        ) {
-                                            crate::dataprotection::Decision::Block => {
-                                                crate::hbbs_http::data_protection::queue_event(
-                                                    "file_transfer_blocked",
-                                                    "block",
-                                                    json!({ "direction": "outgoing" }),
-                                                );
-                                                self.send(fs::new_error(
-                                                    id,
-                                                    "This file is blocked by your organisation's data protection policy.",
-                                                    -1,
-                                                ))
-                                                .await;
-                                                return true;
-                                            }
-                                            crate::dataprotection::Decision::Log => {
-                                                crate::hbbs_http::data_protection::queue_event(
-                                                    "file_transfer_logged",
-                                                    "log",
-                                                    json!({ "direction": "outgoing" }),
-                                                );
-                                            }
-                                            crate::dataprotection::Decision::Allow => {}
+                                        // name before any byte is read or sent — a block means the
+                                        // read job is never created, so nothing leaves this
+                                        // computer. `file_send_gate` runs the gate and queues the
+                                        // (nameless) event; the test drives the same function.
+                                        if let FileSendGate::Block(msg) =
+                                            file_send_gate(self.enable_file_transfer, &path)
+                                        {
+                                            self.send(fs::new_error(id, msg, -1)).await;
+                                            return true;
                                         }
                                         let od = can_enable_overwrite_detection(
                                             get_version_number(&self.lr.version),
@@ -10117,10 +10095,113 @@ fn refusal_at_authorization() -> Option<&'static str> {
     None
 }
 
+/// Data protection (#1464): what the Send handler does with an outgoing file,
+/// decided in one place so the test drives the same gate the connection runs.
+/// `Block` carries the message the caller is shown; the handler turns it into an
+/// `fs` error that stops the job before a byte is read. `Log` and `Allow` let
+/// the send proceed; a log has already been queued.
+#[derive(Debug, PartialEq, Eq)]
+enum FileSendGate {
+    Allow,
+    Log,
+    Block(&'static str),
+}
+
+/// Runs the SendFile gate for one outgoing file and queues the (nameless) event
+/// for a block or a log. Reads the kept policy first so the rules hold offline
+/// and before this run's first fetch. `enable_file_transfer` is the session's
+/// strategy permission: the stricter of it and the policy wins.
+fn file_send_gate(enable_file_transfer: bool, path: &str) -> FileSendGate {
+    crate::hbbs_http::data_protection::load_kept();
+    match crate::dataprotection::gate(
+        crate::dataprotection::GateSite::SendFile,
+        path,
+        crate::dataprotection::Direction::Outgoing,
+        enable_file_transfer,
+    ) {
+        crate::dataprotection::Decision::Block => {
+            crate::hbbs_http::data_protection::queue_event(
+                "file_transfer_blocked",
+                "block",
+                json!({ "direction": "outgoing" }),
+            );
+            FileSendGate::Block(
+                "This file is blocked by your organisation's data protection policy.",
+            )
+        }
+        crate::dataprotection::Decision::Log => {
+            crate::hbbs_http::data_protection::queue_event(
+                "file_transfer_logged",
+                "log",
+                json!({ "direction": "outgoing" }),
+            );
+            FileSendGate::Log
+        }
+        crate::dataprotection::Decision::Allow => FileSendGate::Allow,
+    }
+}
+
 #[cfg(test)]
 mod test {
     #[allow(unused)]
     use super::*;
+
+    /// Data protection (#1464): the Send handler's gate, driven through
+    /// `file_send_gate` (the same function the connection runs). A blocked
+    /// ending stops the send before a read job starts and queues a nameless
+    /// event; an allowed ending proceeds; the session's own file-transfer
+    /// permission, when off, blocks everything (the stricter wins). The event
+    /// never carries the file name.
+    #[test]
+    fn the_send_gate_blocks_a_blocked_ending_and_logs_without_a_name() {
+        use crate::dataprotection::{forget, parse, set_file_policies};
+        // A real GET /api/nd/dlp-policies answer: block .exe/.bat going out.
+        let answer = serde_json::json!([{
+            "policy_type": "file_transfer",
+            "action": "block",
+            "scope": "",
+            "rules": [
+                {"key": "file_ext", "value": ".exe,.bat"},
+                {"key": "direction", "value": "outgoing"}
+            ]
+        }]);
+        set_file_policies(parse(&answer).file_policies);
+        let _ = crate::hbbs_http::data_protection::take_queued_for_test();
+
+        // A blocked ending, the session allows file transfer: blocked, so the
+        // read job is never created.
+        assert_eq!(
+            file_send_gate(true, "/home/u/payroll.exe"),
+            FileSendGate::Block(
+                "This file is blocked by your organisation's data protection policy."
+            ),
+        );
+        // The final name is judged: a ".download" part-file is seen as the
+        // name underneath it, so an in-progress .exe is still blocked.
+        assert!(matches!(
+            file_send_gate(true, "/home/u/payroll.exe.download"),
+            FileSendGate::Block(_)
+        ));
+        // An allowed ending goes through.
+        assert_eq!(file_send_gate(true, "/home/u/report.pdf"), FileSendGate::Allow);
+        // The session's own permission is off: everything is blocked.
+        assert!(matches!(
+            file_send_gate(false, "/home/u/report.pdf"),
+            FileSendGate::Block(_)
+        ));
+
+        // The events the gate queued carry the action but no file name.
+        let events = crate::hbbs_http::data_protection::take_queued_for_test();
+        assert!(
+            events.iter().any(|e| e["action"] == "block" && e["event_source"] == "file"),
+            "a block was reported: {events:?}"
+        );
+        let blob = serde_json::to_string(&events).unwrap();
+        for leak in ["payroll", "report", ".exe", ".pdf"] {
+            assert!(!blob.contains(leak), "the event leaked the file name: {blob}");
+        }
+        forget();
+    }
 
     #[test]
     fn offers_a_trust_only_when_on_and_not_at_the_login_window() {
