@@ -755,6 +755,31 @@ fn extension_of(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
+// Keep the installed bundle until its replacement has copied successfully.
+// Both moves are renames on the Applications volume. Preserve the backup
+// for manual recovery if even the rollback fails.
+const INSTALL_APP: &str = r#"
+    dest="$apps/$(basename "$app")"
+    stage=$(mktemp -d "$apps/.neodesk-install.XXXXXX") || exit 1
+    if ! cp -R "$app" "$stage/new" || [ ! -f "$stage/new/Contents/Info.plist" ]; then
+        rm -rf "$stage"
+        exit 1
+    fi
+    if { [ -e "$dest" ] || [ -L "$dest" ]; } && ! mv "$dest" "$stage/old"; then
+        rm -rf "$stage"
+        exit 1
+    fi
+    if ! mv "$stage/new" "$dest"; then
+        if { [ -e "$stage/old" ] || [ -L "$stage/old" ]; } && ! mv "$stage/old" "$dest"; then
+            echo "$stage/old" >&2
+            exit 1
+        fi
+        rm -rf "$stage"
+        exit 1
+    fi
+    rm -rf "$stage"
+"#;
+
 /// The script that runs the installer at `file`
 pub fn installer_script(file: &Path, args: &str) -> Result<(Shell, String), Refusal> {
     let name = file.to_string_lossy().to_string();
@@ -796,7 +821,10 @@ rc=0
 pkg=$(find "$mnt" -maxdepth 1 -name '*.pkg' | head -n 1)
 app=$(find "$mnt" -maxdepth 1 -name '*.app' | head -n 1)
 if [ -n "$pkg" ]; then installer -pkg "$pkg" -target / || rc=$?
-elif [ -n "$app" ]; then rm -rf "/Applications/$(basename "$app")"; cp -R "$app" /Applications/ || rc=$?
+elif [ -n "$app" ]; then
+    (apps=/Applications
+    {INSTALL_APP}
+    ) || rc=$?
 else echo "The disk image holds no .pkg or .app." >&2; rc=1; fi
 hdiutil detach "$mnt" -quiet || true
 rmdir "$mnt" 2>/dev/null
@@ -1329,6 +1357,63 @@ mod tests {
                 "This device can't run tasks that need administrator rights."
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_app_copy_keeps_the_installed_bundle() {
+        let root = TempFile::empty("apps");
+        let apps = root.0.join("Applications");
+        let installed = apps.join("Daily.app");
+        std::fs::create_dir_all(installed.join("Contents")).unwrap();
+        std::fs::write(installed.join("Contents/Info.plist"), b"old").unwrap();
+
+        // Missing source fails without touching the installed bundle.
+        let missing = Command::new("sh")
+            .args(["-c", INSTALL_APP])
+            .env("apps", &apps)
+            .env("app", root.0.join("missing/Daily.app"))
+            .output()
+            .unwrap();
+        assert!(!missing.status.success());
+        assert_eq!(
+            std::fs::read(installed.join("Contents/Info.plist")).unwrap(),
+            b"old"
+        );
+
+        // An incomplete bundle without Info.plist also leaves the installed bundle untouched.
+        let incomplete = root.0.join("src-bad/Daily.app");
+        std::fs::create_dir_all(&incomplete).unwrap();
+        let bad = Command::new("sh")
+            .args(["-c", INSTALL_APP])
+            .env("apps", &apps)
+            .env("app", &incomplete)
+            .output()
+            .unwrap();
+        assert!(!bad.status.success());
+        assert_eq!(
+            std::fs::read(installed.join("Contents/Info.plist")).unwrap(),
+            b"old"
+        );
+
+        // A valid bundle replaces the installed one and cleans up its staging folder.
+        let valid = root.0.join("src-ok/Daily.app");
+        std::fs::create_dir_all(valid.join("Contents")).unwrap();
+        std::fs::write(valid.join("Contents/Info.plist"), b"new").unwrap();
+        let ok = Command::new("sh")
+            .args(["-c", INSTALL_APP])
+            .env("apps", &apps)
+            .env("app", &valid)
+            .output()
+            .unwrap();
+        assert!(ok.status.success(), "{:?}", String::from_utf8_lossy(&ok.stderr));
+        assert_eq!(
+            std::fs::read(installed.join("Contents/Info.plist")).unwrap(),
+            b"new"
+        );
+        let entries: Vec<_> = std::fs::read_dir(&apps).unwrap().collect();
+        assert_eq!(entries.len(), 1);
+        std::fs::remove_dir_all(&root.0).unwrap();
     }
 
     #[test]
