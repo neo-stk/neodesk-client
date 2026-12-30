@@ -5521,6 +5521,39 @@ impl Connection {
                                 let job_type = JobType::from_proto(s.file_type);
                                 match job_type {
                                     JobType::Generic => {
+                                        // Data protection (#1464): judge the file by its final
+                                        // name before any byte is read or sent — block = the read
+                                        // job is never created, so nothing leaves this computer.
+                                        crate::hbbs_http::data_protection::load_kept();
+                                        match crate::dataprotection::gate(
+                                            crate::dataprotection::GateSite::SendFile,
+                                            &path,
+                                            crate::dataprotection::Direction::Outgoing,
+                                            self.enable_file_transfer,
+                                        ) {
+                                            crate::dataprotection::Decision::Block => {
+                                                crate::hbbs_http::data_protection::queue_event(
+                                                    "file_transfer_blocked",
+                                                    "block",
+                                                    json!({ "direction": "outgoing" }),
+                                                );
+                                                self.send(fs::new_error(
+                                                    id,
+                                                    "This file is blocked by your organisation's data protection policy.",
+                                                    -1,
+                                                ))
+                                                .await;
+                                                return true;
+                                            }
+                                            crate::dataprotection::Decision::Log => {
+                                                crate::hbbs_http::data_protection::queue_event(
+                                                    "file_transfer_logged",
+                                                    "log",
+                                                    json!({ "direction": "outgoing" }),
+                                                );
+                                            }
+                                            crate::dataprotection::Decision::Allow => {}
+                                        }
                                         let od = can_enable_overwrite_detection(
                                             get_version_number(&self.lr.version),
                                         );
