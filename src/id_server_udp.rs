@@ -104,6 +104,10 @@ pub(crate) struct Replies {
     /// Unknown addresses that answered registrations since the last one that
     /// no known address answered.
     others: Vec<TargetAddr<'static>>,
+    // Checks from other addresses can settle the question of support for
+    // health checks without settling who sent a registration reply.
+    pending: Vec<TargetAddr<'static>>,
+    short_retry: bool,
     /// How many registrations in a row only unknown addresses answered.
     questions: u32,
     /// The words of the last questions that haven't come back, and when each
@@ -123,6 +127,8 @@ impl Replies {
             further: Vec::new(),
             only: None,
             others: Vec::new(),
+            pending: Vec::new(),
+            short_retry: false,
             questions: 0,
             words: Vec::new(),
             asked: None,
@@ -151,7 +157,11 @@ impl Replies {
             self.words.clear();
         }
         if self.is_known(from, now) {
-            self.answered();
+            if came_back {
+                self.checked(from);
+            } else {
+                self.answered();
+            }
             return Next::Handle(vec![msg]);
         }
         if came_back {
@@ -178,7 +188,7 @@ impl Replies {
         {
             self.kept.push((from.to_owned(), msg, now));
         }
-        Next::Ask(self.ask(now))
+        Next::Ask(self.ask(now, CHECKS))
     }
 
     /// Whether `from` is known as the server's. Notes that it was heard.
@@ -197,7 +207,21 @@ impl Replies {
 
     fn answered(&mut self) {
         self.others.clear();
+        self.pending.clear();
         self.questions = 0;
+    }
+
+    fn checked(&mut self, from: &TargetAddr) {
+        self.questions = 0;
+        self.pending.retain(|other| !same(other, from));
+        for other in self.others.drain(..) {
+            if self.pending.len() < 2
+                && !same(&other, from)
+                && !self.pending.iter().any(|addr| same(addr, &other))
+            {
+                self.pending.push(other);
+            }
+        }
     }
 
     /// A health check came back from `from`, which wasn't known: the messages
@@ -209,7 +233,7 @@ impl Replies {
         log::info!("The ID server {:?} answers from {from:?}", self.server);
         self.further.push((from.to_owned(), now));
         self.only = None;
-        self.answered();
+        self.checked(from);
         let (theirs, kept) = std::mem::take(&mut self.kept)
             .into_iter()
             .partition(|(sender, _, _)| same(from, sender));
@@ -219,7 +243,7 @@ impl Replies {
 
     /// The health checks for the server's address, each with a word of its
     /// own. None when some went there just before.
-    fn ask(&mut self, now: Instant) -> Vec<RendezvousMessage> {
+    fn ask(&mut self, now: Instant, count: usize) -> Vec<RendezvousMessage> {
         if self
             .asked
             .map_or(false, |asked| now.duration_since(asked) < ASK_INTERVAL)
@@ -227,10 +251,9 @@ impl Replies {
             return Vec::new();
         }
         self.asked = Some(now);
-        let words: [String; CHECKS] = std::array::from_fn(|_| Uuid::new_v4().to_string());
-        self.words
-            .extend(words.iter().map(|word| (word.clone(), now)));
-        let check = |token| {
+        let check = |_| {
+            let token = Uuid::new_v4().to_string();
+            self.words.push((token.clone(), now));
             let mut msg = RendezvousMessage::new();
             msg.set_hc(HealthCheck {
                 token,
@@ -238,14 +261,15 @@ impl Replies {
             });
             msg
         };
-        words.map(check).into()
+        (0..count).map(check).collect()
     }
 
     /// After a registration that no known address answered: the health
     /// checks to send to the server's address, when another one did.
     pub(crate) fn unanswered(&mut self, now: Instant) -> Vec<RendezvousMessage> {
         let others = std::mem::take(&mut self.others);
-        if others.is_empty() {
+        let pending = std::mem::take(&mut self.pending);
+        if others.is_empty() && pending.is_empty() {
             return Vec::new();
         }
         if let (true, false, [one]) = (
@@ -261,8 +285,13 @@ impl Replies {
             self.answered();
             return Vec::new();
         }
-        self.questions += 1;
-        self.ask(now)
+        if !others.is_empty() {
+            self.questions += 1;
+        }
+        // A fixed number of datagrams can keep every registration on the
+        // same unverified address. Alternate one and two checks on retries.
+        self.short_retry = !self.short_retry;
+        self.ask(now, if self.short_retry { 1 } else { CHECKS })
     }
 }
 
@@ -485,6 +514,29 @@ mod tests {
         assert!(!found_after(second, &|replies| {
             assert!(handled(replies, &server, &answer(), start));
         }));
+    }
+
+    #[test]
+    fn three_rotating_addresses_cannot_keep_every_registration_on_the_first() {
+        let server = addr("192.0.2.1:21116");
+        let first = addr("198.51.100.1:21116");
+        let second = addr("198.51.100.2:21116");
+        let mut replies = Replies::new(&server);
+        let now = Instant::now();
+        let Next::Ask(checks) = replies.take(&first, answer(), now) else {
+            panic!("the first address is not known");
+        };
+        assert_eq!(checks.len(), 2);
+        for (from, check) in [&second, &server].into_iter().zip(checks) {
+            replies.take(from, check, now);
+        }
+        assert!(!counts(&mut replies, now, &first));
+        let later = now + Duration::from_secs(3);
+        let retry = replies.unanswered(later);
+        assert_eq!(retry.len(), 1);
+        replies.take(&first, retry[0].clone(), later);
+        assert!(handled(&mut replies, &second, &answer(), later));
+        assert!(replies.unanswered(later + ASK_INTERVAL).is_empty());
     }
 
     #[test]
