@@ -531,10 +531,12 @@ mod tests {
     }
 
     #[test]
-    fn events_queue_oldest_first_and_carry_no_file_name() {
-        QUEUE.lock().unwrap().clear();
+    fn an_event_is_queued_with_the_action_and_no_file_name() {
+        // In a test this process isn't the service, so the event waits in the
+        // session buffer; take_queued_for_test drains both paths.
+        let _ = take_queued_for_test();
         queue_event("transfer_blocked", "block", json!({"count": 1}));
-        let q = QUEUE.lock().unwrap();
+        let q = take_queued_for_test();
         assert_eq!(q.len(), 1);
         assert_eq!(q[0]["event_source"], "file");
         assert_eq!(q[0]["action"], "block");
