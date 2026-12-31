@@ -623,7 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Jatka"),
         ("Invalid file name", "Virheellinen tiedostonimi"),
         ("one-way-file-transfer-tip", "Tiedostonsiirto on yksisuuntainen – vain lähetys tai vastaanotto."),
-        ("This file is blocked by your organisation's data protection policy.", "Organisaatiosi tietosuojakäytäntö on estänyt tämän tiedoston."),
+        ("This file is blocked by your organization's data protection policy.", "Organisaatiosi tietosuojakäytäntö on estänyt tämän tiedoston."),
         ("Authentication Required", "Tunnistautuminen vaaditaan"),
         ("Authenticate", "Tunnistaudu"),
         ("web_id_input_tip", "Anna saman palvelimen ID. Suoraa IP-yhteyttä ei tueta verkkoasiakkaassa.\nJos haluat tavoittaa tietokoneen toisella palvelimella, lisää palvelimen osoite (<id>@<server_address>?key=<key_value>), esimerkiksi\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nJos haluat tavoittaa tietokoneen julkisella palvelimella, anna ”<id>@public”. Julkinen palvelin ei tarvitse avainta."),

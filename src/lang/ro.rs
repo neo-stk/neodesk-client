@@ -623,7 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Reia"),
         ("Invalid file name", "Nume de fișier nevalid"),
         ("one-way-file-transfer-tip", "Transferul de fișiere în sens unic permite doar trimiterea sau primirea de fișiere, nu ambele direcții simultan."),
-        ("This file is blocked by your organisation's data protection policy.", "Acest fișier este blocat de politica de protecție a datelor a organizației dumneavoastră."),
+        ("This file is blocked by your organization's data protection policy.", "Acest fișier este blocat de politica de protecție a datelor a organizației dumneavoastră."),
         ("Authentication Required", "Autentificare necesară"),
         ("Authenticate", "Autentifică-te"),
         ("web_id_input_tip", "Introdu un ID de pe același server. Accesul direct prin IP nu este acceptat în clientul web.\nPentru a ajunge la un computer de pe alt server, adaugă adresa serverului (<id>@<server_address>?key=<key_value>), de exemplu\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nPentru a ajunge la un computer de pe un server public, introdu „<id>@public”. Un server public nu necesită cheie."),

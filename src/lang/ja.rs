@@ -623,7 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "再開"),
         ("Invalid file name", "無効なファイル名"),
         ("one-way-file-transfer-tip", "コントロールをされる側では一方向のファイル転送が有効になります。"),
-        ("This file is blocked by your organisation's data protection policy.", "このファイルは組織のデータ保護ポリシーによってブロックされています。"),
+        ("This file is blocked by your organization's data protection policy.", "このファイルは組織のデータ保護ポリシーによってブロックされています。"),
         ("Authentication Required", "認証が必要です"),
         ("Authenticate", "認証"),
         ("web_id_input_tip", "同じサーバーの ID を入力してください。Web クライアントでは IP アドレスでの直接接続には対応していません。\n別のサーバー上のコンピューターに接続するには、サーバーアドレス (<id>@<server_address>?key=<key_value>) を追加します。例:\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=\nパブリックサーバー上のコンピューターに接続するには、「<id>@public」と入力します。パブリックサーバーではキーは不要です。"),

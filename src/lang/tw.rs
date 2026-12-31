@@ -623,7 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "繼續"),
         ("Invalid file name", "無效檔名"),
         ("one-way-file-transfer-tip", "被控端啟用了單向檔案傳輸"),
-        ("This file is blocked by your organisation's data protection policy.", "此檔案已被您所在組織的資料保護政策封鎖。"),
+        ("This file is blocked by your organization's data protection policy.", "此檔案已被您所在組織的資料保護政策封鎖。"),
         ("Authentication Required", "需要驗證"),
         ("Authenticate", "認證"),
         ("web_id_input_tip", "輸入同一個伺服器上的 ID。Web 客戶端不支援 IP 直接存取。\n若要連線到其他伺服器上的電腦，加上伺服器位址（<id>@<server_address>?key=<key_value>），例如\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=。\n若要連線到公共伺服器上的電腦，輸入「<id>@public」。公共伺服器不需要金鑰。"),

@@ -623,7 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Reprendre"),
         ("Invalid file name", "Nom de fichier non valide"),
         ("one-way-file-transfer-tip", "Le transfert de fichiers à sens unique est activé côté appareil contrôlé."),
-        ("This file is blocked by your organisation's data protection policy.", "Ce fichier est bloqué par la politique de protection des données de votre organisation."),
+        ("This file is blocked by your organization's data protection policy.", "Ce fichier est bloqué par la politique de protection des données de votre organisation."),
         ("Authentication Required", "Authentification requise"),
         ("Authenticate", "Authentifier"),
         ("web_id_input_tip", "Saisissez un ID sur le même serveur. Le client web ne prend pas en charge l’accès direct par adresse IP.\nPour joindre un ordinateur sur un autre serveur, ajoutez l’adresse du serveur (<id>@<server_address>?key=<key_value>), par exemple\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nPour joindre un ordinateur sur un serveur public, saisissez « <id>@public ». Un serveur public ne nécessite pas de clé."),

@@ -623,7 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "استئناف"),
         ("Invalid file name", "اسم ملف غير صالح"),
         ("one-way-file-transfer-tip", "نقل الملفات في اتجاه واحد فقط."),
-        ("This file is blocked by your organisation's data protection policy.", "تم حظر هذا الملف بموجب سياسة حماية البيانات الخاصة بمؤسستك."),
+        ("This file is blocked by your organization's data protection policy.", "تم حظر هذا الملف بموجب سياسة حماية البيانات الخاصة بمؤسستك."),
         ("Authentication Required", "التوثيق مطلوب"),
         ("Authenticate", "توثيق"),
         ("web_id_input_tip", "أدخل معرّفًا على الخادم نفسه. الوصول المباشر عبر IP غير مدعوم في عميل الويب.\nللوصول إلى كمبيوتر على خادم آخر، أضف عنوان الخادم (<id>@<server_address>?key=<key_value>)، مثل\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nللوصول إلى كمبيوتر على خادم عام، أدخل \"<id>@public\". لا يحتاج الخادم العام إلى مفتاح."),

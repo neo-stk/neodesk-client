@@ -623,7 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Tiếp tục"),
         ("Invalid file name", "Tên tệp không hợp lệ"),
         ("one-way-file-transfer-tip", "Chỉ cho phép truyền tệp một chiều."),
-        ("This file is blocked by your organisation's data protection policy.", "Tệp này bị chặn bởi chính sách bảo vệ dữ liệu của tổ chức của bạn."),
+        ("This file is blocked by your organization's data protection policy.", "Tệp này bị chặn bởi chính sách bảo vệ dữ liệu của tổ chức của bạn."),
         ("Authentication Required", "Yêu cầu xác thực"),
         ("Authenticate", "Xác thực"),
         ("web_id_input_tip", "Nhập ID trên cùng máy chủ. Ứng dụng web không hỗ trợ truy cập IP trực tiếp.\nĐể truy cập máy tính trên máy chủ khác, hãy thêm địa chỉ máy chủ (<id>@<server_address>?key=<key_value>), ví dụ\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nĐể truy cập máy tính trên máy chủ công cộng, hãy nhập \"<id>@public\". Máy chủ công cộng không cần khóa."),

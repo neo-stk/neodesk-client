@@ -623,7 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Продовжити"),
         ("Invalid file name", "Неправильна назва файлу"),
         ("one-way-file-transfer-tip", "На стороні, що керується, увімкнено односторонню передачу файлів."),
-        ("This file is blocked by your organisation's data protection policy.", "Цей файл заблоковано політикою захисту даних вашої організації."),
+        ("This file is blocked by your organization's data protection policy.", "Цей файл заблоковано політикою захисту даних вашої організації."),
         ("Authentication Required", "Потрібна автентифікація"),
         ("Authenticate", "Автентифікувати"),
         ("web_id_input_tip", "Введіть ID на тому самому сервері. Прямий IP-доступ у веб-клієнті не підтримується.\nЩоб підключитися до компʼютера на іншому сервері, додайте адресу сервера (<id>@<server_address>?key=<key_value>), наприклад\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nЩоб підключитися до компʼютера на публічному сервері, введіть \"<id>@public\". Для публічного сервера ключ не потрібен."),

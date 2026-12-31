@@ -623,7 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Жалғастыру"),
         ("Invalid file name", "Бұрыс файыл атауы"),
         ("one-way-file-transfer-tip", "Басқарылатын жақта бір-бағытты файыл тасымалдау іске қосылған."),
-        ("This file is blocked by your organisation's data protection policy.", "Бұл файл ұйымыңыздың деректерді қорғау саясатымен бұғатталған."),
+        ("This file is blocked by your organization's data protection policy.", "Бұл файл ұйымыңыздың деректерді қорғау саясатымен бұғатталған."),
         ("Authentication Required", "Аутентификация қажет"),
         ("Authenticate", "Аутентификациялау"),
         ("web_id_input_tip", "Сол сервердегі ID-ні енгізіңіз. Веб-клиентте тікелей IP қолжетімділікке қолдау көрсетілмейді.\nБасқа сервердегі компьютерге қосылу үшін сервер мекенжайын қосыңыз (<id>@<server_address>?key=<key_value>), мысалы\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nЖария сервердегі компьютерге қосылу үшін \"<id>@public\" енгізіңіз. Жария серверге кілт қажет емес."),

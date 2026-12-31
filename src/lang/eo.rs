@@ -623,7 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Daŭrigi"),
         ("Invalid file name", "Nevalida dosiernomo"),
         ("one-way-file-transfer-tip", "Unudirekta dosiertransigo estas ebligita ĉe la kontrolata flanko."),
-        ("This file is blocked by your organisation's data protection policy.", "Ĉi tiu dosiero estas blokita de la datumprotekta politiko de via organizo."),
+        ("This file is blocked by your organization's data protection policy.", "Ĉi tiu dosiero estas blokita de la datumprotekta politiko de via organizo."),
         ("Authentication Required", "Aŭtentikigo necesa"),
         ("Authenticate", "Aŭtentikigi"),
         ("web_id_input_tip", "Enigu ID sur la sama servilo. Rekta IP-aliro ne estas subtenata en la reta kliento.\nPor atingi komputilon sur alia servilo, aldonu la servilan adreson (<id>@<server_address>?key=<key_value>), ekzemple\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nPor atingi komputilon sur publika servilo, enigu \"<id>@public\". Publika servilo ne bezonas ŝlosilon."),

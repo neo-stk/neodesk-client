@@ -265,7 +265,7 @@ pub fn blocks_the_whole_job(total: usize, blocked: usize) -> bool {
 /// (src/lang) and the browser viewer's map, so a newer viewer and the browser
 /// translate it while an older one reads the English (#1464).
 pub const BLOCKED_MESSAGE: &str =
-    "This file is blocked by your organisation's data protection policy.";
+    "This file is blocked by your organization's data protection policy.";
 
 /// The real path a transfer writes or reads, from the job's base path and one
 /// entry's name. A single file's entry name is often empty and the name is in

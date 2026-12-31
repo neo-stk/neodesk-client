@@ -623,7 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Gjenoppta"),
         ("Invalid file name", "Ugyldig filnavn"),
         ("one-way-file-transfer-tip", "Enveis filoverføring er aktivert på den kontrollerte siden."),
-        ("This file is blocked by your organisation's data protection policy.", "Denne filen er blokkert av organisasjonens retningslinjer for databeskyttelse."),
+        ("This file is blocked by your organization's data protection policy.", "Denne filen er blokkert av organisasjonens retningslinjer for databeskyttelse."),
         ("Authentication Required", "Autentisering kreves"),
         ("Authenticate", "Autentiser"),
         ("web_id_input_tip", "Skriv inn en ID på samme server. Direkte IP-tilgang støttes ikke i nettklienten.\nFor å nå en datamaskin på en annen server, legg til serveradressen (<id>@<server_address>?key=<key_value>), for eksempel\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nFor å nå en datamaskin på en offentlig server, skriv inn \"<id>@public\". En offentlig server trenger ingen nøkkel."),

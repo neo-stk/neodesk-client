@@ -623,7 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Sighi"),
         ("Invalid file name", "Nùmene archìviu non vàlidu"),
         ("one-way-file-transfer-tip", "In s'ala controllada est abilitada sa tràmuda de archìvios a una diretzione ebbia."),
-        ("This file is blocked by your organisation's data protection policy.", "Custu archìviu est blocadu dae sa polìtica de protetzione de datos de s'organizatzione tua."),
+        ("This file is blocked by your organization's data protection policy.", "Custu archìviu est blocadu dae sa polìtica de protetzione de datos de s'organizatzione tua."),
         ("Authentication Required", "Dimanda de autenticatzione"),
         ("Authenticate", "Autèntica"),
         ("web_id_input_tip", "Inserta un'ID in su matessi serbidore. In su cliente web no est suportadu s'atzessu cun IP diretu.\nPro ti connètere a un'elaboradore in un'àteru serbidore, annanghe s'indiritzu de su serbidore (<id>@<server_address>?key=<key_value>), a esèmpiu\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nPro ti connètere a un'elaboradore in unu serbidore pùblicu, inserta \"<id>@public\". Unu serbidore pùblicu non tenet bisòngiu de crae."),

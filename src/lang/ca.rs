@@ -623,7 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Continua"),
         ("Invalid file name", "Nom de fitxer no vàlid"),
         ("one-way-file-transfer-tip", "One-way file transfer is enabled on the controlled side."),
-        ("This file is blocked by your organisation's data protection policy.", "Aquest fitxer està bloquejat per la política de protecció de dades de la vostra organització."),
+        ("This file is blocked by your organization's data protection policy.", "Aquest fitxer està bloquejat per la política de protecció de dades de la vostra organització."),
         ("Authentication Required", "Autenticació requerida"),
         ("Authenticate", "Autentica"),
         ("web_id_input_tip", "Inseriu una ID del mateix servidor. El client web no admet l'accés directe per IP.\nPer a accedir a un ordinador d'un altre servidor, afegiu l'adreça del servidor (<id>@<server_address>?key=<key_value>), per exemple\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nPer a accedir a un ordinador d'un servidor públic, inseriu «<id>@public». Un servidor públic no necessita clau."),
