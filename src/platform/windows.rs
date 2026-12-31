@@ -2964,6 +2964,7 @@ fn get_uninstall(kill_self: bool, for_reinstall: bool) -> ResultType<String> {
     let mut uninstall_cert_cmd = "".to_string();
     let mut uninstall_printer_cmd = "".to_string();
     let mut remove_fleet_resources = "".to_string();
+    let mut purge_data_protection_cmd = "".to_string();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_path) = exe.to_str() {
             remove_fleet_resources =
@@ -2978,6 +2979,10 @@ fn get_uninstall(kill_self: bool, for_reinstall: bool) -> ResultType<String> {
             );
             if !for_reinstall {
                 uninstall_printer_cmd = format!("\"{}\" --uninstall-remote-printer", &exe_path);
+                // Removes the kept Data protection rules and the event queue
+                // from %ProgramData% (not the install folder removed below), so
+                // nothing is left behind; a reinstall keeps them (#1464).
+                purge_data_protection_cmd = format!("\"{}\" --purge-data-protection", &exe_path);
             }
         }
     }
@@ -2988,6 +2993,7 @@ fn get_uninstall(kill_self: bool, for_reinstall: bool) -> ResultType<String> {
     {before_uninstall}
     {uninstall_printer_cmd}
     {uninstall_cert_cmd}
+    {purge_data_protection_cmd}
     reg delete {subkey} /f
     {remove_version}
     {remove_marker_font}

@@ -316,6 +316,56 @@ pub fn load_queue() {
     });
 }
 
+/// Removes the kept copy and the queued events on uninstall, from the
+/// admin-only shared place and the per-profile one both, so nothing of the Data
+/// protection rules is left behind (#1464). Best effort — a file that isn't
+/// there is fine. The cache is forgotten so a session process still running
+/// stops enforcing at once. Run by `--purge-data-protection` from each
+/// uninstaller (packaging scripts, the Windows uninstaller, the Mac uninstall
+/// helper, and `neodesk --uninstall`).
+pub fn purge() {
+    let mut kept: Vec<std::path::PathBuf> = Vec::new();
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    kept.push(dataprotection::managed_kept_path());
+    kept.push(hbb_common::config::Config::path(format!(
+        "{}_dataprotection.json",
+        *hbb_common::config::APP_NAME.read().unwrap()
+    )));
+    for path in kept {
+        purge_at(&path);
+    }
+    dataprotection::forget();
+}
+
+/// Removes the kept copy at `kept` and every event queue beside it. The queue's
+/// name carries the app's name (Desktop, Companion, Headless), so each app's
+/// queue in that folder goes — the kept copy's name is fixed. The install-time
+/// file and anything else in the folder are left alone.
+fn purge_at(kept: &std::path::Path) {
+    remove_quietly(kept);
+    if let Some(dir) = kept.parent() {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with("_dataprotection_events.json")
+                {
+                    remove_quietly(&entry.path());
+                }
+            }
+        }
+    }
+}
+
+fn remove_quietly(path: &std::path::Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => hbb_common::log::info!("[dataprotection] removed {}", path.display()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => hbb_common::log::debug!("[dataprotection] {} stays: {err}", path.display()),
+    }
+}
+
 /// Remembers that the kept copy was found damaged, so it is reported once and
 /// not on every send; a good read clears it.
 static KEPT_DAMAGE_REPORTED: Mutex<bool> = Mutex::new(false);
@@ -825,6 +875,28 @@ async fn http_client(url: &str) -> Option<reqwest::Client> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn purge_removes_the_kept_copy_and_every_event_queue_beside_it() {
+        // On uninstall the kept copy and every app's event queue in its folder
+        // go, while the install-time file and other files stay (#1464).
+        let dir = std::env::temp_dir().join(format!("nd-dlp-purge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join("neodesk-dataprotection.json");
+        let q_desktop = dir.join("NeoDesk Desktop_dataprotection_events.json");
+        let q_companion = dir.join("NeoDesk Companion_dataprotection_events.json");
+        let install = dir.join("neodesk-install.txt");
+        for (p, c) in [(&kept, "[]"), (&q_desktop, "[]"), (&q_companion, "[]"), (&install, "x")] {
+            std::fs::write(p, c).unwrap();
+        }
+        purge_at(&kept);
+        let gone = (kept.exists(), q_desktop.exists(), q_companion.exists());
+        let install_stays = install.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(gone, (false, false, false), "kept copy and both queues must go");
+        assert!(install_stays, "purge must not touch the install-time file");
+    }
 
     #[test]
     fn a_not_installed_app_reports_the_file_rules_as_part() {
