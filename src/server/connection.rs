@@ -5646,7 +5646,7 @@ impl Connection {
                                 }
                                 // One event for the whole upload (#1464).
                                 tally.report("incoming");
-                                crate::hbbs_http::data_protection::hand_events_to_service().await;
+                                tokio::spawn(crate::hbbs_http::data_protection::hand_events_to_service());
                                 if crate::dataprotection::blocks_the_whole_job(
                                     r.files.len(),
                                     dlp_blocked_nums.len(),
@@ -5798,7 +5798,7 @@ impl Connection {
                                 // blocked ending counts like a transfer; a block
                                 // stops it before the file is touched.
                                 let gate = file_rename_gate(&r.path, &r.new_name);
-                                crate::hbbs_http::data_protection::hand_events_to_service().await;
+                                tokio::spawn(crate::hbbs_http::data_protection::hand_events_to_service());
                                 if let FileSendGate::Block(msg, _) = gate {
                                     self.send(fs::new_error(r.id, msg, -1)).await;
                                     return true;
@@ -7693,7 +7693,7 @@ impl Connection {
                 // One event for the whole transfer (#1464).
                 tally.report("outgoing");
                 if !tally.is_empty() {
-                    crate::hbbs_http::data_protection::hand_events_to_service().await;
+                    tokio::spawn(crate::hbbs_http::data_protection::hand_events_to_service());
                 }
 
                 // Send file directory to client
@@ -7881,7 +7881,7 @@ impl Connection {
             // a count (and the first names when that policy shows them) (#1464).
             tally.report("outgoing");
             if !tally.is_empty() {
-                crate::hbbs_http::data_protection::hand_events_to_service().await;
+                tokio::spawn(crate::hbbs_http::data_protection::hand_events_to_service());
             }
             // Every file blocked (a single blocked file, or a whole folder): the
             // job never starts. An empty folder has nothing blocked, so it is not
