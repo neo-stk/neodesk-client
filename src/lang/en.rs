@@ -140,6 +140,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Elevation Error", "Elevation error"),
         ("still_click_uac_tip", "The person at the other computer still has to click OK in the Windows permission prompt for RustDesk."),
         ("Request Elevation", "Ask for administrator rights"),
+        ("block-input-needs-admin-tip", "Needs administrator rights on the remote computer."),
+        ("The remote computer refused to block input. It needs administrator rights there.", "The remote computer refused to block input. It needs administrator rights there."),
         ("wait_accept_uac_tip", "Waiting for the person at the other computer to accept the Windows permission prompt."),
         ("Switch Sides", "Let them control this computer"),
         ("Default View Style", "View"),

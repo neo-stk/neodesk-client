@@ -674,6 +674,12 @@ pub struct Connection {
     // caller (onboard/scam_guard.rs hiding_allowed)
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     nd_hiding_guarded: bool,
+    // What that rule switched off, so the caller is told permission=false and
+    // its menu drops the control instead of offering one that is refused.
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    nd_hid_block_input: bool,
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    nd_hid_privacy_mode: bool,
     // NeoDesk Headless (A282): the account the server vouched the terminal
     // to run as
     nd_shell_run_as: Option<String>,
@@ -871,6 +877,34 @@ fn drm_can_serve_login_screen() -> bool {
 /// person at this computer accepted.
 fn plays_callers_sound(sound_off: bool, voice_calling: bool) -> bool {
     voice_calling && !sound_off
+}
+
+/// Whether the #55 rule just switched a control off: it was on, but the rule
+/// doesn't allow it. The caller is then told permission=false so its menu drops
+/// the control instead of offering one that is refused.
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+fn guard_hides(was_on: bool, allowed: bool) -> bool {
+    was_on && !allowed
+}
+
+/// Sent to the viewer when a block-on is refused only because this computer has
+/// no administrator rights. A whole English sentence, so a viewer too old to
+/// know the key still shows it (translate() returns an unknown key unchanged);
+/// en.rs maps it to itself so newer viewers can translate it.
+#[cfg(any(target_os = "windows", test))]
+const BLOCK_INPUT_NEEDS_ADMIN: &str =
+    "The remote computer refused to block input. It needs administrator rights there.";
+
+/// What to tell the viewer when turning the block on fails. Keep the system's
+/// raw error unless the only reason is missing administrator rights, in which
+/// case say that: claiming "needs admin" when the app has admin would be wrong.
+#[cfg(any(target_os = "windows", test))]
+fn block_on_refused_details(os_error: String, has_admin: bool) -> String {
+    if has_admin {
+        os_error
+    } else {
+        BLOCK_INPUT_NEEDS_ADMIN.to_owned()
+    }
 }
 
 /// Whether a 2FA login's trust key may be kept: only over an encrypted session
@@ -1074,6 +1108,10 @@ impl Connection {
             nd_named_asked: false,
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             nd_hiding_guarded: false,
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+            nd_hid_block_input: false,
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+            nd_hid_privacy_mode: false,
             nd_shell_run_as: None,
             #[cfg(target_os = "macos")]
             nd_signed_out: None,
@@ -1908,9 +1946,20 @@ impl Connection {
                     MessageInput::BlockOn | MessageInput::BlockOff => {
                         use back_notification::BlockInputState::*;
                         let on = matches!(v, MessageInput::BlockOn);
-                        let (ok, details) = crate::platform::block_input(on);
+                        #[allow(unused_mut)]
+                        let (ok, mut details) = crate::platform::block_input(on);
                         if ok {
                             block_input_mode = on;
+                        }
+                        // The raw OS error ("Access is denied") doesn't tell the
+                        // viewer what to do. On Windows, replace it with a clear
+                        // sentence only when the block was refused for lack of
+                        // administrator rights.
+                        #[cfg(target_os = "windows")]
+                        if on && !ok {
+                            let has_admin = crate::platform::is_root()
+                                || crate::platform::is_elevated(None).unwrap_or(false);
+                            details = block_on_refused_details(details, has_admin);
                         }
                         let state = match (on, ok) {
                             (true, true) => BlkOnSucceeded,
@@ -2705,6 +2754,21 @@ impl Connection {
         }
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         self.nd_guard_hiding();
+        // The #55 rule may have just switched blocking input or privacy mode
+        // off here. The initial permissions went out before the rule ran, so
+        // tell the caller now, the same way other permissions are announced;
+        // its menu then drops the control instead of offering one that ends in
+        // "Not allowed". The owner allowing it later sends the update that
+        // brings it back.
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+        {
+            if self.nd_hid_block_input {
+                self.send_permission(Permission::BlockInput, false).await;
+            }
+            if self.nd_hid_privacy_mode {
+                self.send_permission(Permission::PrivacyMode, false).await;
+            }
+        }
         // NeoDesk Headless: a file session works in a helper that runs as
         // the shell account; no helper, no session (A283)
         #[cfg(any(target_os = "linux", windows))]
@@ -2898,6 +2962,12 @@ impl Connection {
                 "supported_privacy_mode_impl".into(),
                 json!(privacy_mode::get_supported_privacy_mode_impl()),
             );
+            // Blocking the remote keyboard and mouse needs administrator rights
+            // on this computer; tell the viewer up front so it can grey the
+            // menu entry instead of letting a block silently fail.
+            let can_block_input = crate::platform::is_root()
+                || crate::platform::is_elevated(None).unwrap_or(false);
+            platform_additions.insert("can_block_input".into(), json!(can_block_input));
         }
         #[cfg(target_os = "macos")]
         {
@@ -3465,6 +3535,8 @@ impl Connection {
         if (self.block_input && !block_input) || (self.privacy_mode && !privacy_mode) {
             log::info!("Privacy mode and blocking input stay off: nobody vouched for the caller and the device chose nothing");
         }
+        self.nd_hid_block_input = guard_hides(self.block_input, block_input);
+        self.nd_hid_privacy_mode = guard_hides(self.privacy_mode, privacy_mode);
         self.block_input &= block_input;
         self.privacy_mode &= privacy_mode;
     }
@@ -10080,6 +10152,33 @@ mod test {
         assert!(!keeps_trusted_key(true, &key[..key.len() - 1]), "a short key");
         assert!(!keeps_trusted_key(true, &[7u8; 33]), "a long key");
         assert!(!keeps_trusted_key(true, &[]), "an empty key");
+    }
+
+    #[test]
+    fn a_refused_block_says_needs_admin_only_when_no_admin() {
+        // No administrator rights: a whole sentence the viewer shows as-is,
+        // even an old one that doesn't know the key.
+        assert_eq!(
+            block_on_refused_details("Error: Access is denied.".to_owned(), false),
+            BLOCK_INPUT_NEEDS_ADMIN,
+        );
+        // Has administrator rights but still failed: keep the raw OS error,
+        // the cause is something else.
+        assert_eq!(
+            block_on_refused_details("Error: Access is denied.".to_owned(), true),
+            "Error: Access is denied.",
+        );
+    }
+
+    #[test]
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    fn the_55_rule_hides_a_control_only_when_it_was_on_and_now_refused() {
+        // Was on, the rule refuses it: tell the caller permission=false.
+        assert!(guard_hides(true, false));
+        // Was on and still allowed, or already off: nothing to tell.
+        assert!(!guard_hides(true, true));
+        assert!(!guard_hides(false, false));
+        assert!(!guard_hides(false, true));
     }
 
     #[test]
