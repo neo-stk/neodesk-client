@@ -14,6 +14,7 @@
 use super::{create_http_client_async_with_url, enrollment};
 use crate::dataprotection;
 use hbb_common::config::Config;
+use hbb_common::tokio;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -306,37 +307,114 @@ pub async fn sync() {
     if crate::onboard::is_quick_support() {
         return;
     }
-    // This process runs the fetch loop, so it is the one that keeps and sends
-    // events; the gate here queues straight, a gate in a session process hands
-    // over (queue_event).
-    IS_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
-    // Pick up events kept from before a restart, once.
-    load_queue();
-    let base = api_base();
-    let device_id = Config::get_id();
-    let stored = enrollment::StoredToken::load();
-    let token = (!base.is_empty() && !device_id.is_empty())
-        .then(|| stored.usable_for(&device_id, &base).map(str::to_owned))
-        .flatten()
-        // Without an administrator's word the server's rules count as none.
-        .filter(|_| !crate::server_rights::withheld());
-    let Some(token) = token else {
-        // No server governs this computer any more: stop enforcing and drop the
-        // kept copy, as resource_control undoes its rules.
-        dataprotection::forget();
-        let _ = std::fs::remove_file(dataprotection::kept_path());
-        return;
-    };
-    if !poll_due() {
-        // Still send anything queued while offline, even between polls.
-        flush_events(&base, &device_id, &token).await;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if super::resource_policy::uses_root_service() {
+        // An installed desktop or Companion: the root service fetches the rules,
+        // keeps the root-owned copy and sends the events (start_root_service),
+        // with the device token resource_policy already hands it — no second
+        // token path, and no copy a person without administrator rights can
+        // change. This session process only forwards the events the gate
+        // buffered, over the same protected service channel.
+        hand_events_to_service().await;
         return;
     }
-    fetch_and_apply(&base, &device_id, &token).await;
+    // No root service here: Headless (which runs as the service), an app that
+    // isn't installed, or Windows. This process keeps and sends, so the gate in
+    // it queues straight. An app that isn't installed keeps the copy in the
+    // person's own profile, so it reports the file rules "part", not "all".
+    IS_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+    load_queue();
+    run_tick(own_fetch_applies(), true).await;
+}
+
+/// How thoroughly this computer holds the file rules, for the per-type report:
+/// from a place a person without administrator rights can't change (a service),
+/// or from the person's own profile where a local administrator could remove
+/// them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Applies {
+    Fully,
+    Partly,
+}
+
+/// Whether an own fetch in this process is out of the person's reach. Headless
+/// runs as the service; an app that isn't installed runs as the person, who
+/// could change or delete the kept copy — reported as "part". (Windows and the
+/// not-installed desktop keep the copy in the person's profile; verified on the
+/// runners.)
+fn own_fetch_applies() -> Applies {
+    if crate::headless::ENABLED {
+        Applies::Fully
+    } else {
+        Applies::Partly
+    }
+}
+
+/// One turn of the fetch: read the policies, keep them, apply them, report which
+/// types hold and how far, and send any queued events. Runs in whichever process
+/// owns the queue — the root service, or the own-fetch process (Headless,
+/// not-installed, or Windows). `lift_when_unenrolled` drops the rules when no
+/// server governs this computer (the own-fetch process is the device's own
+/// identity, so no token means unenrolled); the root service keeps the last
+/// rules instead, since its token arrives from the session over IPC and a
+/// transient miss must not lift them (mirrors resource_policy's service loop).
+async fn run_tick(applies: Applies, lift_when_unenrolled: bool) {
+    let base = api_base();
+    let device_id = Config::get_id();
+    let Some(token) = usable_token(&base, &device_id) else {
+        if lift_when_unenrolled {
+            dataprotection::forget();
+            let _ = std::fs::remove_file(dataprotection::kept_path());
+        }
+        return;
+    };
+    if poll_due() {
+        fetch_and_apply(&base, &device_id, &token, applies).await;
+    }
+    // Send anything queued while offline, even between polls.
     flush_events(&base, &device_id, &token).await;
 }
 
-async fn fetch_and_apply(base: &str, device_id: &str, token: &str) {
+/// The device token for the server in this process's config, usable for this
+/// device, unless an administrator's word for the server is withheld.
+fn usable_token(base: &str, device_id: &str) -> Option<String> {
+    let stored = enrollment::StoredToken::load();
+    (!base.is_empty() && !device_id.is_empty())
+        .then(|| stored.usable_for(device_id, base).map(str::to_owned))
+        .flatten()
+        .filter(|_| !crate::server_rights::withheld())
+}
+
+/// Starts the root service's own fetch loop, mirroring
+/// `resource_policy::start_root_service`: only the elevated service keeps the
+/// root-owned copy and owns the event queue, so a person without administrator
+/// rights can change neither the rules nor the events. The session process hands
+/// it the device token through resource_policy and its blocked/logged events
+/// over IPC.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn start_root_service() {
+    if !crate::resource_control::is_elevated() {
+        return;
+    }
+    std::thread::spawn(service_loop);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::main(flavor = "current_thread")]
+async fn service_loop() {
+    // This process owns the queue and keeps the root-owned copy, so a gate in a
+    // session process hands its events here (IS_SERVICE true → the service takes
+    // them). The token arrives from the session via resource_policy.
+    IS_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
+    load_queue();
+    load_kept();
+    loop {
+        run_tick(Applies::Fully, false).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
+async fn fetch_and_apply(base: &str, device_id: &str, token: &str, applies: Applies) {
     let Some(text) = read_policies(base, token).await else {
         // Unsigned, badly signed, replayed, foreign or unreachable: keep the
         // last rules in force, never switch enforcement off on an unsigned
@@ -362,7 +440,7 @@ async fn fetch_and_apply(base: &str, device_id: &str, token: &str) {
         hbb_common::log::debug!("[dataprotection] keeping the policies: {err}");
     }
     dataprotection::log_support(&parsed.support);
-    report_support(base, device_id, token, &parsed.support).await;
+    report_support(base, device_id, token, &parsed.support, applies).await;
 }
 
 /// Reads the policies sealed and signed the same way `resource_policy` reads
@@ -421,19 +499,16 @@ static LAST_SUPPORT: Mutex<Option<(String, String)>> = Mutex::new(None);
 /// Reports which types this device applies, so the page can show, per device,
 /// which rules it carries and since when. Stored on the server like
 /// resource-policy's report (POST /api/nd/dlp-policies/report), not as an event.
-async fn report_support(base: &str, device_id: &str, token: &str, support: &[dataprotection::TypeSupport]) {
+async fn report_support(
+    base: &str,
+    device_id: &str,
+    token: &str,
+    support: &[dataprotection::TypeSupport],
+    applies: Applies,
+) {
     // Trim each field to the server's limit and drop control characters, so one
     // long reason can't 400 the whole report. An empty list clears the report.
-    let types: Vec<Value> = support
-        .iter()
-        .map(|t| {
-            json!({
-                "policy_type": clip(&t.policy_type, 100),
-                "supported": t.supported,
-                "reason": clip(&t.reason, 200),
-            })
-        })
-        .collect();
+    let types: Vec<Value> = support.iter().map(|t| support_type_report(t, applies)).collect();
     let body = json!({ "types": types }).to_string();
     let ident = format!("{base}\n{token}");
     if LAST_SUPPORT.lock().map(|l| l.as_ref() == Some(&(ident.clone(), body.clone()))).unwrap_or(false) {
@@ -445,6 +520,29 @@ async fn report_support(base: &str, device_id: &str, token: &str, support: &[dat
             *l = Some((ident, body));
         }
     }
+}
+
+/// One type's line in the per-type report: whether the app applies this type,
+/// and when it does, whether it holds it fully (from a service out of the
+/// person's reach) or only in part (an app that isn't installed keeps the copy
+/// in the person's own profile, where a local administrator could remove it).
+/// The Devices tab rolls these up to "applies all / part / not yet".
+fn support_type_report(t: &dataprotection::TypeSupport, applies: Applies) -> Value {
+    let partial = t.supported && applies == Applies::Partly;
+    let reason = if !t.supported {
+        t.reason.clone()
+    } else if partial {
+        "The app is not installed as a service here, so a local administrator could remove the rules."
+            .to_string()
+    } else {
+        String::new()
+    };
+    json!({
+        "policy_type": clip(&t.policy_type, 100),
+        "supported": t.supported,
+        "partial": partial,
+        "reason": clip(&reason, 200),
+    })
 }
 
 /// Trims a field to the server's character limit and drops control characters.
@@ -582,6 +680,37 @@ async fn http_client(url: &str) -> Option<reqwest::Client> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_not_installed_app_reports_the_file_rules_as_part() {
+        use dataprotection::TypeSupport;
+        let supported = TypeSupport {
+            policy_type: "file_transfer".into(),
+            supported: true,
+            reason: String::new(),
+        };
+        let unsupported = TypeSupport {
+            policy_type: "usb".into(),
+            supported: false,
+            reason: "NeoDesk does not apply the \"usb\" rule yet".into(),
+        };
+        // From a service (root service / Headless), the file rules hold fully.
+        let full = support_type_report(&supported, Applies::Fully);
+        assert_eq!(full["supported"], true);
+        assert_eq!(full["partial"], false);
+        assert_eq!(full["reason"], "");
+        // An app that isn't installed: supported, but only in part, with a reason
+        // a person reads — a local administrator could remove the rules.
+        let part = support_type_report(&supported, Applies::Partly);
+        assert_eq!(part["supported"], true);
+        assert_eq!(part["partial"], true);
+        assert!(part["reason"].as_str().unwrap().contains("administrator"));
+        // An unsupported type stays unsupported whichever way, keeping its reason.
+        let uns = support_type_report(&unsupported, Applies::Partly);
+        assert_eq!(uns["supported"], false);
+        assert_eq!(uns["partial"], false);
+        assert!(uns["reason"].as_str().unwrap().contains("usb"));
+    }
 
     #[test]
     fn the_policies_are_read_at_start_and_every_five_minutes() {

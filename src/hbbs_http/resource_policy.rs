@@ -138,7 +138,7 @@ fn poll_due() -> bool {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn uses_root_service() -> bool {
+pub(crate) fn uses_root_service() -> bool {
     #[cfg(target_os = "linux")]
     let installed = crate::platform::linux::has_installed_service();
     #[cfg(target_os = "macos")]

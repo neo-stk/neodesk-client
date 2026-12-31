@@ -1542,6 +1542,9 @@ pub fn start_os_service() {
     crate::updater::start_auto_update_macos();
     crate::hbbs_http::resource_policy::start_root_service();
     crate::hbbs_http::attestation::start_root_service();
+    // The root service also keeps the Data protection rules and sends their
+    // events, so a person without administrator rights can't drop them (#1464).
+    crate::hbbs_http::data_protection::start_root_service();
     crate::root_channel::start_root_service();
     crate::signed_out::start_in_service();
     crate::device_audit::stop_on_sigterm();
