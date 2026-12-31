@@ -93,6 +93,46 @@ bool allowDisplaySwitchInPrivacyMode(PeerInfo pi, String privacyModeImpl) {
           versionCmp(pi.version, '1.4.8') >= 0);
 }
 
+/// Whether and how the More menu shows "Block user input".
+class BlockInputMenuDecision {
+  final bool show;
+  final bool enabled;
+
+  /// Translation key for the greyed-out entry's tooltip, when [enabled] is false.
+  final String? disabledReason;
+  const BlockInputMenuDecision(
+      {required this.show, this.enabled = true, this.disabledReason});
+}
+
+/// Blocking the remote keyboard and mouse only works on Windows and needs
+/// administrator rights on that computer. A controlled Windows peer announces
+/// [kPlatformAdditionsCanBlockInput]: false means it already knows it will
+/// refuse (no administrator rights there), so the entry shows but is greyed
+/// with a reason. An older peer that doesn't announce the key keeps the entry
+/// enabled; if a block is then refused, the message explains why.
+@visibleForTesting
+BlockInputMenuDecision blockInputMenuDecision({
+  required bool isDefaultConn,
+  required bool keyboard,
+  required bool hasBlockInputPermission,
+  required String platform,
+  required Map<String, dynamic> platformAdditions,
+}) {
+  if (!(isDefaultConn &&
+      keyboard &&
+      hasBlockInputPermission &&
+      platform == kPeerPlatformWindows)) {
+    return const BlockInputMenuDecision(show: false);
+  }
+  if (platformAdditions[kPlatformAdditionsCanBlockInput] == false) {
+    return const BlockInputMenuDecision(
+        show: true,
+        enabled: false,
+        disabledReason: 'block-input-needs-admin-tip');
+  }
+  return const BlockInputMenuDecision(show: true);
+}
+
 class TTextMenu {
   final Widget child;
   final VoidCallback? onPressed;
@@ -102,12 +142,19 @@ class TTextMenu {
   /// The untranslated label, for an entry whose text the menus can't read
   /// from [child] (a label that changes with its state).
   final String? label;
+
+  /// A greyed-out entry: it still shows, but can't be pressed. [disabledReason]
+  /// is a translation key for a tooltip that says why.
+  final bool enabled;
+  final String? disabledReason;
   TTextMenu(
       {required this.child,
       required this.onPressed,
       this.trailingIcon,
       this.divider = false,
-      this.label});
+      this.label,
+      this.enabled = true,
+      this.disabledReason});
 
   Widget getChild() {
     if (trailingIcon != null) {
@@ -526,13 +573,18 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     );
   }
   // blockUserInput
-  if (isDefaultConn &&
-      ffi.ffiModel.keyboard &&
-      ffi.ffiModel.permissions['block_input'] != false &&
-      pi.platform == kPeerPlatformWindows) // privacy-mode != true ??
-  {
+  final blockDecision = blockInputMenuDecision(
+    isDefaultConn: isDefaultConn,
+    keyboard: ffi.ffiModel.keyboard,
+    hasBlockInputPermission: ffi.ffiModel.permissions['block_input'] != false,
+    platform: pi.platform,
+    platformAdditions: pi.platformAdditions,
+  );
+  if (blockDecision.show) {
     v.add(TTextMenu(
         label: 'Block user input',
+        enabled: blockDecision.enabled,
+        disabledReason: blockDecision.disabledReason,
         child: Obx(() => Text(translate(
             '${BlockInputState.find(id).value ? 'Unb' : 'B'}lock user input'))),
         onPressed: () {

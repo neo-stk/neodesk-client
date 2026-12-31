@@ -1662,11 +1662,18 @@ class _DisplayMenuState extends State<_DisplayMenu> {
         return c;
       }
 
-      Widget item(TTextMenu e, {String? label}) => MenuButton(
-          child: label != null ? Text(label) : e.child,
-          onPressed: e.onPressed,
-          ffi: ffi,
-          trailingIcon: e.trailingIcon);
+      Widget item(TTextMenu e, {String? label}) {
+        final button = MenuButton(
+            child: label != null ? Text(label) : e.child,
+            onPressed: e.enabled ? e.onPressed : null,
+            ffi: ffi,
+            trailingIcon: e.trailingIcon);
+        final reason = e.disabledReason;
+        if (!e.enabled && reason != null) {
+          return Tooltip(message: translate(reason), child: button);
+        }
+        return button;
+      }
 
       // Controls that the Keyboard menu or the Files button show.
       take(['Transfer file']);
