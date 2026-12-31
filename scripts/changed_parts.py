@@ -40,7 +40,7 @@ RULES = [
     # The Dart side of the bridge is made from these
     (r'src/flutter[^/]*\.rs', SESSION | {'flutter'}),
     (r'src/lang\.rs', SHARED | {'flutter'}),
-    (r'src/client(\.rs|/.*)|src/ui_(cm|session)_interface\.rs', SESSION),
+    (r'src/client(\.rs|/.*)|src/ui_(cm_|session_|)interface\.rs', SESSION),
     # Mac files, wherever they are; src/service.rs is the Mac's service program
     (r'src/(.*/)?mac(os)?(\.rs|\.mm|/.*)|src/platform/(privileges_scripts/.*|delegate\.rs)|src/service\.rs', {'rust', 'macos'}),
     (r'src/platform/windows.*|src/privacy_mode/win_.*|src/headless/windows\.rs', {'rust', 'windows'}),
