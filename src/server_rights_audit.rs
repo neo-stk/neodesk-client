@@ -1,0 +1,355 @@
+//! Tells the server when an administrator allows it to use full rights here,
+//! or takes that back (server_rights.rs): a sealed record to
+//! /api/audit/alarm, which waits with the other audit records
+//! (server/audit_outbox.rs) while the server can't be reached or doesn't know
+//! this computer yet (docs/hybrid-encryption.md in neodesk, Audit records).
+//!
+//! The server process sends it, as it has the sessions. On Linux and macOS a
+//! command tells the root service first and then the server process. Where none
+//! runs, the root service, or the command itself, leaves the record on the disk
+//! for the next one (server/kept_records.rs).
+
+use hbb_common::config::{keys::OPTION_KEY, Config};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, sync::Mutex};
+
+/// The types of the alarms that are none. A server takes them sealed only, and
+/// one that doesn't know them refuses them.
+const ALLOWED: i64 = 13;
+const WITHDRAWN: i64 = 14;
+
+/// The field of a waiting record with the key of the server it is about. It
+/// is taken out before the record goes out ([`ready`]).
+const ABOUT: &str = "about_server_key";
+
+/// How many sessions the server reads.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const MAX_SESSIONS: usize = 50;
+
+/// More connections than this are not followed.
+const MAX_FOLLOWED: usize = 1000;
+
+/// How an administrator did it.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Way {
+    ServerPage,
+    CommandLine,
+    Installer,
+}
+
+/// How it was done, and by which account of the computer where that is known.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct By {
+    way: Way,
+    #[serde(default)]
+    admin: Option<String>,
+}
+
+impl By {
+    pub fn way(way: Way) -> Self {
+        Self { way, admin: None }
+    }
+
+    /// The administrator who runs this process.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn this_process(way: Way) -> Self {
+        Self { way, admin: crate::headless::invoking_user().filter(|admin| !admin.trim().is_empty()) }
+    }
+
+    /// `shown` ([`crate::server_rights::Shown::to_text`]) with this beside the
+    /// server's fields, for the process that keeps the settings.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn beside(&self, shown: &str) -> String {
+        match serde_json::from_str::<Value>(shown) {
+            Ok(Value::Object(mut fields)) => {
+                fields.insert("by".to_owned(), json!(self));
+                Value::Object(fields).to_string()
+            }
+            _ => shown.to_owned(),
+        }
+    }
+
+    /// What [`By::beside`] put there. Without it a command did it.
+    pub fn of(shown: &str) -> Self {
+        serde_json::from_str::<Value>(shown)
+            .ok()
+            .and_then(|fields| serde_json::from_value(fields.get("by")?.clone()).ok())
+            .unwrap_or_else(|| Self::way(Way::CommandLine))
+    }
+}
+
+/// Runs `set`, which changes whether the server is allowed, and reports it when
+/// it did: a command that is run again changes nothing.
+pub fn reported(by: By, set: impl FnOnce()) {
+    let allowed = || Config::get_option(crate::server_rights::OPTION) != crate::server_rights::OPEN && crate::server_rights::granted();
+    let before = allowed();
+    set();
+    match (before, allowed()) {
+        (false, true) => report(ALLOWED, by),
+        (true, false) => report(WITHDRAWN, by),
+        _ => {}
+    }
+}
+
+/// The app was just installed with a server that its installer fixed.
+pub fn installed_with_server() {
+    report(ALLOWED, By::way(Way::Installer));
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn report(_typ: i64, _by: By) {}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn report(typ: i64, by: By) {
+    if !crate::server_rights::installed() {
+        return;
+    }
+    #[cfg(test)]
+    TEST_REPORTED.with(|reported| reported.borrow_mut().extend(record(typ, &by, Some(sessions()))));
+    #[cfg(not(test))]
+    if crate::is_server() {
+        let Some((url, body)) = record(typ, &by, Some(sessions())) else {
+            return;
+        };
+        match hbb_common::tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    hbb_common::allow_err!(crate::server::audit_outbox::post_kept(url, body).await);
+                });
+            }
+            Err(err) => hbb_common::log::error!("The server doesn't hear of its rights here: {err}"),
+        }
+    } else if crate::platform::is_root() && (by.way == Way::Installer || !crate::ipc::command::server_runs()) {
+        if let Some((url, body)) = record(typ, &by, None) {
+            if let Err(err) = crate::server::kept_records::leave(url, body) {
+                hbb_common::log::error!("The server doesn't hear of its rights here: {err}");
+            }
+        }
+    }
+}
+
+/// The record and where it goes, None without a server. `sessions`: the ones
+/// that run, None where this process can't know.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn record(typ: i64, by: &By, sessions: Option<Vec<Value>>) -> Option<(String, Value)> {
+    let url = crate::get_audit_server(
+        Config::get_option("api-server"),
+        Config::get_option("custom-rendezvous-server"),
+        "alarm".to_owned(),
+    );
+    if url.is_empty() {
+        return None;
+    }
+    let mut info = json!({
+        "at": chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "way": by.way,
+    });
+    if let Some(admin) = &by.admin {
+        info["admin"] = json!(admin);
+    }
+    if let Some(sessions) = sessions {
+        info["sessions"] = json!(sessions);
+    }
+    crate::server::audit_outbox::clip_texts(&mut info, crate::server::audit_outbox::MAX_NAME);
+    let body = json!({
+        "id": Config::get_id(),
+        "uuid": crate::encode64(hbb_common::get_uuid()),
+        "typ": typ,
+        "info": info.to_string(),
+        "nonce": uuid::Uuid::new_v4().to_string(),
+        ABOUT: Config::get_option(OPTION_KEY).trim(),
+    });
+    Some((url, body))
+}
+
+/// Whether `record` is one of these, which go sealed or not at all.
+pub fn is_report(record: &Value) -> bool {
+    [ALLOWED, WITHDRAWN].iter().any(|typ| record["typ"] == json!(typ))
+}
+
+/// Makes a record of these ready to go out, and leaves any other as it is. The
+/// computer may have got another ID since, when it was enrolled. False when it
+/// has another server by now: that one never hears of it, also at the same
+/// address.
+pub fn ready(record: &mut Value) -> bool {
+    if !is_report(record) {
+        return true;
+    }
+    let about = record.as_object_mut().and_then(|fields| fields.remove(ABOUT));
+    record["id"] = json!(Config::get_id());
+    let now = Config::get_option(OPTION_KEY);
+    // Without a server it waits
+    now.trim().is_empty() || about.as_ref().and_then(Value::as_str) == Some(now.trim())
+}
+
+/// What the records of connections said of each: the server's reference and the
+/// ID of the other computer.
+#[derive(Default)]
+struct Told {
+    reference: String,
+    peer_id: String,
+}
+
+static CONNECTIONS: Mutex<BTreeMap<i64, Told>> = Mutex::new(BTreeMap::new());
+
+/// Notes what `record`, on its way to `url`, says of its connection.
+pub fn note_connection(url: &str, record: &Value) {
+    let Some(conn_id) = record["conn_id"].as_i64().filter(|_| url.ends_with("/audit/conn")) else {
+        return;
+    };
+    let mut connections = CONNECTIONS.lock().unwrap();
+    if record["action"] == "close" {
+        connections.remove(&conn_id);
+        return;
+    }
+    let told = connections.entry(conn_id).or_default();
+    if let Some(reference) = record["conn_audit_ref"].as_str() {
+        told.reference = reference.to_owned();
+    }
+    if let Some(peer_id) = record["peer"][0].as_str() {
+        told.peer_id = peer_id.to_owned();
+    }
+    if connections.len() > MAX_FOLLOWED {
+        connections.pop_first();
+    }
+}
+
+/// The sessions that run now. Whose they are the server knows better.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn sessions() -> Vec<Value> {
+    let running: Vec<i32> = crate::server::AUTHED_CONNS.lock().unwrap().iter().map(|conn| conn.conn_id).collect();
+    running_sessions(&running)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn running_sessions(running: &[i32]) -> Vec<Value> {
+    let connections = CONNECTIONS.lock().unwrap();
+    let session = |conn_id: &i32| {
+        let mut session = json!({ "conn_id": conn_id });
+        if let Some(told) = connections.get(&i64::from(*conn_id)) {
+            for (name, value) in [("conn_audit_ref", &told.reference), ("peer_id", &told.peer_id)] {
+                if !value.is_empty() {
+                    session[name] = json!(value);
+                }
+            }
+        }
+        session
+    };
+    running.iter().take(MAX_SESSIONS).map(session).collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_REPORTED: std::cell::RefCell<Vec<(String, Value)>> = std::cell::RefCell::new(Vec::new());
+}
+
+/// What this thread reported since the last call, and where it goes.
+#[cfg(test)]
+pub fn take_test_reported() -> Vec<(String, Value)> {
+    TEST_REPORTED.with(|reported| std::mem::take(&mut *reported.borrow_mut()))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::server_rights::{allow, allow_installed, test_installed, withdraw, withdraw_by, Shown, OPEN, OPTION};
+
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const OTHER_KEY: &str = "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
+    const ALARM: &str = "https://desk.example/api/audit/alarm";
+
+    fn with_server(key: &str) {
+        for (name, value) in [
+            ("custom-rendezvous-server", "desk.example"),
+            ("api-server", "https://desk.example"),
+            (OPTION_KEY, key),
+            (OPTION, OPEN),
+        ] {
+            Config::set_option(name.to_owned(), value.to_owned());
+        }
+    }
+
+    /// The one record since the last call: its type and `info`.
+    fn told() -> (i64, Value) {
+        let mut reported = take_test_reported();
+        assert_eq!(reported.len(), 1, "{reported:?}");
+        let (url, body) = reported.remove(0);
+        assert_eq!(url, ALARM);
+        assert!(body["nonce"].as_str().is_some_and(|nonce| !nonce.is_empty()));
+        (body["typ"].as_i64().unwrap(), serde_json::from_str(body["info"].as_str().unwrap()).unwrap())
+    }
+
+    #[test]
+    fn the_server_hears_how_it_was_allowed_and_withdrawn() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _installed = test_installed(true);
+        with_server(KEY);
+        take_test_reported();
+
+        let shown = Shown::of(&Config::get_options()).unwrap().to_text();
+        let by = By { way: Way::ServerPage, admin: Some("ada".to_owned()) };
+        assert!(allow(&by.beside(&shown)));
+        let (typ, info) = told();
+        assert_eq!((typ, &info["way"], &info["admin"]), (13, &json!("server_page"), &json!("ada")));
+        assert!(chrono::DateTime::parse_from_rfc3339(info["at"].as_str().unwrap()).is_ok());
+        // Again, and for a server that isn't the one that is set
+        assert!(allow(&by.beside(&shown)));
+        assert!(!allow(&shown.replace(KEY, OTHER_KEY)));
+        assert!(take_test_reported().is_empty());
+
+        withdraw();
+        let (typ, info) = told();
+        assert_eq!((typ, &info["way"], info.get("admin")), (14, &json!("command_line"), None));
+        withdraw();
+        assert!(take_test_reported().is_empty());
+
+        assert!(allow(&shown));
+        assert_eq!(told().1["way"], "command_line");
+        withdraw_by(Way::Installer);
+        assert_eq!((told().1)["way"], "installer");
+        allow_installed(KEY);
+        let (typ, info) = told();
+        assert_eq!((typ, &info["way"]), (13, &json!("installer")));
+    }
+
+    #[test]
+    fn a_running_session_comes_with_the_servers_reference() {
+        let (first, second) = (i32::MAX - 1512, i32::MAX - 1513);
+        let conn = "https://desk.example/api/audit/conn";
+        note_connection(conn, &json!({"conn_id": first, "action": "new", "conn_audit_ref": "ref-1"}));
+        note_connection(conn, &json!({"conn_id": first, "peer": ["900200001", "Ada's PC"], "type": 0}));
+        // The records of files and alarms have a conn_id, too
+        note_connection("https://desk.example/api/audit/file", &json!({"conn_id": second, "conn_audit_ref": "no"}));
+        assert_eq!(
+            running_sessions(&[first, second]),
+            [json!({"conn_id": first, "conn_audit_ref": "ref-1", "peer_id": "900200001"}), json!({"conn_id": second})]
+        );
+        note_connection(conn, &json!({"conn_id": first, "action": "close"}));
+        assert_eq!(running_sessions(&[first]), [json!({"conn_id": first})]);
+    }
+
+    /// Another server can take the place of the allowed one at the same
+    /// address, which the outbox can't tell by the record's URL.
+    #[test]
+    fn a_record_is_ready_only_for_the_server_it_is_about() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        with_server(KEY);
+        let (_, waiting) = record(ALLOWED, &By::way(Way::Installer), None).unwrap();
+        let mut sent = waiting.clone();
+        sent["id"] = json!("the one before it was enrolled");
+        assert!(ready(&mut sent));
+        assert_eq!(sent["id"], json!(Config::get_id()));
+        assert!(!sent.to_string().contains(KEY), "{sent}");
+        assert_eq!(sent["info"], waiting["info"]);
+
+        Config::set_option(OPTION_KEY.to_owned(), OTHER_KEY.to_owned());
+        assert!(!ready(&mut waiting.clone()));
+        let mut other = json!({"typ": 12, "id": "1"});
+        assert!(ready(&mut other));
+        assert_eq!(other, json!({"typ": 12, "id": "1"}));
+    }
+}

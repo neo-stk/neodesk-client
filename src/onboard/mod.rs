@@ -3378,7 +3378,7 @@ const ANSWER_WAIT: Duration = Duration::from_secs(120);
 /// and asks once. False without a yes.
 fn allow_joined(options: &HashMap<String, String>) -> bool {
     let shown = crate::server_rights::Shown::of(options);
-    let allowed = crate::core_main::allow_server(shown, |hosts, _, _| {
+    let allowed = crate::core_main::allow_server(shown, crate::server_rights_audit::Way::CommandLine, |hosts, _, _| {
         println!("{COMPARE_KEY}");
         let question = if works_as_person() {
             format!("Allow {hosts} to run tasks on this computer as the person who is signed in, and to set its password and settings?")
@@ -3517,7 +3517,7 @@ fn leave_first_step(has_file: bool, server_allowed: Option<bool>) -> LeaveFirst 
 /// as root before the service starts (`--new-install`, settings_import.rs):
 /// a Desktop install-time file and the service key are removed, and the note
 /// that an administrator allowed the server is set to `none`
-/// ([`crate::server_rights::withdraw`]). The note is written, not deleted,
+/// ([`crate::server_rights::withdraw_by`]). The note is written, not deleted,
 /// because a missing note reads as the first run of a version and allows the
 /// server that is set ([`crate::server_rights::settle`]). It touches only
 /// files this Desktop owns, and never a Headless install-time file. An upgrade
@@ -3532,7 +3532,7 @@ pub fn clear_managed_server_for_new_install() {
         let _ = std::fs::remove_file(&path);
     }
     let _ = std::fs::remove_file("/etc/neodesk/service-key");
-    crate::server_rights::withdraw();
+    crate::server_rights::withdraw_by(crate::server_rights_audit::Way::Installer);
 }
 
 /// `--leave-server` as root ends a managed Desktop on Linux: the install-time

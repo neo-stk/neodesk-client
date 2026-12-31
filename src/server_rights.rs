@@ -28,6 +28,7 @@
 //! server the build fixes is allowed: the person allows each session, or sets
 //! a password of their own.
 
+use crate::server_rights_audit::{reported, By, Way};
 use hbb_common::{
     config::{
         self,
@@ -153,6 +154,10 @@ fn is_granted(allowed: &str, key: &str) -> bool {
 /// Whether the build or its installer fixed the server: compiled in, or in
 /// the install-time file, which only an administrator can write.
 fn fixed_by_install() -> bool {
+    #[cfg(test)]
+    if TEST_FIXED.with(|cell| cell.get()) {
+        return true;
+    }
     config::OVERWRITE_SETTINGS
         .read()
         .unwrap()
@@ -164,6 +169,7 @@ fn fixed_by_install() -> bool {
 thread_local! {
     static TEST_GRANTED: std::cell::Cell<Option<bool>> = std::cell::Cell::new(None);
     static TEST_INSTALLED: std::cell::Cell<Option<bool>> = std::cell::Cell::new(None);
+    static TEST_FIXED: std::cell::Cell<bool> = std::cell::Cell::new(false);
 }
 
 /// Sets for this thread's tests whether NeoDesk is installed, until the guard
@@ -202,7 +208,7 @@ pub fn leaves_locked_settings() -> bool {
 
 /// Whether the service is there that keeps an administrator's word.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn installed() -> bool {
+pub(crate) fn installed() -> bool {
     #[cfg(test)]
     if let Some(installed) = TEST_INSTALLED.with(|cell| cell.get()) {
         return installed;
@@ -262,6 +268,10 @@ fn settle() {
     start_anew();
     if Config::get_option(OPTION).is_empty() {
         Config::set_option(OPTION.to_owned(), settled(&Config::get_option(OPTION_KEY)));
+        // An app from before this version has enrolled the computer long ago
+        if fixed_by_install() && !Config::get_key_confirmed() {
+            crate::server_rights_audit::installed_with_server();
+        }
     }
 }
 
@@ -438,6 +448,7 @@ impl Shown {
 /// An administrator allows the server they were shown ([`Shown::to_text`]).
 /// False when it isn't the one that is set by now, or can't be shown.
 pub fn allow(shown: &str) -> bool {
+    let by = By::of(shown);
     let Some(shown) = Shown::from_text(shown) else {
         return false;
     };
@@ -445,7 +456,7 @@ pub fn allow(shown: &str) -> bool {
         return false;
     }
     log::info!("An administrator allowed this computer's server to use full rights");
-    Config::set_option(OPTION.to_owned(), settled(&shown.key));
+    reported(by, || Config::set_option(OPTION.to_owned(), settled(&shown.key)));
     note_allowed();
     true
 }
@@ -466,7 +477,7 @@ fn may_allow(shown: &Shown, current: &HashMap<String, String>) -> bool {
 /// The server with `key` comes from what only an administrator writes.
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 pub fn allow_installed(key: &str) {
-    Config::set_option(OPTION.to_owned(), settled(key));
+    reported(By::way(Way::Installer), || Config::set_option(OPTION.to_owned(), settled(key)));
 }
 
 /// Takes an administrator's word for the server back: the server stays in the
@@ -479,7 +490,12 @@ pub fn allow_installed(key: &str) {
 /// the service's settings and no running copy writes the old word back over it
 /// (ipc/command.rs).
 pub fn withdraw() {
-    Config::set_option(OPTION.to_owned(), OPEN.to_owned());
+    withdraw_by(Way::CommandLine);
+}
+
+/// [`withdraw`], also for a new install.
+pub fn withdraw_by(way: Way) {
+    reported(By::way(way), || Config::set_option(OPTION.to_owned(), OPEN.to_owned()));
 }
 
 /// Whether the Server page says that an administrator has to allow the server:
@@ -992,6 +1008,32 @@ mod tests {
         assert_eq!(Config::get_option(OPTION_KEY), "AKEY", "the computer is still with the server");
         Config::set_option(OPTION.to_owned(), saved.0);
         Config::set_option(OPTION_KEY.to_owned(), saved.1);
+    }
+
+    /// The first start after an install that fixed the server reports it, an
+    /// update of a computer that is enrolled already doesn't.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_first_start_reports_the_server_of_the_installer() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _installed = test_installed(true);
+        TEST_FIXED.with(|cell| cell.set(true));
+        Config::set_option("api-server".to_owned(), "https://desk.example".to_owned());
+        Config::set_option(OPTION_KEY.to_owned(), KEY.to_owned());
+        crate::server_rights_audit::take_test_reported();
+        let mut reports = [false, true].map(|enrolled| {
+            Config::set_option(OPTION.to_owned(), String::new());
+            Config::set_key_confirmed(enrolled);
+            settle();
+            settle();
+            crate::server_rights_audit::take_test_reported()
+        });
+        TEST_FIXED.with(|cell| cell.set(false));
+        assert_eq!(reports.each_ref().map(Vec::len), [1, 0]);
+        let (_, record) = reports[0].remove(0);
+        assert_eq!(record["typ"], 13);
+        assert!(record["info"].as_str().unwrap().contains(r#""way":"installer""#), "{record}");
     }
 
     /// A new install writes the server's rights away ([`withdraw`]); it does not

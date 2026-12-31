@@ -5734,7 +5734,8 @@ pub fn ask_to_allow_server(hosts: &str, key: &str, confirmed: bool, leaves: Opti
 /// administrator.
 pub fn allow_server_as_admin() -> ResultType<bool> {
     let exe = std::env::current_exe()?;
-    Ok(installer_shell::run_elevated_and_wait(&exe, "--allow-server --ask", true)? == 0)
+    let arguments = format!("--allow-server --ask {}", crate::core_main::FROM_SERVER_PAGE);
+    Ok(installer_shell::run_elevated_and_wait(&exe, &arguments, true)? == 0)
 }
 
 pub fn alloc_console() {

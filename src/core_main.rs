@@ -791,7 +791,15 @@ pub fn core_main() -> Option<CoreMainAction> {
                     }
                     true
                 };
-                match allow_server(shown, agreed) {
+                // Only the button of the Server page says so, on a Mac by the server
+                use crate::server_rights_audit::Way;
+                let from_page = if cfg!(target_os = "macos") {
+                    args.len() > 1
+                } else {
+                    args.iter().any(|arg| arg == FROM_SERVER_PAGE)
+                };
+                let way = if from_page { Way::ServerPage } else { Way::CommandLine };
+                match allow_server(shown, way, agreed) {
                     Ok(true) => {}
                     Ok(false) => std::process::exit(1),
                     Err(err) => cli_refuse(&err),
@@ -1444,12 +1452,16 @@ fn cli_refuse(message: &str) -> ! {
     std::process::exit(1);
 }
 
+/// Behind `--allow-server --ask` when the Server page's button starts it.
+pub(crate) const FROM_SERVER_PAGE: &str = "--from-server-page";
+
 /// Shows an administrator the server in `shown` with its key, and allows it
 /// when `agreed` says so for its hosts, its key and whether it proved the key.
 /// Err says why it can't be allowed.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn allow_server(
     shown: Option<crate::server_rights::Shown>,
+    way: crate::server_rights_audit::Way,
     agreed: impl FnOnce(&str, &str, bool) -> bool,
 ) -> Result<bool, String> {
     let (shown, hosts) = shown
@@ -1460,7 +1472,8 @@ pub(crate) fn allow_server(
     if !agreed(&hosts, &shown.key, confirmed) {
         return Ok(false);
     }
-    crate::ipc::command::hand_over(crate::ipc::command::Change::AllowServer(shown.to_text()))
+    let by = crate::server_rights_audit::By::this_process(way);
+    crate::ipc::command::hand_over(crate::ipc::command::Change::AllowServer(by.beside(&shown.to_text())))
         .map_err(|err| err.to_string())?;
     println!("{}", if crate::onboard::works_as_person() {
         "Allowed. The server may run tasks on this computer as the person who is signed in, and set its password and settings."

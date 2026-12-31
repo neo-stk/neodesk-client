@@ -489,7 +489,7 @@ fn service_runs() -> bool {
 
 /// The service starts its server process, so one is there or comes.
 #[cfg(windows)]
-fn server_runs() -> bool {
+pub(crate) fn server_runs() -> bool {
     service_runs()
 }
 
@@ -504,8 +504,14 @@ fn service_runs() -> bool {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn server_runs() -> bool {
-    runs(|exe, arg, own| super::is_same_installed_program(exe, own) && arg == Some("--server"))
+pub(crate) fn server_runs() -> bool {
+    runs(|exe, arg, own| {
+        // Asked by the daemon of the macOS app, which is a program of its own next to it
+        let app = || own.with_file_name(crate::get_app_name());
+        arg == Some("--server")
+            && (super::is_same_installed_program(exe, own)
+                || cfg!(target_os = "macos") && super::is_same_installed_program(exe, &app()))
+    })
 }
 
 /// Whether a process other than this one is what `is_it` looks for, by its

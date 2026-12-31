@@ -81,6 +81,9 @@ mod kx_minimum;
 mod id_server_udp;
 /// Whether the server may use the service's full rights (server_rights.rs)
 mod server_rights;
+/// Tells the server when an administrator allows it or takes that back
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+mod server_rights_audit;
 mod lang;
 mod own_name;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
