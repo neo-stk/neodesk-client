@@ -240,7 +240,9 @@ fn requeue_session(mut events: Vec<Value>) {
 /// events or flood the queue. Returns whether it took it.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn take_service_event(json: &str) -> bool {
-    if json.len() > 4096 {
+    // A whole handed-over event, with the policy name and up to MAX_NAMES file
+    // names, is a few KB; the cap only stops a runaway, not a real event.
+    if json.len() > MAX_EVENT_BYTES {
         return false;
     }
     let Ok(value) = serde_json::from_str::<Value>(json) else {
@@ -249,8 +251,16 @@ pub(crate) fn take_service_event(json: &str) -> bool {
     let Some(obj) = value.as_object() else {
         return false;
     };
-    // Only the fields the service knows; anything else is refused.
-    const KNOWN: [&str; 4] = ["event_source", "event_type", "action", "details"];
+    // Only the fields the service knows; anything else is refused. These are
+    // exactly the fields queue_file_event / Tally::report put on an event.
+    const KNOWN: [&str; 6] = [
+        "event_source",
+        "event_type",
+        "action",
+        "policy_id",
+        "policy_name",
+        "details",
+    ];
     if obj.keys().any(|k| !KNOWN.contains(&k.as_str())) {
         return false;
     }
@@ -264,6 +274,10 @@ pub(crate) fn take_service_event(json: &str) -> bool {
     push_event(value);
     true
 }
+
+/// The largest handed-over event the service takes. A file event with a policy
+/// name and 20 file names (up to a filesystem's 255 each) stays well under it.
+const MAX_EVENT_BYTES: usize = 16 * 1024;
 
 /// At most this many handed-over events a minute, so a session can't flood the
 /// service's queue.
@@ -1058,24 +1072,40 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn the_service_takes_only_a_known_nameless_event() {
+    fn the_service_takes_the_real_event_the_gate_makes() {
         let _ = take_queued_for_test();
-        // A good file event is taken and queued.
-        assert!(take_service_event(
-            r#"{"event_source":"file","event_type":"file_transfer_blocked","action":"block","details":{"direction":"outgoing"}}"#
-        ));
+        // The real event is what Tally::report / queue_file_event build: it
+        // carries policy_id and policy_name and, when the policy shows them, the
+        // file names. Before the #1464 review the service refused exactly this
+        // (unknown keys policy_id/policy_name) and the caller dropped it. Prove
+        // a real event with a full set of 20 long names is taken.
+        let names: Vec<String> = (0..MAX_NAMES)
+            .map(|i| format!("{}{i}.exe", "n".repeat(240)))
+            .collect();
+        let real = json!({
+            "event_source": "file",
+            "event_type": "file_transfer_blocked",
+            "action": "block",
+            "policy_id": 5,
+            "policy_name": "Block executables",
+            "details": { "direction": "outgoing", "count": 20, "files": names },
+        })
+        .to_string();
+        assert!(real.len() > 4096, "20 long names overflow the old 4 KB cap");
+        assert!(take_service_event(&real), "a real event with policy and names is taken");
         assert_eq!(take_queued_for_test().len(), 1);
-        // A field the service doesn't know (e.g. a file name) is refused.
+        // A field the service doesn't know (a top-level file_name) is refused.
         assert!(!take_service_event(
             r#"{"event_source":"file","action":"block","file_name":"secret.exe"}"#
         ));
-        // A source other than file, a non-object, and an oversized body are refused.
+        // A source other than file, a non-object, bad JSON, and a runaway body
+        // past the cap are all refused.
         assert!(!take_service_event(r#"{"event_source":"usb","action":"block"}"#));
         assert!(!take_service_event("[]"));
         assert!(!take_service_event("not json"));
         assert!(!take_service_event(&format!(
             r#"{{"event_source":"file","details":"{}"}}"#,
-            "x".repeat(5000)
+            "x".repeat(MAX_EVENT_BYTES + 1000)
         )));
         // None of the refused ones reached the queue.
         assert!(take_queued_for_test().is_empty());
