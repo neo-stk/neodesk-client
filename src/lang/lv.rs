@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Atsākt"),
         ("Invalid file name", "Nederīgs faila nosaukums"),
         ("one-way-file-transfer-tip", "Kontrolējamajā pusē ir iespējota vienvirziena failu pārsūtīšana."),
+        ("This file is blocked by your organisation's data protection policy.", "Šo failu ir bloķējusi jūsu organizācijas datu aizsardzības politika."),
         ("Authentication Required", "Nepieciešama autentifikācija"),
         ("Authenticate", "Autentificēt"),
         ("web_id_input_tip", "Ievadiet ID tajā pašā serverī. Tīmekļa klientā tiešā IP piekļuve netiek atbalstīta.\nLai sasniegtu datoru citā serverī, pievienojiet servera adresi (<id>@<server_address>?key=<key_value>), piemēram,\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nLai sasniegtu datoru publiskā serverī, ievadiet \"<id>@public\". Publiskajam serverim atslēga nav vajadzīga."),

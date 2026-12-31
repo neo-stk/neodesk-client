@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "재개"),
         ("Invalid file name", "잘못된 파일 이름"),
         ("one-way-file-transfer-tip", "제어되는 측에서는 단방향 파일 전송이 가능합니다."),
+        ("This file is blocked by your organisation's data protection policy.", "이 파일은 조직의 데이터 보호 정책에 의해 차단되었습니다."),
         ("Authentication Required", "인증 필요"),
         ("Authenticate", "인증"),
         ("web_id_input_tip", "같은 서버의 ID를 입력하세요. 웹 클라이언트에서는 직접 IP 액세스가 지원되지 않습니다.\n다른 서버에 있는 컴퓨터에 연결하려면 서버 주소 (<id>@<server_address>?key=<key_value>)를 추가하세요. 예:\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\n공용 서버의 컴퓨터에 연결하려면 \"<id>@public\"을 입력하세요. 공용 서버에는 키가 필요하지 않습니다."),

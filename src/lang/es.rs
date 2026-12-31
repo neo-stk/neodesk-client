@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Continuar"),
         ("Invalid file name", "Nombre de archivo no válido"),
         ("one-way-file-transfer-tip", "La transferencia en un sentido está habilitada en el lado controlado."),
+        ("This file is blocked by your organisation's data protection policy.", "Este archivo está bloqueado por la política de protección de datos de tu organización."),
         ("Authentication Required", "Se requiere autenticación"),
         ("Authenticate", "Autenticar"),
         ("web_id_input_tip", "Introduce un ID del mismo servidor. El cliente web no admite el acceso directo por IP.\nPara acceder a un equipo de otro servidor, añade la dirección del servidor (<id>@<server_address>?key=<key_value>), por ejemplo\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nPara acceder a un equipo de un servidor público, introduce \"<id>@public\". Un servidor público no necesita clave."),

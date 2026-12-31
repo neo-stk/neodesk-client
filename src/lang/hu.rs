@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Folytatás"),
         ("Invalid file name", "Érvénytelen fájlnév"),
         ("one-way-file-transfer-tip", "Az egyirányú fájlátvitel engedélyezve van a vezérelt oldalon."),
+        ("This file is blocked by your organisation's data protection policy.", "Ezt a fájlt a szervezete adatvédelmi szabályzata letiltotta."),
         ("Authentication Required", "Hitelesítés szükséges"),
         ("Authenticate", "Hitelesítés"),
         ("web_id_input_tip", "Adjon meg egy azonosítót ugyanazon a kiszolgálón. A webkliens nem támogatja a közvetlen IP-elérést.\nEgy másik kiszolgálón lévő számítógép eléréséhez adja hozzá a kiszolgáló címét (<id>@<server_address>?key=<key_value>), például\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nEgy nyilvános kiszolgálón lévő számítógép eléréséhez adja meg ezt: „<id>@public”. Nyilvános kiszolgálóhoz nem kell kulcs."),

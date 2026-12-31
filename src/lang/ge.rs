@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "გაგრძელება"),
         ("Invalid file name", "არასწორი ფაილის სახელი"),
         ("one-way-file-transfer-tip", "მართულ მხარეზე ჩართულია ცალმხრივი ფაილების გადაცემა."),
+        ("This file is blocked by your organisation's data protection policy.", "ეს ფაილი დაბლოკილია თქვენი ორგანიზაციის მონაცემთა დაცვის პოლიტიკით."),
         ("Authentication Required", "საჭიროა ავთენტიფიკაცია"),
         ("Authenticate", "ავთენტიფიკაცია"),
         ("web_id_input_tip", "შეიყვანეთ ID იმავე სერვერზე. პირდაპირი IP წვდომა ვებ-კლიენტში არ არის მხარდაჭერილი.\nსხვა სერვერზე არსებულ კომპიუტერთან დასაკავშირებლად დაამატეთ სერვერის მისამართი (<id>@<server_address>?key=<key_value>), მაგალითად\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nსაჯარო სერვერზე არსებულ კომპიუტერთან დასაკავშირებლად შეიყვანეთ \"<id>@public\". საჯარო სერვერს გასაღები არ სჭირდება."),

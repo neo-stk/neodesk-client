@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "தொடர்"),
         ("Invalid file name", "தவறான கோப்பு பெயர்"),
         ("one-way-file-transfer-tip", "ஒருவழி_கோப்பு_பரிமாற்ற_குறிப்பு"),
+        ("This file is blocked by your organisation's data protection policy.", "இந்தக் கோப்பு உங்கள் நிறுவனத்தின் தரவுப் பாதுகாப்புக் கொள்கையால் தடுக்கப்பட்டுள்ளது."),
         ("Authentication Required", "அங்கீகாரம் தேவை"),
         ("Authenticate", "அங்கீகரி"),
         ("web_id_input_tip", "அதே சர்வரில் உள்ள ஒரு ID ஐ உள்ளிடவும். வெப் கிளையன்டில் நேரடி IP அணுகல் ஆதரிக்கப்படவில்லை.\nவேறு சர்வரில் உள்ள கணினியை அடைய, சர்வர் முகவரியைச் சேர்க்கவும் (<id>@<server_address>?key=<key_value>), எடுத்துக்காட்டாக\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nபொது சர்வரில் உள்ள கணினியை அடைய, \"<id>@public\" என உள்ளிடவும். பொது சர்வருக்கு விசை தேவையில்லை."),

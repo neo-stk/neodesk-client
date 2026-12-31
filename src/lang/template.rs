@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", ""),
         ("Invalid file name", ""),
         ("one-way-file-transfer-tip", ""),
+        ("This file is blocked by your organisation's data protection policy.", ""),
         ("Authentication Required", ""),
         ("Authenticate", ""),
         ("web_id_input_tip", ""),

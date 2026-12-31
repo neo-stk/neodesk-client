@@ -643,6 +643,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "جاری رکھیں"),
         ("Invalid file name", "غلط فائل کا نام"),
         ("one-way-file-transfer-tip", "کنٹرول ہونے والے کمپیوٹر پر یک طرفہ فائل ٹرانسفر فعال ہے۔"),
+        ("This file is blocked by your organisation's data protection policy.", "یہ فائل آپ کے ادارے کی ڈیٹا کے تحفظ کی پالیسی کے ذریعے مسدود کر دی گئی ہے۔"),
         ("Authentication Required", "توثیق کی ضرورت ہے"),
         ("Authenticate", "توثیق کریں"),
         ("web_id_input_tip", "اسی سرور کی کوئی ID درج کریں۔ ویب کلائنٹ میں براہِ راست IP رسائی معاون نہیں ہے۔\nکسی دوسرے سرور پر موجود کمپیوٹر تک پہنچنے کے لیے سرور ایڈریس شامل کریں (<id>@<server_address>?key=<key_value>)، مثال کے طور پر\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=\nپبلک سرور پر موجود کمپیوٹر تک پہنچنے کے لیے \"<id>@public\" درج کریں۔ پبلک سرور کو کلید کی ضرورت نہیں۔"),

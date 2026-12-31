@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "ทำต่อ"),
         ("Invalid file name", "ชื่อไฟล์ไม่ถูกต้อง"),
         ("one-way-file-transfer-tip", "การถ่ายโอนไฟล์ทางเดียวถูกเปิดใช้งานบนฝ่ายที่ถูกควบคุม"),
+        ("This file is blocked by your organisation's data protection policy.", "ไฟล์นี้ถูกบล็อกโดยนโยบายการปกป้องข้อมูลขององค์กรของคุณ"),
         ("Authentication Required", "ต้องมีการยืนยันตัวตน"),
         ("Authenticate", "ยืนยันตัวตน"),
         ("web_id_input_tip", "กรอก ID บนเซิร์ฟเวอร์เดียวกัน เว็บไคลเอนต์ไม่รองรับการเข้าถึงด้วย IP ตรง\nหากต้องการเชื่อมต่อกับคอมพิวเตอร์บนเซิร์ฟเวอร์อื่น ให้เพิ่มที่อยู่เซิร์ฟเวอร์ต่อท้าย (<id>@<server_address>?key=<key_value>) ตัวอย่างเช่น\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=\nหากต้องการเชื่อมต่อกับคอมพิวเตอร์บนเซิร์ฟเวอร์สาธารณะ ให้กรอก \"<id>@public\" เซิร์ฟเวอร์สาธารณะไม่ต้องใช้คีย์"),

@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Rifillo"),
         ("Invalid file name", "Emër skedari i pavlefshëm"),
         ("one-way-file-transfer-tip", "Transferimi i skedarëve me një drejtim është i aktivizuar në anën e kontrolluar."),
+        ("This file is blocked by your organisation's data protection policy.", "Ky skedar është bllokuar nga politika e mbrojtjes së të dhënave e organizatës suaj."),
         ("Authentication Required", "Kërkohet vërtetim"),
         ("Authenticate", "Vërteto"),
         ("web_id_input_tip", "Vendosni një ID në të njëjtin server. Qasja direkte me IP nuk mbështetet në klientin web.\nPër të arritur një kompjuter në një server tjetër, shtoni adresën e serverit (<id>@<server_address>?key=<key_value>), për shembull\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nPër të arritur një kompjuter në një server publik, vendosni \"<id>@public\". Një server publik nuk ka nevojë për çelës."),

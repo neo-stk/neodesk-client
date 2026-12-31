@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Devam ettir"),
         ("Invalid file name", "Geçersiz dosya adı"),
         ("one-way-file-transfer-tip", "Kontrol edilen tarafta tek yönlü dosya transferi aktiftir."),
+        ("This file is blocked by your organisation's data protection policy.", "Bu dosya, kuruluşunuzun veri koruma politikası tarafından engellendi."),
         ("Authentication Required", "Kimlik Doğrulama Gerekli"),
         ("Authenticate", "Kimlik Doğrula"),
         ("web_id_input_tip", "Aynı sunucudaki bir ID'yi girin. Web istemcisinde doğrudan IP erişimi desteklenmez.\nBaşka bir sunucudaki bir bilgisayara ulaşmak için sunucu adresini ekleyin (<id>@<server_address>?key=<key_value>), örneğin\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nGenel bir sunucudaki bir bilgisayara ulaşmak için \"<id>@public\" girin. Genel sunucu için anahtar gerekmez."),

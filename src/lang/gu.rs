@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "ફરી શરૂ કરો"),
         ("Invalid file name", "અમાન્ય ફાઇલ નામ"),
         ("one-way-file-transfer-tip", "માત્ર એકતરફી ફાઇલ ટ્રાન્સફરની મંજૂરી છે"),
+        ("This file is blocked by your organisation's data protection policy.", "આ ફાઇલ તમારી સંસ્થાની ડેટા સુરક્ષા નીતિ દ્વારા અવરોધિત કરવામાં આવી છે."),
         ("Authentication Required", "ઓથેન્ટિકેશન જરૂરી"),
         ("Authenticate", "ઓથેન્ટિકેટ કરો"),
         ("web_id_input_tip", "એ જ સર્વર પરનું ID દાખલ કરો. વેબ ક્લાયન્ટમાં સીધો IP એક્સેસ સપોર્ટેડ નથી.\nબીજા સર્વર પરના કમ્પ્યુટર સુધી પહોંચવા માટે, સર્વરનું સરનામું ઉમેરો (<id>@<server_address>?key=<key_value>), ઉદાહરણ તરીકે\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nસાર્વજનિક સર્વર પરના કમ્પ્યુટર સુધી પહોંચવા માટે, \"<id>@public\" દાખલ કરો. સાર્વજનિક સર્વરને કીની જરૂર નથી."),

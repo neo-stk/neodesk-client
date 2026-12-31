@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "ادامه دادن"),
         ("Invalid file name", "نام فایل نامعتبر است"),
         ("one-way-file-transfer-tip", "انتقال فایل فقط در یک جهت انجام می‌شود"),
+        ("This file is blocked by your organisation's data protection policy.", "این فایل بر اساس سیاست حفاظت از داده‌های سازمان شما مسدود شده است."),
         ("Authentication Required", "احراز هویت مورد نیاز است"),
         ("Authenticate", "احراز هویت"),
         ("web_id_input_tip", "یک شناسه روی همین سرور وارد کنید. دسترسی مستقیم با IP در کلاینت وب پشتیبانی نمی‌شود.\nبرای دسترسی به رایانه‌ای روی سرور دیگر، آدرس سرور را اضافه کنید (<id>@<server_address>?key=<key_value>)، برای مثال\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nبرای دسترسی به رایانه‌ای روی سرور عمومی، \"<id>@public\" را وارد کنید. سرور عمومی به کلید نیاز ندارد."),

@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Berrekin"),
         ("Invalid file name", "Fitxategi-izen baliogabea"),
         ("one-way-file-transfer-tip", "Norabide bakarreko fitxategi-transferentzia gaituta dago kontrolatutako aldean."),
+        ("This file is blocked by your organisation's data protection policy.", "Fitxategi hau zure erakundearen datuak babesteko politikak blokeatu du."),
         ("Authentication Required", "Autentifikazioa beharrezkoa da"),
         ("Authenticate", "Autentifikatu"),
         ("web_id_input_tip", "Sartu zerbitzari bereko ID bat. IP bidezko sarbide zuzena ez da onartzen web-bezeroan.\nBeste zerbitzari bateko ordenagailu batera iristeko, gehitu zerbitzariaren helbidea (<id>@<server_address>?key=<key_value>), adibidez\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nZerbitzari publiko bateko ordenagailu batera iristeko, sartu \"<id>@public\". Zerbitzari publikoak ez du gakorik behar."),

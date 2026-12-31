@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Tęsti"),
         ("Invalid file name", "Netinkamas failo pavadinimas"),
         ("one-way-file-transfer-tip", "Valdomojoje pusėje įgalintas vienpusis failų perdavimas."),
+        ("This file is blocked by your organisation's data protection policy.", "Šis failas užblokuotas jūsų organizacijos duomenų apsaugos politikos."),
         ("Authentication Required", "Reikalingas autentifikavimas"),
         ("Authenticate", "Autentifikuoti"),
         ("web_id_input_tip", "Įveskite ID tame pačiame serveryje. Žiniatinklio kliente tiesioginė prieiga per IP nepalaikoma.\nJei norite pasiekti kompiuterį kitame serveryje, pridėkite serverio adresą (<id>@<server_address>?key=<key_value>), pavyzdžiui,\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nJei norite pasiekti kompiuterį viešajame serveryje, įveskite \"<id>@public\". Viešajam serveriui raktas nereikalingas."),

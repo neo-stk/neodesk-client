@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "തുടരുക"),
         ("Invalid file name", "അസാധുവായ ഫയൽ പേര്"),
         ("one-way-file-transfer-tip", "ഒരു വശത്തേക്ക് മാത്രമുള്ള ഫയൽ കൈമാറ്റം"),
+        ("This file is blocked by your organisation's data protection policy.", "നിങ്ങളുടെ സ്ഥാപനത്തിന്റെ ഡാറ്റ സംരക്ഷണ നയം ഈ ഫയൽ തടഞ്ഞിരിക്കുന്നു."),
         ("Authentication Required", "അംഗീകാരം ആവശ്യമാണ്"),
         ("Authenticate", "അംഗീകരിക്കുക"),
         ("web_id_input_tip", "ഇതേ സെർവറിലെ ഒരു ID നൽകുക. വെബ് ക്ലയന്റിൽ നേരിട്ടുള്ള IP ആക്‌സസ് പിന്തുണയ്ക്കുന്നില്ല.\nമറ്റൊരു സെർവറിലെ കമ്പ്യൂട്ടറിലേക്ക് എത്താൻ സെർവർ അഡ്രസ് ചേർക്കുക (<id>@<server_address>?key=<key_value>), ഉദാഹരണത്തിന്\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nഒരു പബ്ലിക് സെർവറിലെ കമ്പ്യൂട്ടറിലേക്ക് എത്താൻ \"<id>@public\" നൽകുക. പബ്ലിക് സെർവറിന് കീ വേണ്ട."),

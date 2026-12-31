@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Jätka"),
         ("Invalid file name", "Kehtetu failinimi"),
         ("one-way-file-transfer-tip", "Ühesuunaline failiedastus on lubatud juhitataval poolel."),
+        ("This file is blocked by your organisation's data protection policy.", "See fail on blokeeritud teie organisatsiooni andmekaitsepoliitikaga."),
         ("Authentication Required", "Autentimine nõutud"),
         ("Authenticate", "Autendi"),
         ("web_id_input_tip", "Sisesta sama serveri ID. Otsene IP-juurdepääs pole veebikliendis toetatud.\nTeise serveri arvutiga ühendamiseks lisa serveri aadress (<id>@<serveri_aadress>?key=<võtme_väärtus>), näiteks\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nAvalikus serveris oleva arvutiga ühendamiseks sisesta \"<id>@public\". Avalik server ei vaja võtit."),

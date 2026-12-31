@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Nastavi"),
         ("Invalid file name", "Nevažeći naziv datoteke"),
         ("one-way-file-transfer-tip", "Jednosmjerni prijenos datoteka omogućen je na upravljanoj strani."),
+        ("This file is blocked by your organisation's data protection policy.", "Ovu datoteku blokira pravilnik o zaštiti podataka vaše organizacije."),
         ("Authentication Required", "Potrebna autentifikacija"),
         ("Authenticate", "Autentificiraj"),
         ("web_id_input_tip", "Unesite ID na istom poslužitelju. Izravan pristup preko IP adrese nije podržan u web klijentu.\nDa biste došli do računala na drugom poslužitelju, dodajte adresu poslužitelja (<id>@<server_address>?key=<key_value>), na primjer\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nDa biste došli do računala na javnom poslužitelju, unesite <id>@public. Javni poslužitelj ne treba ključ."),
