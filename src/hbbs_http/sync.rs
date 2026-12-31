@@ -170,6 +170,7 @@ async fn start_hbbs_sync_async() {
             // server was removed; neither path collects fleet results.
             crate::fleet::retry_removals();
             crate::hbbs_http::resource_policy::sync().await;
+            crate::hbbs_http::attestation::sync().await;
         }
     });
     let mut interval = crate::rustdesk_interval(tokio::time::interval_at(
@@ -587,6 +588,8 @@ async fn start_hbbs_sync_async() {
                             config::Status::set("sysinfo_hash", "".to_owned());
                             log::info!("sysinfo required to forcely update");
                         }
+                        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                        crate::hbbs_http::attestation::note_heartbeat_answer(&rsp);
                         if let Some(conns)  = rsp.remove("disconnect") {
                                 if let Ok(conns) = serde_json::from_value::<Vec<i32>>(conns) {
                                     SENDER.lock().unwrap().send((conns, EndWhy::Server)).ok();

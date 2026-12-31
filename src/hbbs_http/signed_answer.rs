@@ -29,6 +29,7 @@ pub enum Kind {
     SessionCaller,
     ShellCaller,
     SupportCaller,
+    AttestationChallenge,
 }
 
 impl Kind {
@@ -41,6 +42,7 @@ impl Kind {
             Kind::SessionCaller => "session-caller",
             Kind::ShellCaller => "shell-caller",
             Kind::SupportCaller => "support-caller",
+            Kind::AttestationChallenge => "attestation-challenge",
         }
     }
 }
@@ -231,6 +233,7 @@ mod tests {
             Kind::SessionCaller,
             Kind::ShellCaller,
             Kind::SupportCaller,
+            Kind::AttestationChallenge,
         ]
         .into_iter()
         .find(|k| k.label() == name)
@@ -288,7 +291,7 @@ mod tests {
         let device_id = v["device_id"].as_str().unwrap();
         let nonce = b64(&v, "nonce");
         let at = v["signed_at"].as_u64().unwrap();
-        assert_eq!(v["answers"].as_array().unwrap().len(), 7);
+        assert_eq!(v["answers"].as_array().unwrap().len(), 8);
         for a in v["answers"].as_array().unwrap() {
             let kind = kind_of(a["kind"].as_str().unwrap());
             let request = a["request"].as_str().unwrap().as_bytes();

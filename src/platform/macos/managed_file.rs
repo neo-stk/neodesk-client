@@ -3,8 +3,8 @@
 //! the computer, its key and its API address. The app and its background
 //! service take their settings from the signed-in person. So the file lies
 //! where only root writes, and it counts only while that is so. The same goes
-//! for the key the service signs with (root_channel.rs), which nobody else may
-//! read either.
+//! for the key the service signs with (root_channel.rs) and its wrapped Secure
+//! Enclave key (attestation/macos.rs), which nobody else may read either.
 //!
 //! It is written with an administrator's password, by the background
 //! service's install, or by an administrator or a device management system
@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 const FILE_NAME: &str = "neodesk-install.txt";
 const KEY_NAME: &str = "service-key";
+const ATTEST_KEY_NAME: &str = "attest-key";
 /// The most of the file that is read
 const MAX_SIZE: u64 = 16 * 1024;
 
@@ -36,6 +37,12 @@ pub fn in_folder(folder: &Path) -> PathBuf {
 /// The file with the service's own key.
 pub fn key_path(app_name: &str) -> PathBuf {
     folder(app_name).join(KEY_NAME)
+}
+
+/// The file with the wrapped Secure Enclave key (attestation/macos.rs).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn attest_key_path(app_name: &str) -> PathBuf {
+    folder(app_name).join(ATTEST_KEY_NAME)
 }
 
 /// What decides whether only root can change an entry of the file system.

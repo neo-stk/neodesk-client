@@ -215,6 +215,8 @@ for needle in (
     "tmpdeb/usr/share/icons/hicolor/scalable/apps/neodesk.svg",
     "dpkg-deb -b tmpdeb neodesk.deb;",
     "Package: neodesk\n",
+    "Contents/MacOS/enclave-key",
+    "../src/attestation/macos/enclave_key.swift",
 ):
     require("build.py", build, needle)
 

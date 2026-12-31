@@ -14,7 +14,7 @@ use hbb_common::{
     },
     try_into_v4, TargetAddr,
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
 
 /// After how many registrations without a health check that comes back the
@@ -341,6 +341,52 @@ impl LastKey {
         };
         *before += 1;
         Some(*before >= TURNED_DOWN)
+    }
+}
+
+/// After how long without an answer to its registrations the server may take
+/// the next one for a new one. NeoDesk's does after 30 seconds of silence, and
+/// a device registers every 15.
+const SILENCE: Duration = Duration::from_secs(25);
+
+/// When the ID server last answered a registration of this device.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LastAnswer(Option<(Instant, SystemTime)>);
+
+impl LastAnswer {
+    /// Whether `msg`, which came at `now`, says that this device registered
+    /// anew, and not that it is still there: the server took its key, which it
+    /// asks for after a restart of its own, from another address and for
+    /// another key, or it answers for the first time or after a silence.
+    ///
+    /// It asks for the key for another port of the same address as well, which
+    /// a NAT may give with every heartbeat. That looks the same from here: no
+    /// message says why, or what address the server sees. So the caller only
+    /// asks the server whether it wants a proof, and for a new port alone the
+    /// server says no.
+    pub(crate) fn registers_anew(
+        &mut self,
+        msg: Option<&Union>,
+        now: (Instant, SystemTime),
+    ) -> bool {
+        match msg {
+            Some(Union::RegisterPeerResponse(answer)) => {
+                let last = self.0.replace(now);
+                // A server that asks for the key registers it with that
+                !answer.request_pk
+                    && last.map_or(true, |(at, clock)| {
+                        // The first stands still on some systems while the
+                        // computer sleeps
+                        now.0.saturating_duration_since(at) >= SILENCE
+                            || now.1.duration_since(clock).unwrap_or_default() >= SILENCE
+                    })
+            }
+            Some(Union::RegisterPkResponse(answer)) => {
+                self.0 = Some(now);
+                answer.result.enum_value() == Ok(Answer::OK)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -762,5 +808,47 @@ mod tests {
             now + Duration::from_secs(30),
             interval
         ));
+    }
+
+    #[test]
+    fn only_a_real_registration_counts_as_one() {
+        use hbb_common::rendezvous_proto::{RegisterPeerResponse, RegisterPkResponse};
+        let start = (Instant::now(), SystemTime::now());
+        let at = |awake: u64, clock: u64| {
+            (
+                start.0 + Duration::from_secs(awake),
+                start.1 + Duration::from_secs(clock),
+            )
+        };
+        let peer = |request_pk| {
+            Union::RegisterPeerResponse(RegisterPeerResponse {
+                request_pk,
+                ..Default::default()
+            })
+        };
+        let key = |result: Answer| {
+            Union::RegisterPkResponse(RegisterPkResponse {
+                result: result.into(),
+                ..Default::default()
+            })
+        };
+        let mut last = LastAnswer::default();
+        let mut anew = |msg: Union, now| last.registers_anew(Some(&msg), now);
+
+        assert!(anew(peer(false), at(0, 0)), "the first answer");
+        assert!(!anew(peer(false), at(15, 15)), "a heartbeat");
+        assert!(!anew(peer(false), at(33, 33)), "one with a lost packet");
+        assert!(anew(peer(false), at(70, 70)), "after a silence");
+        // A sleeping computer, whose clock for spans stands still
+        assert!(anew(peer(false), at(80, 4000)));
+        assert!(!anew(peer(false), at(95, 4015)));
+        // A restarted server asks for the key: once, when it took it
+        assert!(!anew(peer(true), at(110, 4030)));
+        assert!(!anew(key(Answer::NOT_SUPPORT), at(111, 4031)));
+        assert!(anew(key(Answer::OK), at(112, 4032)));
+        assert!(!anew(peer(false), at(125, 4045)));
+        // Nothing else says anything, and a clock set back is no silence
+        assert!(!LastAnswer::default().registers_anew(None, start));
+        assert!(!anew(peer(false), at(140, 0)));
     }
 }

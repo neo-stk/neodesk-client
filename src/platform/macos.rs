@@ -352,6 +352,11 @@ pub fn service_key_path() -> std::path::PathBuf {
     managed_file::key_path(&crate::get_app_name())
 }
 
+/// The file with the service's wrapped Secure Enclave key.
+pub fn attest_key_path() -> std::path::PathBuf {
+    managed_file::attest_key_path(&crate::get_app_name())
+}
+
 pub use managed_file::is_private_to_root;
 
 /// The model, the serial number and the macOS version of this Mac.
@@ -1536,6 +1541,7 @@ pub fn start_os_service() {
     // Silent auto-update — runs as root via LaunchDaemon, no osascript dialog needed
     crate::updater::start_auto_update_macos();
     crate::hbbs_http::resource_policy::start_root_service();
+    crate::hbbs_http::attestation::start_root_service();
     crate::root_channel::start_root_service();
     crate::signed_out::start_in_service();
     crate::device_audit::stop_on_sigterm();

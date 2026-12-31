@@ -149,10 +149,17 @@ fn uses_root_service() -> bool {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn send_service_token(api: String, device_id: String, token: String) {
     // Limit IPC retries while still picking up enrollment and service restarts.
+    // A new registration doesn't wait that long: the server may refuse
+    // sessions until the service has proven the chip.
+    let gap = if super::attestation::registration_waits() {
+        2
+    } else {
+        10
+    };
     static LAST_SEND: Mutex<Option<Instant>> = Mutex::new(None);
     {
         let mut last = LAST_SEND.lock().unwrap();
-        if last.map_or(false, |t| t.elapsed() < Duration::from_secs(10)) {
+        if last.map_or(false, |t| t.elapsed() < Duration::from_secs(gap)) {
             return;
         }
         *last = Some(Instant::now());
@@ -160,12 +167,19 @@ async fn send_service_token(api: String, device_id: String, token: String) {
     let Ok(mut conn) = ipc::connect_service(1000).await else {
         return;
     };
+    let recheck = super::attestation::recheck_wanted();
+    // Handed back below when it doesn't arrive; one that comes meanwhile counts
+    let registered = super::attestation::take_registration();
+    let mut arrived = false;
     let offer = Data::ResourcePolicyToken(ResourcePolicyToken {
         api,
         device_id,
         token,
+        recheck,
+        registered,
     });
     if conn.send(&offer).await.is_err() {
+        super::attestation::hand_back_registration(registered);
         return;
     }
     // Waits for the service's answer: it checks who sent the token, and on
@@ -174,10 +188,14 @@ async fn send_service_token(api: String, device_id: String, token: String) {
     static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     match conn.next_timeout(3000).await {
         Ok(Some(Data::ResourcePolicyTokenTaken(taken))) => {
+            arrived = taken;
             if !taken && !REFUSED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 log::warn!(
                     "The root service doesn't read the resource rules with this device token: its server or ID differs"
                 );
+            }
+            if taken && recheck {
+                super::attestation::recheck_handed_over();
             }
             if taken {
                 REFUSED.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -185,6 +203,7 @@ async fn send_service_token(api: String, device_id: String, token: String) {
         }
         _ => log::debug!("The root service didn't answer the device token"),
     }
+    super::attestation::hand_back_registration(registered && !arrived);
 }
 
 /// The root service takes the session host's device token when it was
@@ -211,6 +230,10 @@ pub(crate) fn take_service_token(offer: ResourcePolicyToken) -> bool {
         *LAST_POLL.lock().unwrap() = None;
         *LAST_REPORT.lock().unwrap() = None;
         log::info!("The resource rules are read from {base} with the session host's device token");
+    }
+    super::attestation::take_recheck(offer.recheck);
+    if offer.registered {
+        super::attestation::poll_soon();
     }
     true
 }

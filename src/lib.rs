@@ -113,6 +113,9 @@ mod restart_watch;
 mod hbbs_http;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod device_audit;
+// Device verification with the security chip (#1465): the binding and
+// challenge crypto, and the per-platform chip key.
+pub mod attestation;
 #[cfg(not(target_os = "ios"))]
 mod telemetry;
 mod idle_time;

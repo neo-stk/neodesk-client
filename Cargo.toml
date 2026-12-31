@@ -140,6 +140,7 @@ windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System",
     "Win32_System_Com",
@@ -153,6 +154,7 @@ windows = { version = "0.61", features = [
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_TpmBaseServices",
     "Win32_System_WindowsProgramming",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
@@ -250,6 +252,10 @@ os-version = "0.2"
 [dev-dependencies]
 hound = "3.5"
 docopt = "1.1"
+# Device verification (#1465): the software TPM simulator signs with P-256 in
+# the tests. Production signs in the real chip, so this is a test-only
+# dependency.
+p256 = { version = "0.13", features = ["ecdsa"] }
 
 [package.metadata.bundle]
 name = "NeoDesk Desktop"
