@@ -40,6 +40,13 @@ impl Action {
 /// server's scope. `exts` empty means every file; `dirs` empty means both ways.
 #[derive(Debug, Clone)]
 pub struct FilePolicy {
+    /// The server's policy id and name, carried into the block/log event so the
+    /// console shows which policy stopped the transfer.
+    pub id: i64,
+    pub name: String,
+    /// The per-policy switch that puts the first file names into the event (off
+    /// by default). The label beside it on the page says who can see them.
+    pub show_names: bool,
     pub action: Action,
     /// Lower-case endings with the dot, e.g. ".exe". Empty = any file.
     pub exts: Vec<String>,
@@ -122,17 +129,31 @@ pub enum Decision {
 /// transfer the session may not do is refused before this, by the permission
 /// check that was always there, not reported as a data protection block.
 pub fn decide(policies: &[FilePolicy], filename: &str, dir: Direction) -> Decision {
-    let mut strongest = Action::Allow;
+    match decide_hit(policies, filename, dir) {
+        None => Decision::Allow,
+        Some(p) => match p.action {
+            Action::Allow => Decision::Allow,
+            Action::Log => Decision::Log,
+            Action::Block => Decision::Block,
+        },
+    }
+}
+
+/// The policy that decides one transfer: of those that hit above Allow, the one
+/// with the strongest action, and the first of those on ties — so the event
+/// names one definite policy. None when nothing hits above Allow.
+pub fn decide_hit<'a>(
+    policies: &'a [FilePolicy],
+    filename: &str,
+    dir: Direction,
+) -> Option<&'a FilePolicy> {
+    let mut best: Option<&FilePolicy> = None;
     for p in policies {
-        if p.hits(filename, dir) && p.action > strongest {
-            strongest = p.action;
+        if p.hits(filename, dir) && p.action > Action::Allow && best.map_or(true, |b| p.action > b.action) {
+            best = Some(p);
         }
     }
-    match strongest {
-        Action::Allow => Decision::Allow,
-        Action::Log => Decision::Log,
-        Action::Block => Decision::Block,
-    }
+    best
 }
 
 /// The policy types the apps know, spelled exactly as the server sends them
@@ -184,6 +205,9 @@ mod tests {
 
     fn pol(action: Action, exts: &[&str], dirs: &[Direction]) -> FilePolicy {
         FilePolicy {
+            id: 0,
+            name: String::new(),
+            show_names: false,
             action,
             exts: exts.iter().map(|e| e.to_string()).collect(),
             dirs: dirs.to_vec(),

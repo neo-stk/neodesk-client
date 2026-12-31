@@ -116,7 +116,23 @@ fn parse_file_policy(p: &Value) -> Result<FilePolicy, String> {
             }
         }
     }
-    Ok(FilePolicy { action, exts, dirs })
+    Ok(FilePolicy {
+        id: p.get("id").and_then(Value::as_i64).unwrap_or(0),
+        name: p
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        // Off unless the server's policy turns it on; a value the apps don't
+        // know is treated as off, never guessed as on.
+        show_names: p
+            .get("show_file_names")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        action,
+        exts,
+        dirs,
+    })
 }
 
 /// The last policies the server sent, kept so they keep applying while the
@@ -415,6 +431,9 @@ mod tests {
     fn a_rename_to_or_from_a_blocked_ending_is_blocked() {
         let _g = CACHE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         set_file_policies(vec![FilePolicy {
+            id: 0,
+            name: String::new(),
+            show_names: false,
             action: decision::Action::Block,
             exts: decision::parse_exts(".exe"),
             dirs: vec![],
