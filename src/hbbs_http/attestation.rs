@@ -963,4 +963,35 @@ mod tests {
         assert!(server.requests().is_empty());
         enrollment::clear_token();
     }
+
+    /// A NAT that gives the device a new port with every heartbeat makes the
+    /// server ask for its key each time. For the port alone the server wants no
+    /// proof, so the chip is left alone; for a new address, a new key or after
+    /// a silence it does (TestNewRegistrationAsksForAFreshProof there).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_new_nat_port_alone_makes_no_proof_due() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _allowed = crate::server_rights::test_granted(true);
+        let server = Server::start();
+        enrollment::store_token("device-token", "123456789", &server.api);
+        service_turn(|| ChipProbe::SurelyNone).await;
+        assert_eq!(server.requests(), [REPORT]);
+        let registers = || {
+            poll_soon();
+            GATE.lock().unwrap().soon = Some(Instant::now());
+        };
+
+        for _ in 0..5 {
+            registers();
+            service_turn(not_asked).await;
+            assert_eq!(server.requests(), [CHECK]);
+        }
+        server.recheck.store(true, Ordering::Relaxed);
+        registers();
+        service_turn(|| ChipProbe::SurelyNone).await;
+        assert_eq!(server.requests(), [CHECK, REPORT]);
+        enrollment::clear_token();
+    }
 }

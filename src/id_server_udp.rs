@@ -358,6 +358,12 @@ impl LastAnswer {
     /// anew, and not that it is still there: the server took its key, which it
     /// asks for after a restart of its own, from another address and for
     /// another key, or it answers for the first time or after a silence.
+    ///
+    /// It asks for the key for another port of the same address as well, which
+    /// a NAT may give with every heartbeat. That looks the same from here: no
+    /// message says why, or what address the server sees. So the caller only
+    /// asks the server whether it wants a proof, and for a new port alone the
+    /// server says no.
     pub(crate) fn registers_anew(
         &mut self,
         msg: Option<&Union>,
