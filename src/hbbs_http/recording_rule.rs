@@ -103,14 +103,9 @@ pub async fn fetch() -> Option<Rule> {
     let url = format!("{base}/api/nd/recording-rule?nonce={nonce_text}");
     let text = match super::sealed_rule::read(Kind::RecordingRule, &url, "GET", None, &token, FRESH_TIMEOUT).await {
         super::sealed_rule::Read::Opened { status, body } => {
-            // A server from before recordings answers 404; then the rule goes.
-            if status == 404 {
-                *RULE.lock().unwrap() = None;
-                return None;
-            }
             if !(200..300).contains(&status) {
                 log::debug!("recording rule HTTP {status}");
-                return None;
+                return without_a_rule(&mut RULE.lock().unwrap(), status, Instant::now());
             }
             super::neodesk::note_if_body_seals_rule_reads(body.as_bytes());
             body
@@ -120,11 +115,7 @@ pub async fn fetch() -> Option<Rule> {
             // that doesn't seal): keep the last rule in force, so a required
             // recording isn't dropped for the mark's 24 hours (#1297). Refresh
             // it and act on it.
-            let mut guard = RULE.lock().unwrap();
-            if let Some((at, _)) = guard.as_mut() {
-                *at = Instant::now();
-            }
-            return guard.as_ref().map(|(_, rule)| rule.clone());
+            return hold(&mut RULE.lock().unwrap(), Instant::now());
         }
         // No answer from the server: behave as today — the last rule keeps its
         // own fifteen-minute window, no longer (`current()`).
@@ -140,11 +131,9 @@ pub async fn fetch() -> Option<Rule> {
                 .await
                 .ok()?;
             if !resp.status().is_success() {
-                log::debug!("recording rule HTTP {}", resp.status());
-                if resp.status().as_u16() == 404 {
-                    *RULE.lock().unwrap() = None;
-                }
-                return None;
+                let status = resp.status().as_u16();
+                log::debug!("recording rule HTTP {status}");
+                return without_a_rule(&mut RULE.lock().unwrap(), status, Instant::now());
             }
             let status = resp.status().as_u16();
             let (signature, signed_at) = signed_answer::read_signature(&resp);
@@ -163,6 +152,28 @@ pub async fn fetch() -> Option<Rule> {
     let rule = serde_json::from_str::<Rule>(&text).ok()?;
     *RULE.lock().unwrap() = Some((Instant::now(), rule.clone()));
     Some(rule)
+}
+
+/// Keeps the last rule in force and counts its time anew.
+fn hold(last: &mut Option<(Instant, Rule)>, now: Instant) -> Option<Rule> {
+    let (at, rule) = last.as_mut()?;
+    *at = now;
+    Some(rule.clone())
+}
+
+/// What an answer without a rule leaves: a server from before recordings
+/// answers 404, and the rule goes. With a 5xx the server can't tell now, and
+/// the last rule stays in force. After any other refusal the last rule keeps
+/// its own time (`current()`).
+fn without_a_rule(last: &mut Option<(Instant, Rule)>, status: u16, now: Instant) -> Option<Rule> {
+    match status {
+        404 => {
+            *last = None;
+            None
+        }
+        500..=599 => hold(last, now),
+        _ => None,
+    }
 }
 
 /// The sync loop's read, once a minute.
@@ -381,6 +392,39 @@ mod tests {
         assert_eq!(refusal_report_path(Some(&rule("always", true)), true), None);
         assert_eq!(refusal_report_path(Some(&rule("on_request", false)), true), None);
         assert_eq!(refusal_report_path(None, true), None);
+    }
+
+    #[test]
+    fn a_server_that_cannot_tell_keeps_the_last_rule_in_force() {
+        let read = Instant::now();
+        let now = read + RULE_TTL * 2;
+        for status in [500, 503, 599] {
+            let mut last = Some((read, rule("always", true)));
+            assert_eq!(without_a_rule(&mut last, status, now), Some(rule("always", true)), "{status}");
+            assert_eq!(last, Some((now, rule("always", true))), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_server_that_cannot_tell_makes_no_rule() {
+        let mut last = None;
+        assert_eq!(without_a_rule(&mut last, 503, Instant::now()), None);
+        assert_eq!(last, None);
+    }
+
+    #[test]
+    fn a_server_without_recordings_ends_the_rule() {
+        let mut last = Some((Instant::now(), rule("always", true)));
+        assert_eq!(without_a_rule(&mut last, 404, Instant::now()), None);
+        assert_eq!(last, None);
+    }
+
+    #[test]
+    fn another_refusal_leaves_the_rule_its_own_time() {
+        let read = Instant::now();
+        let mut last = Some((read, rule("always", true)));
+        assert_eq!(without_a_rule(&mut last, 401, read + RULE_TTL), None);
+        assert_eq!(last, Some((read, rule("always", true))));
     }
 
     #[test]
