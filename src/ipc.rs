@@ -577,8 +577,16 @@ pub enum Data {
     /// A data protection event (#1464) a session process hands to the service,
     /// the only one that keeps and sends them. The payload is the event's JSON
     /// (nameless). Taken only on the protected `_service` channel, so an
-    /// unprivileged program can't feed the service made-up events.
+    /// unprivileged program can't feed the service made-up events. Linux/macOS
+    /// only: on Windows the gate runs in the service process (as resource-policy
+    /// hands its token over only on those two).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     DataProtectionEvent(String),
+    /// The service's answer to [`Data::DataProtectionEvent`]: whether it took
+    /// it (the fields were known and within the size and rate limits). The
+    /// sender waits for it before dropping the event.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    DataProtectionEventTaken(bool),
     ClickTime(i64),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     MouseMoveTime(i64),
@@ -1023,6 +1031,7 @@ pub async fn start(postfix: &str) -> ResultType<()> {
                                                     HandOver::Secrets(_) | HandOver::Settings(_)
                                                 )
                                                 | Data::ResourcePolicyToken(_)
+                                                | Data::DataProtectionEvent(_)
                                                 | Data::KeepAuditRecords(_)
                                                 | Data::RootChannelAsk(_)
                                                 | Data::NdResponseRelease(None)
@@ -2784,6 +2793,11 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
         Data::ResourcePolicyToken(token) if peer.is_service_peer() => {
             Data::ResourcePolicyTokenTaken(crate::hbbs_http::resource_policy::take_service_token(
                 token,
+            ))
+        }
+        Data::DataProtectionEvent(event) if peer.is_service_peer() => {
+            Data::DataProtectionEventTaken(crate::hbbs_http::data_protection::take_service_event(
+                &event,
             ))
         }
         Data::KeepAuditRecords(ask) if peer.is_service_peer() => {

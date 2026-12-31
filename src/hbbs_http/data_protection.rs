@@ -109,42 +109,102 @@ pub async fn hand_events_to_service() {
     if IS_SERVICE.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    let events: Vec<Value> = {
-        let Ok(mut b) = SESSION_BUFFER.lock() else { return };
-        if b.is_empty() {
-            return;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let events: Vec<Value> = {
+            let Ok(mut b) = SESSION_BUFFER.lock() else { return };
+            if b.is_empty() {
+                return;
+            }
+            std::mem::take(&mut *b)
+        };
+        let mut conn = match crate::ipc::connect_service(1_000).await {
+            Ok(c) => c,
+            Err(_) => {
+                requeue_session(events);
+                return;
+            }
+        };
+        let mut handed = 0usize;
+        for ev in &events {
+            if conn
+                .send(&crate::ipc::Data::DataProtectionEvent(ev.to_string()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+            // Wait for the service's answer before dropping it. Taken either way
+            // (it took it, or refused it for good) means it's dealt with; no
+            // answer keeps it and the rest for the next try.
+            match conn.next_timeout(3_000).await {
+                Ok(Some(crate::ipc::Data::DataProtectionEventTaken(_))) => handed += 1,
+                _ => break,
+            }
         }
-        std::mem::take(&mut *b)
-    };
-    let mut conn = match crate::ipc::connect_service(1_000).await {
-        Ok(c) => c,
-        Err(_) => {
-            requeue_session(events);
-            return;
+        if handed < events.len() {
+            requeue_session(events[handed..].to_vec());
         }
-    };
-    let mut handed = 0usize;
-    for ev in &events {
-        if conn
-            .send(&crate::ipc::Data::DataProtectionEvent(ev.to_string()))
-            .await
-            .is_ok()
-        {
-            handed += 1;
-        } else {
-            break;
-        }
-    }
-    if handed < events.len() {
-        requeue_session(events[handed..].to_vec());
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn requeue_session(mut events: Vec<Value>) {
     if let Ok(mut b) = SESSION_BUFFER.lock() {
         events.append(&mut b);
         *b = events;
     }
+}
+
+/// The service takes an event a session process handed over on the protected
+/// `_service` channel (ipc.rs): only the fields it knows, within a size cap and
+/// a per-minute rate, so a caller on that channel still can't feed it made-up
+/// events or flood the queue. Returns whether it took it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn take_service_event(json: &str) -> bool {
+    if json.len() > 4096 {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(json) else {
+        return false;
+    };
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    // Only the fields the service knows; anything else is refused.
+    const KNOWN: [&str; 4] = ["event_source", "event_type", "action", "details"];
+    if obj.keys().any(|k| !KNOWN.contains(&k.as_str())) {
+        return false;
+    }
+    // This slice raises file events only.
+    if obj.get("event_source").and_then(Value::as_str) != Some("file") {
+        return false;
+    }
+    if !event_rate_ok() {
+        return false;
+    }
+    push_event(value);
+    true
+}
+
+/// At most this many handed-over events a minute, so a session can't flood the
+/// service's queue.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn event_rate_ok() -> bool {
+    const PER_MINUTE: u32 = 120;
+    static WINDOW: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
+    let Ok(mut w) = WINDOW.lock() else { return false };
+    let now = Instant::now();
+    match &mut *w {
+        Some((start, count)) if now.duration_since(*start) < Duration::from_secs(60) => {
+            if *count >= PER_MINUTE {
+                return false;
+            }
+            *count += 1;
+        }
+        _ => *w = Some((now, 1)),
+    }
+    true
 }
 
 /// Where the queued-but-unsent events are kept, next to the config, so they
@@ -528,6 +588,31 @@ mod tests {
         assert!(due(None));
         assert!(!due(Some(Instant::now())));
         assert!(due(Instant::now().checked_sub(POLL_INTERVAL)));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_service_takes_only_a_known_nameless_event() {
+        let _ = take_queued_for_test();
+        // A good file event is taken and queued.
+        assert!(take_service_event(
+            r#"{"event_source":"file","event_type":"file_transfer_blocked","action":"block","details":{"direction":"outgoing"}}"#
+        ));
+        assert_eq!(take_queued_for_test().len(), 1);
+        // A field the service doesn't know (e.g. a file name) is refused.
+        assert!(!take_service_event(
+            r#"{"event_source":"file","action":"block","file_name":"secret.exe"}"#
+        ));
+        // A source other than file, a non-object, and an oversized body are refused.
+        assert!(!take_service_event(r#"{"event_source":"usb","action":"block"}"#));
+        assert!(!take_service_event("[]"));
+        assert!(!take_service_event("not json"));
+        assert!(!take_service_event(&format!(
+            r#"{{"event_source":"file","details":"{}"}}"#,
+            "x".repeat(5000)
+        )));
+        // None of the refused ones reached the queue.
+        assert!(take_queued_for_test().is_empty());
     }
 
     #[test]
