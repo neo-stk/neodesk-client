@@ -308,9 +308,24 @@ class ChatModel with ChangeNotifier {
               height: 350,
               chatModel: this));
     });
-    overlayState.insert(overlay);
+    insertChatOverlayEntry(overlayState, overlay);
     chatWindowOverlayEntry = overlay;
     requestChatInputFocus();
+  }
+
+  /// Inserts the chat window [entry] into [overlayState] below the session
+  /// toolbar, so the toolbar and any menu it has open (e.g. the display
+  /// menu) stay above the chat instead of being covered by it. Falls back to
+  /// the top of the overlay when the toolbar was not lifted into this overlay
+  /// (mobile, or while reconnecting).
+  @visibleForTesting
+  void insertChatOverlayEntry(OverlayState overlayState, OverlayEntry entry) {
+    final toolbar = _blockableOverlayState.toolbarOverlayEntry;
+    if (toolbar != null && toolbar.mounted) {
+      overlayState.insert(entry, below: toolbar);
+    } else {
+      overlayState.insert(entry);
+    }
   }
 
   hideChatWindowOverlay() {
