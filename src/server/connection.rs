@@ -5629,6 +5629,9 @@ impl Connection {
                                 let mut dlp_blocked_nums: Vec<i32> = Vec::new();
                                 let mut tally =
                                     crate::hbbs_http::data_protection::Tally::default();
+                                // Load the kept policies once for the whole transfer, not per
+                                // file of a folder (#1464).
+                                crate::hbbs_http::data_protection::load_kept();
                                 for (i, f) in r.files.iter().enumerate() {
                                     // Judge the real path written here (base joined with the
                                     // entry name), not the entry name alone — a single file's
@@ -7678,6 +7681,8 @@ impl Connection {
                 self.dlp_blocked_send.retain(|(jid, _)| *jid != id);
                 let mut dlp_blocked_nums: Vec<i32> = Vec::new();
                 let mut tally = crate::hbbs_http::data_protection::Tally::default();
+                // Load the kept policies once for the whole transfer (#1464).
+                crate::hbbs_http::data_protection::load_kept();
                 for (i, f) in file_entries.iter().enumerate() {
                     let judged = crate::dataprotection::final_path(&path_str, &f.name);
                     match file_send_gate(&judged) {
@@ -7866,6 +7871,8 @@ impl Connection {
             let entries = job.files().to_vec();
             let mut blocked: std::collections::HashSet<i32> = std::collections::HashSet::new();
             let mut tally = crate::hbbs_http::data_protection::Tally::default();
+            // Load the kept policies once for the whole transfer (#1464).
+            crate::hbbs_http::data_protection::load_kept();
             for (i, f) in entries.iter().enumerate() {
                 let judged = crate::dataprotection::final_path(&path, &f.name);
                 match file_send_gate(&judged) {
@@ -10337,7 +10344,9 @@ fn file_transfer_gate(
     path: &str,
     dir: crate::dataprotection::Direction,
 ) -> FileSendGate {
-    crate::hbbs_http::data_protection::load_kept();
+    // The caller loads the kept policies once per transfer (load_kept_for_gate),
+    // so this per-file gate does not re-read and re-parse them for every file of
+    // a folder (#1464).
     match crate::dataprotection::gate_hit(site, path, dir) {
         Some(hit) => match hit.action {
             // A full English sentence the viewer localises (desktop from its
