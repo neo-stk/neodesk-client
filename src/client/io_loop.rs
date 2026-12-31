@@ -2831,7 +2831,20 @@ impl<T: InvokeUiSession> Remote<T> {
         if self.video_threads.len() == 1 {
             let auto_record =
                 LocalConfig::get_bool_option(config::keys::OPTION_ALLOW_AUTO_RECORD_OUTGOING);
-            self.handler.lc.write().unwrap().record_state = auto_record;
+            // The first time a display is shown for this session, honour the
+            // auto-record option (even if earlier connection attempts failed
+            // before any display came up). On a later first-display event (a
+            // real reconnect after a session was shown) keep the state the
+            // viewer had, so a dropped connection resumes a running recording
+            // into a new file instead of silently ending it.
+            // `update_record_state` then starts a fresh record attempt and
+            // re-emits `record_status`, so the button comes back.
+            {
+                let mut lc = self.handler.lc.write().unwrap();
+                lc.record_state =
+                    initial_record_state(lc.record_state_applied, lc.record_state, auto_record);
+                lc.record_state_applied = true;
+            }
             self.update_record_state();
         } else if self.record_attempt.is_some() {
             let _ = self.video_threads[&display]
@@ -2874,6 +2887,19 @@ impl<T: InvokeUiSession> Remote<T> {
         let mut msg = Message::new();
         msg.set_misc(misc);
         self.sender.send(Data::Message(msg)).ok();
+    }
+}
+
+/// The recording state to apply when a display comes up. Before the session
+/// has ever applied it (`already_applied` false), follow the auto-record
+/// option. Once it has (a real reconnect after a session was shown), keep
+/// what the viewer had, so a recording that was running resumes instead of
+/// ending silently when the connection drops.
+fn initial_record_state(already_applied: bool, previous: bool, auto_record: bool) -> bool {
+    if already_applied {
+        previous
+    } else {
+        auto_record
     }
 }
 
@@ -4142,6 +4168,31 @@ mod session_clipboard_tests {
         for conn_type in OTHER_SESSIONS {
             assert!(!takes_file_clipboard(&ready, true, conn_type, false, true, true));
         }
+    }
+}
+
+#[cfg(test)]
+mod record_resume_tests {
+    use super::initial_record_state;
+
+    #[test]
+    fn a_reconnect_keeps_a_running_recording_on() {
+        // A real reconnect (the flag is already set because a display was
+        // shown before): a running recording resumes, a stopped one stays
+        // stopped, whatever the auto-record option is.
+        assert!(initial_record_state(true, true, false));
+        assert!(initial_record_state(true, true, true));
+        assert!(!initial_record_state(true, false, false));
+        assert!(!initial_record_state(true, false, true));
+    }
+
+    #[test]
+    fn auto_record_still_starts_after_a_failed_first_attempt() {
+        // Earlier attempts failed before any display came up, so the flag is
+        // still unset and no previous state was recorded. When a display
+        // finally shows, the auto-record option must still take effect.
+        assert!(initial_record_state(false, false, true));
+        assert!(!initial_record_state(false, false, false));
     }
 }
 
