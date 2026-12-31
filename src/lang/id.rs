@@ -861,6 +861,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "Masukkan detail server dari admin Anda. Jika punya tautan undangan, Anda tidak memerlukan ini."),
         ("nd-hand-server", "Alamat server"),
         ("nd-hand-server-hint", "Server ID. Tambahkan port jika bukan 21116."),
+        ("nd-address-form", "Ini bukan alamat. Gunakan alamat:port, atau [alamat]:port untuk alamat IPv6."),
         ("nd-hand-address-unknown", "NeoDesk tidak dapat menemukan alamat ini. Periksa ejaan dan port-nya."),
         ("nd-hand-key", "Kunci"),
         ("nd-hand-key-hint", "Kunci publik server. NeoDesk memeriksa setiap koneksi dengan kunci ini."),

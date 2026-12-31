@@ -805,6 +805,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "הזן את פרטי השרת שקיבלת ממנהל המערכת. אם יש לך קישור הזמנה, אין צורך בזה."),
         ("nd-hand-server", "כתובת השרת"),
         ("nd-hand-server-hint", "שרת ה-ID. הוסף את הפורט אם הוא לא 21116."),
+        ("nd-address-form", "זו אינה כתובת. יש להשתמש בתבנית כתובת:פתחה, ולכתובת IPv6 בתבנית [כתובת]:פתחה."),
         ("nd-hand-address-unknown", "NeoDesk לא מוצא את הכתובת הזו. בדוק את האיות ואת היציאה."),
         ("nd-hand-key", "מפתח"),
         ("nd-hand-key-hint", "המפתח הציבורי של השרת. NeoDesk בודק מולו כל חיבור."),

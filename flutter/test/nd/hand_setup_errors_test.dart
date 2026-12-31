@@ -40,6 +40,15 @@ void main() {
     expect(handSetupErrorsFrom(['', '', '', '']).isEmpty, isTrue);
   });
 
+  test('a malformed address is told its form', () {
+    useLanguage('de');
+    const form = 'Das ist keine Adresse. Nutze Adresse:Port, bei einer '
+        'IPv6-Adresse [Adresse]:Port.';
+    // The proxy dialog gets the key, Set up by hand its translation
+    expect(addressErrorText('nd-address-form'), form);
+    expect(addressErrorText(form), form);
+  });
+
   test('the proxy dialog says the same', () {
     useLanguage('de');
     expect(addressErrorText(_resolver),

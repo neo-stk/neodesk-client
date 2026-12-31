@@ -31,13 +31,18 @@ class HandSetupErrors {
       idServer == null && key == null && relayServer == null && apiServer == null;
 }
 
+const _addressFormKey = 'nd-address-form';
+
 /// What to show for an address the core checked ([raw], the core's
 /// mainTestIfValidServer answer): nothing when it's fine, the docs' example
-/// server notice as it is, and for the system resolver's own words (in
+/// server notice as it is, the form of an address for one the core found
+/// malformed (its key, or the text of it), and for the system resolver's own words (in
 /// English whatever the app's language) that the address wasn't found.
 String? addressErrorText(String raw) {
   if (raw.isEmpty) return null;
   if (raw == tr(docsExampleServerKey)) return raw;
+  final form = tr(_addressFormKey);
+  if (raw == _addressFormKey || raw == form) return form;
   return tr('nd-hand-address-unknown');
 }
 

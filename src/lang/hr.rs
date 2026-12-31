@@ -805,6 +805,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "Unesite podatke o poslužitelju koje ste dobili od administratora. S poveznicom pozivnice ovo vam ne treba."),
         ("nd-hand-server", "Adresa poslužitelja"),
         ("nd-hand-server-hint", "ID poslužitelj. Dodajte port ako nije 21116."),
+        ("nd-address-form", "Ovo nije adresa. Koristite adresa:port, a za IPv6 adresu [adresa]:port."),
         ("nd-hand-address-unknown", "NeoDesk ne može pronaći ovu adresu. Provjerite pravopis i priključak."),
         ("nd-hand-key", "Ključ"),
         ("nd-hand-key-hint", "Javni ključ poslužitelja. NeoDesk prema njemu provjerava svaku vezu."),

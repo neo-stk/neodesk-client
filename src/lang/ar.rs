@@ -805,6 +805,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "أدخل بيانات الخادم التي أعطاك إياها المسؤول. إذا كان لديك رابط دعوة فلا تحتاج إلى هذا."),
         ("nd-hand-server", "عنوان الخادم"),
         ("nd-hand-server-hint", "خادم المعرّفات. أضف المنفذ إذا لم يكن 21116."),
+        ("nd-address-form", "هذا ليس عنوانًا. استخدم العنوان:المنفذ، أو [العنوان]:المنفذ لعنوان IPv6."),
         ("nd-hand-address-unknown", "لا يجد NeoDesk هذا العنوان. تحقق من كتابته ومن المنفذ."),
         ("nd-hand-key", "المفتاح"),
         ("nd-hand-key-hint", "المفتاح العام للخادم. يتحقق NeoDesk من كل اتصال بواسطته."),

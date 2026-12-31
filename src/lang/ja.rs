@@ -869,6 +869,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "管理者から受け取ったサーバー情報を入力してください。招待リンクがあれば、これは必要ありません。"),
         ("nd-hand-server", "サーバーアドレス"),
         ("nd-hand-server-hint", "認証サーバーのアドレスです。ポートが 21116 以外の場合は、ポートも付けてください。"),
+        ("nd-address-form", "これはアドレスではありません。「アドレス:ポート」、IPv6 アドレスの場合は「[アドレス]:ポート」の形式で入力してください。"),
         ("nd-hand-address-unknown", "NeoDesk はこのアドレスを見つけられません。つづりとポートを確認してください。"),
         ("nd-hand-key", "キー"),
         ("nd-hand-key-hint", "サーバーの公開キーです。NeoDesk はすべての接続をこのキーで確認します。"),

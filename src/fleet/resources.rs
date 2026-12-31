@@ -237,16 +237,13 @@ pub fn proxy_endpoint(address: &str) -> Result<(String, u16), String> {
         .or_else(|| rest.strip_prefix("https://"))
         .unwrap_or(rest)
         .trim_end_matches('/');
-    let (host, port) = if let Some(inner) = rest.strip_prefix('[') {
-        let (host, after) = inner
-            .split_once(']')
-            .ok_or_else(|| format!("\"{address}\" is no proxy address."))?;
-        let port = match after {
-            "" => "",
-            _ => after
-                .strip_prefix(':')
-                .ok_or_else(|| format!("\"{address}\" is no proxy address."))?,
-        };
+    let (host, port) = if rest.starts_with('[') {
+        let (host, port) = crate::common::split_bracketed_address(rest).ok_or_else(|| {
+            format!(
+                "\"{address}\" is no proxy address. Use address:port, or [address]:port \
+                 for an IPv6 address."
+            )
+        })?;
         (host.to_owned(), port)
     } else {
         match rest.rsplit_once(':') {

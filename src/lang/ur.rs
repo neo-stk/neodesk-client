@@ -889,6 +889,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "اپنے ایڈمن سے ملی سرور کی تفصیلات درج کریں۔ دعوتی لنک ہو تو اس کی ضرورت نہیں۔"),
         ("nd-hand-server", "سرور ایڈریس"),
         ("nd-hand-server-hint", "ID سرور۔ اگر پورٹ 21116 نہیں ہے تو پورٹ بھی لکھیں۔"),
+        ("nd-address-form", "یہ کوئی پتا نہیں ہے۔ پتا:پورٹ استعمال کریں، یا IPv6 پتے کے لیے [پتا]:پورٹ۔"),
         ("nd-hand-address-unknown", "NeoDesk یہ ایڈریس نہیں ڈھونڈ پا رہا۔ ہجے اور پورٹ چیک کریں۔"),
         ("nd-hand-key", "کلید"),
         ("nd-hand-key-hint", "سرور کی پبلک کلید۔ NeoDesk ہر کنکشن کو اسی سے جانچتا ہے۔"),

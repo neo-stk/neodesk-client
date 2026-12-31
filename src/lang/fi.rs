@@ -805,6 +805,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "Anna ylläpitäjältäsi saamasi palvelimen tiedot. Kutsulinkin kanssa tätä ei tarvita."),
         ("nd-hand-server", "Palvelimen osoite"),
         ("nd-hand-server-hint", "ID-palvelin. Lisää portti, jos se ei ole 21116."),
+        ("nd-address-form", "Tämä ei ole osoite. Käytä muotoa osoite:portti, IPv6-osoitteelle [osoite]:portti."),
         ("nd-hand-address-unknown", "NeoDesk ei löydä tätä osoitetta. Tarkista kirjoitusasu ja portti."),
         ("nd-hand-key", "Avain"),
         ("nd-hand-key-hint", "Palvelimen julkinen avain. NeoDesk tarkistaa jokaisen yhteyden sitä vasten."),

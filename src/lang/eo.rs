@@ -805,6 +805,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "Enigu la servilajn detalojn, kiujn vi ricevis de via administranto. Kun invita ligilo vi ne bezonas tion."),
         ("nd-hand-server", "Servila adreso"),
         ("nd-hand-server-hint", "La identigila servilo. Aldonu la pordon, se ĝi ne estas 21116."),
+        ("nd-address-form", "Ĉi tio ne estas adreso. Uzu adreso:pordo, aŭ [adreso]:pordo por IPv6-adreso."),
         ("nd-hand-address-unknown", "NeoDesk ne trovas ĉi tiun adreson. Kontrolu la literumon kaj la pordon."),
         ("nd-hand-key", "Ŝlosilo"),
         ("nd-hand-key-hint", "La publika ŝlosilo de la servilo. NeoDesk kontrolas ĉiun konekton per ĝi."),

@@ -805,6 +805,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "Zadejte údaje o serveru od svého správce. S odkazem s pozvánkou to nepotřebujete."),
         ("nd-hand-server", "Adresa serveru"),
         ("nd-hand-server-hint", "ID server. Pokud port není 21116, připojte ho."),
+        ("nd-address-form", "Toto není adresa. Použijte adresa:port, pro adresu IPv6 [adresa]:port."),
         ("nd-hand-address-unknown", "NeoDesk tuto adresu nenašel. Zkontrolujte zápis a port."),
         ("nd-hand-key", "Klíč"),
         ("nd-hand-key-hint", "Veřejný klíč serveru. NeoDesk podle něj ověřuje každé připojení."),
