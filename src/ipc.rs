@@ -441,6 +441,10 @@ pub struct ResourcePolicyToken {
     pub api: String,
     pub device_id: String,
     pub token: String,
+    /// An administrator asks for a fresh proof of the security chip, which the
+    /// root service gives (hbbs_http/attestation.rs)
+    #[serde(default)]
+    pub recheck: bool,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -4487,6 +4491,7 @@ pub(crate) mod device_key_tests {
                 api: api.to_owned(),
                 device_id: device_id.to_owned(),
                 token: "device-token".to_owned(),
+                recheck: false,
             }))
         };
 

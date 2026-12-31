@@ -1580,6 +1580,7 @@ pub fn start_os_service() {
     let (uinput_fallback, mut uinput_changes) = uinput_session::watch_seat();
     start_uinput_service(uinput_changes.clone());
     crate::hbbs_http::resource_policy::start_root_service();
+    crate::hbbs_http::attestation::start_root_service();
     // The root service asks a managing server for work of its own (isolation,
     // lock, fleet tasks) over the root channel, as the Mac's does.
     crate::root_channel::start_root_service();

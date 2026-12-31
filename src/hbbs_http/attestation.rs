@@ -5,7 +5,15 @@
 //! key is machine-scoped, so a signed-in user cannot use it. A process that
 //! is not the privileged service does nothing here.
 //!
-//! The service has its own five-minute poll inside the shared sync loop. On
+//! On Linux and macOS that is the root service with a loop of its own
+//! ([`start_root_service`]), whoever is signed in. It uses the device token
+//! that the session host hands it for the resource rules (resource_policy.rs),
+//! which also brings an administrator's "Check now". The session host itself,
+//! the `--server` process, never asks the chip, not even as root at the login
+//! screen. NeoDesk Headless has only the one server process, which is root, so
+//! there it is the shared sync loop's turn, as on Windows.
+//!
+//! The service has its own five-minute poll inside its loop. On
 //! a poll it decides whether a proof is due — at the service's start, once a
 //! day, or when an administrator asked for one ("Check now"). Whether an
 //! administrator wants one rides on the device-policy answer the app fetches
@@ -38,6 +46,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use hbb_common::tokio;
 use hbb_common::{config::Config, lazy_static, log};
 use serde_json::{json, Value};
 
@@ -122,6 +132,29 @@ pub fn note_recheck(wanted: bool) {
     RECHECK_WANTED.store(wanted, Ordering::Relaxed);
 }
 
+/// In the session host: whether the root service is to be told of a "Check
+/// now".
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn recheck_wanted() -> bool {
+    RECHECK_WANTED.load(Ordering::Relaxed)
+}
+
+/// In the session host: the root service has heard of the "Check now". The
+/// next device policy says so again while the server still waits for a proof.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn recheck_handed_over() {
+    RECHECK_WANTED.store(false, Ordering::Relaxed);
+}
+
+/// In the root service: the session host passes a "Check now" on. It only
+/// brings the next proof forward, to the next poll at the earliest.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn take_recheck(wanted: bool) {
+    if wanted {
+        RECHECK_WANTED.store(true, Ordering::Relaxed);
+    }
+}
+
 /// What a chip probe found.
 enum ChipProbe {
     Have(Box<dyn ChipKey>),
@@ -129,7 +162,7 @@ enum ChipProbe {
     CantSay,
 }
 
-/// The local option that lets a Mac use its Secure Enclave. Off unless it is
+/// The option that lets a Mac use its Secure Enclave. Off unless it is
 /// "Y".
 #[cfg(target_os = "macos")]
 const OPTION_ALLOW_SEP: &str = "allow-sep-attestation";
@@ -158,7 +191,7 @@ fn open_chip() -> ChipProbe {
 
 #[cfg(target_os = "macos")]
 fn open_chip() -> ChipProbe {
-    // Without the option the Enclave and the keychain are not touched at all.
+    // Without the option the Enclave is not touched at all.
     // Read the same store `--option` writes (the service's Config), so the owner
     // can turn it on with `neodesk --option allow-sep-attestation Y`.
     if Config::get_option(OPTION_ALLOW_SEP) != "Y" {
@@ -193,6 +226,10 @@ fn open_chip() -> ChipProbe {
 /// The sync loop's turn. A no-op unless this is the privileged service, the
 /// five-minute poll is due, and a proof is due.
 pub async fn sync() {
+    // The root service asks the chip there (start_root_service)
+    if cfg!(any(target_os = "linux", target_os = "macos")) && !crate::headless::ENABLED {
+        return;
+    }
     if crate::onboard::is_quick_support() || !crate::resource_control::is_elevated() {
         return;
     }
@@ -209,7 +246,56 @@ pub async fn sync() {
         Some(token) => token.to_owned(),
         None => return,
     };
+    prove_if_due(now, &base, &device_id, &token, open_chip).await;
+}
 
+/// Starts the root service's own poll.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn start_root_service() {
+    if !crate::resource_control::is_elevated() {
+        return;
+    }
+    std::thread::spawn(service_loop);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::main(flavor = "current_thread")]
+async fn service_loop() {
+    loop {
+        service_turn(open_chip).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
+/// One turn of the root service. It needs the device token from the session
+/// host, an administrator's word for the server, and the device's key, which
+/// it never makes here.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn service_turn(open_chip: impl FnOnce() -> ChipProbe) {
+    let base = api_base();
+    let device_id = Config::get_id();
+    let stored = enrollment::StoredToken::load();
+    let Some(token) = stored
+        .usable_for(&device_id, &base)
+        .filter(|_| crate::server_rights::granted())
+        .filter(|_| Config::get_existing_key_pair().is_some())
+    else {
+        return;
+    };
+    let now = Instant::now();
+    if GATE.lock().unwrap().poll_due(now) {
+        prove_if_due(now, &base, &device_id, token, open_chip).await;
+    }
+}
+
+/// Touches the chip and reports, if a proof is due.
+async fn prove_if_due(
+    now: Instant,
+    base: &str,
+    device_id: &str,
+    token: &str,
+    open_chip: impl FnOnce() -> ChipProbe,
+) {
     let recheck = RECHECK_WANTED.load(Ordering::Relaxed);
     if !GATE.lock().unwrap().proof_due(now, recheck) {
         return;
@@ -222,7 +308,7 @@ pub async fn sync() {
             if ed25519_pub.is_empty() {
                 return;
             }
-            if prove(&base, &device_id, &token, chip.as_ref(), &ed25519_pub).await {
+            if prove(base, device_id, token, chip.as_ref(), &ed25519_pub).await {
                 RECHECK_WANTED.store(false, Ordering::Relaxed);
                 GATE.lock().unwrap().mark_cycle(now);
             } else {
@@ -230,7 +316,7 @@ pub async fn sync() {
             }
         }
         ChipProbe::SurelyNone => {
-            if report_no_chip(&base, &device_id, &token).await {
+            if report_no_chip(base, device_id, token).await {
                 RECHECK_WANTED.store(false, Ordering::Relaxed);
                 GATE.lock().unwrap().mark_cycle(now);
             } else {
@@ -443,5 +529,67 @@ mod tests {
         // A finished cycle clears the backoff.
         g.mark_cycle(at(t0, 10_000));
         assert!(g.backoff.is_zero() && g.backoff_until.is_none());
+    }
+
+    /// The root service proves the chip by itself, with the token the session
+    /// host handed it, and not before it has that and an administrator's word.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn the_root_service_reports_with_the_token_it_was_handed() {
+        use std::io::{Read, Write};
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let (sent, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let _ = sent.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            }
+        });
+        Config::set_option("api-server".to_owned(), api.clone());
+        Config::set_id("123456789");
+        let _ = Config::get_key_pair();
+        *GATE.lock().unwrap() = Gate::default();
+        RECHECK_WANTED.store(false, Ordering::Relaxed);
+        let not_asked = || -> ChipProbe { panic!("asked the chip") };
+
+        enrollment::clear_token();
+        {
+            let _allowed = crate::server_rights::test_granted(true);
+            service_turn(not_asked).await;
+        }
+        enrollment::store_token("device-token", "123456789", &api);
+        {
+            let _withheld = crate::server_rights::test_granted(false);
+            service_turn(not_asked).await;
+        }
+        assert!(requests.try_recv().is_err());
+
+        let _allowed = crate::server_rights::test_granted(true);
+        service_turn(|| ChipProbe::SurelyNone).await;
+        let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            request.starts_with("POST /api/nd/attestation "),
+            "{request}"
+        );
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer device-token"));
+        // Done for today, until the session host passes a "Check now" on
+        GATE.lock().unwrap().last_poll = None;
+        service_turn(not_asked).await;
+        take_recheck(true);
+        take_recheck(false);
+        GATE.lock().unwrap().last_poll = None;
+        service_turn(|| ChipProbe::SurelyNone).await;
+        assert!(requests.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert!(!recheck_wanted());
+        enrollment::clear_token();
     }
 }

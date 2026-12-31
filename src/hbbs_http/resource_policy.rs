@@ -160,10 +160,12 @@ async fn send_service_token(api: String, device_id: String, token: String) {
     let Ok(mut conn) = ipc::connect_service(1000).await else {
         return;
     };
+    let recheck = super::attestation::recheck_wanted();
     let offer = Data::ResourcePolicyToken(ResourcePolicyToken {
         api,
         device_id,
         token,
+        recheck,
     });
     if conn.send(&offer).await.is_err() {
         return;
@@ -178,6 +180,9 @@ async fn send_service_token(api: String, device_id: String, token: String) {
                 log::warn!(
                     "The root service doesn't read the resource rules with this device token: its server or ID differs"
                 );
+            }
+            if taken && recheck {
+                super::attestation::recheck_handed_over();
             }
             if taken {
                 REFUSED.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -212,6 +217,7 @@ pub(crate) fn take_service_token(offer: ResourcePolicyToken) -> bool {
         *LAST_REPORT.lock().unwrap() = None;
         log::info!("The resource rules are read from {base} with the session host's device token");
     }
+    super::attestation::take_recheck(offer.recheck);
     true
 }
 

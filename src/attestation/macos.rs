@@ -1,82 +1,94 @@
-//! macOS security-chip key in the Secure Enclave via Security.framework
-//! (#1465). The key is a P-256 key that the Enclave makes and never hands out,
-//! so a copied disk cannot answer the server's challenge.
+//! macOS security-chip key in the Secure Enclave (#1465). The key is a P-256
+//! key that the Enclave makes and never hands out, so a copied disk cannot
+//! answer the server's challenge.
 //!
-//! Switched off: the caller opens this only with the local option
+//! The Enclave gives the key out only wrapped: a blob that works in this Mac's
+//! Enclave alone. The service keeps that blob in a file only root can read, and
+//! hands it back for every signature. No keychain is involved, as the one that
+//! takes Enclave keys is closed to a launchd daemon.
+//!
+//! CryptoKit, which does this, is there for Swift only. So a small program in
+//! the app's bundle talks to the Enclave (macos/enclave_key.swift).
+//!
+//! Until somebody has signed in after a start, macOS refuses the key. That is
+//! an error here, so the caller reports nothing and tries again.
+//!
+//! Switched off: the caller opens this only with the option
 //! `allow-sep-attestation` set to `Y`. Until then nothing here runs.
-//!
-//! macOS keeps a permanent Enclave key only in the data protection keychain.
-//! The System keychain is a file-based one and can't hold it, and naming it
-//! (kSecUseKeychain) together with the Enclave's token makes macOS refuse the
-//! call. Apple documents the data protection keychain as out of reach for a
-//! launchd daemon and wants a keychain access group in the program's signature,
-//! so the background service may get an error here. That is "can't say" to the
-//! caller, never "no chip".
 
-use super::{der_to_raw, mac_without_enclave, ChipError, ChipKey};
-use core_foundation::{
-    base::{CFType, TCFType},
-    boolean::CFBoolean,
-    data::CFData,
-    dictionary::CFDictionary,
-    number::CFNumber,
-    string::{CFString, CFStringRef},
+use super::{kept_by_root, mac_without_enclave, ChipError, ChipKey};
+use hbb_common::{
+    base64::{engine::general_purpose::STANDARD, Engine as _},
+    libc,
 };
-use hbb_common::libc;
-use security_framework::{
-    access_control::{ProtectionMode, SecAccessControl},
-    key::{Algorithm, SecKey},
-};
-use security_framework_sys::{
-    access_control::kSecAccessControlPrivateKeyUsage,
-    base::{errSecItemNotFound, errSecSuccess, SecKeyRef},
-    item::{
-        kSecAttrAccessControl, kSecAttrIsPermanent, kSecAttrKeyClass, kSecAttrKeyClassPrivate,
-        kSecAttrKeySizeInBits, kSecAttrKeyType, kSecAttrKeyTypeECSECPrimeRandom, kSecAttrTokenID,
-        kSecAttrTokenIDSecureEnclave, kSecClass, kSecClassKey, kSecPrivateKeyAttrs, kSecReturnRef,
-    },
-    keychain_item::SecItemCopyMatching,
+use std::{
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
-/// The tag the chip key is stored and found under.
-const KEY_TAG: &[u8] = b"sk.neode.attest.p256";
+/// The program next to the service that talks to the Enclave.
+const HELPER: &str = "enclave-key";
+/// How long it may take.
+const HELPER_LIMIT: Duration = Duration::from_secs(30);
 /// An uncompressed P-256 point: 0x04 || X || Y.
 const POINT_LEN: usize = 65;
-
-#[link(name = "Security", kind = "framework")]
-extern "C" {
-    // security-framework-sys doesn't have this one.
-    static kSecAttrApplicationTag: CFStringRef;
-}
+/// r || s
+const SIGNATURE_LEN: usize = 64;
 
 /// The device's chip key in the Secure Enclave.
 pub struct SepChip {
-    key: SecKey,
+    helper: PathBuf,
+    wrapped: Vec<u8>,
     public_sec1: Vec<u8>,
 }
 
 impl SepChip {
     /// Opens the device's chip key, creating it the first time. `None` means
-    /// this Mac surely has no Secure Enclave. An error means the Enclave or
-    /// the keychain can't be used right now, so the caller reports nothing and
-    /// tries again.
+    /// this Mac surely has no Secure Enclave. An error means the Enclave can't
+    /// be used right now, so the caller reports nothing and tries again.
     pub fn open() -> Result<Option<Self>, ChipError> {
         if model().map_or(false, |model| mac_without_enclave(&model)) {
             return Ok(None);
         }
-        // Only "there is no such key" leads to a new one (find_key), so a
-        // keychain that fails for a moment never costs the device its key.
-        let key = match find_key()? {
-            Some(key) => key,
-            None => create_key()?,
-        };
-        let public_sec1 = key
-            .public_key()
-            .and_then(|public| public.external_representation())
-            .map(|point| point.bytes().to_vec())
-            .filter(|point| point.len() == POINT_LEN && point[0] == 4)
-            .ok_or_else(|| ChipError::Unavailable("read the Enclave key's public half".into()))?;
-        Ok(Some(Self { key, public_sec1 }))
+        let helper = std::env::current_exe()
+            .map_err(|e| ChipError::Unavailable(format!("find {HELPER}: {e}")))?
+            .with_file_name(HELPER);
+        Self::load(
+            helper,
+            &crate::platform::macos::attest_key_path(),
+            crate::platform::macos::is_private_to_root,
+        )
+        .map(Some)
+    }
+
+    fn load(
+        helper: PathBuf,
+        file: &Path,
+        trusted: impl Fn(&Path) -> bool,
+    ) -> Result<Self, ChipError> {
+        // Only a missing file leads to a new key. A key that can't be used for
+        // now stays, so the device doesn't lose it to a passing failure.
+        let wrapped = kept_by_root(file, trusted, || {
+            let mut answer = ask(&helper, "create", &[])?;
+            if answer.len() != 2 || answer[0].is_empty() {
+                return Err("create: unexpected answer".to_owned());
+            }
+            Ok(answer.swap_remove(0))
+        })
+        .map_err(ChipError::Unavailable)?;
+        let public_sec1 = ask_one(&helper, "public", &[&wrapped])
+            .and_then(|point| match point.first() {
+                Some(4) if point.len() == POINT_LEN => Ok(point),
+                _ => Err("public: unexpected answer".to_owned()),
+            })
+            .map_err(ChipError::Unavailable)?;
+        Ok(Self {
+            helper,
+            wrapped,
+            public_sec1,
+        })
     }
 }
 
@@ -86,12 +98,12 @@ impl ChipKey for SepChip {
     }
 
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, ChipError> {
-        // The Enclave's API hashes the message itself and answers in DER.
-        let der = self
-            .key
-            .create_signature(Algorithm::ECDSASignatureMessageX962SHA256, message)
-            .map_err(|e| ChipError::Sign(format!("Secure Enclave: {e}")))?;
-        der_to_raw(&der).ok_or_else(|| ChipError::Sign("unexpected signature format".into()))
+        let signature =
+            ask_one(&self.helper, "sign", &[&self.wrapped, message]).map_err(ChipError::Sign)?;
+        if signature.len() != SIGNATURE_LEN {
+            return Err(ChipError::Sign("sign: unexpected answer".into()));
+        }
+        Ok(signature)
     }
 
     fn kind(&self) -> &'static str {
@@ -99,93 +111,68 @@ impl ChipKey for SepChip {
     }
 }
 
-/// One of Security.framework's constant strings.
-fn constant(name: CFStringRef) -> CFString {
-    unsafe { CFString::wrap_under_get_rule(name) }
+fn ask_one(helper: &Path, command: &str, input: &[&[u8]]) -> Result<Vec<u8>, String> {
+    let mut answer = ask(helper, command, input)?;
+    if answer.len() != 1 {
+        return Err(format!("{command}: unexpected answer"));
+    }
+    Ok(answer.remove(0))
 }
 
-/// Finds the chip key. `None` only when the keychain says there is none.
-fn find_key() -> Result<Option<SecKey>, ChipError> {
-    // The Enclave's token in the query also sends it to the data protection
-    // keychain, where the key is.
-    let query: CFDictionary<CFString, CFType> = unsafe {
-        CFDictionary::from_CFType_pairs(&[
-            (constant(kSecClass), constant(kSecClassKey).as_CFType()),
-            (
-                constant(kSecAttrKeyClass),
-                constant(kSecAttrKeyClassPrivate).as_CFType(),
-            ),
-            (
-                constant(kSecAttrKeyType),
-                constant(kSecAttrKeyTypeECSECPrimeRandom).as_CFType(),
-            ),
-            (
-                constant(kSecAttrTokenID),
-                constant(kSecAttrTokenIDSecureEnclave).as_CFType(),
-            ),
-            (
-                constant(kSecAttrApplicationTag),
-                CFData::from_buffer(KEY_TAG).as_CFType(),
-            ),
-            (constant(kSecReturnRef), CFBoolean::true_value().as_CFType()),
-        ])
-    };
-    let mut found = std::ptr::null();
-    let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut found) };
-    if status == errSecItemNotFound {
-        return Ok(None);
+/// Runs the helper and returns the lines of its answer. The wrapped key goes
+/// over the standard input, as anybody can read a command line.
+fn ask(helper: &Path, command: &str, input: &[&[u8]]) -> Result<Vec<Vec<u8>>, String> {
+    let failed = |what: &str| format!("{HELPER} {command}: {what}");
+    let mut child = Command::new(helper)
+        .arg(command)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| failed(&e.to_string()))?;
+    let lines: String = input
+        .iter()
+        .map(|part| STANDARD.encode(part) + "\n")
+        .collect();
+    // A helper that ended early closed its input: what it said is below.
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(lines.as_bytes());
     }
-    if status != errSecSuccess || found.is_null() {
-        return Err(ChipError::Unavailable(format!(
-            "look for the Enclave key: OSStatus {status}"
-        )));
-    }
-    // One match is the default, so this is the key itself, not a list. It is
-    // ours to release.
-    Ok(Some(unsafe {
-        SecKey::wrap_under_create_rule(found as SecKeyRef)
-    }))
-}
-
-/// Has the Enclave make the chip key and the keychain keep it.
-fn create_key() -> Result<SecKey, ChipError> {
-    // Usable by the service before anybody signs in after the first unlock,
-    // on this Mac only, and only for signing.
-    let access = SecAccessControl::create_with_protection(
-        Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly),
-        kSecAccessControlPrivateKeyUsage,
-    )
-    .map_err(|e| ChipError::Unavailable(format!("Enclave key access rules: {e}")))?;
-    let attributes: CFDictionary<CFString, CFType> = unsafe {
-        let private: CFDictionary<CFString, CFType> = CFDictionary::from_CFType_pairs(&[
-            (
-                constant(kSecAttrIsPermanent),
-                CFBoolean::true_value().as_CFType(),
-            ),
-            (
-                constant(kSecAttrApplicationTag),
-                CFData::from_buffer(KEY_TAG).as_CFType(),
-            ),
-            (constant(kSecAttrAccessControl), access.as_CFType()),
-        ]);
-        CFDictionary::from_CFType_pairs(&[
-            (
-                constant(kSecAttrKeyType),
-                constant(kSecAttrKeyTypeECSECPrimeRandom).as_CFType(),
-            ),
-            (
-                constant(kSecAttrKeySizeInBits),
-                CFNumber::from(256i32).as_CFType(),
-            ),
-            (
-                constant(kSecAttrTokenID),
-                constant(kSecAttrTokenIDSecureEnclave).as_CFType(),
-            ),
-            (constant(kSecPrivateKeyAttrs), private.as_CFType()),
-        ])
+    // What goes in and comes out fits into the pipes, so neither side waits
+    // for the other.
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < HELPER_LIMIT => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            other => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failed(
+                    &other
+                        .err()
+                        .map_or("took too long".into(), |e| e.to_string()),
+                ));
+            }
+        }
     };
-    SecKey::generate(attributes.to_untyped())
-        .map_err(|e| ChipError::Unavailable(format!("create the Enclave key: {e}")))
+    let (mut out, mut err) = (String::new(), String::new());
+    if let Some(mut stdout) = child.stdout.take() {
+        stdout
+            .read_to_string(&mut out)
+            .map_err(|e| failed(&e.to_string()))?;
+    }
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut err);
+    }
+    if !status.success() {
+        return Err(failed(&format!("{status}, {}", err.trim())));
+    }
+    out.lines()
+        .map(|line| STANDARD.decode(line).map_err(|e| failed(&e.to_string())))
+        .collect()
 }
 
 /// The Mac's model identifier, such as "MacBookPro18,3".

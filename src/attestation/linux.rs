@@ -3,26 +3,32 @@
 //! libraries.
 //!
 //! The key is a P-256 signing key that the TPM derives from its owner seed
-//! and a fixed template (TPM2_CreatePrimary). The same template gives the same
-//! key at every start, so nothing is stored, neither in the TPM nor on the
-//! disk. Clearing the TPM replaces the seed and with it the key. The private
-//! key never leaves the TPM: a copied disk can't answer the server's
-//! challenge.
+//! and a template (TPM2_CreatePrimary). The same template gives the same key at
+//! every start, so the TPM stores nothing. Clearing the TPM replaces the seed
+//! and with it the key. The private key never leaves the TPM: a copied disk
+//! can't answer the server's challenge.
 //!
-//! The key has no password of its own. Whoever may open the device node (root
-//! and, on many systems, the group tss) can use it.
+//! On many systems the group tss may open the device node as well. So the key
+//! also needs a random secret that the service keeps in a file only root can
+//! read. The secret gives the key its password, and it goes into the template.
+//! The password alone would not do: the TPM leaves it out when it derives the
+//! key, so anybody could have the same key made with a password of their own.
 
-use super::{ChipError, ChipKey};
+use super::{kept_by_root, ChipError, ChipKey};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// The kernel's TPM resource manager. It keeps the keys of every opener apart
 /// and drops ours when the file is closed.
 const DEVICE: &str = "/dev/tpmrm0";
-/// Goes into the key's template, so this key is no other program's.
-const KEY_LABEL: &[u8] = b"sk.neode.attest.p256";
+/// The length of the service's secret.
+const SECRET_LEN: usize = 32;
+/// What the secret is hashed with for each of its two uses.
+const TEMPLATE_LABEL: &[u8] = b"sk.neode.attest.p256 template";
+const PASSWORD_LABEL: &[u8] = b"sk.neode.attest.p256 password";
 /// P-256 coordinates and signature halves are 32 bytes each.
 const COORD_LEN: usize = 32;
 /// The size of a command's and an answer's header: tag, size, code.
@@ -53,6 +59,7 @@ const KEY_ATTRIBUTES: u32 = 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 10 | 1 << 1
 pub struct TpmChip<T = File> {
     tpm: Mutex<T>,
     handle: u32,
+    password: [u8; 32],
     public_sec1: Vec<u8>,
 }
 
@@ -62,12 +69,28 @@ impl TpmChip {
     /// may be one that can't be used right now (busy, no access, locked by an
     /// owner password), so the caller reports nothing and tries again.
     pub fn open() -> Result<Option<Self>, ChipError> {
-        Self::open_at(DEVICE)
+        Self::open_at(
+            DEVICE,
+            &secret_path(),
+            // Some systems have a link at /root
+            |path| {
+                path.canonicalize().map_or(false, |path| {
+                    crate::platform::managed_file::is_private_to_root(&path)
+                })
+            },
+        )
     }
 
-    fn open_at(path: &str) -> Result<Option<Self>, ChipError> {
+    fn open_at(
+        path: &str,
+        secret: &Path,
+        trusted: impl Fn(&Path) -> bool,
+    ) -> Result<Option<Self>, ChipError> {
         match OpenOptions::new().read(true).write(true).open(path) {
-            Ok(device) => Self::load(device).map(Some),
+            Ok(device) => {
+                let secret = read_secret(secret, trusted).map_err(ChipError::Unavailable)?;
+                Self::load(device, &secret).map(Some)
+            }
             Err(e)
                 if e.kind() == ErrorKind::NotFound
                     || e.raw_os_error() == Some(hbb_common::libc::ENODEV) =>
@@ -80,15 +103,18 @@ impl TpmChip {
 }
 
 impl<T: Read + Write> TpmChip<T> {
-    /// Has the TPM derive the key and keeps its handle and public point.
-    fn load(mut tpm: T) -> Result<Self, ChipError> {
-        let answer = run(&mut tpm, &create_primary_command())
+    /// Has the TPM derive the key of `secret` and keeps its handle and public
+    /// point.
+    fn load(mut tpm: T, secret: &[u8; SECRET_LEN]) -> Result<Self, ChipError> {
+        let password = password(secret);
+        let answer = run(&mut tpm, &create_primary_command(secret, &password))
             .map_err(|m| ChipError::Unavailable(format!("create TPM key: {m}")))?;
         let (handle, public_sec1) = read_created_key(&answer)
             .ok_or_else(|| ChipError::Unavailable("create TPM key: unexpected answer".into()))?;
         Ok(Self {
             tpm: Mutex::new(tpm),
             handle,
+            password,
             public_sec1,
         })
     }
@@ -100,7 +126,7 @@ impl<T: Read + Write + Send> ChipKey for TpmChip<T> {
     }
 
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, ChipError> {
-        let command = sign_command(self.handle, &Sha256::digest(message));
+        let command = sign_command(self.handle, &self.password, &Sha256::digest(message));
         let mut tpm = self
             .tpm
             .lock()
@@ -112,6 +138,36 @@ impl<T: Read + Write + Send> ChipKey for TpmChip<T> {
     fn kind(&self) -> &'static str {
         "tpm"
     }
+}
+
+/// The file with the service's secret, in the folder of its config, where the
+/// device's own key is as well.
+fn secret_path() -> PathBuf {
+    let app = hbb_common::config::APP_NAME.read().unwrap().clone();
+    hbb_common::config::Config::path(format!("{app}_attest_secret"))
+}
+
+/// The service's secret. The first call makes it.
+fn read_secret(path: &Path, trusted: impl Fn(&Path) -> bool) -> Result<[u8; SECRET_LEN], String> {
+    use hbb_common::sodiumoxide::randombytes::randombytes;
+    kept_by_root(path, trusted, || Ok(randombytes(SECRET_LEN)))?
+        .try_into()
+        .map_err(|_| format!("{} has a wrong size", path.display()))
+}
+
+fn hash_secret(label: &[u8], secret: &[u8; SECRET_LEN]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(label)
+        .chain_update(secret)
+        .finalize()
+        .into()
+}
+
+/// The key's password. A TPM cuts zeros off the end of one, so there are none.
+fn password(secret: &[u8; SECRET_LEN]) -> [u8; 32] {
+    let mut password = hash_secret(PASSWORD_LABEL, secret);
+    password[31] |= 1;
+    password
 }
 
 /// Sends one command and returns what follows the answer's header, or why
@@ -151,15 +207,15 @@ fn run<T: Read + Write>(tpm: &mut T, command: &[u8]) -> Result<Vec<u8>, String> 
     }
 }
 
-/// A command on one handle, authorized with an empty password.
-fn command(code: u32, handle: u32, parameters: &[u8]) -> Vec<u8> {
-    // TPMS_AUTH_COMMAND: the password session, no nonce, no attributes, an
-    // empty password.
+/// A command on one handle, authorized with the handle's password.
+fn command(code: u32, handle: u32, password: &[u8], parameters: &[u8]) -> Vec<u8> {
+    // TPMS_AUTH_COMMAND: the password session, no nonce, no attributes, the
+    // password.
     let mut auth = Vec::new();
     put_u32(&mut auth, TPM_RS_PW);
     put_sized(&mut auth, &[]);
     auth.push(0);
-    put_sized(&mut auth, &[]);
+    put_sized(&mut auth, password);
 
     let mut body = Vec::new();
     put_u32(&mut body, handle);
@@ -177,7 +233,7 @@ fn command(code: u32, handle: u32, parameters: &[u8]) -> Vec<u8> {
 
 /// TPM2_CreatePrimary of the P-256 signing key under the owner hierarchy.
 /// Any change to this template gives every computer a new chip key.
-fn create_primary_command() -> Vec<u8> {
+fn create_primary_command(secret: &[u8; SECRET_LEN], password: &[u8]) -> Vec<u8> {
     // TPMT_PUBLIC
     let mut template = Vec::new();
     put_u16(&mut template, TPM_ALG_ECC);
@@ -189,12 +245,12 @@ fn create_primary_command() -> Vec<u8> {
     put_u16(&mut template, TPM_ALG_SHA256);
     put_u16(&mut template, TPM_ECC_NIST_P256);
     put_u16(&mut template, TPM_ALG_NULL); // no key derivation
-    put_sized(&mut template, &Sha256::digest(KEY_LABEL)); // unique, x
+    put_sized(&mut template, &hash_secret(TEMPLATE_LABEL, secret)); // unique, x
     put_sized(&mut template, &[0; COORD_LEN]); // unique, y
 
-    // TPMS_SENSITIVE_CREATE: an empty password and no data of ours
+    // TPMS_SENSITIVE_CREATE: the key's password and no data of ours
     let mut sensitive = Vec::new();
-    put_sized(&mut sensitive, &[]);
+    put_sized(&mut sensitive, password);
     put_sized(&mut sensitive, &[]);
 
     let mut parameters = Vec::new();
@@ -202,11 +258,13 @@ fn create_primary_command() -> Vec<u8> {
     put_sized(&mut parameters, &template);
     put_sized(&mut parameters, &[]); // outsideInfo
     put_u32(&mut parameters, 0); // creationPCR: none
-    command(TPM_CC_CREATE_PRIMARY, TPM_RH_OWNER, &parameters)
+
+    // The owner hierarchy itself has no password, unless an owner set one
+    command(TPM_CC_CREATE_PRIMARY, TPM_RH_OWNER, &[], &parameters)
 }
 
 /// TPM2_Sign: ECDSA over a SHA-256 digest.
-fn sign_command(handle: u32, digest: &[u8]) -> Vec<u8> {
+fn sign_command(handle: u32, password: &[u8], digest: &[u8]) -> Vec<u8> {
     let mut parameters = Vec::new();
     put_sized(&mut parameters, digest);
     put_u16(&mut parameters, TPM_ALG_ECDSA);
@@ -215,7 +273,7 @@ fn sign_command(handle: u32, digest: &[u8]) -> Vec<u8> {
     put_u16(&mut parameters, TPM_ST_HASHCHECK);
     put_u32(&mut parameters, TPM_RH_NULL);
     put_sized(&mut parameters, &[]);
-    command(TPM_CC_SIGN, handle, &parameters)
+    command(TPM_CC_SIGN, handle, password, &parameters)
 }
 
 /// The handle and the uncompressed SEC1 point out of TPM2_CreatePrimary's
@@ -312,13 +370,14 @@ mod tests {
     use super::*;
     use hbb_common::base64::{engine::general_purpose::STANDARD, Engine as _};
     use std::os::unix::net::UnixStream;
-    use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
     /// Names the swtpm program for the tests that need a software TPM, for
     /// example NEODESK_TEST_SWTPM=/usr/bin/swtpm. They skip without it.
     const SWTPM: &str = "NEODESK_TEST_SWTPM";
+
+    const SECRET: [u8; SECRET_LEN] = [42; SECRET_LEN];
 
     /// A folder for a software TPM's state, removed at the end.
     struct Folder(PathBuf);
@@ -360,7 +419,7 @@ mod tests {
             Self { process, socket }
         }
 
-        fn chip(&self) -> TpmChip<UnixStream> {
+        fn chip(&self, secret: &[u8; SECRET_LEN]) -> TpmChip<UnixStream> {
             let start = Instant::now();
             let stream = loop {
                 match UnixStream::connect(&self.socket) {
@@ -372,7 +431,7 @@ mod tests {
             stream
                 .set_read_timeout(Some(Duration::from_secs(20)))
                 .unwrap();
-            TpmChip::load(stream).unwrap()
+            TpmChip::load(stream, secret).unwrap()
         }
     }
 
@@ -396,7 +455,7 @@ mod tests {
         let Some(program) = swtpm() else { return };
         let state = Folder::new();
         let tpm = SoftTpm::start(&program, &state.0);
-        let chip = tpm.chip();
+        let chip = tpm.chip(&SECRET);
         let device_key = [7u8; 32];
 
         let binding = build_binding(&chip, "attest0device1", &device_key).unwrap();
@@ -426,25 +485,57 @@ mod tests {
     fn tpm_key_survives_a_restart_and_differs_per_tpm() {
         let Some(program) = swtpm() else { return };
         let (state, other_state) = (Folder::new(), Folder::new());
-        let before = SoftTpm::start(&program, &state.0).chip().public_sec1();
-        let after = SoftTpm::start(&program, &state.0).chip().public_sec1();
+        let before = SoftTpm::start(&program, &state.0)
+            .chip(&SECRET)
+            .public_sec1();
+        let after = SoftTpm::start(&program, &state.0)
+            .chip(&SECRET)
+            .public_sec1();
         let other = SoftTpm::start(&program, &other_state.0)
-            .chip()
+            .chip(&SECRET)
             .public_sec1();
         assert_eq!(before, after);
         assert_ne!(before, other);
     }
 
     #[test]
+    fn the_tpm_without_the_secret_does_not_sign_as_the_device() {
+        let Some(program) = swtpm() else { return };
+        let state = Folder::new();
+        let tpm = SoftTpm::start(&program, &state.0);
+        let mut chip = tpm.chip(&SECRET);
+        let public = chip.public_sec1();
+
+        // Whoever finds the key loaded still needs its password
+        for wrong in [[0; 32], password(&[0; SECRET_LEN])] {
+            let right = std::mem::replace(&mut chip.password, wrong);
+            assert!(chip.sign(b"message").is_err());
+            chip.password = right;
+        }
+        let signature = chip.sign(b"message").unwrap();
+        assert!(verify_sec1(&public, b"message", &signature));
+        drop(chip);
+
+        // Whoever has the TPM make the key anew, with a password they know,
+        // gets another key without the secret
+        let other = tpm.chip(&[0; SECRET_LEN]);
+        assert_ne!(other.public_sec1(), public);
+        let signature = other.sign(b"message").unwrap();
+        assert!(!verify_sec1(&public, b"message", &signature));
+    }
+
+    #[test]
     fn only_a_missing_device_is_surely_no_tpm() {
         let folder = Folder::new();
         let missing = folder.0.join("tpmrm0");
+        let secret = folder.0.join("secret");
         assert!(matches!(
-            TpmChip::open_at(missing.to_str().unwrap()),
+            TpmChip::open_at(missing.to_str().unwrap(), &secret, |_| true),
             Ok(None)
         ));
         // A folder can't be opened for writing, whoever asks
-        assert!(TpmChip::open_at(folder.0.to_str().unwrap()).is_err());
+        assert!(TpmChip::open_at(folder.0.to_str().unwrap(), &secret, |_| true).is_err());
+        assert!(!secret.exists(), "no secret without a TPM");
     }
 
     /// Plays one answer, in pieces of `step` bytes.

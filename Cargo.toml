@@ -181,10 +181,6 @@ objc_id = "0.1"
 piet = "0.6"
 piet-coregraphics = "0.6"
 foreign-types = "0.3"
-# The Secure Enclave key of the device verification (src/attestation/macos.rs).
-# 2.x, because 3.x needs core-foundation 0.10; both are in the lock file anyway.
-security-framework = { version = "2.10", features = ["OSX_10_12"] }
-security-framework-sys = "2.15"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
 tray-icon = { git = "https://github.com/tauri-apps/tray-icon", version = "0.21.3" }
