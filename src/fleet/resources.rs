@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{dns, host, Server};
+use crate::hbbs_http::enrollment;
 
 const STATE_OPTION: &str = "nd-fleet-resources";
 /// How long a removal that failed waits for the next try
@@ -23,11 +24,15 @@ const REMOVAL_RETRY: Duration = Duration::from_secs(600);
 /// How long the server has to be gone, or another one, before what it set up
 /// goes: the settings can name none for a moment while they change
 const GONE_FOR: Duration = Duration::from_secs(60);
+/// How long no list is taken after an uninstall took everything away: the
+/// service still runs until the uninstaller stops it
+const UNINSTALLING_FOR: Duration = Duration::from_secs(300);
 
 lazy_static::lazy_static! {
     static ref APPLY_LOCK: Mutex<()> = Mutex::new(());
     static ref REMOVALS_TRIED: Mutex<Option<Instant>> = Mutex::new(None);
     static ref FORMER_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+    static ref UNINSTALL_BEGAN: Mutex<Option<Instant>> = Mutex::new(None);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -725,6 +730,17 @@ pub fn apply(server: &Server, args: &Value) -> (String, Value) {
             json!({"revision": revision, "items": [], "code": "not_elevated"}),
         );
     }
+    let began = *UNINSTALL_BEGAN
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if is_uninstalling(began, Instant::now()) {
+        // Should the app stay after all, the server sends a deferred list again
+        let revision = args.get("revision").cloned().unwrap_or(Value::Null);
+        return (
+            "deferred".to_owned(),
+            json!({"revision": revision, "items": [], "code": "uninstalling"}),
+        );
+    }
     let saved = load_saved();
     let mut backend = platform_backend();
     let (mut next, status, result) = reconcile(args, &saved, &mut *backend);
@@ -777,7 +793,8 @@ pub fn leave_former_server(now: Option<Server>) {
             // The new server's list may have come meanwhile
             if load_saved().is_of_former(now.as_ref()) {
                 log::info!("The computer left the server that set up its resources");
-                let _ = remove_all_with(&mut *platform_backend());
+                let api = now.map(|_| crate::hbbs_http::resource_policy::api_base());
+                let _ = remove_for_good(&mut *platform_backend(), api.as_deref());
             }
         });
     if let Err(err) = spawned {
@@ -792,7 +809,28 @@ pub fn remove_all() -> Result<bool, String> {
     if !host::is_elevated() {
         return Err("only the NeoDesk service can remove them".to_owned());
     }
-    remove_all_with(&mut *platform_backend())
+    *UNINSTALL_BEGAN
+        .lock()
+        .unwrap_or_else(|err| err.into_inner()) = Some(Instant::now());
+    remove_for_good(&mut *platform_backend(), None)
+}
+
+fn is_uninstalling(began: Option<Instant>, now: Instant) -> bool {
+    began.map_or(false, |at| now.duration_since(at) < UNINSTALLING_FOR)
+}
+
+/// Called while APPLY_LOCK is held. Takes everything away and forgets the
+/// device token with it: the server sends its list again to a device that
+/// asks for a new one, and else takes it for set up when the computer comes
+/// back with its settings. The token of the server at `api`, which the
+/// computer is on now, stays.
+fn remove_for_good(backend: &mut dyn Backend, api: Option<&str>) -> Result<bool, String> {
+    let removed = remove_all_with(backend);
+    let is_of_now = api.map_or(false, |api| enrollment::StoredToken::load().api == api);
+    if removed != Ok(false) && !is_of_now {
+        enrollment::clear_token();
+    }
+    removed
 }
 
 /// Called while APPLY_LOCK is held. What fails stays on record as a failed
@@ -2065,6 +2103,52 @@ mod tests {
         assert!(fake.calls.is_empty());
         assert_eq!(remove_all_with(&mut fake), Ok(false));
         assert!(fake.calls.is_empty());
+    }
+
+    #[test]
+    fn removing_everything_forgets_the_token_of_the_server_it_was_for() {
+        let _token = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _lock = APPLY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let (old, new) = ("https://a.example", "https://b.example");
+        let token = || enrollment::StoredToken::load().token;
+        let mut fake = machine();
+
+        // An uninstall, and a computer that is on no server any more
+        store_saved(&set_up_by("a", &mut fake));
+        enrollment::store_token("of a", "123456789", old);
+        assert_eq!(remove_for_good(&mut fake, None), Ok(true));
+        assert_eq!(token(), "");
+
+        // Also when something stays: the server has to send its list again
+        store_saved(&set_up_by("a", &mut fake));
+        enrollment::store_token("of a", "123456789", old);
+        fake.fail_remove = vec![1];
+        assert!(remove_for_good(&mut fake, None).is_err());
+        assert_eq!(token(), "");
+        fake.fail_remove.clear();
+        assert_eq!(remove_for_good(&mut fake, None), Ok(true));
+
+        // A move: the former server's token goes, the new one's stays
+        for (api, left) in [(old, ""), (new, "a token")] {
+            store_saved(&set_up_by("a", &mut fake));
+            enrollment::store_token("a token", "123456789", api);
+            assert_eq!(remove_for_good(&mut fake, Some(new)), Ok(true));
+            assert_eq!(token(), left, "{api}");
+        }
+
+        // Nothing was set up: nothing to send again
+        assert_eq!(remove_for_good(&mut fake, None), Ok(false));
+        assert_eq!(token(), "a token");
+        enrollment::clear_token();
+    }
+
+    #[test]
+    fn a_service_about_to_be_uninstalled_takes_no_list() {
+        let start = Instant::now();
+        assert!(!is_uninstalling(None, start));
+        assert!(is_uninstalling(Some(start), start + Duration::from_secs(5)));
+        assert!(!is_uninstalling(Some(start), start + UNINSTALLING_FOR));
     }
 
     #[test]
