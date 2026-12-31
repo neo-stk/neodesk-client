@@ -176,6 +176,10 @@ async fn start_hbbs_sync_async() {
     // The kept Data protection policies hold offline and across a restart until
     // the first fetch of this run replaces them (#1464).
     crate::hbbs_http::data_protection::load_kept();
+    // This --server process owns the event queue unless it is a unix session
+    // deferring to a root service; mark it before any transfer so the gate
+    // queues straight without racing the first fetch tick (#1464).
+    crate::hbbs_http::data_protection::mark_owner_process();
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     tokio::spawn(async {
         let mut tick = tokio::time::interval(TIME_CONN);

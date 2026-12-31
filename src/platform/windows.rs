@@ -6775,6 +6775,51 @@ pub(crate) fn admins_file_text(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
+/// Reads the Data protection kept copy at `path`, telling apart a copy that is
+/// not there yet from one that is but can't be trusted (#1464). `Ok(None)` means
+/// no copy yet (absent); `Ok(Some(text))` a copy only the system and
+/// administrators can change (owner checked, no link); `Err` a copy that is
+/// there but a link, writable by someone else, or unreadable — the caller keeps
+/// the last rules and reports it, never reads it as "no rules".
+pub(crate) fn read_managed(path: &Path) -> Result<Option<String>, String> {
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("can't be read: {err}")),
+        Ok(meta) if !meta.file_type().is_file() => return Err("not a plain file".to_owned()),
+        Ok(_) => {}
+    }
+    let parent = path.parent().ok_or_else(|| "has no folder".to_owned())?;
+    admins_alone(parent)
+        .and_then(|()| admins_alone(path))
+        .map_err(|err| err.to_string())?;
+    fs::read_to_string(path).map(Some).map_err(|err| format!("can't be read: {err}"))
+}
+
+#[cfg(test)]
+mod data_protection_kept_tests {
+    use super::*;
+
+    /// #1464: the kept copy is read only from a place a person without
+    /// administrator rights can't change, and a copy that is not there yet is
+    /// told apart from one that is but can't be trusted.
+    #[test]
+    fn read_managed_refuses_an_untrusted_copy_and_tells_absent() {
+        let dir = std::env::temp_dir().join(format!("nd-dlp-{}", hbb_common::rand::random::<u32>()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("neodesk-dataprotection.json");
+        // Nothing kept yet: absent, not an error.
+        assert!(matches!(read_managed(&path), Ok(None)), "no copy yet is absent");
+        // A copy in the per-user temp folder, which a standard user can change:
+        // refused, so it is never read as "no rules".
+        fs::write(&path, "[]").unwrap();
+        assert!(
+            read_managed(&path).is_err(),
+            "a copy in a folder a person can change must not be trusted"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 /// Whether `object` is no link and only the system, administrators and
 /// TrustedInstaller can change it; the error says why not.
 pub(crate) fn admins_alone(object: &Path) -> ResultType<()> {

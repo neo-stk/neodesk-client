@@ -327,11 +327,12 @@ static KEPT_DAMAGE_REPORTED: Mutex<bool> = Mutex::new(false);
 /// reported and the cache keeps whatever it already holds, never read as "no
 /// rules".
 pub fn load_kept() {
-    // On a system with a root service the copy is shared and root-owned, so the
-    // session reads it with the owner-and-mode check (a person without
-    // administrator rights can neither drop the rules nor swap in weaker ones).
-    // Everywhere else one process owns it in its own profile.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    // Where an elevated service keeps the copy (a root service on Linux and
+    // macOS, or the SYSTEM host process on an installed Windows app) it is read
+    // with the owner-and-mode check, so a person without administrator rights
+    // can neither drop the rules nor swap in weaker ones. Everywhere else one
+    // process owns it in its own profile.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     let outcome = if dataprotection::kept_is_managed() {
         match dataprotection::read_managed_kept() {
             Ok(Some(text)) => kept_outcome(Ok(text)),
@@ -341,7 +342,7 @@ pub fn load_kept() {
     } else {
         kept_outcome(std::fs::read_to_string(dataprotection::kept_path()))
     };
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     let outcome = kept_outcome(std::fs::read_to_string(dataprotection::kept_path()));
     match outcome {
         KeptOutcome::Load(answer) => match dataprotection::parse(&answer) {
@@ -416,12 +417,27 @@ pub async fn sync() {
         return;
     }
     // No root service here: Headless (which runs as the service), an app that
-    // isn't installed, or Windows. This process keeps and sends, so the gate in
-    // it queues straight. An app that isn't installed keeps the copy in the
+    // isn't installed, or an installed Windows app (whose host process is
+    // SYSTEM, started by the service). This process keeps and sends, so the gate
+    // in it queues straight. An app that isn't installed keeps the copy in the
     // person's own profile, so it reports the file rules "part", not "all".
     IS_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
     load_queue();
     run_tick(own_fetch_applies(), true).await;
+}
+
+/// Marks this process as the owner of the event queue — it keeps and sends
+/// events itself, so the gate in it queues straight rather than handing them to
+/// a root service over IPC. True for Headless, an app that isn't installed, and
+/// an installed Windows app (the SYSTEM host process does the fetch); false for
+/// a unix session process that defers to its root service. Set at startup so
+/// the gate never races the first fetch tick (the sync loop also sets it).
+pub fn mark_owner_process() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if super::resource_policy::uses_root_service() {
+        return;
+    }
+    IS_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// How thoroughly this computer holds the file rules, for the per-type report:
@@ -435,16 +451,20 @@ enum Applies {
 }
 
 /// Whether an own fetch in this process is out of the person's reach. Headless
-/// runs as the service; an app that isn't installed runs as the person, who
-/// could change or delete the kept copy — reported as "part". (Windows and the
-/// not-installed desktop keep the copy in the person's profile; verified on the
-/// runners.)
+/// runs as the service, and an installed Windows app's host process runs as
+/// SYSTEM and keeps the copy under ProgramData where a person without
+/// administrator rights can't change it — both "all". An app that isn't
+/// installed runs as the person, who could change or delete the kept copy in
+/// their own profile — "part".
 fn own_fetch_applies() -> Applies {
     if crate::headless::ENABLED {
-        Applies::Fully
-    } else {
-        Applies::Partly
+        return Applies::Fully;
     }
+    #[cfg(target_os = "windows")]
+    if crate::dataprotection::kept_is_managed() {
+        return Applies::Fully;
+    }
+    Applies::Partly
 }
 
 /// One turn of the fetch: read the policies, keep them, apply them, report which
