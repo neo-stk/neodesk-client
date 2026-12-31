@@ -805,6 +805,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "Ange serveruppgifterna från din administratör. Med en inbjudningslänk behövs inte det här."),
         ("nd-hand-server", "Serveradress"),
         ("nd-hand-server-hint", "ID-servern. Lägg till porten om den inte är 21116."),
+        ("nd-address-form", "Det här är ingen adress. Använd adress:port, eller [adress]:port för en IPv6-adress."),
         ("nd-hand-address-unknown", "NeoDesk hittar inte den här adressen. Kontrollera stavningen och porten."),
         ("nd-hand-key", "Nyckel"),
         ("nd-hand-key-hint", "Serverns publika nyckel. NeoDesk kontrollerar varje anslutning mot den."),

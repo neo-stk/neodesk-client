@@ -805,6 +805,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "Inserta sos datos de su serbidore chi t'at dadu s'amministradore tuo. Cun unu ligàmene de cumbidu non ti serbit."),
         ("nd-hand-server", "Indiritzu de su serbidore"),
         ("nd-hand-server-hint", "Su serbidore ID. Annanghe sa ghenna si no est 21116."),
+        ("nd-address-form", "Custu no est un'indiritzu. Imprea indiritzu:porta, o [indiritzu]:porta pro un'indiritzu IPv6."),
         ("nd-hand-address-unknown", "NeoDesk no agatat custu indiritzu. Controlla comente est iscritu e sa porta."),
         ("nd-hand-key", "Crae"),
         ("nd-hand-key-hint", "Sa crae pùblica de su serbidore. NeoDesk la impreat pro controllare ogni connessione."),

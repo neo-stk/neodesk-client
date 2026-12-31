@@ -412,6 +412,20 @@ pub fn get_options() -> String {
 
 #[inline]
 pub fn test_if_valid_server(host: String, test_with_proxy: bool) -> String {
+    let address = host
+        .strip_prefix("http://")
+        .or_else(|| host.strip_prefix("https://"))
+        .unwrap_or(&host)
+        .trim_end_matches('/');
+    if address.starts_with('[') && crate::common::split_bracketed_address(address).is_none() {
+        let key = crate::common::ADDRESS_FORM_KEY;
+        // The Flutter app translates it itself, in the language it runs in
+        return if cfg!(feature = "flutter") {
+            key.to_owned()
+        } else {
+            crate::lang::translate(key.to_owned())
+        };
+    }
     hbb_common::socket_client::test_if_valid_server(&host, test_with_proxy)
 }
 
@@ -1995,6 +2009,19 @@ pub fn is_remote_modify_enabled_by_control_permissions() -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bracketed_address_needs_a_colon_before_its_port() {
+        let check = |address: &str| super::test_if_valid_server(address.to_owned(), false);
+        let form = crate::lang::translate(crate::common::ADDRESS_FORM_KEY.to_owned());
+        assert_eq!(check("[fd00::1]3128"), form);
+        assert_eq!(check("http://[fd00::1]3128/"), form);
+        for valid in ["[fd00::1]:3128", "1.2.3.4:3128", "127.0.0.1:443", "localhost:443"] {
+            assert_eq!(check(valid), "", "{valid}");
+        }
+        // Without brackets the last part is read as the port, as before
+        assert_ne!(check("fd00::1"), form);
+    }
+
     use super::{
         online_status_reason_for, trim_video_save_directory,
         validate_windows_service_video_save_directory,

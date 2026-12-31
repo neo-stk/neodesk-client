@@ -869,6 +869,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "Inseriu les dades del servidor que us ha donat el vostre administrador. Amb un enllaç d'invitació no cal."),
         ("nd-hand-server", "Adreça del servidor"),
         ("nd-hand-server-hint", "El servidor d'ID. Afegiu-hi el port si no és el 21116."),
+        ("nd-address-form", "Això no és una adreça. Feu servir adreça:port, o [adreça]:port per a una adreça IPv6."),
         ("nd-hand-address-unknown", "NeoDesk no troba aquesta adreça. Comproveu com està escrita i el port."),
         ("nd-hand-key", "Clau"),
         ("nd-hand-key-hint", "La clau pública del servidor. NeoDesk hi comprova cada connexió."),

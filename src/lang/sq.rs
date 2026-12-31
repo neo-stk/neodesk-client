@@ -805,6 +805,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "Vendosni të dhënat e serverit nga administratori juaj. Me një link ftese nuk ju duhet kjo."),
         ("nd-hand-server", "Adresa e serverit"),
         ("nd-hand-server-hint", "Serveri i ID-ve. Shtoni portin nëse nuk është 21116."),
+        ("nd-address-form", "Kjo nuk është adresë. Përdorni adresë:portë, ose [adresë]:portë për një adresë IPv6."),
         ("nd-hand-address-unknown", "NeoDesk nuk e gjen këtë adresë. Kontrollo drejtshkrimin dhe portën."),
         ("nd-hand-key", "Çelësi"),
         ("nd-hand-key-hint", "Çelësi publik i serverit. NeoDesk kontrollon çdo lidhje me të."),

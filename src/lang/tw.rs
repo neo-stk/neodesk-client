@@ -805,6 +805,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "輸入管理員提供的伺服器資訊。如果您有邀請連結，就不需要這麼做。"),
         ("nd-hand-server", "伺服器位址"),
         ("nd-hand-server-hint", "ID 伺服器。連接埠不是 21116 時，在位址後加上連接埠。"),
+        ("nd-address-form", "這不是有效的位址。請使用「位址:連接埠」，IPv6 位址請使用「[位址]:連接埠」。"),
         ("nd-hand-address-unknown", "NeoDesk 找不到這個位址。請檢查拼寫和連接埠。"),
         ("nd-hand-key", "金鑰"),
         ("nd-hand-key-hint", "伺服器的公開金鑰。NeoDesk 會用它檢查每一個連線。"),

@@ -805,6 +805,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-hand-text", "अपने एडमिन से मिली सर्वर जानकारी दर्ज करें। आमंत्रण लिंक हो तो इसकी ज़रूरत नहीं है।"),
         ("nd-hand-server", "सर्वर पता"),
         ("nd-hand-server-hint", "ID सर्वर। अगर पोर्ट 21116 नहीं है, तो पोर्ट भी जोड़ें।"),
+        ("nd-address-form", "यह कोई पता नहीं है। पता:पोर्ट लिखें, या IPv6 पते के लिए [पता]:पोर्ट।"),
         ("nd-hand-address-unknown", "NeoDesk यह पता नहीं ढूंढ पा रहा है। वर्तनी और पोर्ट जांचें।"),
         ("nd-hand-key", "कुंजी"),
         ("nd-hand-key-hint", "सर्वर की सार्वजनिक कुंजी। NeoDesk हर कनेक्शन को इससे जांचता है।"),

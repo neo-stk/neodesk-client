@@ -3956,6 +3956,20 @@ pub fn is_valid_untrusted_peer_id(id: &str) -> bool {
         })
 }
 
+/// Says which form an address has, shown under a bracketed one that lacks it.
+pub const ADDRESS_FORM_KEY: &str = "nd-address-form";
+
+/// Host and port of an address that starts with a bracket: "[host]" or
+/// "[host]:port", the port empty when there is none. None for anything else,
+/// such as "[fd00::1]3128".
+pub fn split_bracketed_address(address: &str) -> Option<(&str, &str)> {
+    let (host, after) = address.strip_prefix('[')?.split_once(']')?;
+    if after.is_empty() {
+        return Some((host, ""));
+    }
+    after.strip_prefix(':').map(|port| (host, port))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
