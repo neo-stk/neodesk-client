@@ -446,7 +446,7 @@ pub struct ResourcePolicyToken {
     #[serde(default)]
     pub recheck: bool,
     /// The device registered anew with the ID server, which wants a fresh
-    /// proof then as well
+    /// proof then as well, or the heartbeat's answer asks for one
     #[serde(default)]
     pub registered: bool,
 }

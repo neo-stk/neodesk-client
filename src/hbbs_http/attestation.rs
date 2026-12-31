@@ -27,10 +27,11 @@
 //! brings the next poll forward to within 20 seconds, at random, so that the
 //! devices of a restarted server don't all come at once. The poll asks the
 //! server as always, so a registration it doesn't count as new costs one
-//! question and no use of the chip. On Linux and macOS the session host notices
-//! the registration and tells the root service with the device token. A device
-//! that moved to another server, or has another ID or key, starts anew: the
-//! proof of before was for another one.
+//! question and no use of the chip. While an administrator waits for a proof,
+//! the heartbeat's answers do the same ([`note_heartbeat_answer`]). On Linux
+//! and macOS the session host notices both and tells the root service with the
+//! device token. A device that moved to another server, or has another ID or
+//! key, starts anew: the proof of before was for another one.
 //!
 //! The chip probe has three outcomes: a chip, surely none (no chip in the
 //! system), and can't say (a busy or broken chip, or a Mac without the option). Only "surely none" sends a
@@ -50,6 +51,7 @@
 //! chip only vouches for it, and the device key goes into every proof.
 
 use std::{
+    collections::HashMap,
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
@@ -218,7 +220,7 @@ pub(crate) fn take_recheck(wanted: bool) {
 }
 
 /// In the session host on Linux and macOS: the root service has not heard yet
-/// that the device registered anew.
+/// that the device registered anew, or that the server asks for a proof now.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 
@@ -232,6 +234,16 @@ pub(crate) fn note_registered() {
         return;
     }
     poll_soon();
+}
+
+/// The plain fields of a heartbeat's answer: with `prove_now` an administrator
+/// waits for a proof. Every answer says so until the server has one. Anybody on
+/// the way could add the field to an answer over HTTP, but it only makes the
+/// service ask the server, whose answer to that is signed.
+pub(crate) fn note_heartbeat_answer(fields: &HashMap<String, Value>) {
+    if fields.get("prove_now") == Some(&Value::Bool(true)) {
+        note_registered();
+    }
 }
 
 /// In the service: brings the next poll forward.
@@ -993,5 +1005,56 @@ mod tests {
         service_turn(|| ChipProbe::SurelyNone).await;
         assert_eq!(server.requests(), [CHECK, REPORT]);
         enrollment::clear_token();
+    }
+
+    /// Only `prove_now: true` counts, and on Linux and macOS it waits for the
+    /// session host to pass it on.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_heartbeat_asks_for_a_proof() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        forget_registration();
+        let heartbeat = |answer: Value| {
+            note_heartbeat_answer(&serde_json::from_value(answer).unwrap());
+            take_registration()
+        };
+        assert!(!heartbeat(json!({ "sysinfo": true })));
+        assert!(!heartbeat(json!({ "prove_now": false })));
+        assert!(!heartbeat(json!({ "prove_now": "true" })));
+        assert!(heartbeat(json!({ "prove_now": true })));
+        assert!(!polls_soon(), "the session host has no poll of its own");
+    }
+
+    /// The server repeats `prove_now` with every heartbeat, here every 15
+    /// seconds, until it has the proof.
+    #[test]
+    fn a_repeated_prove_now_neither_puts_the_poll_off_nor_ends_a_backoff() {
+        let t0 = Instant::now();
+        let polls = |prove_now: bool, delay: u64, fails: bool| {
+            let mut g = Gate::default();
+            assert!(g.poll_due(t0));
+            g.mark_cycle(t0);
+            let mut polls = Vec::new();
+            for second in 100..1000 {
+                let now = at(t0, second);
+                if prove_now && second % 15 == 10 {
+                    g.registered(now, Duration::from_secs(delay));
+                }
+                if g.poll_due(now) {
+                    polls.push(second);
+                    if fails {
+                        g.fail(now);
+                    }
+                }
+            }
+            polls
+        };
+        // Without it every five minutes
+        assert_eq!(polls(false, 0, false), [300, 600, 900]);
+        // With it within 20 seconds, however often it is repeated
+        assert_eq!(polls(true, 0, false)[0], 100);
+        assert_eq!(polls(true, 20, false)[0], 120);
+        // After a failed proof the backoff counts, 5 and then 10 minutes
+        assert_eq!(polls(true, 0, true), [100, 400]);
     }
 }
