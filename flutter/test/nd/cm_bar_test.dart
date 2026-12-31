@@ -25,6 +25,8 @@ import 'package:flutter_hbb/desktop/pages/server_page.dart'
         cmBarClient,
         cmBarOrganization,
         cmBarPeople,
+        cmBarRingingCall,
+        cmBarVoiceCallText,
         cmTabLabel;
 import 'package:flutter_hbb/models/cm_file_model.dart';
 import 'package:flutter_hbb/models/file_model.dart' show JobState;
@@ -51,12 +53,14 @@ Client _client(int id, String name, String peerId,
     String namedVia = '',
     String? company,
     bool file = false,
-    bool disconnected = false}) {
+    bool disconnected = false,
+    bool incomingVoiceCall = false}) {
   final c = Client(id, authorized, file, false, name, peerId, true, true, true);
   c.vouched = vouched;
   c.namedVia = namedVia;
   c.company = company;
   c.disconnected = disconnected;
+  c.incomingVoiceCall = incomingVoiceCall;
   return c;
 }
 
@@ -88,17 +92,24 @@ Widget _bar(List<Client> clients, VoidCallback expand,
     Widget? panel,
     bool files = false}) {
   final people = cmBarPeople(clients, quickSupport: quickSupport);
+  // As server_page.dart's bar: a ringing voice call surfaces Accept and
+  // Dismiss on the folded bar
+  final ringing = cmBarRingingCall(clients);
   return CmBarWindow(
     bar: CmSessionBar(
-      // As server_page.dart's bar
-      text: cmBarText(people,
-          recorded: clients.any((c) => cmActive(c) && c.recorded)),
+      text: ringing != null
+          ? cmBarVoiceCallText(
+              cmBarPeople([ringing], quickSupport: quickSupport))
+          : cmBarText(people,
+              recorded: clients.any((c) => cmActive(c) && c.recorded)),
       onChat: () => calls?.add('chat'),
       onFiles: files ? () => calls?.add('files') : null,
       filesLabel: files ? tr('nd-qs-files-count', [2]) : null,
       filesOpen: panel != null,
       onStop: () => calls?.add('stop'),
       onExpand: expand,
+      onAcceptCall: ringing == null ? null : () => calls?.add('accept'),
+      onDismissCall: ringing == null ? null : () => calls?.add('dismiss'),
     ),
     panel: panel,
   );
@@ -464,6 +475,52 @@ void main() {
     useLanguage('de');
     expect(cmBarText(['Mara']).sentence, 'Mara sieht und steuert deinen Computer');
     useLanguage('en');
+  });
+
+  // A voice call ringing on the controlled side can only be answered from
+  // the card today: folded, the bar shows no call controls and the person
+  // can miss it. Folded + ringing must offer Accept and Dismiss, the same
+  // accept and decline the card does.
+  testWidgets('a ringing voice call shows Accept and Dismiss on the folded bar',
+      (tester) async {
+    useLanguage('en');
+    final calls = <String>[];
+    final ringing = _client(1, 'Mara Jensen', 'neodesk-web-mwwuezpy',
+        vouched: true, incomingVoiceCall: true);
+    await pumpScreen(tester, _bar([ringing], () {}, calls: calls),
+        size: cmBarSize);
+    await tester.pump();
+    expect(cmBarRingingCall([ringing])?.id, 1);
+    // The bar names the caller and the call, not the viewing session, so
+    // Accept can't be taken for allowing control, and who is connected stays
+    // visible while it rings. The name is bold as in the viewing sentence.
+    expect(find.text('Mara Jensen: Voice call', findRichText: true),
+        findsOneWidget);
+    expect(find.text(viewing, findRichText: true), findsNothing);
+    final text = cmBarVoiceCallText(['Mara Jensen']);
+    expect(text.sentence, 'Mara Jensen: Voice call');
+    expect(text.name, 'Mara Jensen', reason: 'the name is the bold part');
+    // No name the rules let the bar show: "Voice call" alone, no prefix
+    expect(cmBarVoiceCallText([]).sentence, 'Voice call');
+    expect(cmBarVoiceCallText([]).name, '');
+    expect(find.text(translate('Accept')), findsOneWidget);
+    expect(find.text(translate('Dismiss')), findsOneWidget);
+    // The Accept button says what accepting does
+    expect(
+        find.byTooltip(translate('android_new_voice_call_tip')), findsOneWidget);
+    await tester.tap(find.text(translate('Accept')));
+    await tester.tap(find.text(translate('Dismiss')));
+    expect(calls, ['accept', 'dismiss']);
+
+    // No call ringing: the folded bar keeps the viewing sentence, no call
+    // controls
+    await pumpScreen(tester, _bar([_mara], () {}), size: cmBarSize);
+    await tester.pump();
+    expect(cmBarRingingCall([_mara]), isNull);
+    expect(find.text(viewing, findRichText: true), findsOneWidget);
+    expect(find.textContaining('Voice call', findRichText: true), findsNothing);
+    expect(find.text(translate('Accept')), findsNothing);
+    expect(find.text(translate('Dismiss')), findsNothing);
   });
 
   // The bar said "is viewing and controlling your computer" for any
