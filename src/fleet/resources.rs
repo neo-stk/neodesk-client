@@ -18,12 +18,12 @@ use serde_json::{json, Value};
 use super::{dns, host};
 
 const STATE_OPTION: &str = "nd-fleet-resources";
-/// How long a removal of the DNS servers that failed waits for the next try
-const DNS_RETRY: Duration = Duration::from_secs(600);
+/// How long a removal that failed waits for the next try
+const REMOVAL_RETRY: Duration = Duration::from_secs(600);
 
 lazy_static::lazy_static! {
     static ref APPLY_LOCK: Mutex<()> = Mutex::new(());
-    static ref DNS_TRIED: Mutex<Option<Instant>> = Mutex::new(None);
+    static ref REMOVALS_TRIED: Mutex<Option<Instant>> = Mutex::new(None);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +77,9 @@ pub struct Applied {
     /// Platform detail, such as the drive letter a network drive got
     #[serde(default)]
     pub handle: String,
+    /// The list no longer has it, but taking it away failed
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removal_failed: bool,
 }
 
 impl Applied {
@@ -85,6 +88,15 @@ impl Applied {
             && self.kind == resource.kind.name()
             && self.name == resource.name
             && self.address == resource.address
+    }
+
+    /// Whether taking one away takes the other away too, such as two network
+    /// drives with one letter. A computer has one proxy and one DNS setting.
+    fn same_place(&self, other: &Applied) -> bool {
+        self.kind == other.kind
+            && (self.kind == Kind::Proxy.name()
+                || self.kind == Kind::Dns.name()
+                || self.handle.to_lowercase() == other.handle.to_lowercase())
     }
 }
 
@@ -103,6 +115,27 @@ pub struct Saved {
 impl Saved {
     fn has_dns_items(&self) -> bool {
         self.applied.iter().any(|a| a.kind == Kind::Dns.name())
+    }
+
+    /// Whether the computer's own DNS servers still have to be put back
+    fn dns_pending(&self) -> bool {
+        self.dns.is_some() && !self.has_dns_items()
+    }
+
+    /// The failed removals to try again. One whose place a listed resource has
+    /// by now waits for the next list, which sets that resource up again.
+    fn pending_removals(&self) -> Vec<Applied> {
+        self.applied
+            .iter()
+            .filter(|a| a.removal_failed)
+            .filter(|a| {
+                !self
+                    .applied
+                    .iter()
+                    .any(|other| !other.removal_failed && other.same_place(a))
+            })
+            .cloned()
+            .collect()
     }
 }
 
@@ -350,8 +383,11 @@ pub fn reconcile(args: &Value, saved: &Saved, backend: &mut dyn Backend) -> (Sav
             Ok(()) => removed.push(item(applied.id, "ok", "Removed.")),
             Err(message) => {
                 removed.push(item(applied.id, "error", message));
-                // Tried again with the next revision
-                kept.push(applied.clone());
+                // retry_removals and the next revision try again
+                kept.push(Applied {
+                    removal_failed: true,
+                    ..applied.clone()
+                });
             }
         }
     }
@@ -374,7 +410,7 @@ pub fn reconcile(args: &Value, saved: &Saved, backend: &mut dyn Backend) -> (Sav
                     dns_before = None;
                     removed.push(item(0, "ok", "DNS servers reset."));
                 }
-                // retry_dns tries again
+                // retry_removals tries again
                 Err(message) => removed.push(item(0, "error", message)),
             }
         } else if let Some(handle) = old_dns {
@@ -387,7 +423,10 @@ pub fn reconcile(args: &Value, saved: &Saved, backend: &mut dyn Backend) -> (Sav
                             .applied
                             .iter()
                             .filter(|a| a.kind == Kind::Dns.name())
-                            .cloned(),
+                            .map(|a| Applied {
+                                removal_failed: true,
+                                ..a.clone()
+                            }),
                     );
                 }
             }
@@ -444,6 +483,7 @@ pub fn reconcile(args: &Value, saved: &Saved, backend: &mut dyn Backend) -> (Sav
                         .filter(|a| a.kind == Kind::Dns.name())
                         .map(|a| Applied {
                             handle: handle.clone(),
+                            removal_failed: false,
                             ..a.clone()
                         }),
                 );
@@ -477,7 +517,10 @@ pub fn reconcile(args: &Value, saved: &Saved, backend: &mut dyn Backend) -> (Sav
                 items.push(item(resource.id, "error", message));
                 if let Some(previous) = previous {
                     // It was there before; it may still be
-                    applied_now.push(previous.clone());
+                    applied_now.push(Applied {
+                        removal_failed: false,
+                        ..previous.clone()
+                    });
                 }
             }
         }
@@ -514,6 +557,7 @@ fn applied_of(resource: &Resource, handle: String) -> Applied {
         name: resource.name.clone(),
         address: resource.address.clone(),
         handle,
+        removal_failed: false,
     }
 }
 
@@ -538,44 +582,89 @@ pub fn save_dns(before: &dns::Before) -> bool {
     host::store_for_sure(STATE_OPTION, serde_json::to_string(&saved).unwrap_or_default())
 }
 
-/// Puts the computer's own DNS servers back where that failed or the app ended
-/// before. Without them it may never reach the server that would ask again.
-pub fn retry_dns() {
-    let now = Instant::now();
+/// Tries again to take away what could not be taken away before: the server
+/// sends its list only when that changes. The computer's own DNS servers are
+/// put back here too, also after the app ended before that; without them it may
+/// never reach the server.
+pub fn retry_removals() {
     {
-        let mut tried = DNS_TRIED.lock().unwrap_or_else(|err| err.into_inner());
-        if tried.map_or(false, |at| now.duration_since(at) < DNS_RETRY) {
+        let mut tried = REMOVALS_TRIED.lock().unwrap_or_else(|err| err.into_inner());
+        if !retry_due(&mut tried, Instant::now()) {
             return;
         }
-        *tried = Some(now);
     }
-    let left = |saved: &Saved| saved.dns.is_some() && !saved.has_dns_items();
-    if !left(&load_saved()) || !host::is_elevated() {
+    let saved = load_saved();
+    if !(saved.dns_pending() || !saved.pending_removals().is_empty()) || !host::is_elevated() {
         return;
     }
     let spawned = std::thread::Builder::new()
-        .name("fleet-dns".to_owned())
+        .name("fleet-removals".to_owned())
         .spawn(move || {
             let _lock = APPLY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
             let mut saved = load_saved();
-            match restore_pending_dns(&mut saved, &mut *platform_backend()) {
-                Ok(false) => {}
-                Ok(true) => host::store(
+            let store = |saved: &Saved| {
+                host::store(
                     STATE_OPTION,
-                    serde_json::to_string(&saved).unwrap_or_default(),
-                ),
+                    serde_json::to_string(saved).unwrap_or_default(),
+                )
+            };
+            let mut backend = platform_backend();
+            match restore_pending_dns(&mut saved, &mut *backend) {
+                Ok(false) => {}
+                Ok(true) => store(&saved),
                 Err(err) => log::error!("The computer's DNS servers are not back yet: {err}"),
+            }
+            if remove_pending(&mut saved, &mut *backend) {
+                store(&saved);
             }
         });
     if let Err(err) = spawned {
-        log::error!("fleet DNS thread did not start: {err}");
+        log::error!("fleet removals thread did not start: {err}");
     }
+}
+
+/// Whether it is time for the next try, which then counts as made
+fn retry_due(tried: &mut Option<Instant>, now: Instant) -> bool {
+    if tried.map_or(false, |at| now.duration_since(at) < REMOVAL_RETRY) {
+        return false;
+    }
+    *tried = Some(now);
+    true
+}
+
+/// Tries the failed removals again and forgets those that worked. Whether
+/// there were any.
+fn remove_pending(saved: &mut Saved, backend: &mut dyn Backend) -> bool {
+    let mut done = Vec::new();
+    // One reset for all dns items
+    let mut dns = None;
+    for applied in saved.pending_removals() {
+        let outcome = if applied.kind == Kind::Dns.name() {
+            dns.get_or_insert_with(|| backend.reset_dns(&applied.handle))
+                .clone()
+        } else {
+            backend.remove(&applied)
+        };
+        match outcome {
+            Ok(()) => {
+                log::info!("fleet {} {} is removed now", applied.kind, applied.id);
+                done.push(applied);
+            }
+            Err(err) => log::error!(
+                "fleet {} {} is not removed yet: {err}",
+                applied.kind,
+                applied.id
+            ),
+        }
+    }
+    saved.applied.retain(|applied| !done.contains(applied));
+    !done.is_empty()
 }
 
 // Check again under APPLY_LOCK. A new DNS resource may have arrived
 // between the timer tick and the worker getting the lock.
 fn restore_pending_dns(saved: &mut Saved, backend: &mut dyn Backend) -> Result<bool, String> {
-    let Some(before) = saved.dns.as_ref().filter(|_| !saved.has_dns_items()) else {
+    let Some(before) = saved.dns.as_ref().filter(|_| saved.dns_pending()) else {
         return Ok(false);
     };
     put_dns_back(backend, before)?;
@@ -1095,6 +1184,7 @@ mod tests {
         fail_remove: Vec<i64>,
         unsupported: Vec<Kind>,
         dns_fails: bool,
+        reset_fails: bool,
         adapters: Option<Machine>,
     }
 
@@ -1227,6 +1317,9 @@ mod tests {
 
         fn reset_dns(&mut self, handle: &str) -> Result<(), String> {
             self.calls.push(format!("reset dns {handle}"));
+            if self.reset_fails {
+                return Err("busy".into());
+            }
             Ok(())
         }
 
@@ -1390,6 +1483,7 @@ mod tests {
                 name: "P".into(),
                 address: "\\\\srv\\p".into(),
                 handle: "unc:\\\\srv\\p".into(),
+                removal_failed: false,
             }],
             ..Default::default()
         };
@@ -1407,6 +1501,116 @@ mod tests {
         assert_eq!(status, "ok");
         assert_eq!(fake.calls, vec!["remove 9"]);
         assert!(next.applied.is_empty());
+    }
+
+    fn stored(saved: &Saved) -> Saved {
+        serde_json::from_str(&serde_json::to_string(saved).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_failed_removal_is_retried_on_the_timer_without_a_new_list() {
+        let mut fake = Fake::default();
+        let list = args(
+            "r1",
+            vec![
+                drive(1, r"\\srv\a"),
+                json!({"id": 2, "type": "printer", "name": "P", "address": r"\\srv\p"}),
+            ],
+        );
+        let (saved, _, _) = reconcile(&list, &Saved::default(), &mut fake);
+        assert!(saved.pending_removals().is_empty());
+        fake.fail_remove = vec![2];
+        let list = args("r2", vec![drive(1, r"\\srv\a")]);
+        let (saved, status, _) = reconcile(&list, &saved, &mut fake);
+        assert_eq!(status, "error");
+        let mut saved = stored(&saved);
+
+        let (mut tried, start) = (None, Instant::now());
+        let mut tick = |saved: &mut Saved, fake: &mut Fake, after: Duration| {
+            fake.calls.clear();
+            retry_due(&mut tried, start + after) && remove_pending(saved, fake)
+        };
+        // Still fails: it stays on record
+        assert!(!tick(&mut saved, &mut fake, Duration::ZERO));
+        assert_eq!(fake.calls, vec!["remove 2"]);
+        assert_eq!(saved.pending_removals().len(), 1);
+        fake.fail_remove.clear();
+        // Too early
+        assert!(!tick(&mut saved, &mut fake, REMOVAL_RETRY / 2));
+        assert!(fake.calls.is_empty());
+        // It works, and what the list has stays
+        assert!(tick(&mut saved, &mut fake, REMOVAL_RETRY));
+        assert_eq!(fake.calls, vec!["remove 2"]);
+        assert_eq!(ids(&saved), vec![1]);
+        assert_eq!(saved.revision, "r2");
+        // Nothing is left to do
+        assert!(!tick(&mut saved, &mut fake, REMOVAL_RETRY * 2));
+        assert!(fake.calls.is_empty());
+    }
+
+    #[test]
+    fn a_retry_leaves_alone_what_a_listed_resource_uses_now() {
+        let proxy = |address: &str| {
+            args(
+                "r",
+                vec![json!({"id": 1, "type": "proxy", "name": "", "address": address})],
+            )
+        };
+        let mut fake = Fake::default();
+        let (saved, _, _) = reconcile(&proxy("old:3128"), &Saved::default(), &mut fake);
+        fake.fail_remove = vec![1];
+        let (mut saved, _, _) = reconcile(&proxy("new:3128"), &saved, &mut fake);
+        assert_eq!(ids(&saved), vec![1, 1]);
+        // Removing the old proxy now would switch the new one off
+        let mut fake = Fake::default();
+        assert!(!remove_pending(&mut saved, &mut fake));
+        assert!(fake.calls.is_empty());
+
+        let mut drives = Saved::default();
+        for (id, handle, removal_failed) in [(1, "Z:", true), (2, "z:", false), (3, "Y:", true)] {
+            drives.applied.push(Applied {
+                id,
+                kind: "network_drive".into(),
+                handle: handle.into(),
+                removal_failed,
+                ..Default::default()
+            });
+        }
+        assert!(remove_pending(&mut drives, &mut fake));
+        assert_eq!(fake.calls, vec!["remove 3"]);
+        assert_eq!(ids(&drives), vec![1, 2]);
+    }
+
+    #[test]
+    fn a_resource_that_is_listed_again_is_no_failed_removal_any_more() {
+        let list = args("r1", vec![drive(1, r"\\srv\a")]);
+        let mut fake = Fake::default();
+        let (saved, _, _) = reconcile(&list, &Saved::default(), &mut fake);
+        fake.fail_remove = vec![1];
+        let (saved, _, _) = reconcile(&args("r2", vec![]), &saved, &mut fake);
+        assert_eq!(saved.pending_removals().len(), 1);
+        // Also when setting it up again fails: it may still be there
+        fake.fail_add = vec![1];
+        let (saved, _, _) = reconcile(&list, &saved, &mut fake);
+        assert_eq!(ids(&saved), vec![1]);
+        assert!(saved.pending_removals().is_empty());
+    }
+
+    #[test]
+    fn a_failed_dns_reset_is_retried_once_for_all_dns_items() {
+        let dns = |id: i64| json!({"id": id, "type": "dns", "name": "", "address": "1.1.1.1"});
+        let mut fake = Fake::default();
+        let list = args("r1", vec![dns(3), dns(4)]);
+        let (saved, _, _) = reconcile(&list, &Saved::default(), &mut fake);
+        fake.reset_fails = true;
+        let (saved, status, _) = reconcile(&args("r2", vec![]), &saved, &mut fake);
+        assert_eq!(status, "error");
+        let mut saved = stored(&saved);
+        assert_eq!(saved.pending_removals().len(), 2);
+        let mut fake = Fake::default();
+        assert!(remove_pending(&mut saved, &mut fake));
+        assert_eq!(fake.calls, vec!["reset dns dns-handle"]);
+        assert!(saved.applied.is_empty());
     }
 
     #[test]
@@ -1552,8 +1756,8 @@ mod tests {
         fake.machine().broken = vec![LAN4];
         assert_eq!(fake.dns(&mut saved, ""), "error");
         assert_eq!(fake.servers(WIFI), "");
-        // What retry_dns looks for
-        assert!(saved.dns.is_some() && !saved.has_dns_items());
+        // What retry_removals looks for
+        assert!(saved.dns_pending());
         // The resource is there again before that
         fake.machine().broken.clear();
         fake.dns(&mut saved, "8.8.8.8");

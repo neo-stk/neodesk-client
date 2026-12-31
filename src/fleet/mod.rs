@@ -23,7 +23,7 @@ pub(crate) mod place;
 pub(crate) mod process;
 pub(crate) mod quote;
 mod resources;
-pub(crate) use resources::retry_dns;
+pub(crate) use resources::retry_removals;
 mod run;
 pub mod wazuh;
 #[cfg(windows)]
@@ -346,7 +346,7 @@ fn finish(job: (Server, Job), status: &str, result: Value) {
 pub fn take_results(server: &Server) -> Vec<Value> {
     // On Unix the root service collects results independently of heartbeats.
     #[cfg(not(windows))]
-    resources::retry_dns();
+    resources::retry_removals();
     state()
         .queue
         .drain(..)
