@@ -192,9 +192,15 @@ pub fn decide_hit<'a>(
 /// file_transfer). A type the apps don't know (or a rule key they don't know)
 /// is reported "not supported", never silently ignored.
 pub fn type_supported(policy_type: &str) -> bool {
-    matches!(policy_type.trim(), "file_transfer" | "file_type")
+    known_types().contains(&policy_type.trim())
     // usb, clipboard and screen_share come in later slices; until then they
     // are reported unsupported by the caller, not applied.
+}
+
+/// The policy types this app applies, which it reports as supported even when
+/// no rule of that type exists (#1464).
+pub fn known_types() -> [&'static str; 2] {
+    ["file_transfer", "file_type"]
 }
 
 /// The name to judge, as the file really lands on this computer, so a dressed-up

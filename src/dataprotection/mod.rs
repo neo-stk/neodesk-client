@@ -87,6 +87,20 @@ pub fn parse(answer: &Value) -> Option<Parsed> {
             }
         }
     }
+    // Always tell the console which types this app applies, even with no rule of
+    // that type, so an up-to-date computer isn't shown as "too old or hasn't
+    // reported" (#1464). Only for a type with no entry yet; a policy that was
+    // unsupported for its own reason keeps that.
+    for known in decision::known_types() {
+        if !out.support.iter().any(|t| t.policy_type == known) {
+            out.support.push(TypeSupport {
+                policy_type: known.to_string(),
+                supported: true,
+                reason_code: String::new(),
+                reason: String::new(),
+            });
+        }
+    }
     Some(out)
 }
 
@@ -570,6 +584,20 @@ mod tests {
             assert_eq!(decide_transfer("anything.pdf", Direction::Outgoing), Decision::Block, "{value} blocks every file");
             assert_eq!(decide_transfer("anything.txt", Direction::Incoming), Decision::Block, "{value} blocks every file");
             forget();
+        }
+    }
+
+    #[test]
+    fn the_known_types_report_supported_even_with_no_rule() {
+        // An up-to-date computer with no rules must still tell the console it
+        // applies file_transfer and file_type, not look "too old / not reported".
+        let p = parse(&json!([])).expect("a list");
+        assert!(p.file_policies.is_empty());
+        for ty in ["file_transfer", "file_type"] {
+            assert!(
+                p.support.iter().any(|t| t.policy_type == ty && t.supported),
+                "{ty} is reported supported"
+            );
         }
     }
 
