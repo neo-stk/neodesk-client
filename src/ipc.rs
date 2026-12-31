@@ -1064,6 +1064,13 @@ pub const IPC_2FA_SET: &str = "2fa-set";
 pub const IPC_TICKETS_UNREAD: &str = "nd-tickets-unread";
 /// Whether this device is offline because its proxy can't be used, Y or N.
 pub const IPC_PROXY_UNUSABLE: &str = "proxy-unusable";
+/// What the service's last device register came to, so a `neodesk --enroll`
+/// in another process can report the service's outcome (#1565).
+pub const IPC_ENROLLMENT_OUTCOME: &str = "nd-enrollment-outcome";
+/// The service's own log folder, which `--enroll` points at when the service
+/// has not registered yet. The service answers because on Windows its folder
+/// (%ProgramData%) is not the admin command's (%APPDATA%) (#1565).
+pub const IPC_SERVICE_LOG_DIR: &str = "nd-service-log-dir";
 
 fn bool_to_yn(value: bool) -> String {
     if value { "Y" } else { "N" }.to_owned()
@@ -1574,6 +1581,27 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
                     value = Some(bool_to_yn(
                         crate::rendezvous_mediator::PROXY_UNUSABLE.load(Ordering::SeqCst),
                     ));
+                } else if name == IPC_ENROLLMENT_OUTCOME {
+                    // The service answers `--enroll` with its last register's
+                    // outcome; empty until it has registered this run (#1565)
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    {
+                        value = crate::hbbs_http::neodesk::last_enroll_outcome_ipc();
+                    }
+                    #[cfg(any(target_os = "android", target_os = "ios"))]
+                    {
+                        value = None;
+                    }
+                } else if name == IPC_SERVICE_LOG_DIR {
+                    // The service's own log folder (where `init_log` writes the
+                    // "service" process), computed here so it is the service's
+                    // folder, not the asking command's (#1565).
+                    value = Some(
+                        Config::log_path()
+                            .join("service")
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
                 } else if name == IPC_TICKETS_UNREAD {
                     // The Companion's tray: tickets with something unread
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3103,7 +3131,7 @@ pub fn device_public_key() -> Vec<u8> {
     public_key
 }
 
-async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<String>> {
+pub async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<String>> {
     let mut c = connect(ms_timeout, "").await?;
     c.send(&Data::Config((name.to_owned(), None))).await?;
     if let Some(Data::Config((name2, value))) = c.next_timeout(ms_timeout).await? {

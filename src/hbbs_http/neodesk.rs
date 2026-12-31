@@ -294,7 +294,7 @@ const TELEMETRY_KEY_GONE_INTERVAL: Duration = Duration::from_secs(60);
 /// How long "this server has no telemetry key" holds before asking again.
 const TELEMETRY_KEY_ABSENT_INTERVAL: Duration = Duration::from_secs(600);
 
-fn api_base() -> String {
+pub fn api_base() -> String {
     let api = crate::get_api_server(
         Config::get_option("api-server"),
         Config::get_option("custom-rendezvous-server"),
@@ -764,6 +764,10 @@ lazy_static::lazy_static! {
     static ref LAST_ENROLLMENT_POLL: Mutex<Option<Instant>> = Mutex::new(None);
     /// Since when this process has waited for the device's approval.
     static ref WAITING_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+    /// What this (service) process's last register came to, so `--enroll`
+    /// can ask for it over the IPC and report it (#1565). In memory only, so
+    /// it is naturally empty until the service's first register of this run.
+    static ref LAST_ENROLL_OUTCOME: Mutex<Option<EnrollOutcome>> = Mutex::new(None);
 }
 
 /// Makes the next sync tick ask for the enrollment, unless the device is
@@ -1019,6 +1023,11 @@ pub async fn sync_device_enrollment() {
     match step {
         enrollment::EnrollmentStep::Wait => return,
         enrollment::EnrollmentStep::CheckToken => {
+            // The device is approved and holds a token: it is enrolled. Record
+            // that so a re-run of `--enroll` on an enrolled computer reads a
+            // real outcome and does not time out (#1565). The status check may
+            // refine it (a server that since rejected the device).
+            *LAST_ENROLL_OUTCOME.lock().unwrap() = Some(EnrollOutcome::Admitted);
             let client = create_http_client_async_with_url(&base).await;
             check_enrollment_status(&client, &base, &device_id).await;
             return;
@@ -1026,6 +1035,147 @@ pub async fn sync_device_enrollment() {
         enrollment::EnrollmentStep::Register => {}
     }
 
+    let (outcome, value, had_install_fields) = register_once(&base, &device_id, token).await;
+    *LAST_ENROLL_OUTCOME.lock().unwrap() = Some(outcome.clone());
+    if !outcome.has_server_answer() {
+        // A send failure (untrusted certificate or unreachable) or an
+        // unexpected HTTP status; already logged in register_once. The device
+        // stays as it was and the loop tries again later.
+        return;
+    }
+
+    let enroll_status = enrollment::answer_status(&value).to_owned();
+    // The server saw the token or the admission: it binds them to this
+    // computer or refused them, so they leave the install-time file. Use the
+    // fields register_once read before the request, not a fresh read.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if had_install_fields {
+        crate::onboard::companion::enrollment_answered(
+            &enroll_status,
+            value.get("error").and_then(Value::as_str).unwrap_or(""),
+        );
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = had_install_fields;
+    log_rejection(&value);
+    record_enrollment_answer(
+        &enroll_status,
+        enrollment::answer_token(&value),
+        &device_id,
+        &base,
+    );
+    note_rejection(&value);
+
+    // Poll status when pending
+    if enroll_status == "pending" {
+        let client = create_http_client_async_with_url(&base).await;
+        check_enrollment_status(&client, &base, &device_id).await;
+    }
+}
+
+/// How far an enrolment register got, so `--enroll` can tell the operator in
+/// one plain sentence and exit with the right code (#1565). The sync loop uses
+/// it only to tell a real answer from a failure it should retry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnrollOutcome {
+    /// The server admitted the computer.
+    Admitted,
+    /// The server took the registration; an administrator has to approve it.
+    Pending,
+    /// The server refused the enrolment token (wrong, expired, or bound to
+    /// another computer).
+    TokenRejected(String),
+    /// Another computer already waits under this ID; an administrator decides.
+    IdTaken(String),
+    /// The server's TLS certificate is not trusted on this computer.
+    UntrustedCert(String),
+    /// The server could not be reached at all.
+    Unreachable(String),
+    /// The server answered with an unexpected HTTP status.
+    ServerError(u16),
+    /// There was nothing to register (no server set, or a quick-support device).
+    Nothing,
+}
+
+impl EnrollOutcome {
+    /// Whether the server answered the register (so the body is worth reading),
+    /// as opposed to the request never arriving or being turned away early.
+    fn has_server_answer(&self) -> bool {
+        matches!(
+            self,
+            EnrollOutcome::Admitted
+                | EnrollOutcome::Pending
+                | EnrollOutcome::TokenRejected(_)
+                | EnrollOutcome::IdTaken(_)
+        )
+    }
+}
+
+/// Classifies a send failure: an untrusted certificate (the common cause when
+/// a server sits behind a reverse proxy with a private CA) versus the server
+/// being unreachable. Reads the whole error chain, since reqwest wraps the TLS
+/// error below its own.
+fn send_error_outcome(err: &reqwest::Error) -> EnrollOutcome {
+    let mut detail = err.to_string();
+    let mut source = std::error::Error::source(err);
+    while let Some(inner) = source {
+        detail.push_str(": ");
+        detail.push_str(&inner.to_string());
+        source = inner.source();
+    }
+    classify_send_detail(&detail)
+}
+
+/// The outcome for a send failure, told apart by its (whole-chain) message: a
+/// certificate problem versus the server being unreachable.
+fn classify_send_detail(detail: &str) -> EnrollOutcome {
+    let low = detail.to_lowercase();
+    let certificate = [
+        "certificate",
+        "self-signed",
+        "self signed",
+        "unknownissuer",
+        "unable to get local issuer",
+        "cert verify",
+        "verify failed",
+    ]
+    .iter()
+    .any(|needle| low.contains(needle));
+    if certificate {
+        EnrollOutcome::UntrustedCert(detail.to_owned())
+    } else {
+        EnrollOutcome::Unreachable(detail.to_owned())
+    }
+}
+
+/// Classifies the server's answer to a register by its HTTP status and body.
+fn register_answer_outcome(status: u16, value: &Value) -> EnrollOutcome {
+    let message = value
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("error").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_owned();
+    match status {
+        409 => EnrollOutcome::IdTaken(message),
+        403 => EnrollOutcome::TokenRejected(message),
+        s if !(200..300).contains(&s) => EnrollOutcome::ServerError(s),
+        _ => match enrollment::answer_status(value) {
+            "approved" => EnrollOutcome::Admitted,
+            "rejected" => EnrollOutcome::TokenRejected(message),
+            _ => EnrollOutcome::Pending,
+        },
+    }
+}
+
+/// Builds and sends one register, returning the outcome and the parsed answer
+/// (null when the request never reached the server). Shared by the sync loop
+/// and `--enroll`, so both carry the same body and read the same reply.
+async fn register_once(
+    base: &str,
+    device_id: &str,
+    token: Option<&str>,
+) -> (EnrollOutcome, Value, bool) {
     let device_uuid = String::from_utf8_lossy(&hbb_common::get_uuid()).into_owned();
 
     let mut body = serde_json::json!({
@@ -1048,62 +1198,163 @@ pub async fn sync_device_enrollment() {
         body["public_key"] = Value::String(public_key);
     }
     merge_device_identity(&mut body);
-    // The installed Companion's token, group or admission from its
-    // install-time file (onboard/companion.rs)
+    // The installed Companion's or enrolled Headless's token, group or
+    // admission from its install-time file (onboard/companion.rs). Read once,
+    // before the request, and returned so the answer is read against the
+    // fields the server actually saw even if the file changes meanwhile.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let install_fields = crate::onboard::companion::enrollment_fields();
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    add_enrollment_fields(&mut body, &install_fields);
+    let had_install_fields = {
+        let fields = crate::onboard::companion::enrollment_fields();
+        let had = !fields.is_empty();
+        add_enrollment_fields(&mut body, &fields);
+        had
+    };
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let had_install_fields = false;
 
     let body = fit_registration(body);
     let url = format!("{base}/api/devices/register");
     let client = create_http_client_async_with_url(&url).await;
-    let request = enrollment::sign_request(
-        client.post(&url).json(&body),
-        "POST",
-        &url,
-        &device_id,
-        token,
-    );
+    let request = enrollment::sign_request(client.post(&url).json(&body), "POST", &url, device_id, token);
     let resp = match request.send().await {
         Ok(r) => r,
         Err(err) => {
-            log::debug!("enrollment register skipped: {err}");
-            return;
+            // The register is a direct HTTPS call to the API address; an
+            // untrusted certificate or an unreachable server stops it here.
+            // Logged at warning so the failure shows in the app log, not only
+            // at debug (#1565).
+            log::warn!("enrollment register to {url} failed: {err}");
+            return (send_error_outcome(&err), Value::Null, had_install_fields);
         }
     };
     let status_code = resp.status();
     let text = resp.text().await.unwrap_or_default();
     log_plain_answer(status_code.as_u16(), &text);
     note_registration_size(status_code.as_u16() == 413, body.to_string().len(), &url);
-    if !(status_code.is_success() || matches!(status_code.as_u16(), 403 | 409)) {
-        log::debug!("enrollment register HTTP {status_code}");
-        return;
-    }
-
     let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    let enroll_status = enrollment::answer_status(&value).to_owned();
-    // The server saw the token or the admission: it binds them to this
-    // computer or refused them, so they leave the install-time file
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if !install_fields.is_empty() {
-        crate::onboard::companion::enrollment_answered(
-            &enroll_status,
-            value.get("error").and_then(Value::as_str).unwrap_or(""),
-        );
+    let outcome = register_answer_outcome(status_code.as_u16(), &value);
+    if !outcome.has_server_answer() {
+        log::debug!("enrollment register HTTP {status_code}");
     }
-    log_rejection(&value);
-    record_enrollment_answer(
-        &enroll_status,
-        enrollment::answer_token(&value),
-        &device_id,
-        &base,
-    );
-    note_rejection(&value);
+    (outcome, value, had_install_fields)
+}
 
-    // Poll status when pending
-    if enroll_status == "pending" {
-        check_enrollment_status(&client, &base, &device_id).await;
+/// The kind tag and detail of an outcome, for the IPC and back.
+fn outcome_kind(outcome: &EnrollOutcome) -> (&'static str, String) {
+    match outcome {
+        EnrollOutcome::Admitted => ("admitted", String::new()),
+        EnrollOutcome::Pending => ("pending", String::new()),
+        EnrollOutcome::Nothing => ("nothing", String::new()),
+        EnrollOutcome::TokenRejected(reason) => ("token_rejected", reason.clone()),
+        EnrollOutcome::IdTaken(reason) => ("id_taken", reason.clone()),
+        EnrollOutcome::UntrustedCert(detail) => ("untrusted_cert", detail.clone()),
+        EnrollOutcome::Unreachable(detail) => ("unreachable", detail.clone()),
+        EnrollOutcome::ServerError(code) => ("server_error", code.to_string()),
+    }
+}
+
+/// The service's last register outcome for the IPC (`--enroll` asks for it),
+/// or None when it has not registered since it started.
+pub fn last_enroll_outcome_ipc() -> Option<String> {
+    let guard = LAST_ENROLL_OUTCOME.lock().unwrap();
+    let (kind, detail) = outcome_kind(guard.as_ref()?);
+    Some(serde_json::json!({ "kind": kind, "detail": detail }).to_string())
+}
+
+/// Reads back what [`last_enroll_outcome_ipc`] sent.
+pub fn enroll_outcome_from_ipc(text: &str) -> Option<EnrollOutcome> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    let kind = value.get("kind").and_then(Value::as_str)?;
+    let detail = value
+        .get("detail")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    Some(match kind {
+        "admitted" => EnrollOutcome::Admitted,
+        "pending" => EnrollOutcome::Pending,
+        "nothing" => EnrollOutcome::Nothing,
+        "token_rejected" => EnrollOutcome::TokenRejected(detail),
+        "id_taken" => EnrollOutcome::IdTaken(detail),
+        "untrusted_cert" => EnrollOutcome::UntrustedCert(detail),
+        "unreachable" => EnrollOutcome::Unreachable(detail),
+        "server_error" => EnrollOutcome::ServerError(detail.parse().ok()?),
+        _ => return None,
+    })
+}
+
+/// One plain sentence and the exit code for an `--enroll` outcome (#1565).
+/// `api` is the server address the operator gave, named in the message.
+/// Waiting for approval is not an error: it says so and exits 0.
+pub fn enroll_report(outcome: &EnrollOutcome, api: &str) -> (String, i32) {
+    match outcome {
+        EnrollOutcome::Admitted => ("This computer is enrolled.".to_owned(), 0),
+        EnrollOutcome::Pending => (
+            "This computer is waiting for approval. It shows under Devices once an administrator lets it in.".to_owned(),
+            0,
+        ),
+        EnrollOutcome::Nothing => (
+            "Saved. The service will register this computer when it starts.".to_owned(),
+            0,
+        ),
+        EnrollOutcome::UntrustedCert(detail) => (cert_sentence(api, detail), 1),
+        EnrollOutcome::Unreachable(_) => (
+            format!(
+                "NeoDesk could not reach {api}. Check the address and that the server is reachable from here, then run --enroll again."
+            ),
+            1,
+        ),
+        EnrollOutcome::TokenRejected(reason) => (
+            format!(
+                "The server refused the enrollment token{}. Use a current token that is not already bound to another computer, then run --enroll again.",
+                reason_clause(reason)
+            ),
+            1,
+        ),
+        EnrollOutcome::IdTaken(reason) => (
+            format!(
+                "Another computer is already registered under this ID{}. An administrator has to decide on it before this one can enroll.",
+                reason_clause(reason)
+            ),
+            1,
+        ),
+        EnrollOutcome::ServerError(code) => (
+            format!(
+                "The server answered HTTP {code} to the registration. Check the server and the API address, then run --enroll again."
+            ),
+            1,
+        ),
+    }
+}
+
+/// `": <reason>"` when the server gave one, otherwise nothing.
+fn reason_clause(reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        String::new()
+    } else {
+        format!(": {reason}")
+    }
+}
+
+/// What to tell the operator about a certificate NeoDesk would not accept.
+/// The reason decides the fix: the trust-store hint is only for an issuer the
+/// computer doesn't know. An expired certificate or one for another name needs
+/// a new certificate, not a trust change (#1565).
+fn cert_sentence(api: &str, detail: &str) -> String {
+    let low = detail.to_lowercase();
+    if low.contains("expired") || low.contains("not yet valid") {
+        format!("NeoDesk could not verify the certificate of {api}: it has expired or is not yet valid. Give the server a current certificate, then run --enroll again.")
+    } else if low.contains("not valid for name")
+        || low.contains("notvalidforname")
+        || low.contains("hostname")
+        || low.contains("subjectaltname")
+        || low.contains("name mismatch")
+        || low.contains("notpermittedfordomain")
+    {
+        format!("NeoDesk could not verify the certificate of {api}: it is for a different name. Give the server a certificate for this address, then run --enroll again.")
+    } else {
+        format!("NeoDesk could not verify the certificate of {api}: its issuer is not trusted. Add the server's certificate authority to this computer's trust store, or give the server a certificate from a public authority, then run --enroll again.")
     }
 }
 
@@ -1308,13 +1559,35 @@ async fn check_enrollment_status(client: &reqwest::Client, base: &str, device_id
     };
     log_plain_answer(status, &text);
     if let Ok(value) = serde_json::from_str::<Value>(&text) {
+        let enroll_status = enrollment::answer_status(&value);
+        if let Some(outcome) = status_to_outcome(enroll_status, &value) {
+            *LAST_ENROLL_OUTCOME.lock().unwrap() = Some(outcome);
+        }
         record_enrollment_answer(
-            enrollment::answer_status(&value),
+            enroll_status,
             enrollment::answer_token(&value),
             device_id,
             base,
         );
         note_rejection(&value);
+    }
+}
+
+/// The outcome a status word stands for, so a status check keeps the stored
+/// `--enroll` outcome current (#1565). None for a word that says nothing new.
+fn status_to_outcome(status: &str, value: &Value) -> Option<EnrollOutcome> {
+    match status {
+        "approved" => Some(EnrollOutcome::Admitted),
+        "pending" => Some(EnrollOutcome::Pending),
+        "rejected" => Some(EnrollOutcome::TokenRejected(
+            value
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| value.get("error").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_owned(),
+        )),
+        _ => None,
     }
 }
 
@@ -2355,5 +2628,159 @@ mod tests {
         assert!(!policy_reader(false, "https://desk.example.com", false));
         assert!(policy_reader(true, "http://desk.example.com", true));
         assert!(!policy_reader(true, "https://desk.example.com", false));
+    }
+
+    // --enroll outcomes (#1565): each kind of answer and failure gets one
+    // plain sentence and the right exit code. Waiting for approval is not an
+    // error.
+
+    #[test]
+    fn an_admitted_enroll_reports_success_and_exits_zero() {
+        let outcome = register_answer_outcome(200, &serde_json::json!({"status": "approved"}));
+        assert_eq!(outcome, EnrollOutcome::Admitted);
+        let (message, code) = enroll_report(&outcome, "https://desk.example.com");
+        assert_eq!(code, 0);
+        assert!(message.contains("enrolled"));
+    }
+
+    #[test]
+    fn waiting_for_approval_is_no_error_and_says_so() {
+        let outcome = register_answer_outcome(200, &serde_json::json!({"status": "pending"}));
+        assert_eq!(outcome, EnrollOutcome::Pending);
+        let (message, code) = enroll_report(&outcome, "https://desk.example.com");
+        assert_eq!(code, 0, "waiting for approval must not be an error");
+        assert!(message.to_lowercase().contains("waiting"));
+    }
+
+    #[test]
+    fn a_refused_token_reports_the_reason_and_exits_nonzero() {
+        // Both the 403 status and a 200 with a rejected status mean a refused token.
+        let from_status =
+            register_answer_outcome(403, &serde_json::json!({"message": "token expired"}));
+        let from_body =
+            register_answer_outcome(200, &serde_json::json!({"status": "rejected", "message": "token expired"}));
+        assert_eq!(from_status, EnrollOutcome::TokenRejected("token expired".to_owned()));
+        assert_eq!(from_body, EnrollOutcome::TokenRejected("token expired".to_owned()));
+        let (message, code) = enroll_report(&from_status, "https://desk.example.com");
+        assert_eq!(code, 1);
+        assert!(message.contains("token expired"), "the server's reason is shown: {message}");
+    }
+
+    #[test]
+    fn another_computer_under_this_id_needs_an_administrator() {
+        let outcome = register_answer_outcome(409, &serde_json::json!({"message": "already waiting"}));
+        assert_eq!(outcome, EnrollOutcome::IdTaken("already waiting".to_owned()));
+        let (message, code) = enroll_report(&outcome, "https://desk.example.com");
+        assert_eq!(code, 1);
+        assert!(message.to_lowercase().contains("administrator"));
+    }
+
+    #[test]
+    fn an_untrusted_certificate_is_named_with_what_to_do() {
+        let outcome =
+            classify_send_detail("error sending request: invalid peer certificate: UnknownIssuer");
+        assert!(matches!(outcome, EnrollOutcome::UntrustedCert(_)));
+        let (message, code) = enroll_report(&outcome, "https://desk.example.com");
+        assert_eq!(code, 1);
+        assert!(message.contains("certificate") && message.contains("https://desk.example.com"));
+        assert!(message.contains("trust store"), "an unknown issuer is fixed in the trust store: {message}");
+    }
+
+    #[test]
+    fn a_certificate_problem_names_its_own_cause_and_fix() {
+        // Only an unknown issuer is fixed in the trust store; an expired
+        // certificate or one for another name needs a new certificate.
+        let expired = enroll_report(
+            &classify_send_detail("invalid peer certificate: Expired"),
+            "https://desk.example.com",
+        )
+        .0;
+        assert!(expired.contains("expired") && !expired.contains("trust store"), "{expired}");
+        let wrong_name = enroll_report(
+            &EnrollOutcome::UntrustedCert(
+                "invalid peer certificate: NotValidForName".to_lowercase(),
+            ),
+            "https://desk.example.com",
+        )
+        .0;
+        assert!(
+            wrong_name.contains("different name") && !wrong_name.contains("trust store"),
+            "{wrong_name}"
+        );
+    }
+
+    #[test]
+    fn an_unreachable_server_is_told_apart_from_a_certificate_problem() {
+        let outcome = classify_send_detail("error sending request: connection refused (os error 111)");
+        assert!(matches!(outcome, EnrollOutcome::Unreachable(_)));
+        let (message, code) = enroll_report(&outcome, "https://desk.example.com");
+        assert_eq!(code, 1);
+        assert!(message.contains("could not reach") && message.contains("https://desk.example.com"));
+    }
+
+    #[test]
+    fn an_outcome_survives_the_ipc_round_trip() {
+        // The service stores an outcome; --enroll reads it back over the IPC.
+        for outcome in [
+            EnrollOutcome::Admitted,
+            EnrollOutcome::Pending,
+            EnrollOutcome::Nothing,
+            EnrollOutcome::TokenRejected("token expired".to_owned()),
+            EnrollOutcome::IdTaken("already waiting".to_owned()),
+            EnrollOutcome::UntrustedCert("UnknownIssuer".to_owned()),
+            EnrollOutcome::Unreachable("connection refused".to_owned()),
+            EnrollOutcome::ServerError(502),
+        ] {
+            *LAST_ENROLL_OUTCOME.lock().unwrap() = Some(outcome.clone());
+            let text = last_enroll_outcome_ipc().expect("an outcome is stored");
+            assert_eq!(enroll_outcome_from_ipc(&text), Some(outcome));
+        }
+        // Nothing stored: the IPC answers empty, not a wrong outcome.
+        *LAST_ENROLL_OUTCOME.lock().unwrap() = None;
+        assert_eq!(last_enroll_outcome_ipc(), None);
+        assert_eq!(enroll_outcome_from_ipc("not json"), None);
+    }
+
+    /// A re-run of --enroll on an enrolled computer takes the step that only
+    /// checks the status, not the register. That path must still leave an
+    /// outcome so the command does not time out (#1565).
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn a_status_check_stores_the_outcome() {
+        use std::io::{Read, Write};
+        let _lock = crate::ipc::device_key_tests::lock();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 4096]);
+            let body = r#"{"status":"approved","device_token":"tok"}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        *LAST_ENROLL_OUTCOME.lock().unwrap() = None;
+        let client = create_http_client_async_with_url(&base).await;
+        check_enrollment_status(&client, &base, "1234567890123456").await;
+        assert_eq!(
+            *LAST_ENROLL_OUTCOME.lock().unwrap(),
+            Some(EnrollOutcome::Admitted)
+        );
+    }
+
+    /// A real send to a closed port is a genuine reqwest error, so the whole
+    /// classify path (chain flattening included) returns Unreachable.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn a_dead_address_classifies_as_unreachable() {
+        // Bind then drop, so the port is closed but was ours a moment ago.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api/devices/register", listener.local_addr().unwrap());
+        drop(listener);
+        let client = create_http_client_async_with_url(&url).await;
+        let err = client.post(&url).send().await.unwrap_err();
+        assert!(matches!(send_error_outcome(&err), EnrollOutcome::Unreachable(_)));
     }
 }
