@@ -13,13 +13,14 @@
 //! screen. NeoDesk Headless has only the one server process, which is root, so
 //! there it is the shared sync loop's turn, as on Windows.
 //!
-//! The service has its own five-minute poll inside its loop. On
-//! a poll it decides whether a proof is due — at the service's start, once a
-//! day, or when an administrator asked for one ("Check now"). Whether an
-//! administrator wants one rides on the device-policy answer the app fetches
-//! anyway (`note_recheck`), not on a challenge of its own each tick. Only
-//! when a proof is due does it touch the chip and ask for a challenge, so the
-//! TPM is opened at most once a day plus on a Check now.
+//! The service has its own five-minute poll inside its loop, which starts
+//! with the first tick that has a device token. On a poll it decides whether a
+//! proof is due: at the service's start, once a day, or when an administrator
+//! asked for one ("Check now"). The poll reads that from the challenge route
+//! ([`recheck_asked`]), over HTTP as well. The device policy carries it too
+//! (`note_recheck`), but the full app reads that only over HTTPS. Only when a
+//! proof is due does the service touch the chip, so the TPM is opened at most
+//! once a day plus on a Check now.
 //!
 //! The chip probe has three outcomes: a chip, surely none (no chip in the
 //! system), and can't say (a busy or broken chip, or a Mac without the option). Only "surely none" sends a
@@ -233,20 +234,14 @@ pub async fn sync() {
     if crate::onboard::is_quick_support() || !crate::resource_control::is_elevated() {
         return;
     }
-    let now = Instant::now();
-    if !GATE.lock().unwrap().poll_due(now) {
-        return;
-    }
     let base = api_base();
     let device_id = Config::get_id();
     if base.is_empty() || device_id.is_empty() {
         return;
     }
-    let token = match enrollment::StoredToken::load().usable_for(&device_id, &base) {
-        Some(token) => token.to_owned(),
-        None => return,
-    };
-    prove_if_due(now, &base, &device_id, &token, open_chip).await;
+    let stored = enrollment::StoredToken::load();
+    let token = stored.usable_for(&device_id, &base);
+    poll(&base, &device_id, token, open_chip).await;
 }
 
 /// Starts the root service's own poll.
@@ -275,29 +270,32 @@ async fn service_turn(open_chip: impl FnOnce() -> ChipProbe) {
     let base = api_base();
     let device_id = Config::get_id();
     let stored = enrollment::StoredToken::load();
-    let Some(token) = stored
+    let token = stored
         .usable_for(&device_id, &base)
         .filter(|_| crate::server_rights::granted())
-        .filter(|_| Config::get_existing_key_pair().is_some())
-    else {
+        .filter(|_| Config::get_existing_key_pair().is_some());
+    poll(&base, &device_id, token, open_chip).await;
+}
+
+/// Touches the chip and reports, if the poll and a proof are due. A tick
+/// without a token doesn't count as a poll, so the first one after joining
+/// proves at once.
+async fn poll(
+    base: &str,
+    device_id: &str,
+    token: Option<&str>,
+    open_chip: impl FnOnce() -> ChipProbe,
+) {
+    let Some(token) = token else {
         return;
     };
     let now = Instant::now();
-    if GATE.lock().unwrap().poll_due(now) {
-        prove_if_due(now, &base, &device_id, token, open_chip).await;
+    if !GATE.lock().unwrap().poll_due(now) {
+        return;
     }
-}
-
-/// Touches the chip and reports, if a proof is due.
-async fn prove_if_due(
-    now: Instant,
-    base: &str,
-    device_id: &str,
-    token: &str,
-    open_chip: impl FnOnce() -> ChipProbe,
-) {
     let recheck = RECHECK_WANTED.load(Ordering::Relaxed);
-    if !GATE.lock().unwrap().proof_due(now, recheck) {
+    let due = GATE.lock().unwrap().proof_due(now, recheck);
+    if !due && !recheck_asked(base, device_id, token).await {
         return;
     }
 
@@ -350,9 +348,10 @@ async fn prove(base: &str, device_id: &str, token: &str, chip: &dyn ChipKey, ed2
     if post_json(base, "/api/nd/attestation", device_id, token, &report).await.is_none() {
         return false;
     }
-    let Some(nonce) = get_challenge(base, device_id, token).await else {
+    let Some(challenge) = get_challenge(base, device_id, token).await else {
         return false;
     };
+    let nonce = challenge.nonce;
     let Ok(signature) = attestation::answer_challenge(chip, device_id, ed25519_pub, &nonce) else {
         return false;
     };
@@ -366,9 +365,24 @@ async fn report_no_chip(base: &str, device_id: &str, token: &str) -> bool {
     post_json(base, "/api/nd/attestation", device_id, token, &report).await.is_some()
 }
 
-/// GETs a fresh challenge and returns its nonce, only when the answer is the
-/// server's (signed).
-async fn get_challenge(base: &str, device_id: &str, token: &str) -> Option<String> {
+/// Whether an administrator asks for a fresh proof. The challenge that comes
+/// with the answer stays unused; the server replaces it with the next one. A
+/// server that can't say counts as no, and the next poll asks again.
+async fn recheck_asked(base: &str, device_id: &str, token: &str) -> bool {
+    get_challenge(base, device_id, token)
+        .await
+        .map_or(false, |challenge| challenge.recheck)
+}
+
+/// The server's answer to a request for a challenge.
+struct Challenge {
+    nonce: String,
+    /// An administrator asked for a fresh proof
+    recheck: bool,
+}
+
+/// GETs a fresh challenge, only when the answer is the server's (signed).
+async fn get_challenge(base: &str, device_id: &str, token: &str) -> Option<Challenge> {
     let (nonce_bytes, nonce_text) = signed_answer::nonce();
     let url = format!("{base}/api/nd/attestation-challenge?nonce={nonce_text}");
     let client = http_client(&url).await?;
@@ -404,7 +418,12 @@ async fn get_challenge(base: &str, device_id: &str, token: &str) -> Option<Strin
     if value.get("device_id").and_then(Value::as_str) != Some(device_id) {
         return None;
     }
-    value.get("nonce").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_owned)
+    let nonce = value.get("nonce")?.as_str().filter(|n| !n.is_empty())?;
+    let recheck = value.get("recheck").and_then(Value::as_bool);
+    Some(Challenge {
+        nonce: nonce.to_owned(),
+        recheck: recheck.unwrap_or(false),
+    })
 }
 
 /// POSTs JSON with the device token, returning the status on a 2xx, else None.
@@ -531,64 +550,150 @@ mod tests {
         assert!(g.backoff.is_zero() && g.backoff_until.is_none());
     }
 
-    /// The root service proves the chip by itself, with the token the session
-    /// host handed it, and not before it has that and an administrator's word.
+    /// A server on plain HTTP for the root service, with a device that joined
+    /// it. Its challenges say `recheck`; it keeps the first line and the
+    /// authorization of every request.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    struct Server {
+        api: String,
+        recheck: std::sync::Arc<AtomicBool>,
+        requests: std::sync::mpsc::Receiver<String>,
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    impl Server {
+        fn start() -> Self {
+            use std::io::{Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let api = format!("http://{}", listener.local_addr().unwrap());
+            let recheck = std::sync::Arc::new(AtomicBool::new(false));
+            let (sent, requests) = std::sync::mpsc::channel();
+            let asked = recheck.clone();
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    assert!(request
+                        .to_ascii_lowercase()
+                        .contains("authorization: bearer device-token"));
+                    let path = request.split(['?', ' ']).take(2).collect::<Vec<_>>();
+                    let _ = sent.send(path.join(" "));
+                    let body = json!({
+                        "device_id": "123456789",
+                        "nonce": "bm9uY2U=",
+                        "recheck": asked.load(Ordering::Relaxed),
+                    })
+                    .to_string();
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            });
+            Config::set_option("api-server".to_owned(), api.clone());
+            Config::set_option("key".to_owned(), String::new());
+            Config::set_id("123456789");
+            let _ = Config::get_key_pair();
+            enrollment::clear_token();
+            *GATE.lock().unwrap() = Gate::default();
+            RECHECK_WANTED.store(false, Ordering::Relaxed);
+            Self {
+                api,
+                recheck,
+                requests,
+            }
+        }
+
+        /// What came in since the last look. A turn waits for its answers, so
+        /// everything it sent is here.
+        fn requests(&self) -> Vec<String> {
+            self.requests.try_iter().collect()
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    const REPORT: &str = "POST /api/nd/attestation";
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    const CHALLENGE: &str = "GET /api/nd/attestation-challenge";
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn not_asked() -> ChipProbe {
+        panic!("asked the chip")
+    }
+
+    /// The root service proves the chip by itself, not before it has the token
+    /// the session host hands it and an administrator's word, and then at once.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
-    async fn the_root_service_reports_with_the_token_it_was_handed() {
-        use std::io::{Read, Write};
+    async fn the_first_tick_with_a_token_proves_at_once() {
         let _turn = crate::ipc::device_key_tests::lock();
         let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let api = format!("http://{}", listener.local_addr().unwrap());
-        let (sent, requests) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let _ = sent.send(String::from_utf8_lossy(&buf[..n]).into_owned());
-                let _ = stream.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
-                );
-            }
-        });
-        Config::set_option("api-server".to_owned(), api.clone());
-        Config::set_id("123456789");
-        let _ = Config::get_key_pair();
-        *GATE.lock().unwrap() = Gate::default();
-        RECHECK_WANTED.store(false, Ordering::Relaxed);
-        let not_asked = || -> ChipProbe { panic!("asked the chip") };
+        let server = Server::start();
 
-        enrollment::clear_token();
         {
             let _allowed = crate::server_rights::test_granted(true);
             service_turn(not_asked).await;
         }
-        enrollment::store_token("device-token", "123456789", &api);
+        // The same for the shared sync loop's turn, which only the service has
+        poll(&server.api, "123456789", None, not_asked).await;
+        enrollment::store_token("device-token", "123456789", &server.api);
         {
             let _withheld = crate::server_rights::test_granted(false);
             service_turn(not_asked).await;
         }
-        assert!(requests.try_recv().is_err());
+        assert!(server.requests().is_empty());
 
         let _allowed = crate::server_rights::test_granted(true);
         service_turn(|| ChipProbe::SurelyNone).await;
-        let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(
-            request.starts_with("POST /api/nd/attestation "),
-            "{request}"
-        );
-        assert!(request
-            .to_ascii_lowercase()
-            .contains("authorization: bearer device-token"));
-        // Done for today, until the session host passes a "Check now" on
-        GATE.lock().unwrap().last_poll = None;
+        assert_eq!(server.requests(), [REPORT]);
+        // From then on every five minutes
         service_turn(not_asked).await;
+        assert!(server.requests().is_empty());
+        enrollment::clear_token();
+    }
+
+    /// A "Check now" arrives over HTTP, where the full app reads no device
+    /// policy, and only it brings a second proof on the same day.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn check_now_arrives_over_http_without_the_device_policy() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _allowed = crate::server_rights::test_granted(true);
+        let server = Server::start();
+        assert!(!crate::hbbs_http::neodesk::policy_reader(
+            false,
+            &server.api,
+            true
+        ));
+        enrollment::store_token("device-token", "123456789", &server.api);
+        let next_poll = || GATE.lock().unwrap().last_poll = None;
+        GATE.lock().unwrap().mark_cycle(Instant::now());
+
+        service_turn(not_asked).await;
+        assert_eq!(server.requests(), [CHALLENGE]);
+
+        server.recheck.store(true, Ordering::Relaxed);
+        service_turn(not_asked).await;
+        assert!(server.requests().is_empty(), "asked before the next poll");
+        next_poll();
+        service_turn(|| ChipProbe::SurelyNone).await;
+        assert_eq!(server.requests(), [CHALLENGE, REPORT]);
+
+        // The server took it back with the answer
+        server.recheck.store(false, Ordering::Relaxed);
+        next_poll();
+        service_turn(not_asked).await;
+        assert_eq!(server.requests(), [CHALLENGE]);
+
+        // What the session host passes on needs no question
         take_recheck(true);
         take_recheck(false);
-        GATE.lock().unwrap().last_poll = None;
+        next_poll();
         service_turn(|| ChipProbe::SurelyNone).await;
-        assert!(requests.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert_eq!(server.requests(), [REPORT]);
         assert!(!recheck_wanted());
         enrollment::clear_token();
     }
