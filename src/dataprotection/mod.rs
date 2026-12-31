@@ -102,6 +102,10 @@ fn parse_file_policy(p: &Value) -> Result<FilePolicy, String> {
     };
     let mut exts = Vec::new();
     let mut dirs = Vec::new();
+    // An empty `exts` means every file, so a `file_ext` rule that parses to
+    // nothing must be reported unsupported, not read as "block every file". An
+    // explicit wildcard is every file; endings beside it still mean every file.
+    let mut every_file = false;
     if let Some(rules) = p.get("rules").and_then(Value::as_array) {
         for rule in rules {
             let key = rule.get("key").and_then(Value::as_str).unwrap_or("");
@@ -110,11 +114,21 @@ fn parse_file_policy(p: &Value) -> Result<FilePolicy, String> {
                 return Err(format!("an unknown rule \"{key}\" from a newer server"));
             }
             match key.trim() {
-                "file_ext" => exts.extend(decision::parse_exts(value)),
+                "file_ext" => match decision::parse_exts_rule(value) {
+                    decision::ExtRule::EveryFile => every_file = true,
+                    decision::ExtRule::Endings(mut v) => exts.append(&mut v),
+                    decision::ExtRule::Blank => {
+                        return Err("a file ending rule with no endings".to_string())
+                    }
+                },
                 "direction" => dirs.extend(decision::parse_dirs(value)),
                 _ => {}
             }
         }
+    }
+    // A wildcard wins over any endings beside it: every file.
+    if every_file {
+        exts.clear();
     }
     Ok(FilePolicy {
         id: p.get("id").and_then(Value::as_i64).unwrap_or(0),
@@ -531,6 +545,32 @@ mod tests {
         forget();
         // Forgotten: nothing is enforced.
         assert_eq!(decide_transfer("a.exe", Direction::Outgoing), Decision::Allow);
+    }
+
+    #[test]
+    fn a_blank_ending_rule_is_unsupported_and_a_wildcard_is_every_file() {
+        let _g = CACHE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        // A file_ext rule with no endings must not become a block-all: report it.
+        let unsupported = parse(&json!([
+            {"policy_type": "file_transfer", "action": "block",
+             "rules": [{"key": "file_ext", "value": ""}]}
+        ]))
+        .unwrap();
+        assert!(unsupported.file_policies.is_empty(), "a blank ending rule is not applied");
+        assert!(unsupported.support.iter().any(|t| !t.supported && t.reason.contains("no endings")));
+        // A bare wildcard, alone or beside endings, means every file.
+        for value in ["*", "*.*", "*, .exe"] {
+            let p = parse(&json!([
+                {"policy_type": "file_transfer", "action": "block",
+                 "rules": [{"key": "file_ext", "value": value}]}
+            ]))
+            .unwrap();
+            assert_eq!(p.file_policies.len(), 1, "{value} is an applied rule");
+            set_file_policies(p.file_policies);
+            assert_eq!(decide_transfer("anything.pdf", Direction::Outgoing), Decision::Block, "{value} blocks every file");
+            assert_eq!(decide_transfer("anything.txt", Direction::Incoming), Decision::Block, "{value} blocks every file");
+            forget();
+        }
     }
 
     #[test]

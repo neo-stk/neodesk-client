@@ -101,6 +101,37 @@ pub fn parse_exts(value: &str) -> Vec<String> {
         .collect()
 }
 
+/// What a file-ending rule value means. An empty `exts` on a policy is "every
+/// file", so a value that parses to nothing must not be read as a block-all by
+/// accident — only an explicit wildcard is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtRule {
+    /// An explicit wildcard ("*" or "*.*"), on its own or beside endings: every
+    /// file. "*, .exe" is every file, not only ".exe".
+    EveryFile,
+    /// Specific endings, each with its dot.
+    Endings(Vec<String>),
+    /// The value is blank or no text (or just "." / "*.exe" that dropped out) —
+    /// nothing to match. The policy is reported unsupported, not applied as a
+    /// block-all.
+    Blank,
+}
+
+/// Reads a `file_ext` rule value into what it means for matching (#1464).
+pub fn parse_exts_rule(value: &str) -> ExtRule {
+    let parts: Vec<&str> = value.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
+    // A bare "*" or "*.*" anywhere means every file; "*.exe" is the ending .exe.
+    if parts.iter().any(|&p| p == "*" || p == "*.*") {
+        return ExtRule::EveryFile;
+    }
+    let exts = parse_exts(value);
+    if exts.is_empty() {
+        ExtRule::Blank
+    } else {
+        ExtRule::Endings(exts)
+    }
+}
+
 /// Parses a direction rule value: "incoming" or "outgoing". Anything else
 /// (including "both") is both ways.
 pub fn parse_dirs(value: &str) -> Vec<Direction> {
@@ -232,6 +263,22 @@ mod tests {
         assert_eq!(parse_exts("*.exe, *.BAT"), vec![".exe", ".bat"]);
         // A lone star or dot is nothing.
         assert!(parse_exts("*, . , **").is_empty());
+    }
+
+    #[test]
+    fn an_ending_rule_tells_a_wildcard_from_a_blank() {
+        use ExtRule::*;
+        assert_eq!(parse_exts_rule(".exe, .bat"), Endings(vec![".exe".into(), ".bat".into()]));
+        // A bare wildcard is every file, alone or beside endings.
+        assert_eq!(parse_exts_rule("*"), EveryFile);
+        assert_eq!(parse_exts_rule("*.*"), EveryFile);
+        assert_eq!(parse_exts_rule("*, .exe"), EveryFile);
+        // "*.exe" is still the ending .exe, not every file.
+        assert_eq!(parse_exts_rule("*.exe"), Endings(vec![".exe".into()]));
+        // Blank or no real ending is reported, never read as every file.
+        for v in ["", "   ", ".", " , "] {
+            assert_eq!(parse_exts_rule(v), Blank, "{v:?}");
+        }
     }
 
     #[test]
