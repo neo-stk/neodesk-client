@@ -890,9 +890,14 @@ class _RemotePageState extends State<RemotePage>
             _blockableOverlayState.applyFfi(_ffi);
           }
           // Block the whole `bodyWidget()` when dialog shows.
+          // Keep one toolbar entry per overlay state (the state is recreated
+          // on reconnect) so the chat window can insert itself just below it
+          // and the toolbar's menus stay above the chat.
+          final toolbarEntry = _blockableOverlayState.toolbarOverlayEntry ??=
+              OverlayEntry(builder: (c) => toolbarLayer(c));
           return BlockableOverlay(
             underlying: bodyWidget(toolbarLifted: true),
-            upperLayer: [OverlayEntry(builder: (c) => toolbarLayer(c))],
+            upperLayer: [toolbarEntry],
             state: _blockableOverlayState,
           );
         } else {

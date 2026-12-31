@@ -673,6 +673,11 @@ class BlockableOverlayState extends OverlayKeyState {
 
   VoidCallback? onMiddleBlockedClick; // to-do use listener
 
+  /// The session toolbar's entry in this overlay's upper layer, when the
+  /// remote page lifted it there. The chat window inserts itself below this
+  /// entry so the toolbar and its open menus stay above the chat.
+  OverlayEntry? toolbarOverlayEntry;
+
   RxBool get middleBlocked => _middleBlocked;
 
   void addMiddleBlockedListener(void Function(bool) cb) {
