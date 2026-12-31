@@ -225,6 +225,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("network_error_tip", "Check your network connection, then click Retry."),
         ("enable-trusted-devices-tip", "Skip two-factor authentication on trusted computers"),
         ("one-way-file-transfer-tip", "One-way file transfer is enabled on the controlled side."),
+        ("This file is blocked by your organization's data protection policy.", "This file is blocked by your organization's data protection policy."),
         ("web_id_input_tip", "Enter an ID on the same server. Direct IP access isn't supported in the web client.\nTo reach a computer on another server, add the server address (<id>@<server_address>?key=<key_value>), for example\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nTo reach a computer on a public server, enter \"<id>@public\". A public server needs no key."),
         ("new-version-of-{}-tip", "There is a new version of {} available"),
         ("View camera", "View camera"),

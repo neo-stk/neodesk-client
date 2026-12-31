@@ -525,6 +525,13 @@ pub fn core_main() -> Option<CoreMainAction> {
                 // were before the server's rules (resource_control)
                 crate::resource_control::lift_command(&args[1..]);
                 return None;
+            } else if args[0] == "--purge-data-protection" {
+                // The uninstaller removes the kept Data protection rules and the
+                // event queue, from the admin-only place and the profile both
+                // (#1464).
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                crate::hbbs_http::data_protection::purge();
+                return None;
             } else if args[0] == "--settle-links" {
                 // The MSI's install: neodesk:// and the marker font next to
                 // the other NeoDesk app (neodesk#812)
@@ -667,6 +674,12 @@ pub fn core_main() -> Option<CoreMainAction> {
             // (fleet/mod.rs remove_resources_command)
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             crate::fleet::remove_resources_command();
+        } else if args[0] == "--purge-data-protection" {
+            // The uninstaller removes the kept Data protection rules and the
+            // event queue, from the admin-only place and the profile both
+            // (#1464).
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            crate::hbbs_http::data_protection::purge();
             return None;
         } else if args[0] == "--leave-server" {
             // Root's way back from a managed Desktop on Linux: the file and

@@ -461,6 +461,113 @@ pub(crate) fn make_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
+/// Like [`make_private_dir`], but Users may also read: the Data protection kept
+/// copy's own folder, so the person's own app window that calls out can read
+/// the rules, while only the system and administrators change them (#1464). The
+/// SDDL adds Users (BU) read-and-execute (inheritable) to SYSTEM and
+/// Administrators full; it is set from the first moment, as for make_private_dir.
+pub(crate) fn make_readable_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let sddl: Vec<u16> = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)\0"
+        .encode_utf16()
+        .collect();
+    let path: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut descriptor = ptr::null_mut();
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut descriptor,
+            ptr::null_mut(),
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let attributes = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor,
+            inherit_handle: 0,
+        };
+        let made = match CreateDirectoryW(path.as_ptr(), &attributes) {
+            0 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        };
+        LocalFree(descriptor);
+        made
+    }
+}
+
+/// Owns the folder of the readable kept copy: kept as-is when the system and
+/// administrators alone can change it (admins_alone), else moved aside and made
+/// anew with Users read ([`make_readable_private_dir`]). Mirrors [`own_folder`].
+fn own_readable_folder(dir: &std::path::Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(dir).is_ok() {
+        let Err(err) = crate::platform::windows::admins_alone(dir) else {
+            return Ok(());
+        };
+        let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let aside = dir.with_file_name(format!("{name}.untrusted-{}", hbb_common::get_time()));
+        log::warn!("{} moves to {}: {err}", dir.display(), aside.display());
+        std::fs::rename(dir, &aside)?;
+    }
+    make_readable_private_dir(dir)
+}
+
+/// Like [`write_private_file`], but Users may read the file and its folder: the
+/// Data protection kept copy, which the person's own app window reads while only
+/// the system and administrators change it (#1464). The install-time file and
+/// the event queue stay admins-and-SYSTEM only via [`write_private_file`].
+pub(crate) fn write_readable_private_file(
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        // Own the parent (%ProgramData%\<app>) admins-only first, so the folder
+        // above the kept copy exists even when nothing installed it yet (a
+        // Desktop or Companion without --enroll) and a normal user can't
+        // pre-create it to own it and rename the Users-readable folder out from
+        // under it ("no copy yet" would then leave their own calls ungated).
+        // Then make the kept copy's own folder Users-readable (#1464).
+        if let Some(parent) = dir.parent() {
+            own_folder(parent)?;
+        }
+        own_readable_folder(dir)?;
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("neodesk");
+    let next = path.with_file_name(format!("{name}.new"));
+    match std::fs::remove_file(&next) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    std::fs::write(&next, bytes)?;
+    // SYSTEM and Administrators full, Users read-and-execute only (no write).
+    let rights: [&[&str]; 2] = [
+        &[
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-5-32-544:F",
+            "*S-1-5-18:F",
+            "*S-1-5-32-545:(RX)",
+        ],
+        &["/setowner", "*S-1-5-32-544"],
+    ];
+    for args in rights {
+        let status = std::process::Command::new("icacls")
+            .arg(&next)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .status()?;
+        if !status.success() {
+            let _ = std::fs::remove_file(&next);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "icacls did not restrict the file",
+            ));
+        }
+    }
+    std::fs::rename(&next, path)
+}
+
 /// Writes the install-time file and takes its inherited rights away:
 /// Administrators (S-1-5-32-544) and SYSTEM (S-1-5-18) only, and it belongs
 /// to Administrators: an owner may always change the rights, and Windows
@@ -471,15 +578,29 @@ pub fn write_install_file(text: &str) -> std::io::Result<()> {
 }
 
 pub(crate) fn write_install_file_at(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    write_private_file(path, text.as_bytes())
+}
+
+/// Writes `bytes` to `path` so that Administrators (S-1-5-32-544) and SYSTEM
+/// (S-1-5-18) alone can change it, and it belongs to Administrators: its folder
+/// is made theirs first ([`own_folder`]), then the file is written next to it,
+/// its inherited rights are taken away and set explicitly, and it is renamed
+/// into place, so it never keeps another account's file. Used for the
+/// install-time file and the Data protection kept copy (#1464).
+pub(crate) fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         own_folder(dir)?;
     }
-    let next = path.with_extension("txt.new");
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("neodesk");
+    let next = path.with_file_name(format!("{name}.new"));
     match std::fs::remove_file(&next) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
         _ => {}
     }
-    std::fs::write(&next, text)?;
+    std::fs::write(&next, bytes)?;
     let rights: [&[&str]; 2] = [
         &["/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F"],
         &["/setowner", "*S-1-5-32-544"],
@@ -494,7 +615,7 @@ pub(crate) fn write_install_file_at(path: &std::path::Path, text: &str) -> std::
             let _ = std::fs::remove_file(&next);
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                "icacls did not restrict the install file",
+                "icacls did not restrict the file",
             ));
         }
     }
@@ -589,6 +710,43 @@ mod tests {
         assert_eq!(own.as_deref(), Some("server=desk.example.com"));
         again.unwrap();
         assert_eq!(second.as_deref(), Some("server=new.example.com"));
+        assert_eq!(folders, 2, "the open folder moved aside, the own one stayed");
+    }
+
+    /// #1464: an installed app's SYSTEM host process keeps the Data protection
+    /// copy where only administrators and the system can change it, and reads it
+    /// back only while that holds — a copy a person could change is refused.
+    #[test]
+    fn the_kept_copy_is_the_administrators_alone() {
+        if !crate::platform::is_elevated(None).unwrap_or(false) {
+            assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "a runner is elevated");
+            eprintln!("skipped: the folder belongs to administrators");
+            return;
+        }
+        use crate::platform::windows::read_managed;
+        let root = std::env::temp_dir().join(format!("nd-dlp-{}", hbb_common::rand::random::<u32>()));
+        let dir = root.join("NeoDesk");
+        let file = dir.join("neodesk-dataprotection.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A copy planted in a folder a standard user can change is refused, so
+        // it is never read as "no rules".
+        let open = std::process::Command::new("icacls")
+            .arg(&dir)
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)M"])
+            .status()
+            .unwrap();
+        assert!(open.success());
+        std::fs::write(&file, "[]").unwrap();
+        let planted = read_managed(&file);
+        // The service writes it: now only administrators and the system can
+        // change it, and read_managed returns it.
+        let written = write_private_file(&file, b"[{\"policy_type\":\"file_transfer\"}]");
+        let own = read_managed(&file);
+        let folders = std::fs::read_dir(&root).unwrap().count();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(planted.is_err(), "a copy a person can change is refused: {planted:?}");
+        written.unwrap();
+        assert_eq!(own.unwrap().as_deref(), Some("[{\"policy_type\":\"file_transfer\"}]"));
         assert_eq!(folders, 2, "the open folder moved aside, the own one stayed");
     }
 

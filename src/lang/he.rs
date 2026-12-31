@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "המשך"),
         ("Invalid file name", "שם קובץ אינו תקין"),
         ("one-way-file-transfer-tip", "תכונה זו מאפשרת העברת קבצים בכיוון אחד בלבד – מהמכשיר שלך למרוחק או להפך"),
+        ("This file is blocked by your organization's data protection policy.", "קובץ זה חסום על ידי מדיניות הגנת הנתונים של הארגון שלך."),
         ("Authentication Required", "הזדהות נדרשת"),
         ("Authenticate", "הזדהה"),
         ("web_id_input_tip", "הזן מזהה באותו שרת. גישה ישירה לפי IP לא נתמכת בלקוח האינטרנט.\nכדי להגיע למחשב בשרת אחר, הוסף את כתובת השרת (<id>@<server_address>?key=<key_value>), לדוגמה\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nכדי להגיע למחשב בשרת ציבורי, הזן \"<id>@public\". שרת ציבורי לא צריך מפתח."),

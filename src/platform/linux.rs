@@ -1581,6 +1581,9 @@ pub fn start_os_service() {
     start_uinput_service(uinput_changes.clone());
     crate::hbbs_http::resource_policy::start_root_service();
     crate::hbbs_http::attestation::start_root_service();
+    // The root service also keeps the Data protection rules and sends their
+    // events, so a person without administrator rights can't drop them (#1464).
+    crate::hbbs_http::data_protection::start_root_service();
     // The root service asks a managing server for work of its own (isolation,
     // lock, fleet tasks) over the root channel, as the Mac's does.
     crate::root_channel::start_root_service();

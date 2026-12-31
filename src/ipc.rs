@@ -101,9 +101,10 @@ use ipc_fs::{
 #[cfg(all(target_os = "linux", feature = "drm"))]
 use ipc_fs::remove_ipc_entry_via_secure_parent_fd;
 pub(crate) use parity_tokio_ipc::Incoming;
-use parity_tokio_ipc::{
-    Connection as Conn, ConnectionClient as ConnClient, Endpoint, SecurityAttributes,
-};
+use parity_tokio_ipc::{Connection as Conn, Endpoint, SecurityAttributes};
+// Crate-visible so hbbs_http::data_protection can name the connection it hands
+// events over (#1464).
+pub(crate) use parity_tokio_ipc::ConnectionClient as ConnClient;
 use serde_derive::{Deserialize, Serialize};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::cell::Cell;
@@ -574,6 +575,22 @@ pub enum Data {
         enabled: bool,
     },
     SystemInfo(Option<String>),
+    /// A data protection event (#1464) a session process hands to the process
+    /// that owns the queue, the only one that keeps and sends them. The payload
+    /// is the event's JSON (nameless). Linux/macOS: taken only on the protected
+    /// `_service` channel, so an unprivileged program can't feed the root
+    /// service made-up events. Windows: the app window's own calls out reach the
+    /// SYSTEM `--server` on the main channel, whose program
+    /// authorize_windows_main_ipc_connection has already checked, and only that
+    /// process takes it (windows_event_owner).
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    DataProtectionEvent(String),
+    /// The owner's answer to [`Data::DataProtectionEvent`]: whether it took it
+    /// (it owns the queue and the fields were known and within the size and rate
+    /// limits). The sender waits for it before dropping the event; on the main
+    /// channel a `false` answer means no owner is there, so the event is kept.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    DataProtectionEventTaken(bool),
     ClickTime(i64),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     MouseMoveTime(i64),
@@ -1018,6 +1035,7 @@ pub async fn start(postfix: &str) -> ResultType<()> {
                                                     HandOver::Secrets(_) | HandOver::Settings(_)
                                                 )
                                                 | Data::ResourcePolicyToken(_)
+                                                | Data::DataProtectionEvent(_)
                                                 | Data::KeepAuditRecords(_)
                                                 | Data::RootChannelAsk(_)
                                                 | Data::NdResponseRelease(None)
@@ -1039,7 +1057,7 @@ pub async fn start(postfix: &str) -> ResultType<()> {
                                         }
                                         continue;
                                     }
-                                    handle(data, &mut stream, &peer).await;
+                                    handle(data, &mut stream, &peer, postfix.is_empty()).await;
                                 }
                                 Ok(None) => {
                                     // `Ok(None)` means a complete frame arrived but did not
@@ -1344,8 +1362,29 @@ impl Drop for CheckIfRestart {
     }
 }
 
-async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
+async fn handle(data: Data, stream: &mut Connection, peer: &Peer, on_main_channel: bool) {
+    // Only the Windows data protection arm reads the channel.
+    #[cfg(not(windows))]
+    let _ = on_main_channel;
     match data {
+        // Windows: the app window hands a caller-side data protection event over
+        // on the main channel (its own calls out). authorize_windows_main_ipc_connection
+        // already checked the program; this --server takes it only when it owns
+        // the queue (installed, elevated/SYSTEM, the fetch loop). The receiver
+        // stamps side:caller. A refused event is still dealt with (true → the
+        // sender drops it); when this process isn't the owner, false tells the
+        // sender nobody is here, so it keeps the event for a later try (#1464).
+        #[cfg(windows)]
+        Data::DataProtectionEvent(event)
+            if on_main_channel && crate::hbbs_http::data_protection::windows_event_owner() =>
+        {
+            let _ = crate::hbbs_http::data_protection::take_service_event(&event);
+            allow_err!(stream.send(&Data::DataProtectionEventTaken(true)).await);
+        }
+        #[cfg(windows)]
+        Data::DataProtectionEvent(_) if on_main_channel => {
+            allow_err!(stream.send(&Data::DataProtectionEventTaken(false)).await);
+        }
         Data::SystemInfo(_) => {
             let info = format!(
                 "log_path: {}, config: {}, username: {}",
@@ -2779,6 +2818,11 @@ async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
         Data::ResourcePolicyToken(token) if peer.is_service_peer() => {
             Data::ResourcePolicyTokenTaken(crate::hbbs_http::resource_policy::take_service_token(
                 token,
+            ))
+        }
+        Data::DataProtectionEvent(event) if peer.is_service_peer() => {
+            Data::DataProtectionEventTaken(crate::hbbs_http::data_protection::take_service_event(
+                &event,
             ))
         }
         Data::KeepAuditRecords(ask) if peer.is_service_peer() => {

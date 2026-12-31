@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Lanjutkan"),
         ("Invalid file name", "Nama file tidak valid"),
         ("one-way-file-transfer-tip", "Transfer file satu arah (One-way) telah diaktifkan pada sisi yang dikendalikan."),
+        ("This file is blocked by your organization's data protection policy.", "File ini diblokir oleh kebijakan perlindungan data organisasi Anda."),
         ("Authentication Required", "Diperlukan autentikasi"),
         ("Authenticate", "Autentikasi"),
         ("web_id_input_tip", "Masukkan ID di server yang sama. Akses IP langsung tidak didukung di klien web.\nUntuk menjangkau komputer di server lain, tambahkan alamat server (<id>@<server_address>?key=<key_value>), misalnya\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nUntuk menjangkau komputer di server publik, masukkan \"<id>@public\". Server publik tidak memerlukan kunci."),

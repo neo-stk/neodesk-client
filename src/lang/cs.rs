@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Pokračovat"),
         ("Invalid file name", "Nesprávný název souboru"),
         ("one-way-file-transfer-tip", "Na ovládané straně je povolen jednosměrný přenos souborů."),
+        ("This file is blocked by your organization's data protection policy.", "Tento soubor je zablokován zásadami ochrany dat vaší organizace."),
         ("Authentication Required", "Vyžadováno ověření"),
         ("Authenticate", "Ověřit"),
         ("web_id_input_tip", "Zadejte ID na stejném serveru. Přímý přístup přes IP není ve webovém klientovi podporován.\nPro připojení k počítači na jiném serveru přidejte adresu serveru (<id>@<server_address>?key=<key_value>), například\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nPro připojení k počítači na veřejném serveru zadejte \"<id>@public\". Veřejný server klíč nepotřebuje."),

@@ -57,7 +57,7 @@ use hbb_common::{
 use hbb_common::{tokio::sync::Mutex as TokioMutex, ResultType};
 use scrap::CodecFormat;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::c_void,
     num::NonZeroI64,
     path::PathBuf,
@@ -77,6 +77,11 @@ pub struct Remote<T: InvokeUiSession> {
     voice_call_request_timestamp: Option<NonZeroI64>,
     read_jobs: Vec<fs::TransferJob>,
     write_jobs: Vec<fs::TransferJob>,
+    // Data protection (#1464): the (job id, file index) of files a download into
+    // this computer is blocked from writing by this computer's own rules — the
+    // remote may be someone else's and enforce nothing. Their blocks are skipped
+    // and dropped, so nothing of them is written here.
+    dlp_blocked_write: HashSet<(i32, i32)>,
     remove_jobs: HashMap<i32, RemoveJob>,
     skipped_files: SkippedFiles,
     resumes: Resumes,
@@ -129,6 +134,7 @@ impl<T: InvokeUiSession> Remote<T> {
             sender,
             read_jobs: Vec::new(),
             write_jobs: Vec::new(),
+            dlp_blocked_write: HashSet::new(),
             remove_jobs: Default::default(),
             skipped_files: Default::default(),
             resumes: Default::default(),
@@ -691,7 +697,70 @@ impl<T: InvokeUiSession> Remote<T> {
                         Err(err) => {
                             self.handle_job_status(id, -1, Some(err.to_string()));
                         }
-                        Ok(job) => {
+                        Ok(mut job) => {
+                            // Data protection (#1464): this computer calls out, so its
+                            // own rules judge each real file it is about to send
+                            // (outgoing). A blocked file is left out so the rest still
+                            // go; if every file is blocked the job never starts. The
+                            // person is told, and a nameless event is queued and handed
+                            // to the service. Only generic files are judged — a printer
+                            // job carries no file to judge by ending.
+                            if matches!(r#type, fs::JobType::Generic) {
+                                crate::hbbs_http::data_protection::load_kept();
+                                let mut dlp_allowed: Vec<FileEntry> = Vec::new();
+                                let mut dlp_blocked = 0usize;
+                                let mut tally =
+                                    crate::hbbs_http::data_protection::Tally::default();
+                                for f in job.files() {
+                                    // Judge the real file read here (local path joined with the
+                                    // entry name), not the bare entry name — a single file's name
+                                    // is in `path`, a folder entry's is relative (#1464).
+                                    let judged = crate::dataprotection::final_path(&path, &f.name);
+                                    match crate::dataprotection::gate_hit(
+                                        crate::dataprotection::GateSite::OutgoingCall,
+                                        &judged,
+                                        crate::dataprotection::Direction::Outgoing,
+                                    ) {
+                                        Some(hit)
+                                            if matches!(
+                                                hit.action,
+                                                crate::dataprotection::decision::Action::Block
+                                            ) =>
+                                        {
+                                            dlp_blocked += 1;
+                                            tally.add(hit, &judged);
+                                        }
+                                        Some(hit) => {
+                                            // Logged, not blocked: the file still goes.
+                                            dlp_allowed.push(f.clone());
+                                            tally.add(hit, &judged);
+                                        }
+                                        None => dlp_allowed.push(f.clone()),
+                                    }
+                                }
+                                // One event for the whole transfer (#1464).
+                                tally.report("outgoing");
+                                if !tally.is_empty() {
+                                    tokio::spawn(crate::hbbs_http::data_protection::hand_events_to_service());
+                                }
+                                // Every file blocked (a single file, or a whole folder):
+                                // the job never starts. An empty folder blocked nothing,
+                                // so it is not treated as blocked and goes on.
+                                if crate::dataprotection::blocks_the_whole_job(
+                                    dlp_allowed.len() + dlp_blocked,
+                                    dlp_blocked,
+                                ) {
+                                    self.handle_job_status(
+                                        id,
+                                        -1,
+                                        Some(crate::dataprotection::BLOCKED_MESSAGE.to_string()),
+                                    );
+                                    return true;
+                                }
+                                if dlp_blocked > 0 {
+                                    let _ = job.set_files(dlp_allowed);
+                                }
+                            }
                             log::debug!(
                                 "New job {}, read {} to remote {}, {} files",
                                 id,
@@ -1015,10 +1084,54 @@ impl<T: InvokeUiSession> Remote<T> {
                     msg_out.set_file_action(file_action);
                     allow_err!(peer.send(&msg_out).await);
                 } else {
-                    let err = fs::rename_file(&path, &new_name)
-                        .err()
-                        .map(|e| e.to_string());
-                    self.handle_job_status(id, -1, err);
+                    // Data protection (#1464): a local rename to or from a blocked
+                    // ending while this computer calls out counts like a transfer.
+                    crate::hbbs_http::data_protection::load_kept();
+                    let hit = crate::dataprotection::gate_rename_hit(&path, &new_name);
+                    let report = |event: &str, action: &str, h: &crate::dataprotection::Hit| {
+                        let mut d = serde_json::json!({ "count": 1 });
+                        if h.show_names {
+                            let name = new_name
+                                .rsplit(['/', '\\'])
+                                .next()
+                                .unwrap_or(&new_name)
+                                .to_string();
+                            d["files"] = serde_json::json!([name]);
+                        }
+                        crate::hbbs_http::data_protection::queue_file_event(
+                            event,
+                            action,
+                            h.policy_id,
+                            &h.policy_name,
+                            d,
+                        );
+                    };
+                    match hit {
+                        Some(h)
+                            if matches!(
+                                h.action,
+                                crate::dataprotection::decision::Action::Block
+                            ) =>
+                        {
+                            report("file_rename_blocked", "block", &h);
+                            tokio::spawn(crate::hbbs_http::data_protection::hand_events_to_service());
+                            self.handle_job_status(
+                                id,
+                                -1,
+                                Some(crate::dataprotection::BLOCKED_MESSAGE.to_string()),
+                            );
+                        }
+                        other => {
+                            if let Some(h) = &other {
+                                report("file_rename_logged", "log", h);
+                                tokio::spawn(crate::hbbs_http::data_protection::hand_events_to_service());
+                            }
+                            let err = fs::rename_file(&path, &new_name)
+                                .err()
+                                .map(|e| e.to_string());
+                            self.handle_job_status(id, -1, err);
+                        }
+                    }
                 }
             }
             Data::RecordScreen(start) => {
@@ -1835,6 +1948,58 @@ impl<T: InvokeUiSession> Remote<T> {
                                     return true;
                                 }
                             }
+                            // Data protection (#1464): a download into this computer is
+                            // judged by this computer's own rules (incoming) before anything
+                            // is written — the remote may belong to someone else and enforce
+                            // nothing. Blocked files are remembered by index so their digest
+                            // is skipped and their blocks dropped (nothing of them is written);
+                            // the neighbours still arrive. The list keeps every file, because
+                            // the remote numbers its blocks by the full list.
+                            // The real place on THIS computer each file would be
+                            // written: the write job's own target path, not fd.path
+                            // (the other side's path, which it can fill with anything).
+                            let dlp_local_base = self
+                                .write_jobs
+                                .iter()
+                                .find(|j| j.id() == fd.id)
+                                .and_then(|j| match &j.data_source {
+                                    fs::DataSource::FilePath(p) => Some(get_string(p)),
+                                    _ => None,
+                                });
+                            if let Some(local_base) = dlp_local_base {
+                                // Read the kept rules first, as the upload does, so a
+                                // just-started session process doesn't judge with none.
+                                crate::hbbs_http::data_protection::load_kept();
+                                self.dlp_blocked_write.retain(|(jid, _)| *jid != fd.id);
+                                let mut tally =
+                                    crate::hbbs_http::data_protection::Tally::default();
+                                for (i, e) in entries.iter().enumerate() {
+                                    let judged =
+                                        crate::dataprotection::final_path(&local_base, &e.name);
+                                    match crate::dataprotection::gate_hit(
+                                        crate::dataprotection::GateSite::ReceiveFile,
+                                        &judged,
+                                        crate::dataprotection::Direction::Incoming,
+                                    ) {
+                                        Some(hit)
+                                            if matches!(
+                                                hit.action,
+                                                crate::dataprotection::decision::Action::Block
+                                            ) =>
+                                        {
+                                            self.dlp_blocked_write.insert((fd.id, i as i32));
+                                            tally.add(hit, &judged);
+                                        }
+                                        Some(hit) => tally.add(hit, &judged),
+                                        None => {}
+                                    }
+                                }
+                                // One event for the whole download (#1464).
+                                tally.report("incoming");
+                                if !tally.is_empty() {
+                                    tokio::spawn(crate::hbbs_http::data_protection::hand_events_to_service());
+                                }
+                            }
                             // We cannot call cancel_transfer_job/handle_job_status while holding
                             // a mutable borrow from fs::get_job(&mut self.write_jobs), so defer
                             // the error handling until after the borrow scope ends.
@@ -1945,6 +2110,21 @@ impl<T: InvokeUiSession> Remote<T> {
                                     );
                                 }
                             } else {
+                                // Data protection (#1464): a download file this computer's
+                                // rules block — tell the remote to skip it, so it never sends
+                                // it and it is never written here.
+                                if self.dlp_blocked_write.contains(&(digest.id, digest.file_num)) {
+                                    let req = FileTransferSendConfirmRequest {
+                                        id: digest.id,
+                                        file_num: digest.file_num,
+                                        union: Some(
+                                            file_transfer_send_confirm_request::Union::Skip(true),
+                                        ),
+                                        ..Default::default()
+                                    };
+                                    allow_err!(peer.send(&new_send_confirm(req)).await);
+                                    return true;
+                                }
                                 if let Some(job) = fs::get_job(digest.id, &mut self.write_jobs) {
                                     if let Some(file) = job.files().get(digest.file_num as usize) {
                                         if let fs::DataSource::FilePath(p) = &job.data_source {
@@ -2013,6 +2193,12 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         Some(file_response::Union::Block(block)) => {
                             let id = block.id;
+                            // Data protection (#1464): drop a block of a download file this
+                            // computer's rules block, so not a byte is written here (covers a
+                            // resume too — the resumed blocks keep the same file index).
+                            if self.dlp_blocked_write.contains(&(block.id, block.file_num)) {
+                                return true;
+                            }
                             let mut failed = None;
                             let mut save_failed_at = None;
                             if let Some(job) = fs::get_job(id, &mut self.write_jobs) {
@@ -2040,6 +2226,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         Some(file_response::Union::Done(d)) => {
+                            self.dlp_blocked_write.retain(|(jid, _)| *jid != d.id);
                             if !self.resumes.finish(d.id) {
                                 return true;
                             }
@@ -2098,9 +2285,15 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         Some(file_response::Union::Error(e)) if e.skipped => {
+                            // A skipped file: note it and keep the job going. The
+                            // job is a write job when this side receives (a
+                            // download) and a read job when it sends (an upload),
+                            // so a data protection skip from the far side is found
+                            // in either list (#1464).
                             let name = self
                                 .write_jobs
                                 .iter()
+                                .chain(self.read_jobs.iter())
                                 .find(|job| job.id() == e.id)
                                 .and_then(|job| job.files().get(e.file_num as usize))
                                 .map(|file| file.name.clone());

@@ -16,6 +16,8 @@ case $1 in
 		if [ "$1" = remove ]; then
 			/usr/bin/neodesk --lift-resource-rules || :
 			/usr/bin/neodesk --remove-fleet-resources || :
+			# Removes the kept Data protection rules and the event queue (#1464).
+			/usr/bin/neodesk --purge-data-protection || :
 		fi
 		rm -f /usr/bin/neodesk
         ;;

@@ -357,7 +357,14 @@ pub fn attest_key_path() -> std::path::PathBuf {
     managed_file::attest_key_path(&crate::get_app_name())
 }
 
+/// The shared, root-owned copy of the data protection rules, beside the
+/// install-time file, that both the service and the session read (#1464).
+pub fn data_protection_kept_path() -> std::path::PathBuf {
+    managed_file::folder(&crate::get_app_name()).join("neodesk-dataprotection.json")
+}
+
 pub use managed_file::is_private_to_root;
+pub use managed_file::read as read_managed;
 
 /// The model, the serial number and the macOS version of this Mac.
 pub fn model_serial_system() -> (String, String, String) {
@@ -1542,6 +1549,9 @@ pub fn start_os_service() {
     crate::updater::start_auto_update_macos();
     crate::hbbs_http::resource_policy::start_root_service();
     crate::hbbs_http::attestation::start_root_service();
+    // The root service also keeps the Data protection rules and sends their
+    // events, so a person without administrator rights can't drop them (#1464).
+    crate::hbbs_http::data_protection::start_root_service();
     crate::root_channel::start_root_service();
     crate::signed_out::start_in_service();
     crate::device_audit::stop_on_sigterm();

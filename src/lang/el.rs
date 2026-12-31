@@ -623,6 +623,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Resume", "Συνέχεια"),
         ("Invalid file name", "Μη έγκυρο όνομα αρχείου"),
         ("one-way-file-transfer-tip", "Η μονόδρομη μεταφορά αρχείων είναι ενεργοποιημένη στην ελεγχόμενη πλευρά."),
+        ("This file is blocked by your organization's data protection policy.", "Αυτό το αρχείο έχει αποκλειστεί από την πολιτική προστασίας δεδομένων του οργανισμού σας."),
         ("Authentication Required", "Απαιτείται έλεγχος ταυτότητας"),
         ("Authenticate", "Πιστοποίηση"),
         ("web_id_input_tip", "Εισαγάγετε ένα ID στον ίδιο διακομιστή. Η άμεση πρόσβαση μέσω IP δεν υποστηρίζεται στο πρόγραμμα-πελάτη web.\nΓια να συνδεθείτε σε υπολογιστή σε άλλον διακομιστή, προσθέστε τη διεύθυνση του διακομιστή (<id>@<server_address>?key=<key_value>), για παράδειγμα\n9123456234@192.168.16.1:21117?key=5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=.\nΓια να συνδεθείτε σε υπολογιστή σε δημόσιο διακομιστή, εισαγάγετε \"<id>@public\". Ένας δημόσιος διακομιστής δεν χρειάζεται κλειδί."),
