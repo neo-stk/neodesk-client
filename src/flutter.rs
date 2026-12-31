@@ -2298,6 +2298,31 @@ pub mod sessions {
         }
     }
 
+    /// Which of the displays we are switching to should be sent a "refresh"
+    /// message.
+    ///
+    /// Switching to a single display refreshes it: a view switch may need a
+    /// fresh keyframe at the new resolution. When showing several displays
+    /// (for example restoring all displays after a reconnect, where one is
+    /// already on screen), refresh only the displays that are not already live.
+    /// Refreshing a live display makes the host restart its capture ("switch to
+    /// refresh"), which resets that display's timestamps; an in-progress
+    /// session recording then splits off a stray short file when the pts jumps
+    /// back. The newly added displays still get their keyframe from the capture
+    /// subscription, so leaving the live ones alone loses nothing.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn displays_to_refresh(switching_to: &[i32], already_live: &[usize]) -> Vec<i32> {
+        if switching_to.len() <= 1 {
+            switching_to.to_vec()
+        } else {
+            switching_to
+                .iter()
+                .copied()
+                .filter(|d| !already_live.contains(&(*d as usize)))
+                .collect()
+        }
+    }
+
     pub fn session_switch_display(is_desktop: bool, session_id: SessionID, value: Vec<i32>) {
         for s in SESSIONS.read().unwrap().values() {
             let mut write_lock = s.ui_handler.session_handlers.write().unwrap();
@@ -2305,6 +2330,20 @@ pub mod sessions {
                 h.displays = value.iter().map(|x| *x as usize).collect::<_>();
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 let displays_refresh = value.clone();
+                // Displays that already have a live renderer. Refreshing one
+                // restarts its stream on the host ("switch to refresh"), which
+                // resets its timestamps; an in-progress session recording then
+                // splits off a stray short file on the pts reset. See
+                // `displays_to_refresh`.
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                let already_live: Vec<usize> = h
+                    .renderer
+                    .map_display_sessions
+                    .read()
+                    .unwrap()
+                    .keys()
+                    .copied()
+                    .collect();
                 if value.len() == 1 {
                     // Switch display.
                     // This operation will also cause the peer to send a switch display message.
@@ -2342,13 +2381,45 @@ pub mod sessions {
                         &s.ui_handler.peer_info.read().unwrap().version,
                     );
                     if is_support_multi_ui_session {
-                        for display in displays_refresh.iter() {
-                            s.refresh_video(*display);
+                        for display in displays_to_refresh(&displays_refresh, &already_live) {
+                            s.refresh_video(display);
                         }
                     }
                 }
                 break;
             }
+        }
+    }
+
+    #[cfg(test)]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    mod display_refresh_tests {
+        use super::displays_to_refresh;
+
+        #[test]
+        fn restoring_all_displays_does_not_refresh_the_live_one() {
+            // After a reconnect display 0 is already live and recording;
+            // restoring both displays must refresh only the newly added
+            // display 1, never display 0 (refreshing it restarts its stream and
+            // splits the recording into a stray short file).
+            assert_eq!(displays_to_refresh(&[0, 1], &[0]), vec![1]);
+            assert_eq!(displays_to_refresh(&[0, 1], &[1]), vec![0]);
+        }
+
+        #[test]
+        fn a_single_display_switch_still_refreshes_it() {
+            assert_eq!(displays_to_refresh(&[1], &[0]), vec![1]);
+            assert_eq!(displays_to_refresh(&[1], &[1]), vec![1]);
+        }
+
+        #[test]
+        fn adding_displays_when_none_are_live_refreshes_all() {
+            assert_eq!(displays_to_refresh(&[0, 1], &[]), vec![0, 1]);
+        }
+
+        #[test]
+        fn showing_all_already_live_refreshes_none() {
+            assert_eq!(displays_to_refresh(&[0, 1], &[0, 1]), Vec::<i32>::new());
         }
     }
 
