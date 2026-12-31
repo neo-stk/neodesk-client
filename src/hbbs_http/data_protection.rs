@@ -452,7 +452,7 @@ pub async fn sync() {
         return;
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if super::resource_policy::uses_root_service() {
+    if fetch_by_here() == FetchBy::RootService {
         // An installed desktop or Companion: the root service fetches the rules,
         // keeps the root-owned copy and sends the events (start_root_service),
         // with the device token resource_policy already hands it — no second
@@ -484,7 +484,7 @@ pub async fn sync() {
 /// the gate never races the first fetch tick (the sync loop also sets it).
 pub fn mark_owner_process() {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if super::resource_policy::uses_root_service() {
+    if fetch_by_here() == FetchBy::RootService {
         return;
     }
     IS_SERVICE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -506,15 +506,83 @@ enum Applies {
 /// administrator rights can't change it — both "all". An app that isn't
 /// installed runs as the person, who could change or delete the kept copy in
 /// their own profile — "part".
-fn own_fetch_applies() -> Applies {
-    if crate::headless::ENABLED {
-        return Applies::Fully;
+/// Who fetches and keeps the data protection rules on this computer — the one
+/// place that answers "who fetches" per kind of app, so a change to the split is
+/// caught by a test (#1464).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FetchBy {
+    /// The root service fetches and keeps a root-owned copy (an installed
+    /// desktop or Companion on Linux/macOS); the session process only forwards
+    /// events over the protected channel.
+    RootService,
+    /// This process fetches, out of the person's reach: Headless (it is the
+    /// service), or an installed Windows app (its host runs as SYSTEM with an
+    /// admin-only kept copy). Reported "all".
+    OwnFully,
+    /// This process fetches but keeps the copy in the person's own profile, where
+    /// a local administrator could remove it: an app that isn't installed.
+    /// Reported "part".
+    OwnPartly,
+}
+
+/// The fetch owner from the facts that decide it. Pure, so the matrix is tested
+/// without a machine of each kind. On Linux/macOS an installed, non-Headless app
+/// defers to the root service (same split as resource_policy::uses_root_service);
+/// otherwise this process fetches, fully when it is out of the person's reach.
+fn fetch_by(installed: bool, headless: bool, windows: bool, kept_managed: bool) -> FetchBy {
+    if installed && !headless && !windows {
+        FetchBy::RootService
+    } else if headless || (windows && kept_managed) {
+        FetchBy::OwnFully
+    } else {
+        FetchBy::OwnPartly
+    }
+}
+
+/// Whether an installed service (or daemon) is present, by platform.
+fn installed_service() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        return crate::platform::linux::has_installed_service();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return crate::platform::macos::is_installed_daemon(false);
     }
     #[cfg(target_os = "windows")]
-    if crate::dataprotection::kept_is_managed() {
-        return Applies::Fully;
+    {
+        return crate::platform::is_installed();
     }
-    Applies::Partly
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Whether the kept copy sits in the admin-only place (an installed Windows app,
+/// SYSTEM). Only Windows keeps it out of the person's reach from an own fetch.
+fn kept_managed_here() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        return crate::dataprotection::kept_is_managed();
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// The fetch owner on this computer now.
+fn fetch_by_here() -> FetchBy {
+    fetch_by(
+        installed_service(),
+        crate::headless::ENABLED,
+        cfg!(windows),
+        kept_managed_here(),
+    )
+}
+
+fn own_fetch_applies() -> Applies {
+    match fetch_by_here() {
+        FetchBy::OwnPartly => Applies::Partly,
+        _ => Applies::Fully,
+    }
 }
 
 /// One turn of the fetch: read the policies, keep them, apply them, report which
@@ -875,6 +943,40 @@ async fn http_client(url: &str) -> Option<reqwest::Client> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_fetches_the_rules_per_kind_of_app() {
+        use FetchBy::*;
+        // (installed, headless, windows, kept_managed)
+        // Headless is the service, so it fetches in its own process, fully,
+        // on every system.
+        assert_eq!(fetch_by(true, true, false, false), OwnFully, "Linux/macOS Headless");
+        assert_eq!(fetch_by(true, true, true, false), OwnFully, "Windows Headless");
+        assert_eq!(fetch_by(false, true, false, false), OwnFully, "Headless build, service not yet registered");
+        // An installed desktop or Companion on Linux/macOS defers to the root
+        // service (the only path out of the person's reach there).
+        assert_eq!(fetch_by(true, false, false, false), RootService, "installed Linux/macOS desktop or Companion");
+        // On Windows the host process is SYSTEM: an installed app with the
+        // admin-only kept copy fetches fully in its own process; without that
+        // copy yet it is only "part".
+        assert_eq!(fetch_by(true, false, true, true), OwnFully, "installed Windows, admin-only copy");
+        assert_eq!(fetch_by(true, false, true, false), OwnPartly, "installed Windows, no admin-only copy yet");
+        // Not installed on any system: the copy sits in the person's profile,
+        // which a local administrator could remove — "part".
+        assert_eq!(fetch_by(false, false, false, false), OwnPartly, "Linux/macOS not installed");
+        assert_eq!(fetch_by(false, false, true, false), OwnPartly, "Windows not installed");
+        // The root-service split is exactly resource_policy's on Linux/macOS:
+        // the root service owns it when installed and not Headless.
+        for installed in [false, true] {
+            for headless in [false, true] {
+                assert_eq!(
+                    fetch_by(installed, headless, false, false) == RootService,
+                    installed && !headless,
+                    "unix root-service split: installed={installed} headless={headless}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn purge_removes_the_kept_copy_and_every_event_queue_beside_it() {
