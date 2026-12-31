@@ -53,6 +53,13 @@
       "status": 409,
       "body": "{\"success\":false,\"error\":\"not_vouched\",\"reason\":\"no_permission\"}",
       "signature": "EFGqMCspeMtILMBbtUQktqmqsaG9Pn9RnuMUmDWaiT3m1rXx5irPWL+qNta7gJFP4/gZBEnQnVz8ryhMDGsvDg=="
+    },
+    {
+      "kind": "attestation-challenge",
+      "request": "",
+      "status": 200,
+      "body": "{\"device_id\":\"123456789\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\",\"recheck\":true}",
+      "signature": "AszmJGAh0iUdjRA/W9Zp3o0YX2aAgjXnWEa83WzftUZZE5YpzQLuzfrvlZN2szgY1EF2TVLgKhKHkXQ8Ex1UCQ=="
     }
   ]
 }
