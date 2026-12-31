@@ -226,7 +226,15 @@ lazy_static::lazy_static! {
 /// error says that it was dropped. What isn't an audit record (a session's idle
 /// time for billing) goes out as it is and never waits.
 pub async fn post(url: String, body: Value) -> ResultType<()> {
+    crate::server_rights_audit::note_connection(&url, &body);
     OUTBOX.post(url, body).await
+}
+
+/// [`post`] for a record that goes to the disk before it goes out, because the
+/// service may be about to start again.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub async fn post_kept(url: String, body: Value) -> ResultType<()> {
+    OUTBOX.take(url, body, true).await
 }
 
 /// Goes on with the records on the disk, where this app keeps some. For the
@@ -397,6 +405,11 @@ impl Outbox {
     }
 
     async fn post(self: &Arc<Self>, url: String, body: Value) -> ResultType<()> {
+        self.take(url, body, false).await
+    }
+
+    /// `keep`: the record goes to the disk before it goes out.
+    async fn take(self: &Arc<Self>, url: String, body: Value, keep: bool) -> ResultType<()> {
         let (mut record, wait) = {
             let mut waiting = self.waiting.lock().unwrap();
             let record = Record {
@@ -414,6 +427,9 @@ impl Outbox {
         if wait {
             self.wait(record);
             return Ok(());
+        }
+        if keep {
+            self.keep(&mut record);
         }
         let _sending = is_audit(&record.url).then(|| Sending::new(self));
         let attempt = self.deliver_now(&mut record).await;
@@ -626,11 +642,11 @@ impl Drop for Sending {
 
 /// The most bytes of a name, an ID or an address in a record, and of a path.
 /// The caller sends them, and a server takes a record only up to a size.
-pub(super) const MAX_NAME: usize = 256;
+pub(crate) const MAX_NAME: usize = 256;
 pub(super) const MAX_PATH: usize = 1024;
 
 /// Cuts every text in `value` to `max` bytes as JSON writes them.
-pub(super) fn clip_texts(value: &mut Value, max: usize) {
+pub(crate) fn clip_texts(value: &mut Value, max: usize) {
     match value {
         Value::String(text) => {
             let kept = hbb_common::audit::clip(text, max).len();
@@ -664,6 +680,10 @@ async fn attempt(url: String, body: Value) -> Attempt {
             Err(err) => Attempt::Unreachable(err.to_string()),
         };
     }
+    let mut body = body;
+    if !crate::server_rights_audit::ready(&mut body) {
+        return Attempt::Refused("it is about a server the device has left".to_owned());
+    }
     match crate::common::post_sealed_record(&url, &body).await {
         SealedPost::Answer(status, text) => verdict(status, &text),
         SealedPost::NotOpened(err) => Attempt::NotOpened(err),
@@ -673,6 +693,9 @@ async fn attempt(url: String, body: Value) -> Attempt {
         SealedPost::Unreachable(err) => Attempt::Unreachable(err),
         SealedPost::TooOld => {
             Attempt::Refused("it is older than this server keeps the time of".to_owned())
+        }
+        SealedPost::OnlySealed => {
+            Attempt::Refused("the server has no key, and it goes sealed only".to_owned())
         }
         SealedPost::OtherServer => {
             Attempt::Refused("it is for a server the device has left".to_owned())
@@ -1119,6 +1142,59 @@ mod tests {
             start(&third, dir.folder());
             time::sleep(Duration::from_millis(200)).await;
             assert!(again.lock().unwrap().is_empty());
+        }
+
+        /// The root service leaves the record that the server was allowed on the
+        /// disk. It waits until the computer is enrolled, and a server that
+        /// doesn't know the type refuses it once.
+        #[tokio::test]
+        async fn a_record_left_for_the_server_process_waits_for_the_enrollment() {
+            let dir = Dir::new();
+            let left = json!({"typ": 13, "info": "{}", "nonce": "id-13"});
+            let leave = |dir: &Dir| {
+                let url = "https://desk.example/api/audit/alarm".to_owned();
+                crate::server::kept_records::leave_in(&mut dir.folder(), &key(&[7; 64]).unwrap(), url, left.clone()).unwrap()
+            };
+            leave(&dir);
+            let enrolled = Arc::new(Mutex::new(false));
+            let known = enrolled.clone();
+            let (outbox, got) = outbox(10, move |_| match *known.lock().unwrap() {
+                true => Attempt::Stored,
+                false => Attempt::NotOpened("the device's key isn't known".to_owned()),
+            });
+            start(&outbox, dir.folder());
+            time::sleep(Duration::from_millis(200)).await;
+            assert_eq!((got.lock().unwrap().len(), dir.files()), (0, 1));
+            *enrolled.lock().unwrap() = true;
+            until(|| dir.files() == 0).await;
+            assert_eq!(got.lock().unwrap()[0]["nonce"], "id-13");
+
+            leave(&dir);
+            let calls = Arc::new(Mutex::new(0));
+            let count = calls.clone();
+            let (older, _) = super::outbox(10, move |_| {
+                *count.lock().unwrap() += 1;
+                verdict(400, r#"{"error":"Invalid alarm_type"}"#)
+            });
+            start(&older, dir.folder());
+            until(|| dir.files() == 0).await;
+            time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(*calls.lock().unwrap(), 1);
+        }
+
+        /// The service starts again right after `--leave-server`.
+        #[tokio::test]
+        async fn a_record_can_be_on_the_disk_before_it_goes_out() {
+            let dir = Dir::new();
+            let (outbox, _) = outbox(10, |_| Attempt::Failed("status 500".to_owned()));
+            let slow = Arc::new(Outbox { backoff: [Duration::from_secs(60); 2], ..Arc::into_inner(outbox).unwrap() });
+            start(&slow, dir.folder());
+            let sending = tokio::spawn({
+                let slow = slow.clone();
+                async move { slow.take(URL.to_owned(), record(1), true).await }
+            });
+            until(|| dir.files() == 1).await;
+            sending.abort();
         }
 
         /// A record belongs to the server it was made for.

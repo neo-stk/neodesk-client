@@ -28,6 +28,7 @@
 //! server the build fixes is allowed: the person allows each session, or sets
 //! a password of their own.
 
+use crate::server_rights_audit::{reported, set_in, By, Way};
 use hbb_common::{
     config::{
         self,
@@ -59,6 +60,10 @@ pub const OPEN: &str = "none";
 /// with its key, or [`OPEN`] when the server that was allowed goes with it. It
 /// is taken out again and never stored.
 pub const SET_KEY: &str = "nd-set-server-key";
+
+/// Goes along with [`SET_KEY`] and says who sets the server, and how
+/// (server_rights_audit.rs, `By`). It is never stored either.
+pub const SET_BY: &str = "nd-set-server-by";
 
 /// How much of a host's name the question shows.
 const SHOWN_NAME: usize = 60;
@@ -202,7 +207,7 @@ pub fn leaves_locked_settings() -> bool {
 
 /// Whether the service is there that keeps an administrator's word.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn installed() -> bool {
+pub(crate) fn installed() -> bool {
     #[cfg(test)]
     if let Some(installed) = TEST_INSTALLED.with(|cell| cell.get()) {
         return installed;
@@ -220,17 +225,30 @@ fn installed() -> bool {
 /// IPC channel `postfix`: a server somebody sets from then on isn't one from
 /// before.
 pub fn settle_before_ipc(postfix: &str) {
+    let keeps_settings = postfix.is_empty() || postfix == crate::POSTFIX_SERVICE;
+    #[cfg(all(test, not(windows)))]
+    let keeps_settings = keeps_settings || postfix == crate::ipc::TEST_LOCKED_POSTFIX;
+    if keeps_settings {
+        forget_set();
+    }
     // The server process of an installed Linux or macOS client has a copy of
     // the root service's settings. Without that service it looks itself
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if postfix.is_empty() && !crate::headless::ENABLED && installed() {
         return;
     }
-    let keeps_settings = postfix.is_empty() || postfix == crate::POSTFIX_SERVICE;
-    #[cfg(all(test, not(windows)))]
-    let keeps_settings = keeps_settings || postfix == crate::ipc::TEST_LOCKED_POSTFIX;
     if keeps_settings {
         settle();
+    }
+}
+
+/// What sets a server ([`SET_KEY`], [`SET_BY`]) only goes along with options.
+/// Settings that come as a whole file can have it, and there it says nothing.
+fn forget_set() {
+    for name in [SET_KEY, SET_BY] {
+        if !Config::get_option(name).is_empty() {
+            Config::set_option(name.to_owned(), String::new());
+        }
     }
 }
 
@@ -250,16 +268,20 @@ fn start_anew() {
         return;
     };
     if Config::get_option(INVITED_TAKEN) != number {
-        Config::set_option(OPTION.to_owned(), OPEN.to_owned());
+        withdraw_by(Way::Installer);
         Config::set_option(INVITED_TAKEN.to_owned(), number);
         crate::hbbs_http::sync::handle_no_strategy();
     }
 }
 
 /// The first time this version runs, the server that is set counts as allowed.
+/// Nobody decides that, so the server isn't told.
 fn settle() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    start_anew();
+    {
+        start_anew();
+        crate::server_rights_audit::enrolled();
+    }
     if Config::get_option(OPTION).is_empty() {
         Config::set_option(OPTION.to_owned(), settled(&Config::get_option(OPTION_KEY)));
     }
@@ -274,13 +296,16 @@ fn settled(key: &str) -> String {
 
 /// An install took over the settings of a person's profile, before the
 /// service starts. `by_administrator`: the profile is an administrator's.
+/// `taken`: it had settings to take over.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn note_import(by_administrator: bool) {
+pub fn note_import(by_administrator: bool, taken: bool) {
+    forget_set();
     let key = Config::get_option(OPTION_KEY);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let by_administrator = by_administrator && crate::onboard::companion::invited().is_none();
     let allowed = import_allows(by_administrator, &Config::get_option(OPTION), &key);
-    Config::set_option(OPTION.to_owned(), settled(if allowed { key.as_str() } else { "" }));
+    let note = settled(if allowed { key.as_str() } else { "" });
+    crate::server_rights_audit::installed(taken, || Config::set_option(OPTION.to_owned(), note));
 }
 
 /// Whether the server with `key` counts as allowed once an install took over a
@@ -438,6 +463,7 @@ impl Shown {
 /// An administrator allows the server they were shown ([`Shown::to_text`]).
 /// False when it isn't the one that is set by now, or can't be shown.
 pub fn allow(shown: &str) -> bool {
+    let by = By::of(shown);
     let Some(shown) = Shown::from_text(shown) else {
         return false;
     };
@@ -445,7 +471,7 @@ pub fn allow(shown: &str) -> bool {
         return false;
     }
     log::info!("An administrator allowed this computer's server to use full rights");
-    Config::set_option(OPTION.to_owned(), settled(&shown.key));
+    reported(by, || Config::set_option(OPTION.to_owned(), settled(&shown.key)));
     note_allowed();
     true
 }
@@ -466,7 +492,7 @@ fn may_allow(shown: &Shown, current: &HashMap<String, String>) -> bool {
 /// The server with `key` comes from what only an administrator writes.
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 pub fn allow_installed(key: &str) {
-    Config::set_option(OPTION.to_owned(), settled(key));
+    reported(By::way(Way::Installer), || Config::set_option(OPTION.to_owned(), settled(key)));
 }
 
 /// Takes an administrator's word for the server back: the server stays in the
@@ -479,7 +505,12 @@ pub fn allow_installed(key: &str) {
 /// the service's settings and no running copy writes the old word back over it
 /// (ipc/command.rs).
 pub fn withdraw() {
-    Config::set_option(OPTION.to_owned(), OPEN.to_owned());
+    withdraw_by(Way::CommandLine);
+}
+
+/// [`withdraw`], also for a new install.
+pub fn withdraw_by(way: Way) {
+    reported(By::way(way), || Config::set_option(OPTION.to_owned(), OPEN.to_owned()));
 }
 
 /// Whether the Server page says that an administrator has to allow the server:
@@ -572,6 +603,7 @@ pub(crate) fn with_port(url: &url::Url) -> String {
 /// that note it would take the file's server again.
 pub fn keep(incoming: &mut HashMap<String, String>, current: &HashMap<String, String>) {
     incoming.remove(SET_KEY);
+    incoming.remove(SET_BY);
     for name in [OPTION, PRESET_TAKEN, INVITED_TAKEN] {
         match current.get(name) {
             Some(value) => {
@@ -600,9 +632,11 @@ pub fn say_set(sent: &mut HashMap<String, String>, current: &HashMap<String, Str
 }
 
 /// Takes out of `incoming` the key of the server its sender says to set
-/// ([`SET_KEY`]). Only what an administrator says counts ([`allow_set`]).
+/// ([`SET_KEY`]), with who that is on a second line ([`SET_BY`]). Only what an
+/// administrator says counts ([`allow_set`]).
 pub fn take_set_key(incoming: &mut HashMap<String, String>) -> Option<String> {
-    incoming.remove(SET_KEY)
+    let by = incoming.remove(SET_BY);
+    incoming.remove(SET_KEY).map(|key| format!("{key}\n{}", by.unwrap_or_default()))
 }
 
 /// An administrator set the server with the key `set` in `options`, which are
@@ -615,16 +649,20 @@ pub fn allow_set(options: &mut HashMap<String, String>, set: Option<String>) -> 
     let Some(set) = set else {
         return false;
     };
+    let (set, by) = set.split_once('\n').unwrap_or((&set, ""));
+    let by = By::from_text(by);
     if set == OPEN {
         if !keeps_allowed(options, &Config::get_options()) {
-            options.insert(OPTION.to_owned(), set);
+            options.insert(OPTION.to_owned(), set.to_owned());
+            set_in(options, by, false);
         }
         return false;
     }
     if options.get(OPTION_KEY).map_or("", |key| key.trim()) != set.trim() {
         return false;
     }
-    options.insert(OPTION.to_owned(), settled(&set));
+    options.insert(OPTION.to_owned(), settled(set));
+    set_in(options, by, true);
     true
 }
 
@@ -981,6 +1019,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn leaving_withdraws_the_grant_but_keeps_the_server() {
+        let _turn = crate::ipc::device_key_tests::lock();
         let _installed = test_installed(true);
         let saved = (Config::get_option(OPTION), Config::get_option(OPTION_KEY));
         Config::set_option(OPTION_KEY.to_owned(), "AKEY".to_owned());

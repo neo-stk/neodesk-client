@@ -97,6 +97,7 @@ NOT_TEXT = {
     "nd-server-managed": "kOptionServerManaged / sync.rs",
     "nd-server-managed-own": "sync.rs OPTION_SERVER_MANAGED_OWN",
     "nd-set-server-key": "server_rights.rs SET_KEY, an administrator sets the server with this key",
+    "nd-set-server-by": "server_rights.rs SET_BY, who sets the server with that key, and how",
     "nd-allowed-server": "server_rights.rs OPTION, the server an administrator allowed full rights",
     "nd-invited-install": "server_rights.rs INVITED_TAKEN, the install by an invite whose word was taken back",
     "nd-server-over-http": "server_rights.rs OVER_HTTP, the key of the server last joined over plain HTTP",
@@ -150,6 +151,8 @@ NOT_TEXT = {
     "nd-neighbor-solicit": "nftables ICMPv6 type",
     "nd-neighbor-advert": "nftables ICMPv6 type",
     "nd-redirect": "nftables ICMPv6 type",
+    # An option of a test in hbb_common.
+    "nd-trusted-window-test": "config.rs, a setting that a window stores",
     # Widget keys inside a conditional, where NOT_TEXT_CONTEXT doesn't see them.
     "nd-chat-helper": "ValueKey in nd_chat_page.dart",
 }

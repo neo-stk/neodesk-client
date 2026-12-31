@@ -1934,6 +1934,9 @@ pub enum SealedPost {
     TooLarge(String),
     /// Nothing was sent: the URL isn't one of the API server of the settings.
     OtherServer,
+    /// Nothing was sent: the server has no key, and the record goes sealed or
+    /// not at all.
+    OnlySealed,
     /// Nothing was sent: the server doesn't take the time of so old a record,
     /// and would store it as newer than it is.
     TooOld,
@@ -1984,6 +1987,7 @@ pub async fn post_sealed_record(url: &str, record: &Value) -> SealedPost {
         };
         let key = match key {
             Some(key) => key,
+            None if crate::server_rights_audit::is_report(record) => return SealedPost::OnlySealed,
             None => {
                 return match post_request_with_status(url.to_owned(), in_the_clear(record).to_string(), "").await {
                     Ok((status, text)) => SealedPost::Answer(status, text),

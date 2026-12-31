@@ -286,6 +286,35 @@ pub fn store() -> Option<(Box<dyn Store>, secretbox::Key)> {
     crate::platform::is_root().then(|| (Box::new(Folder::new()) as Box<dyn Store>, key))
 }
 
+/// Leaves a record of this moment for the next server process, from another
+/// one that has the device's key and may write the files: the root service, or
+/// a command while nothing runs.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn leave(url: String, body: Value) -> ResultType<()> {
+    use hbb_common::config::Config;
+    hbb_common::sodiumoxide::init().ok();
+    let without_key = Config::get_existing_key_pair().is_none().then(Config::get);
+    let device_key = Config::get_key_pair();
+    // A new key is written by another thread, and this process may end first
+    for _ in 0..100 {
+        if without_key.as_ref() != Some(&Config::get()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let Some(key) = key(&device_key.0) else {
+        bail!("this process doesn't have the device's key");
+    };
+    leave_in(&mut Folder::new(), &key, url, body)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(super) fn leave_in(store: &mut dyn Store, key: &secretbox::Key, url: String, body: Value) -> ResultType<()> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let record = Kept { number: now.as_micros() as u64, at: now.as_millis() as u64, url, body };
+    store.keep(&record.name(), &record.seal(key)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
