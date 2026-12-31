@@ -855,6 +855,24 @@ mod windows_backend {
         )
     }
 
+    /// Removes a printer's TCP/IP port, unless another printer uses it: two at
+    /// one address share it. Through WMI, as Remove-PrinterPort can fail until
+    /// the print spooler starts again. A printer that goes can hold its port
+    /// for a moment.
+    fn remove_port(port: &str) -> String {
+        format!(
+            r#"$port = {port}; $why = ''
+for ($try = 0; -not (Get-Printer -ErrorAction Stop | Where-Object {{ $_.PortName -eq $port }}); $try++) {{
+    $found = Get-CimInstance -ClassName Win32_TCPIPPrinterPort -ErrorAction Stop | Where-Object {{ $_.Name -eq $port }}
+    if (-not $found) {{ break }}
+    if ($try -ge 10) {{ throw "Windows did not remove the printer port ${{port}}. $why" }}
+    if ($try) {{ Start-Sleep -Milliseconds 500 }}
+    try {{ $found | Remove-CimInstance -ErrorAction Stop }} catch {{ $why = $_.Exception.Message }}
+}}"#,
+            port = q(port)
+        )
+    }
+
     /// Connects the printer for every user (`/ga`) or takes that back (`/gd`),
     /// each effective at their next sign-in. rundll32 passes no failure of
     /// printui on, so the script looks at the connections in the registry.
@@ -1030,9 +1048,9 @@ Get-ChildItem Registry::HKEY_USERS | Where-Object {{ $_.PSChildName -match '^S-1
                         let name = applied.handle.strip_prefix("tcp:").unwrap_or(&applied.name);
                         let address = host_name(&applied.address).unwrap_or_default();
                         win::ps(&format!(
-                            "{remove}\nRemove-PrinterPort -Name {port} -ErrorAction SilentlyContinue",
-                            remove = remove_printer(name),
-                            port = q(&port_name(&address))
+                            "{}\n{}",
+                            remove_printer(name),
+                            remove_port(&port_name(&address))
                         ))
                         .map(|_| ())
                     }

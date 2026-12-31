@@ -337,12 +337,16 @@ for relative, count in (
         failures.append(f"{relative}: run {REMOVE_RESOURCES} on an uninstall, after --lift-resource-rules")
 if not re.search(r'if \[ "\$1" = remove \]; then\n[^\n]*lift[^\n]*\n[^\n]*' + REMOVE_RESOURCES, read("res/DEBIAN/prerm")):
     failures.append(f"res/DEBIAN/prerm: {REMOVE_RESOURCES} runs on an upgrade too")
-require(
-    "res/msi/Package/Components/RustDesk.wxs",
-    read("res/msi/Package/Components/RustDesk.wxs"),
-    '<Custom Action="RemoveFleetResources" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"/>',
-)
-# Only the service can do it on Windows, so before the script stops it
+# The MSI's own commands work as SYSTEM without the service, which
+# TerminateProcesses ends before any deferred action runs
+for action, after in (("LiftResourceRules", "TryStopDeleteService"), ("RemoveFleetResources", "LiftResourceRules")):
+    require(
+        "res/msi/Package/Components/RustDesk.wxs",
+        read("res/msi/Package/Components/RustDesk.wxs"),
+        f'<Custom Action="{action}" After="{after}" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"/>',
+    )
+# The exe's script and install.ps1 run as an administrator, for whom only the
+# service can do it, so before they stop it
 for relative, first, then in (
     ("src/platform/windows.rs", "    {remove_fleet_resources}\n", "    {before_uninstall}\n"),
     ("packaging/headless/windows/install.ps1", REMOVE_RESOURCES, "    Stop-NeoDesk\n    Remove-Updater\n"),

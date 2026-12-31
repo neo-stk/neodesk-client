@@ -99,6 +99,11 @@ pub fn core_main() -> Option<CoreMainAction> {
             std::process::exit(1);
         }
     }
+    // The same for the commands the MSI runs as LocalSystem
+    #[cfg(windows)]
+    if crate::platform::windows::service_profile::run_with_service_profile() {
+        return None;
+    }
     #[cfg(target_os = "linux")]
     if let Some(taken) = crate::platform::settings_import::command() {
         return taken.err().map(CoreMainAction::ExitFailure);

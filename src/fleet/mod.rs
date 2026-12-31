@@ -378,10 +378,18 @@ pub fn remove_resources_command() {
             Err(err) => log::info!("The service doesn't remove the resources: {err}"),
         }
     }
-    // The packages stop the service first, and the MSI runs this as SYSTEM
-    if let Err(err) = remove_resources() {
-        log::error!("The resources set up from the console are not all removed: {err}");
-        eprintln!("NeoDesk could not remove everything the console set up here: {err}");
+    // The packages and the MSI stop the service first and run this as root or
+    // SYSTEM, which does it itself
+    match remove_resources() {
+        Ok(true) => {}
+        Ok(false) => log::info!(
+            "Nothing set up from the console is on record in {}",
+            hbb_common::config::Config::path("").display()
+        ),
+        Err(err) => {
+            log::error!("The resources set up from the console are not all removed: {err}");
+            eprintln!("NeoDesk could not remove everything the console set up here: {err}");
+        }
     }
 }
 
