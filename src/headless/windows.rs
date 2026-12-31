@@ -461,6 +461,104 @@ pub(crate) fn make_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
+/// Like [`make_private_dir`], but Users may also read: the Data protection kept
+/// copy's own folder, so the person's own app window that calls out can read
+/// the rules, while only the system and administrators change them (#1464). The
+/// SDDL adds Users (BU) read-and-execute (inheritable) to SYSTEM and
+/// Administrators full; it is set from the first moment, as for make_private_dir.
+pub(crate) fn make_readable_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let sddl: Vec<u16> = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)\0"
+        .encode_utf16()
+        .collect();
+    let path: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut descriptor = ptr::null_mut();
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut descriptor,
+            ptr::null_mut(),
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let attributes = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor,
+            inherit_handle: 0,
+        };
+        let made = match CreateDirectoryW(path.as_ptr(), &attributes) {
+            0 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        };
+        LocalFree(descriptor);
+        made
+    }
+}
+
+/// Owns the folder of the readable kept copy: kept as-is when the system and
+/// administrators alone can change it (admins_alone), else moved aside and made
+/// anew with Users read ([`make_readable_private_dir`]). Mirrors [`own_folder`].
+fn own_readable_folder(dir: &std::path::Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(dir).is_ok() {
+        let Err(err) = crate::platform::windows::admins_alone(dir) else {
+            return Ok(());
+        };
+        let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let aside = dir.with_file_name(format!("{name}.untrusted-{}", hbb_common::get_time()));
+        log::warn!("{} moves to {}: {err}", dir.display(), aside.display());
+        std::fs::rename(dir, &aside)?;
+    }
+    make_readable_private_dir(dir)
+}
+
+/// Like [`write_private_file`], but Users may read the file and its folder: the
+/// Data protection kept copy, which the person's own app window reads while only
+/// the system and administrators change it (#1464). The install-time file and
+/// the event queue stay admins-and-SYSTEM only via [`write_private_file`].
+pub(crate) fn write_readable_private_file(
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        own_readable_folder(dir)?;
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("neodesk");
+    let next = path.with_file_name(format!("{name}.new"));
+    match std::fs::remove_file(&next) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    std::fs::write(&next, bytes)?;
+    // SYSTEM and Administrators full, Users read-and-execute only (no write).
+    let rights: [&[&str]; 2] = [
+        &[
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-5-32-544:F",
+            "*S-1-5-18:F",
+            "*S-1-5-32-545:(RX)",
+        ],
+        &["/setowner", "*S-1-5-32-544"],
+    ];
+    for args in rights {
+        let status = std::process::Command::new("icacls")
+            .arg(&next)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .status()?;
+        if !status.success() {
+            let _ = std::fs::remove_file(&next);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "icacls did not restrict the file",
+            ));
+        }
+    }
+    std::fs::rename(&next, path)
+}
+
 /// Writes the install-time file and takes its inherited rights away:
 /// Administrators (S-1-5-32-544) and SYSTEM (S-1-5-18) only, and it belongs
 /// to Administrators: an owner may always change the rights, and Windows

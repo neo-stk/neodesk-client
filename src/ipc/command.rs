@@ -472,7 +472,8 @@ pub(super) async fn serve(data: Data, stream: &mut Connection, peer: &Peer) {
         take_options(options);
         allow_err!(stream.send(&Data::Options(None)).await);
     } else {
-        handle(data, stream, peer).await;
+        // The root service's command channel, not the main IPC channel.
+        handle(data, stream, peer, false).await;
     }
 }
 

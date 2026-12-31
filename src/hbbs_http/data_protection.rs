@@ -177,6 +177,19 @@ static IS_SERVICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// Events a session process raised but hasn't handed to the service yet.
 static SESSION_BUFFER: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 
+/// Whether this Windows `--server` process may take a caller-side event handed
+/// over on the main channel: an installed app, elevated (SYSTEM, started by the
+/// service) and the owner of the queue (#1464). The main channel's program was
+/// already checked by authorize_windows_main_ipc_connection, so this is the
+/// "only the owning service takes it" gate on top of that.
+#[cfg(windows)]
+pub fn windows_event_owner() -> bool {
+    crate::platform::is_installed()
+        && crate::resource_control::is_elevated()
+        && dataprotection::kept_is_managed()
+        && IS_SERVICE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Hands the buffered events to the service over IPC (a session process only).
 /// The service (root) is the one that keeps and sends them; the protected
 /// `_service` channel it listens on already checks the caller (uid, executable,
@@ -187,7 +200,7 @@ pub async fn hand_events_to_service() {
     if IS_SERVICE.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
         let events: Vec<Value> = {
             let Ok(mut b) = SESSION_BUFFER.lock() else { return };
@@ -196,37 +209,73 @@ pub async fn hand_events_to_service() {
             }
             std::mem::take(&mut *b)
         };
-        let mut conn = match crate::ipc::connect_service(1_000).await {
-            Ok(c) => c,
-            Err(_) => {
-                requeue_session(events);
-                return;
-            }
-        };
-        let mut handed = 0usize;
-        for ev in &events {
-            if conn
-                .send(&crate::ipc::Data::DataProtectionEvent(ev.to_string()))
-                .await
-                .is_err()
-            {
-                break;
-            }
-            // Wait for the service's answer before dropping it. Taken either way
-            // (it took it, or refused it for good) means it's dealt with; no
-            // answer keeps it and the rest for the next try.
-            match conn.next_timeout(3_000).await {
-                Ok(Some(crate::ipc::Data::DataProtectionEventTaken(_))) => handed += 1,
-                _ => break,
-            }
-        }
+        let handed = hand_over(&events).await;
         if handed < events.len() {
             requeue_session(events[handed..].to_vec());
         }
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// Hands the buffered events to the process that owns the queue, returning how
+/// many leading ones it took; the rest stay buffered for a later try.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+async fn hand_over(events: &[Value]) -> usize {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        // The app window is a service peer here: it reaches the root service on
+        // the protected `_service` channel (that this works was never the gap —
+        // the service used to refuse the event's fields, #1464). Any answer from
+        // the service means the event is dealt with; no answer keeps it.
+        if let Ok(conn) = crate::ipc::connect_service(1_000).await {
+            return send_events(conn, events, false).await;
+        }
+        0
+    }
+    #[cfg(windows)]
+    {
+        // The window reaches the SYSTEM `--server` over the main channel, whose
+        // program authorize_windows_main_ipc_connection has already checked. A
+        // `false` answer means no owner is there, so the event is kept (#1464).
+        if let Ok(conn) = crate::ipc::connect(1_000, "").await {
+            return send_events(conn, events, true).await;
+        }
+        0
+    }
+}
+
+/// Sends each event and waits for the owner's answer. `keep_on_refusal` (the
+/// main channel): a `false` answer means nobody owns the queue there, so stop
+/// and keep this event and the rest; on the `_service` channel any answer means
+/// it was dealt with. No answer always keeps it.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+async fn send_events(
+    mut conn: crate::ipc::ConnectionTmpl<crate::ipc::ConnClient>,
+    events: &[Value],
+    keep_on_refusal: bool,
+) -> usize {
+    let mut handed = 0usize;
+    for ev in events {
+        if conn
+            .send(&crate::ipc::Data::DataProtectionEvent(ev.to_string()))
+            .await
+            .is_err()
+        {
+            break;
+        }
+        match conn.next_timeout(3_000).await {
+            Ok(Some(crate::ipc::Data::DataProtectionEventTaken(taken))) => {
+                if keep_on_refusal && !taken {
+                    break;
+                }
+                handed += 1;
+            }
+            _ => break,
+        }
+    }
+    handed
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn requeue_session(mut events: Vec<Value>) {
     if let Ok(mut b) = SESSION_BUFFER.lock() {
         events.append(&mut b);
@@ -238,14 +287,14 @@ fn requeue_session(mut events: Vec<Value>) {
 /// `_service` channel (ipc.rs): only the fields it knows, within a size cap and
 /// a per-minute rate, so a caller on that channel still can't feed it made-up
 /// events or flood the queue. Returns whether it took it.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn take_service_event(json: &str) -> bool {
     // A whole handed-over event, with the policy name and up to MAX_NAMES file
     // names, is a few KB; the cap only stops a runaway, not a real event.
     if json.len() > MAX_EVENT_BYTES {
         return false;
     }
-    let Ok(value) = serde_json::from_str::<Value>(json) else {
+    let Ok(mut value) = serde_json::from_str::<Value>(json) else {
         return false;
     };
     let Some(obj) = value.as_object() else {
@@ -271,6 +320,12 @@ pub(crate) fn take_service_event(json: &str) -> bool {
     if !event_rate_ok() {
         return false;
     }
+    // Handed over by a session/window process, so it is the person's own side —
+    // fine for a log, never a rule read or change. The receiver stamps this, not
+    // the sender, so a window can't pass its event off as the other side (#1464).
+    if let Some(details) = value.get_mut("details").and_then(Value::as_object_mut) {
+        details.insert("side".to_owned(), Value::String("caller".to_owned()));
+    }
     push_event(value);
     true
 }
@@ -280,8 +335,8 @@ pub(crate) fn take_service_event(json: &str) -> bool {
 const MAX_EVENT_BYTES: usize = 16 * 1024;
 
 /// At most this many handed-over events a minute, so a session can't flood the
-/// service's queue.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+/// queue of the process that owns it.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn event_rate_ok() -> bool {
     const PER_MINUTE: u32 = 120;
     static WINDOW: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
@@ -299,13 +354,23 @@ fn event_rate_ok() -> bool {
     true
 }
 
-/// Where the queued-but-unsent events are kept, next to the config, so they
-/// survive a restart before the loop sends them.
+/// Where the queued-but-unsent events are kept, so they survive a restart
+/// before the loop sends them. The queue can hold file names, so it stays in
+/// the admin-only place, never beside the world-readable kept copy. On Windows
+/// the kept copy moved into its own Users-readable folder, so the queue stays
+/// beside the install-time file in the admin-only parent instead (#1464).
+/// Everywhere else the kept copy already sits in an admin-only or private
+/// folder, so the queue sits next to it.
 fn events_path() -> std::path::PathBuf {
-    dataprotection::kept_path().with_file_name(format!(
+    let name = format!(
         "{}_dataprotection_events.json",
         *hbb_common::config::APP_NAME.read().unwrap()
-    ))
+    );
+    #[cfg(target_os = "windows")]
+    if dataprotection::kept_is_managed() {
+        return crate::headless::install_file_path().with_file_name(name);
+    }
+    dataprotection::kept_path().with_file_name(name)
 }
 
 /// Writes the queue to disk (best effort). Called whenever it changes. The
@@ -365,12 +430,33 @@ pub fn purge() {
     let mut kept: Vec<std::path::PathBuf> = Vec::new();
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     kept.push(dataprotection::managed_kept_path());
+    // On Windows the kept copy has its own Users-readable folder, while the
+    // event queue stays beside the install-time file in the admin-only parent;
+    // scan that folder for the queue as well (#1464). Elsewhere the queue sits
+    // beside the kept copy, so the push above already covers it.
+    #[cfg(target_os = "windows")]
+    kept.push(crate::headless::install_file_path().with_file_name(format!(
+        "{}_dataprotection_events.json",
+        *hbb_common::config::APP_NAME.read().unwrap()
+    )));
     kept.push(hbb_common::config::Config::path(format!(
         "{}_dataprotection.json",
         *hbb_common::config::APP_NAME.read().unwrap()
     )));
-    for path in kept {
-        purge_at(&path);
+    for path in &kept {
+        purge_at(path);
+    }
+    // Windows: the kept copy had a folder to itself under ProgramData; remove it
+    // once its contents are gone so nothing of the rules is left behind (#1464).
+    #[cfg(target_os = "windows")]
+    if let Some(dir) = dataprotection::managed_kept_path().parent() {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => hbb_common::log::info!("[dataprotection] removed {}", dir.display()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                hbb_common::log::debug!("[dataprotection] {} stays: {err}", dir.display())
+            }
+        }
     }
     dataprotection::forget();
 }
@@ -567,10 +653,19 @@ enum FetchBy {
 /// without a machine of each kind. On Linux/macOS an installed, non-Headless app
 /// defers to the root service (same split as resource_policy::uses_root_service);
 /// otherwise this process fetches, fully when it is out of the person's reach.
-fn fetch_by(installed: bool, headless: bool, windows: bool, kept_managed: bool) -> FetchBy {
+fn fetch_by(
+    installed: bool,
+    headless: bool,
+    windows: bool,
+    kept_managed: bool,
+    elevated: bool,
+) -> FetchBy {
     if installed && !headless && !windows {
         FetchBy::RootService
-    } else if headless || (windows && kept_managed) {
+    } else if headless || (windows && kept_managed && elevated) {
+        // Fully only when this process can actually write the admin-only copy:
+        // the Windows SYSTEM service, not the person's own non-elevated app
+        // window, which applies to its own calls ("part"), not to all (#1464).
         FetchBy::OwnFully
     } else {
         FetchBy::OwnPartly
@@ -613,6 +708,7 @@ fn fetch_by_here() -> FetchBy {
         crate::headless::ENABLED,
         cfg!(windows),
         kept_managed_here(),
+        crate::resource_control::is_elevated(),
     )
 }
 
@@ -985,30 +1081,32 @@ mod tests {
     #[test]
     fn who_fetches_the_rules_per_kind_of_app() {
         use FetchBy::*;
-        // (installed, headless, windows, kept_managed)
+        // (installed, headless, windows, kept_managed, elevated)
         // Headless is the service, so it fetches in its own process, fully,
-        // on every system.
-        assert_eq!(fetch_by(true, true, false, false), OwnFully, "Linux/macOS Headless");
-        assert_eq!(fetch_by(true, true, true, false), OwnFully, "Windows Headless");
-        assert_eq!(fetch_by(false, true, false, false), OwnFully, "Headless build, service not yet registered");
+        // on every system (it is elevated).
+        assert_eq!(fetch_by(true, true, false, false, true), OwnFully, "Linux/macOS Headless");
+        assert_eq!(fetch_by(true, true, true, false, true), OwnFully, "Windows Headless");
+        assert_eq!(fetch_by(false, true, false, false, true), OwnFully, "Headless build, service not yet registered");
         // An installed desktop or Companion on Linux/macOS defers to the root
         // service (the only path out of the person's reach there).
-        assert_eq!(fetch_by(true, false, false, false), RootService, "installed Linux/macOS desktop or Companion");
-        // On Windows the host process is SYSTEM: an installed app with the
-        // admin-only kept copy fetches fully in its own process; without that
-        // copy yet it is only "part".
-        assert_eq!(fetch_by(true, false, true, true), OwnFully, "installed Windows, admin-only copy");
-        assert_eq!(fetch_by(true, false, true, false), OwnPartly, "installed Windows, no admin-only copy yet");
+        assert_eq!(fetch_by(true, false, false, false, true), RootService, "installed Linux/macOS desktop or Companion");
+        // On Windows an installed app reports "all" only from the elevated
+        // SYSTEM service that actually writes the admin-only copy. The person's
+        // own non-elevated app window applies to its own calls ("part"), and
+        // without the copy yet it is "part" too.
+        assert_eq!(fetch_by(true, false, true, true, true), OwnFully, "installed Windows, SYSTEM service");
+        assert_eq!(fetch_by(true, false, true, true, false), OwnPartly, "installed Windows, non-elevated app window");
+        assert_eq!(fetch_by(true, false, true, false, true), OwnPartly, "installed Windows, no admin-only copy yet");
         // Not installed on any system: the copy sits in the person's profile,
         // which a local administrator could remove — "part".
-        assert_eq!(fetch_by(false, false, false, false), OwnPartly, "Linux/macOS not installed");
-        assert_eq!(fetch_by(false, false, true, false), OwnPartly, "Windows not installed");
+        assert_eq!(fetch_by(false, false, false, false, false), OwnPartly, "Linux/macOS not installed");
+        assert_eq!(fetch_by(false, false, true, false, false), OwnPartly, "Windows not installed");
         // The root-service split is exactly resource_policy's on Linux/macOS:
         // the root service owns it when installed and not Headless.
         for installed in [false, true] {
             for headless in [false, true] {
                 assert_eq!(
-                    fetch_by(installed, headless, false, false) == RootService,
+                    fetch_by(installed, headless, false, false, true) == RootService,
                     installed && !headless,
                     "unix root-service split: installed={installed} headless={headless}"
                 );
@@ -1133,6 +1231,25 @@ mod tests {
         )));
         // None of the refused ones reached the queue.
         assert!(take_queued_for_test().is_empty());
+    }
+
+    #[test]
+    fn the_receiver_stamps_a_handed_over_event_as_the_caller_side() {
+        let _ = take_queued_for_test();
+        // The window's event carries no "side"; the receiver stamps side:caller
+        // so a window can't pass its event off as the other side (#1464).
+        let ev = json!({
+            "event_source": "file",
+            "event_type": "file_transfer_blocked",
+            "action": "block",
+            "policy_id": 1,
+            "policy_name": "Block executables",
+            "details": { "direction": "outgoing", "count": 1 },
+        })
+        .to_string();
+        assert!(take_service_event(&ev));
+        let q = take_queued_for_test();
+        assert_eq!(q[0]["details"]["side"], "caller");
     }
 
     #[test]

@@ -347,12 +347,22 @@ pub fn kept_path() -> std::path::PathBuf {
     ))
 }
 
-/// The shared kept copy only the system and administrators can change, beside
-/// the install-time file. On Windows that is `%ProgramData%\<app>\`, the same
-/// admin-only folder the install-time file uses (headless::windows).
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+/// The shared kept copy only the system and administrators can change, while
+/// everyone may read it. On Linux it sits beside the install-time file (the
+/// folder is traversable and the file is world-readable). On Windows it needs a
+/// folder of its own under `%ProgramData%\<app>\dataprotection\`: the
+/// install-time file's folder is admins-only, so the person's own app window
+/// couldn't read the rules there; the new folder gives Users read, SYSTEM and
+/// administrators write (headless::windows::write_readable_private_file) (#1464).
+#[cfg(target_os = "linux")]
 pub(crate) fn managed_kept_path() -> std::path::PathBuf {
     crate::headless::install_file_path().with_file_name("neodesk-dataprotection.json")
+}
+#[cfg(target_os = "windows")]
+pub(crate) fn managed_kept_path() -> std::path::PathBuf {
+    crate::headless::install_file_path()
+        .with_file_name("dataprotection")
+        .join("neodesk-dataprotection.json")
 }
 #[cfg(target_os = "macos")]
 pub(crate) fn managed_kept_path() -> std::path::PathBuf {
@@ -374,19 +384,21 @@ pub(crate) fn read_managed_kept() -> Result<Option<String>, String> {
     return crate::platform::windows::read_managed(&path);
 }
 
-/// Whether this process keeps the copy in the shared, admin-only place and so
-/// reads it with the owner-and-mode check rather than straight from a profile.
-/// Unix: an installed desktop/Companion with a root service. Windows: an
-/// installed app whose host process runs as SYSTEM (started by the service), so
-/// the copy goes under ProgramData where a person without administrator rights
-/// can't change it. A portable app (not SYSTEM) keeps it in its own profile.
+/// Whether the copy lives in the shared, admin-only place, read with the
+/// owner-and-mode check rather than straight from a profile. Unix: an installed
+/// desktop/Companion with a root service. Windows: any installed app — the copy
+/// goes under ProgramData, where the SYSTEM service writes it and everyone else,
+/// including the person's own app window that calls out, may read but not change
+/// it. Keying this on "installed" (not on being elevated) is what lets the
+/// calling window read the managed rules instead of an empty profile of its own
+/// (#1464). A portable app (not installed) keeps it in its own profile.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn kept_is_managed() -> bool {
     crate::hbbs_http::resource_policy::uses_root_service()
 }
 #[cfg(target_os = "windows")]
 pub(crate) fn kept_is_managed() -> bool {
-    crate::platform::is_installed() && crate::resource_control::is_elevated()
+    crate::platform::is_installed()
 }
 
 /// Writes the kept copy root/SYSTEM-owned and world-readable (others read, only
@@ -400,7 +412,9 @@ pub fn write_kept(bytes: &[u8]) -> std::io::Result<()> {
     // it into place (headless::windows, the install-time file's own writer).
     #[cfg(target_os = "windows")]
     if kept_is_managed() {
-        return crate::headless::windows::write_private_file(&path, bytes);
+        // Users may read the kept copy (the person's app window reads its own
+        // calls' rules); only the system and administrators write it (#1464).
+        return crate::headless::windows::write_readable_private_file(&path, bytes);
     }
     // The shared folder beside the install-time file may not exist yet on a
     // first run; the service runs as root, so it creates it root-owned and
