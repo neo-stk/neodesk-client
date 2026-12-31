@@ -183,6 +183,8 @@ fn report(_typ: i64, _by: By, _options: &HashMap<String, String>, _nonce: Option
 /// None for a new one.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn report(typ: i64, by: By, options: &HashMap<String, String>, nonce: Option<String>) {
+    #[cfg(test)]
+    TEST_ASKED.lock().unwrap().push((typ, options.get(OPTION_KEY).cloned().unwrap_or_default()));
     if !crate::server_rights::installed() {
         return;
     }
@@ -328,6 +330,20 @@ fn running_sessions(running: &[i32]) -> Vec<Value> {
 #[cfg(test)]
 thread_local! {
     static TEST_REPORTED: std::cell::RefCell<Vec<(String, Value)>> = std::cell::RefCell::new(Vec::new());
+}
+
+/// Every report of this process, also of an IPC server's thread and where
+/// NeoDesk isn't installed: its type and the server's key.
+#[cfg(test)]
+static TEST_ASKED: Mutex<Vec<(i64, String)>> = Mutex::new(Vec::new());
+
+/// The types of the reports about the server with `key` since the last call.
+#[cfg(test)]
+pub fn take_test_asked(key: &str) -> Vec<i64> {
+    let mut asked = TEST_ASKED.lock().unwrap();
+    let (about, others): (Vec<_>, _) = asked.drain(..).partition(|(_, of)| of == key);
+    *asked = others;
+    about.into_iter().map(|(typ, _)| typ).collect()
 }
 
 /// What this thread reported since the last call, and where it goes.

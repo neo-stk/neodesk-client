@@ -225,17 +225,30 @@ fn installed() -> bool {
 /// IPC channel `postfix`: a server somebody sets from then on isn't one from
 /// before.
 pub fn settle_before_ipc(postfix: &str) {
+    let keeps_settings = postfix.is_empty() || postfix == crate::POSTFIX_SERVICE;
+    #[cfg(all(test, not(windows)))]
+    let keeps_settings = keeps_settings || postfix == crate::ipc::TEST_LOCKED_POSTFIX;
+    if keeps_settings {
+        forget_set();
+    }
     // The server process of an installed Linux or macOS client has a copy of
     // the root service's settings. Without that service it looks itself
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if postfix.is_empty() && !crate::headless::ENABLED && installed() {
         return;
     }
-    let keeps_settings = postfix.is_empty() || postfix == crate::POSTFIX_SERVICE;
-    #[cfg(all(test, not(windows)))]
-    let keeps_settings = keeps_settings || postfix == crate::ipc::TEST_LOCKED_POSTFIX;
     if keeps_settings {
         settle();
+    }
+}
+
+/// What sets a server ([`SET_KEY`], [`SET_BY`]) only goes along with options.
+/// Settings that come as a whole file can have it, and there it says nothing.
+fn forget_set() {
+    for name in [SET_KEY, SET_BY] {
+        if !Config::get_option(name).is_empty() {
+            Config::set_option(name.to_owned(), String::new());
+        }
     }
 }
 
@@ -286,6 +299,7 @@ fn settled(key: &str) -> String {
 /// `taken`: it had settings to take over.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn note_import(by_administrator: bool, taken: bool) {
+    forget_set();
     let key = Config::get_option(OPTION_KEY);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let by_administrator = by_administrator && crate::onboard::companion::invited().is_none();
@@ -1005,6 +1019,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn leaving_withdraws_the_grant_but_keeps_the_server() {
+        let _turn = crate::ipc::device_key_tests::lock();
         let _installed = test_installed(true);
         let saved = (Config::get_option(OPTION), Config::get_option(OPTION_KEY));
         Config::set_option(OPTION_KEY.to_owned(), "AKEY".to_owned());

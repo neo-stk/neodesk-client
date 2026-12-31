@@ -428,6 +428,9 @@ fn settled(text: &str, by_administrator: bool, whole: bool, mut left: bool) -> R
             }
         }
         let text = |value: Option<&toml::Value>| value.and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+        for name in [crate::server_rights::SET_KEY, crate::server_rights::SET_BY] {
+            options.remove(name);
+        }
         let noted = text(options.remove(crate::server_rights::OPTION).as_ref());
         let key = text(options.get(keys::OPTION_KEY));
         if !crate::server_rights::import_allows(by_administrator, &noted, &key) {
@@ -467,6 +470,16 @@ mod tests {
     fn allowed(text: &str) -> Option<String> {
         let settings: toml::Table = text.parse().unwrap();
         Some(settings["options"].get(crate::server_rights::OPTION)?.as_str()?.to_owned())
+    }
+
+    /// Nor does any profile say that somebody sets a server now.
+    #[test]
+    fn what_sets_a_server_never_comes_with_settings() {
+        let text = "[options]\nkey = \"abc\"\nnd-set-server-key = \"abc\"\nnd-set-server-by = \"{}\"\n";
+        for whole in [false, true] {
+            let (taken, _) = settled(text, whole, whole, false).unwrap();
+            assert!(taken.contains("key = \"abc\"") && !taken.contains("nd-set-server"), "{taken}");
+        }
     }
 
     /// However the person writes it, their file doesn't say whom an

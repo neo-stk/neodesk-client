@@ -342,6 +342,8 @@ fn with(
     current: &HashMap<String, String>,
 ) -> HashMap<String, String> {
     let mut options = current.clone();
+    // Only what this command says about the server counts
+    crate::server_rights::take_set_key(&mut options);
     put(&mut options, changes);
     if changes.iter().any(|(name, _)| name == config::keys::OPTION_KEY) {
         let vouched = !matches!(change, Change::Join(_, false));
@@ -540,6 +542,10 @@ fn runs(is_it: impl Fn(&std::path::Path, Option<&str>, &std::path::Path) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        server_rights::{OPEN, OPTION, SET_BY, SET_KEY},
+        server_rights_audit::take_test_asked,
+    };
 
     #[test]
     fn a_command_writes_the_file_only_when_nothing_runs_that_keeps_the_settings() {
@@ -591,5 +597,93 @@ mod tests {
         // Nothing else of the main socket opens there, not even to root
         assert!(!is_command(&Data::Close, Some(0)));
         assert!(!is_command(&Data::Config(("temporary-password".to_owned(), None)), Some(0)));
+    }
+
+    /// Only an administrator's word for the server counts and is reported, and
+    /// what carries it ([`SET_KEY`], [`SET_BY`]) is never stored: not from a
+    /// process without rights, whether the settings are locked or it knows the
+    /// unlock PIN, and not when the key is missing or another one.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn only_an_administrator_allows_the_server_and_nothing_of_it_is_stored() {
+        use crate::ipc::device_key_tests::{ask, lock, start_test_listener, ConfigFilesGuard};
+        const KEY: &str = "the server of 1512";
+        const ADMINISTRATOR: &str = "_set_by_main";
+        let _lock = lock();
+        let _files = ConfigFilesGuard::new();
+        let request = |data: &Data| serde_json::to_vec(data).unwrap();
+        let set = |name: &str, value: &str| Config::set_option(name.to_owned(), value.to_owned());
+        set(OPTION, OPEN);
+        start_test_listener(ipc_lock::TEST_LOCKED_POSTFIX);
+        start_test_listener(ADMINISTRATOR);
+        Config::set_unlock_pin("2468");
+        for (postfix, pin, set_key, allows) in [
+            (ipc_lock::TEST_LOCKED_POSTFIX, false, Some(KEY), false),
+            (ipc_lock::TEST_LOCKED_POSTFIX, true, Some(KEY), false),
+            (ADMINISTRATOR, false, None, false),
+            (ADMINISTRATOR, false, Some("another"), false),
+            (ADMINISTRATOR, false, Some(KEY), true),
+        ] {
+            let case = format!("{postfix}, PIN {pin}, {set_key:?}");
+            ipc_lock::forget_unlocked();
+            set("key", "");
+            set(OPTION, OPEN);
+            take_test_asked(KEY);
+            let mut options = Config::get_options();
+            options.extend(
+                [("custom-rendezvous-server", "desk.example"), ("key", KEY), (SET_BY, r#"{"way":"command_line"}"#)]
+                    .into_iter()
+                    .chain(set_key.map(|key| (SET_KEY, key)))
+                    .map(|(name, value)| (name.to_owned(), value.to_owned())),
+            );
+            let mut config2 = Config2::get();
+            config2.options.extend(options.clone());
+            let mut requests = vec![
+                request(&Data::Options(Some(options))),
+                request(&Data::SyncConfig(Some(Box::new((Config::get(), config2))))),
+            ];
+            if pin {
+                requests.insert(0, request(&Data::SettingsLock(SettingsLock::Pin("2468".to_owned()))));
+            }
+            ask(postfix, &requests).expect("the test IPC server answers");
+            // Who sets the first server needs no rights
+            assert_eq!(Config::get_option("key"), KEY, "{case}");
+            assert_eq!(Config::get_option(OPTION), if allows { KEY } else { OPEN }, "{case}");
+            assert_eq!(take_test_asked(KEY), if allows { vec![13] } else { vec![] }, "{case}");
+            for name in [SET_KEY, SET_BY] {
+                assert_eq!(Config::get_option_from_disk(name), "", "{case}: {name}");
+            }
+        }
+        ipc_lock::forget_unlocked();
+        Config::set_unlock_pin("");
+    }
+
+    /// Settings that come as a whole file, such as a profile's, can have them.
+    /// They are gone before the service takes anything, and another command of
+    /// an administrator says nothing about the server.
+    #[test]
+    fn a_word_for_the_server_in_the_settings_counts_for_nothing() {
+        const KEY: &str = "the server of a profile";
+        let _lock = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let set = |name: &str, value: &str| Config::set_option(name.to_owned(), value.to_owned());
+        let left = || {
+            for (name, value) in [("key", KEY), (OPTION, OPEN), (SET_KEY, KEY), (SET_BY, "{}")] {
+                set(name, value);
+            }
+        };
+        let gone = || [SET_KEY, SET_BY].map(Config::get_option_from_disk).iter().all(String::is_empty);
+        left();
+        take_test_asked(KEY);
+        write(&Change::Options(vec![("enable-audio".to_owned(), "N".to_owned())])).unwrap();
+        assert_eq!(Config::get_option(OPTION), OPEN);
+        assert!(take_test_asked(KEY).is_empty());
+        assert!(gone());
+        left();
+        crate::server_rights::settle_before_ipc(crate::POSTFIX_SERVICE);
+        assert!(gone(), "after the start of the service");
+        left();
+        crate::server_rights::note_import(false, true);
+        assert!(gone(), "after an import");
     }
 }
