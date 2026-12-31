@@ -522,6 +522,15 @@ pub(crate) fn write_readable_private_file(
     bytes: &[u8],
 ) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
+        // Own the parent (%ProgramData%\<app>) admins-only first, so the folder
+        // above the kept copy exists even when nothing installed it yet (a
+        // Desktop or Companion without --enroll) and a normal user can't
+        // pre-create it to own it and rename the Users-readable folder out from
+        // under it ("no copy yet" would then leave their own calls ungated).
+        // Then make the kept copy's own folder Users-readable (#1464).
+        if let Some(parent) = dir.parent() {
+            own_folder(parent)?;
+        }
         own_readable_folder(dir)?;
     }
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("neodesk");
