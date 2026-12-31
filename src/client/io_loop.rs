@@ -691,7 +691,60 @@ impl<T: InvokeUiSession> Remote<T> {
                         Err(err) => {
                             self.handle_job_status(id, -1, Some(err.to_string()));
                         }
-                        Ok(job) => {
+                        Ok(mut job) => {
+                            // Data protection (#1464): this computer calls out, so its
+                            // own rules judge each real file it is about to send
+                            // (outgoing). A blocked file is left out so the rest still
+                            // go; if every file is blocked the job never starts. The
+                            // person is told, and a nameless event is queued and handed
+                            // to the service. Only generic files are judged — a printer
+                            // job carries no file to judge by ending.
+                            if matches!(r#type, fs::JobType::Generic) {
+                                crate::hbbs_http::data_protection::load_kept();
+                                let mut dlp_allowed: Vec<FileEntry> = Vec::new();
+                                let mut dlp_blocked = 0usize;
+                                for f in job.files() {
+                                    match crate::dataprotection::gate(
+                                        crate::dataprotection::GateSite::OutgoingCall,
+                                        &f.name,
+                                        crate::dataprotection::Direction::Outgoing,
+                                    ) {
+                                        crate::dataprotection::Decision::Block => {
+                                            dlp_blocked += 1;
+                                            crate::hbbs_http::data_protection::queue_event(
+                                                "file_transfer_blocked",
+                                                "block",
+                                                serde_json::json!({ "direction": "outgoing" }),
+                                            );
+                                        }
+                                        crate::dataprotection::Decision::Log => {
+                                            dlp_allowed.push(f.clone());
+                                            crate::hbbs_http::data_protection::queue_event(
+                                                "file_transfer_logged",
+                                                "log",
+                                                serde_json::json!({ "direction": "outgoing" }),
+                                            );
+                                        }
+                                        crate::dataprotection::Decision::Allow => {
+                                            dlp_allowed.push(f.clone())
+                                        }
+                                    }
+                                }
+                                if dlp_blocked > 0 {
+                                    crate::hbbs_http::data_protection::hand_events_to_service().await;
+                                }
+                                if dlp_allowed.is_empty() {
+                                    self.handle_job_status(
+                                        id,
+                                        -1,
+                                        Some("blocked-by-data-protection".to_string()),
+                                    );
+                                    return true;
+                                }
+                                if dlp_blocked > 0 {
+                                    let _ = job.set_files(dlp_allowed);
+                                }
+                            }
                             log::debug!(
                                 "New job {}, read {} to remote {}, {} files",
                                 id,
@@ -1015,10 +1068,38 @@ impl<T: InvokeUiSession> Remote<T> {
                     msg_out.set_file_action(file_action);
                     allow_err!(peer.send(&msg_out).await);
                 } else {
-                    let err = fs::rename_file(&path, &new_name)
-                        .err()
-                        .map(|e| e.to_string());
-                    self.handle_job_status(id, -1, err);
+                    // Data protection (#1464): a local rename to or from a blocked
+                    // ending while this computer calls out counts like a transfer.
+                    crate::hbbs_http::data_protection::load_kept();
+                    match crate::dataprotection::gate_rename(&path, &new_name) {
+                        crate::dataprotection::Decision::Block => {
+                            crate::hbbs_http::data_protection::queue_event(
+                                "file_rename_blocked",
+                                "block",
+                                serde_json::json!({}),
+                            );
+                            crate::hbbs_http::data_protection::hand_events_to_service().await;
+                            self.handle_job_status(
+                                id,
+                                -1,
+                                Some("blocked-by-data-protection".to_string()),
+                            );
+                        }
+                        decision => {
+                            if decision == crate::dataprotection::Decision::Log {
+                                crate::hbbs_http::data_protection::queue_event(
+                                    "file_rename_logged",
+                                    "log",
+                                    serde_json::json!({}),
+                                );
+                                crate::hbbs_http::data_protection::hand_events_to_service().await;
+                            }
+                            let err = fs::rename_file(&path, &new_name)
+                                .err()
+                                .map(|e| e.to_string());
+                            self.handle_job_status(id, -1, err);
+                        }
+                    }
                 }
             }
             Data::RecordScreen(start) => {
