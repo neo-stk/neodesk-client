@@ -315,6 +315,45 @@ for relative, section in (
     if "systemctl reset-failed neodesk" not in text[max(removed, 0):]:
         failures.append(f"{relative}: run systemctl reset-failed neodesk after removing the unit")
 
+# An uninstall takes away what the console's resources set up
+# (neodeskapp/neodesk-client#514). A service that is only switched off and an
+# install over the app keep it, so the command stays apart from
+# --lift-resource-rules, which they run too.
+REMOVE_RESOURCES = "--remove-fleet-resources"
+for relative, count in (
+    ("res/DEBIAN/prerm", 1),
+    ("res/rpm-flutter.spec", 1),
+    ("res/rpm-flutter-suse.spec", 1),
+    ("res/rpm.spec", 1),
+    ("res/rpm-suse.spec", 1),
+    ("res/pacman_install", 1),
+    ("packaging/aur/make_pkgbuild.py", 1),
+    ("packaging/headless/build-packages.sh", 2),
+):
+    pairs = re.findall(
+        rf"--lift-resource-rules \|\| :\n\s*/usr/bin/neodesk {REMOVE_RESOURCES} \|\| :\n", read(relative)
+    )
+    if len(pairs) != count or read(relative).count(REMOVE_RESOURCES) != count:
+        failures.append(f"{relative}: run {REMOVE_RESOURCES} on an uninstall, after --lift-resource-rules")
+if not re.search(r'if \[ "\$1" = remove \]; then\n[^\n]*lift[^\n]*\n[^\n]*' + REMOVE_RESOURCES, read("res/DEBIAN/prerm")):
+    failures.append(f"res/DEBIAN/prerm: {REMOVE_RESOURCES} runs on an upgrade too")
+require(
+    "res/msi/Package/Components/RustDesk.wxs",
+    read("res/msi/Package/Components/RustDesk.wxs"),
+    '<Custom Action="RemoveFleetResources" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"/>',
+)
+# Only the service can do it on Windows, so before the script stops it
+for relative, first, then in (
+    ("src/platform/windows.rs", "    {remove_fleet_resources}\n", "    {before_uninstall}\n"),
+    ("packaging/headless/windows/install.ps1", REMOVE_RESOURCES, "    Stop-NeoDesk\n    Remove-Updater\n"),
+):
+    text = read(relative)
+    if not 0 <= text.find(first) < text.find(then):
+        failures.append(f"{relative}: ask the service to remove the resources before it is stopped")
+for relative in ("src/platform/linux.rs", "src/platform/macos.rs", "src/platform/privileges_scripts/uninstall.scpt"):
+    if REMOVE_RESOURCES in read(relative):
+        failures.append(f"{relative}: switching the service off keeps the resources")
+
 flatpak = read("flatpak/rustdesk.json")
 require("flatpak/rustdesk.json", flatpak, '"command": "neodesk"')
 require("flatpak/rustdesk.json", flatpak, "/app/share/neodesk/neodesk")

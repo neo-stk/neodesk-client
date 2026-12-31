@@ -15,15 +15,19 @@ use hbb_common::log;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{dns, host};
+use super::{dns, host, Server};
 
 const STATE_OPTION: &str = "nd-fleet-resources";
 /// How long a removal that failed waits for the next try
 const REMOVAL_RETRY: Duration = Duration::from_secs(600);
+/// How long the server has to be gone, or another one, before what it set up
+/// goes: the settings can name none for a moment while they change
+const GONE_FOR: Duration = Duration::from_secs(60);
 
 lazy_static::lazy_static! {
     static ref APPLY_LOCK: Mutex<()> = Mutex::new(());
     static ref REMOVALS_TRIED: Mutex<Option<Instant>> = Mutex::new(None);
+    static ref FORMER_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,9 +114,34 @@ pub struct Saved {
     /// beside them they still have to be put back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns: Option<dns::Before>,
+    /// The server the list is of ([`Server`]), empty in a record from before
+    /// it was noted
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server: String,
 }
 
 impl Saved {
+    fn has_any(&self) -> bool {
+        !self.applied.is_empty() || self.dns.is_some()
+    }
+
+    /// Notes the server where none is noted. Whether that changed anything.
+    fn mark(&mut self, server: &Server) -> bool {
+        let marks = self.has_any() && self.server.is_empty() && !server.0.is_empty();
+        if marks {
+            self.server = server.0.clone();
+        }
+        marks
+    }
+
+    /// Whether something is set up here that a former server wanted. `now` is
+    /// the computer's server, None without one. What was to go already and
+    /// failed is left to retry_removals.
+    fn is_of_former(&self, now: Option<&Server>) -> bool {
+        self.applied.iter().any(|a| !a.removal_failed)
+            && now.map_or(true, |now| !now.may_be(&Server(self.server.clone())))
+    }
+
     fn has_dns_items(&self) -> bool {
         self.applied.iter().any(|a| a.kind == Kind::Dns.name())
     }
@@ -136,6 +165,11 @@ impl Saved {
             })
             .cloned()
             .collect()
+    }
+
+    /// Whether retry_removals has something to do
+    fn has_pending(&self) -> bool {
+        self.dns_pending() || !self.pending_removals().is_empty()
     }
 }
 
@@ -544,6 +578,7 @@ pub fn reconcile(args: &Value, saved: &Saved, backend: &mut dyn Backend) -> (Sav
             revision,
             applied: applied_now,
             dns: dns_before,
+            server: saved.server.clone(),
         },
         status.to_owned(),
         result,
@@ -565,6 +600,16 @@ pub fn load_saved() -> Saved {
     serde_json::from_str(&host::load(STATE_OPTION)).unwrap_or_default()
 }
 
+/// Called while APPLY_LOCK is held. An empty record is none.
+fn store_saved(saved: &Saved) {
+    let text = if saved.has_any() || !saved.revision.is_empty() {
+        serde_json::to_string(saved).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    host::store(STATE_OPTION, text);
+}
+
 fn put_dns_back(backend: &mut dyn Backend, before: &dns::Before) -> Result<(), String> {
     match backend.adapters() {
         Some(adapters) => dns::put_back(adapters, before),
@@ -582,8 +627,9 @@ pub fn save_dns(before: &dns::Before) -> bool {
     host::store_for_sure(STATE_OPTION, serde_json::to_string(&saved).unwrap_or_default())
 }
 
-/// Tries again to take away what could not be taken away before: the server
-/// sends its list only when that changes. The computer's own DNS servers are
+/// Tries again to take away what could not be taken away before, by a new list
+/// or by [`remove_all_with`]: the server sends its list only when that changes,
+/// and a former server sends none. The computer's own DNS servers are
 /// put back here too, also after the app ended before that; without them it may
 /// never reach the server.
 pub fn retry_removals() {
@@ -593,33 +639,30 @@ pub fn retry_removals() {
             return;
         }
     }
-    let saved = load_saved();
-    if !(saved.dns_pending() || !saved.pending_removals().is_empty()) || !host::is_elevated() {
+    if !load_saved().has_pending() || !host::is_elevated() {
         return;
     }
     let spawned = std::thread::Builder::new()
         .name("fleet-removals".to_owned())
         .spawn(move || {
             let _lock = APPLY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-            let mut saved = load_saved();
-            let store = |saved: &Saved| {
-                host::store(
-                    STATE_OPTION,
-                    serde_json::to_string(saved).unwrap_or_default(),
-                )
-            };
-            let mut backend = platform_backend();
-            match restore_pending_dns(&mut saved, &mut *backend) {
-                Ok(false) => {}
-                Ok(true) => store(&saved),
-                Err(err) => log::error!("The computer's DNS servers are not back yet: {err}"),
-            }
-            if remove_pending(&mut saved, &mut *backend) {
-                store(&saved);
-            }
+            retry_with(&mut *platform_backend());
         });
     if let Err(err) = spawned {
         log::error!("fleet removals thread did not start: {err}");
+    }
+}
+
+/// Called while APPLY_LOCK is held. What fails again stays on record.
+fn retry_with(backend: &mut dyn Backend) {
+    let mut saved = load_saved();
+    match restore_pending_dns(&mut saved, backend) {
+        Ok(false) => {}
+        Ok(true) => store_saved(&saved),
+        Err(err) => log::error!("The computer's DNS servers are not back yet: {err}"),
+    }
+    if remove_pending(&mut saved, backend) {
+        store_saved(&saved);
     }
 }
 
@@ -672,8 +715,8 @@ fn restore_pending_dns(saved: &mut Saved, backend: &mut dyn Backend) -> Result<b
     Ok(true)
 }
 
-/// fleet.resources on this computer
-pub fn apply(args: &Value) -> (String, Value) {
+/// fleet.resources of `server` on this computer
+pub fn apply(server: &Server, args: &Value) -> (String, Value) {
     let _lock = APPLY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     if !host::is_elevated() {
         let revision = args.get("revision").cloned().unwrap_or(Value::Null);
@@ -684,12 +727,97 @@ pub fn apply(args: &Value) -> (String, Value) {
     }
     let saved = load_saved();
     let mut backend = platform_backend();
-    let (next, status, result) = reconcile(args, &saved, &mut *backend);
-    host::store(
-        STATE_OPTION,
-        serde_json::to_string(&next).unwrap_or_default(),
-    );
+    let (mut next, status, result) = reconcile(args, &saved, &mut *backend);
+    next.server = server.0.clone();
+    store_saved(&next);
     (status, result)
+}
+
+/// A record from before the server was noted is of the one the computer is on
+/// when the client starts.
+pub(super) fn mark_server(server: &Server) {
+    let _lock = APPLY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let mut saved = load_saved();
+    if saved.mark(server) {
+        store_saved(&saved);
+    }
+}
+
+/// Whether the server the resources are of has been a `former` one for
+/// [`GONE_FOR`]. The time then starts again, for a removal that didn't start.
+fn gone_for_good(since: &mut Option<Instant>, former: bool, now: Instant) -> bool {
+    if !former {
+        *since = None;
+        return false;
+    }
+    if now.duration_since(*since.get_or_insert(now)) < GONE_FOR {
+        return false;
+    }
+    *since = Some(now);
+    true
+}
+
+/// Called every few seconds by the process that applies the resources, with
+/// the server the computer is on now. A new server that has none for it sends
+/// no list, and without a server nobody sends one, so what the former one set
+/// up is taken away here.
+pub fn leave_former_server(now: Option<Server>) {
+    let former = load_saved().is_of_former(now.as_ref());
+    let due = {
+        let mut since = FORMER_SINCE.lock().unwrap_or_else(|err| err.into_inner());
+        gone_for_good(&mut since, former, Instant::now())
+    };
+    if !due || !host::is_elevated() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("fleet-leave".to_owned())
+        .spawn(move || {
+            let _lock = APPLY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+            // The new server's list may have come meanwhile
+            if load_saved().is_of_former(now.as_ref()) {
+                log::info!("The computer left the server that set up its resources");
+                let _ = remove_all_with(&mut *platform_backend());
+            }
+        });
+    if let Err(err) = spawned {
+        log::error!("fleet leave thread did not start: {err}");
+    }
+}
+
+/// Takes everything away for an uninstall, as an empty list from the console
+/// does. Whether there was anything, or what couldn't be removed.
+pub fn remove_all() -> Result<bool, String> {
+    let _lock = APPLY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    if !host::is_elevated() {
+        return Err("only the NeoDesk service can remove them".to_owned());
+    }
+    remove_all_with(&mut *platform_backend())
+}
+
+/// Called while APPLY_LOCK is held. What fails stays on record as a failed
+/// removal, which retry_removals tries again.
+fn remove_all_with(backend: &mut dyn Backend) -> Result<bool, String> {
+    let saved = load_saved();
+    if !saved.has_any() {
+        return Ok(false);
+    }
+    let (next, _, result) = reconcile(&json!({"resources": []}), &saved, backend);
+    store_saved(&next);
+    let failed: Vec<String> = result["removed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["status"] == "error")
+        .map(|item| format!("{}: {}", item["id"], item["message"].as_str().unwrap_or("")))
+        .collect();
+    if failed.is_empty() {
+        log::info!("The resources set up from the console are removed");
+        return Ok(true);
+    }
+    let failed = failed.join("; ");
+    log::error!("Resources set up from the console stay on this computer: {failed}");
+    Err(failed)
 }
 
 fn platform_backend() -> Box<dyn Backend> {
@@ -1857,6 +1985,139 @@ mod tests {
         fake.dns(&mut saved, "");
         assert_eq!(fake.calls, vec!["dns 8.8.8.8", "reset dns networksetup"]);
         assert!(saved.applied.is_empty());
+    }
+
+    /// A drive and DNS servers of the server with `key`
+    fn set_up_by(key: &str, fake: &mut Fake) -> Saved {
+        let list = args(
+            "r1",
+            vec![
+                drive(1, r"\\srv\a"),
+                json!({"id": 3, "type": "dns", "name": "", "address": "1.1.1.1"}),
+            ],
+        );
+        let (saved, status, _) = reconcile(&list, &Saved::default(), fake);
+        assert_eq!(status, "ok");
+        Saved {
+            server: Server::of(key).0,
+            ..saved
+        }
+    }
+
+    #[test]
+    fn a_failed_removal_of_everything_is_retried_on_the_timer() {
+        // The tests share the stored record
+        let _lock = APPLY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let mut fake = machine();
+        store_saved(&set_up_by("a", &mut fake));
+        assert!(!load_saved().has_pending());
+        fake.calls.clear();
+        fake.fail_remove = vec![1];
+        let err = remove_all_with(&mut fake).unwrap_err();
+        assert!(err.contains("1: busy"), "{err}");
+        assert_eq!(fake.calls, vec!["remove 1"]);
+        assert_eq!(fake.machine().slots, machine().machine().slots);
+        // The drive is still on record, for retry_removals alone
+        let left = load_saved();
+        assert_eq!((ids(&left), left.dns.is_some()), (vec![1], false));
+        assert!(left.applied[0].removal_failed);
+        assert!(!left.is_of_former(Some(&Server::of("b"))));
+        assert!(!left.is_of_former(None));
+
+        let (mut tried, start) = (None, Instant::now());
+        let mut tick = |fake: &mut Fake, after: Duration| {
+            fake.calls.clear();
+            if retry_due(&mut tried, start + after) && load_saved().has_pending() {
+                retry_with(fake);
+            }
+        };
+        // Still fails: it stays on record
+        tick(&mut fake, Duration::ZERO);
+        assert_eq!(fake.calls, vec!["remove 1"]);
+        assert_eq!(load_saved(), left);
+        fake.fail_remove.clear();
+        // Too early
+        tick(&mut fake, REMOVAL_RETRY / 2);
+        assert!(fake.calls.is_empty());
+        // It works, and the record is gone
+        tick(&mut fake, REMOVAL_RETRY);
+        assert_eq!(fake.calls, vec!["remove 1"]);
+        assert_eq!(host::load(STATE_OPTION), "");
+        tick(&mut fake, REMOVAL_RETRY * 2);
+        assert!(fake.calls.is_empty());
+        assert_eq!(remove_all_with(&mut fake), Ok(false));
+        assert!(fake.calls.is_empty());
+    }
+
+    #[test]
+    fn removing_everything_leaves_failed_dns_servers_to_the_timer() {
+        let _lock = APPLY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        // The computer's own servers are known
+        let mut fake = machine();
+        store_saved(&set_up_by("a", &mut fake));
+        fake.machine().broken = vec![WIFI];
+        assert!(remove_all_with(&mut fake).is_err());
+        assert!(load_saved().has_pending());
+        assert!(!load_saved().is_of_former(None));
+        fake.machine().broken.clear();
+        retry_with(&mut fake);
+        assert_eq!(fake.machine().slots, machine().machine().slots);
+        assert_eq!(host::load(STATE_OPTION), "");
+        // They aren't
+        let mut fake = Fake::default();
+        store_saved(&set_up_by("a", &mut fake));
+        fake.reset_fails = true;
+        assert!(remove_all_with(&mut fake).is_err());
+        assert!(load_saved().has_pending());
+        assert!(!load_saved().is_of_former(None));
+        fake.reset_fails = false;
+        retry_with(&mut fake);
+        assert_eq!(host::load(STATE_OPTION), "");
+    }
+
+    #[test]
+    fn resources_are_a_former_servers_after_a_move_or_without_a_server() {
+        let saved = set_up_by("a", &mut Fake::default());
+        assert!(!saved.is_of_former(Some(&Server::of("a"))));
+        assert!(saved.is_of_former(Some(&Server::of("b"))));
+        assert!(saved.is_of_former(None));
+        // An address without its key says nothing about another server
+        assert!(!saved.is_of_former(Some(&Server::of(""))));
+        assert!(!Saved::default().is_of_former(None));
+        // The record of an earlier version gets the server of the first start
+        let mut old = Saved {
+            server: String::new(),
+            ..saved
+        };
+        assert!(!old.is_of_former(Some(&Server::of("b"))));
+        assert!(old.is_of_former(None));
+        assert!(old.mark(&Server::of("a")));
+        assert!(old.is_of_former(Some(&Server::of("b"))));
+        assert!(!old.mark(&Server::of("b")));
+    }
+
+    #[test]
+    fn only_a_server_that_stays_gone_loses_its_resources() {
+        let saved = set_up_by("a", &mut Fake::default());
+        let (own, other) = (Server::of("a"), Server::of("b"));
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        for new in [None, Some(&other)] {
+            // A service that stops and starts again, or a reinstall, begins
+            // anew with the server it had
+            let mut since = None;
+            let mut gone = |now, secs| gone_for_good(&mut since, saved.is_of_former(now), at(secs));
+            assert!(!gone(Some(&own), 0));
+            assert!(!gone(Some(&own), 3600));
+            // The settings change and come back
+            assert!(!gone(new, 3610));
+            assert!(!gone(Some(&own), 3640));
+            assert!(!gone(new, 3680));
+            // Gone for good
+            assert!(gone(new, 3740));
+            // Not at every look while the removal runs
+            assert!(!gone(new, 3750));
+        }
     }
 
     #[test]

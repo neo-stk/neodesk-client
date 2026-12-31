@@ -196,6 +196,7 @@ pub fn run(purge: bool, assume_yes: bool) -> ! {
     // program is still here.
     stop_service();
     lift_resource_rules();
+    crate::fleet::remove_resources_command();
 
     // Everything that makes a reinstall safe is done while the program is still
     // present, and the program (/usr/share/neodesk, /usr/bin/neodesk) goes

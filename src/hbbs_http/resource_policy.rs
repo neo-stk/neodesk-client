@@ -119,7 +119,7 @@ pub async fn sync() {
     fetch_and_report(&base, &device_id, &token).await;
 }
 
-fn api_base() -> String {
+pub(super) fn api_base() -> String {
     crate::get_api_server(
         Config::get_option("api-server"),
         Config::get_option("custom-rendezvous-server"),

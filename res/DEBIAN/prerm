@@ -15,6 +15,7 @@ case $1 in
 		fi
 		if [ "$1" = remove ]; then
 			/usr/bin/neodesk --lift-resource-rules || :
+			/usr/bin/neodesk --remove-fleet-resources || :
 		fi
 		rm -f /usr/bin/neodesk
         ;;

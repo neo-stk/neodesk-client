@@ -157,6 +157,19 @@ fn add_preset_address_book(report: &mut Value, get_option: impl Fn(&str) -> Stri
     }
 }
 
+/// What a former server set up from its console goes, in the process that
+/// applies such lists: the service's on Windows and NeoDesk Headless.
+/// Elsewhere the root service does it (root_channel.rs).
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn leave_former_server() {
+    if !(cfg!(windows) || crate::headless::ENABLED) || crate::onboard::is_quick_support() {
+        return;
+    }
+    let server = (!crate::hbbs_http::resource_policy::api_base().is_empty())
+        .then(|| crate::fleet::Server::of(&Config::get_option(keys::OPTION_KEY)));
+    crate::fleet::leave_former_server(server);
+}
+
 #[cfg(not(any(target_os = "ios")))]
 #[tokio::main(flavor = "current_thread")]
 async fn start_hbbs_sync_async() {
@@ -169,6 +182,7 @@ async fn start_hbbs_sync_async() {
             // Retry failed removals even while connections are paused or the
             // server was removed; neither path collects fleet results.
             crate::fleet::retry_removals();
+            leave_former_server();
             crate::hbbs_http::resource_policy::sync().await;
         }
     });

@@ -118,6 +118,7 @@ Patch dialog sequence:
             <ProgressText Action="SettleLinks" Message="!(loc.ProgressTextLinks)" />
             <ProgressText Action="SettleLinksLeaving" Message="!(loc.ProgressTextLinks)" />
             <ProgressText Action="LiftResourceRules" Message="!(loc.ProgressTextRemoveRegistryValues)" />
+            <ProgressText Action="RemoveFleetResources" Message="!(loc.ProgressTextRemoveRegistryValues)" />
             <ProgressText Action="ClaimRustDeskScheme" Message="!(loc.ProgressTextLinks)" />
             <ProgressText Action="AddFirewallRules" Message="!(loc.ProgressTextFirewallAdd)" />
             <ProgressText Action="AddFirewallRules.SetParam" Message="!(loc.ProgressTextFirewallAdd)" />

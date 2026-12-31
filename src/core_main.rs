@@ -84,7 +84,7 @@ pub fn core_main() -> Option<CoreMainAction> {
         } else {
             false
         };
-        // --lift-resource-rules and --release-response as root touch the
+        // The commands of a removal (uses_root_home_always) touch the
         // service's own state and write its logs, so they use root's own home
         // with or without the service: a removal has just taken the service
         // away, and a sudo that kept the person's HOME (sudo -E) would otherwise
@@ -655,6 +655,13 @@ pub fn core_main() -> Option<CoreMainAction> {
             crate::response::release_offline();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             crate::resource_control::lift_command(&args[1..]);
+            return None;
+        } else if args[0] == "--remove-fleet-resources" {
+            // The uninstallers alone run this, while a service that is only
+            // switched off and an install over the app keep the resources
+            // (fleet/mod.rs remove_resources_command)
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            crate::fleet::remove_resources_command();
             return None;
         } else if args[0] == "--leave-server" {
             // Root's way back from a managed Desktop on Linux: the file and
@@ -1392,16 +1399,20 @@ fn uses_root_service_home(root: bool, args: &[String], service_installed: bool) 
 }
 
 /// Whether a root command uses the service's own root home even without the
-/// service installed: `--lift-resource-rules` and `--release-response` run
-/// during a removal, after the prerm has taken the service away, and must still
-/// read the service's state and write its logs in root's own home, not a
+/// service installed: `--lift-resource-rules`, `--remove-fleet-resources` and
+/// `--release-response` run during a removal, after the prerm has taken the
+/// service away, and `--uninstall` does the same in its own process. They must
+/// still read the service's state and write its logs in root's own home, not a
 /// borrowed one. [`uses_root_service_home`] can't cover them, as it needs the
 /// service to still be there.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn uses_root_home_always(root: bool, args: &[String]) -> bool {
     root && matches!(
         args.first().map(String::as_str),
-        Some("--lift-resource-rules") | Some("--release-response")
+        Some("--lift-resource-rules")
+            | Some("--remove-fleet-resources")
+            | Some("--release-response")
+            | Some("--uninstall")
     )
 }
 
@@ -1671,6 +1682,9 @@ mod tests {
         // root's own home.
         assert!(uses_root_home_always(true, &lift));
         assert!(uses_root_home_always(true, &release));
+        for command in ["--remove-fleet-resources", "--uninstall"] {
+            assert!(uses_root_home_always(true, &args(&[command])), "{command}");
+        }
         // Not as a normal account, and not for another command.
         assert!(!uses_root_home_always(false, &lift));
         assert!(!uses_root_home_always(true, &other));

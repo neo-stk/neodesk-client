@@ -107,6 +107,7 @@ pre_remove() {
   # back at once and after a restart.
   systemctl stop neodesk.service >/dev/null 2>&1 || :
   /usr/bin/neodesk --lift-resource-rules || :
+  /usr/bin/neodesk --remove-fleet-resources || :
 }
 
 post_remove() {

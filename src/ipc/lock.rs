@@ -515,6 +515,42 @@ pub(crate) async fn serve_response_release(stream: &mut Connection, peer: &Peer)
     allow_err!(stream.send(&Data::NdResponseRelease(Some(answer.to_owned()))).await);
 }
 
+/// How long the uninstaller waits for the service to take the console's
+/// resources away.
+#[cfg(windows)]
+const FLEET_REMOVE_LIMIT: u64 = 180_000;
+
+/// From the uninstaller: asks the service's process to take away what the
+/// console's resources set up.
+#[cfg(windows)]
+#[tokio::main(flavor = "current_thread")]
+pub async fn remove_fleet_resources() -> ResultType<String> {
+    let mut conn = connect(1000, "").await?;
+    conn.send(&Data::NdFleetRemove(None)).await?;
+    match conn.next_timeout(FLEET_REMOVE_LIMIT).await? {
+        Some(Data::NdFleetRemove(Some(answer))) => Ok(answer),
+        _ => bail!("no answer to the removal"),
+    }
+}
+
+/// The server process's side of [`remove_fleet_resources`]: for LocalSystem
+/// and an elevated administrator, as [`serve_response_release`].
+#[cfg(windows)]
+pub(crate) async fn serve_fleet_remove(stream: &mut Connection, peer: &Peer) {
+    let answer = if !peer.may_override_response() {
+        peer.refused("a removal of the resources set up from the console");
+        "refused".to_owned()
+    } else {
+        match tokio::task::spawn_blocking(crate::fleet::remove_resources).await {
+            Ok(Ok(true)) => "removed".to_owned(),
+            Ok(Ok(false)) => "none".to_owned(),
+            Ok(Err(err)) => err,
+            Err(err) => err.to_string(),
+        }
+    };
+    allow_err!(stream.send(&Data::NdFleetRemove(Some(answer))).await);
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn ask(request: SettingsLock) -> ResultType<bool> {
     let mut conn = connect(1000, "").await?;

@@ -69,6 +69,9 @@
 		<!-- USB storage and optical drives as they were before the server's
 		     resource rules, on removal only (an upgrade keeps the rules). -->
 		<CustomAction Id="LiftResourceRules" ExeCommand="--lift-resource-rules" Execute="deferred" Impersonate="no" Return="ignore" FileRef="App.exe" />
+		<!-- The printers, drives, DNS servers, VPN connections and proxy the
+		     console set up, on removal only. -->
+		<CustomAction Id="RemoveFleetResources" ExeCommand="--remove-fleet-resources" Execute="deferred" Impersonate="no" Return="ignore" FileRef="App.exe" />
 		<!-- neodesk:// starts NeoDesk Desktop when it is installed, which hands the
 		     Companion's links on, else the Companion; the installed Companion
 		     records its exe for that. The marker font stays while either app is
@@ -149,6 +152,7 @@
 			<Custom Action="SettleLinksLeaving" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"/>
 			<Custom Action="ReleaseUserUriSchemes" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"/>
 			<Custom Action="LiftResourceRules" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"/>
+			<Custom Action="RemoveFleetResources" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"/>
 
 			<Custom Action="RemoveFirewallRules" Before="RemoveFiles"/>
 			<!-- The old MSI can re-add its rule during RemoveExistingProducts.
