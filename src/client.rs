@@ -4350,31 +4350,23 @@ pub trait Interface: Send + Clone + 'static + Sized {
             return;
         }
 
-        let mut relay_hint = false;
-        let mut relay_hint_type = "relay-hint";
-        // force relay
         let errno = errno::errno().0;
         // Log the words, not the text key, so a refusal reason reads plainly
         // on the command line and in the log (translate passes other text
         // through unchanged).
         log::error!("Connection closed: {}({errno})", crate::lang::translate(err.clone()));
-        if direct == Some(true)
-            && ((cfg!(windows) && (errno == 10054 || err.contains("10054")))
-                || (!cfg!(windows) && (errno == 104 || err.contains("104")))
-                || (!err.contains("Failed") && err.contains("deadline")))
-        // deadline: https://github.com/rustdesk/rustdesk-server-pro/discussions/325, most likely comes from secure tcp timeout
-        {
-            relay_hint = true;
-            if !received {
-                relay_hint_type = "relay-hint2"
-            }
-        }
 
-        // relay-hint
-        if cfg!(feature = "flutter") && relay_hint {
-            self.msgbox(relay_hint_type, title, &text, "");
+        // A relay hint is a manual box; everything else takes the normal
+        // Connection Error path, where check_if_retry marks a network error
+        // reconnectable and the UI reconnects on its own.
+        let hint = if cfg!(feature = "flutter") {
+            relay_hint_type(direct, errno, &err, received)
         } else {
-            self.msgbox("error", title, &text, "");
+            None
+        };
+        match hint {
+            Some(hint_type) => self.msgbox(hint_type, title, &text, ""),
+            None => self.msgbox("error", title, &text, ""),
         }
     }
 }
@@ -4572,6 +4564,32 @@ lazy_static::lazy_static! {
     ].iter().cloned().collect();
 }
 
+/// The relay-hint message type for a failed direct connection, or `None` when
+/// the error should reconnect by itself. `None` takes the normal Connection
+/// Error path, where [`check_if_retry`] marks a network error reconnectable so
+/// the UI reconnects on its own, under the same retry limit as a line break.
+///
+/// A peer reset (Windows error 10054, ECONNRESET 104 elsewhere) of a session
+/// that was already carrying data is a network blip and reconnects by itself,
+/// the same as a line break. A reset before any data arrived means the direct
+/// path never worked, so the relay is worth suggesting, as does a secure-tcp
+/// `deadline` (https://github.com/rustdesk/rustdesk-server-pro/discussions/325).
+/// An intentional end or a refusal never reaches this: those arrive as a close
+/// reason, not as a stream error, so they are not reconnectable regardless.
+fn relay_hint_type(direct: Option<bool>, errno: i32, err: &str, received: bool) -> Option<&'static str> {
+    if direct != Some(true) {
+        return None;
+    }
+    let is_peer_reset = (cfg!(windows) && (errno == 10054 || err.contains("10054")))
+        || (!cfg!(windows) && (errno == 104 || err.contains("104")));
+    let is_deadline = !err.contains("Failed") && err.contains("deadline");
+    if is_deadline || (is_peer_reset && !received) {
+        Some(if received { "relay-hint" } else { "relay-hint2" })
+    } else {
+        None
+    }
+}
+
 /// Check if the given message is an error and can be retried.
 ///
 /// # Arguments
@@ -4727,7 +4745,44 @@ pub fn close_reason_msgbox(reason: &str) -> (&'static str, &'static str) {
 
 #[cfg(test)]
 mod retry_tests {
-    use super::{check_if_retry, close_reason_msgbox, punch_hole_refusal};
+    use super::{check_if_retry, close_reason_msgbox, punch_hole_refusal, relay_hint_type};
+
+    /// A peer reset of a running direct session reconnects by itself, the same
+    /// as a line break: it is no relay hint (`None`), so it takes the normal
+    /// Connection Error path where `check_if_retry` marks it reconnectable. A
+    /// reset before any data arrived (the direct path never worked) still
+    /// suggests the relay, as does a secure-tcp deadline. An intentional end
+    /// and a refusal are not reconnectable.
+    #[test]
+    fn a_peer_reset_of_a_running_session_reconnects_by_itself() {
+        // The error a reset carries on this platform.
+        #[cfg(windows)]
+        let (reset_errno, reset_text) =
+            (10054, "An existing connection was forcibly closed by the remote host. (os error 10054)");
+        #[cfg(not(windows))]
+        let (reset_errno, reset_text) = (104, "Connection reset by peer (os error 104)");
+
+        // A running direct session that is reset: no hint, so it reconnects by
+        // itself through the Connection Error path, the same as a line break.
+        assert_eq!(relay_hint_type(Some(true), reset_errno, reset_text, true), None);
+        assert!(check_if_retry("error", "Connection Error", reset_text, false));
+        assert!(check_if_retry("error", "Connection Error", "Timeout", false));
+
+        // A reset before any data arrived still suggests the relay, as does a
+        // secure-tcp deadline; a relayed connection never hints.
+        assert_eq!(
+            relay_hint_type(Some(true), reset_errno, reset_text, false),
+            Some("relay-hint2")
+        );
+        assert_eq!(relay_hint_type(Some(true), 0, "deadline", true), Some("relay-hint"));
+        assert_eq!(relay_hint_type(Some(false), reset_errno, reset_text, true), None);
+
+        // An intentional end and a refusal stay as they are: not reconnectable.
+        let (msgtype, title) = close_reason_msgbox("Closed manually by the peer");
+        assert!(!check_if_retry(msgtype, title, "Closed manually by the peer", false));
+        let paused = punch_hole_refusal("The computer doesn't accept connections right now", false);
+        assert!(!check_if_retry("error", "Connection Error", paused, false));
+    }
 
     /// A computer whose person paused connections is named as paused, in
     /// the app's words, and the box offers no automatic reconnect (#512 of
