@@ -181,7 +181,7 @@ fn model() -> Option<String> {
     let mut len = text.len();
     let failed = unsafe {
         libc::sysctlbyname(
-            c"hw.model".as_ptr(),
+            b"hw.model\0".as_ptr() as *const libc::c_char,
             text.as_mut_ptr() as *mut libc::c_void,
             &mut len,
             std::ptr::null_mut(),
