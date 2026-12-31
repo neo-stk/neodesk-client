@@ -285,6 +285,23 @@ Client? cmBarClient(List<Client> clients, int selected) {
       clients.firstWhereOrNull(cmActive);
 }
 
+/// The connection with a voice call ringing now (incomingVoiceCall) among
+/// the active ones, so the folded bar can offer Accept and Dismiss without
+/// the person expanding the window; null when none is ringing.
+Client? cmBarRingingCall(List<Client> clients) =>
+    clients.firstWhereOrNull((c) => cmActive(c) && c.incomingVoiceCall);
+
+/// The folded bar's text while a voice call rings: the caller, named as the
+/// window names anyone (cmBarPeople, A271), then "Voice call", with the name
+/// bold the way the viewing sentence bolds it. Without a name to show (the
+/// rules give none) it is "Voice call" alone, no prefix. [callers] is
+/// cmBarPeople of the ringing connection.
+CmBarText cmBarVoiceCallText(List<String> callers) {
+  final label = tr('nd-tb-voice-call');
+  final who = callers.isEmpty ? '' : callers.first;
+  return who.isEmpty ? CmBarText(label) : CmBarText('$who: $label', name: who);
+}
+
 /// The people on this computer now, each named as the window names a
 /// caller (cmCaller, A271): a name the server confirmed, otherwise the
 /// caller's own only where the rules allow it. Several connections of one
@@ -467,6 +484,7 @@ class ConnectionManagerState extends State<ConnectionManager>
     final people = cmBarPeople(clients,
         quickSupport: bind.mainOnboardIsQuickSupport());
     final recorded = clients.any((c) => cmActive(c) && c.recorded);
+    final ringing = cmBarRingingCall(clients);
     final chatOpen = tab == CmTab.chat;
     // With the chat open only its message field takes keyboard focus while
     // keys a remote computer types can reach this window (A269)
@@ -490,11 +508,18 @@ class ConnectionManagerState extends State<ConnectionManager>
           excluding: guard,
           child: CmSessionBar(
             brand: currentCmBrand(),
-            text: cmBarText(people,
-                recorded: recorded,
-                activity: cmBarActivity(clients),
-                organization: cmBarOrganization(clients,
-                    quickSupport: bind.mainOnboardIsQuickSupport())),
+            // While a call rings the bar names the caller and the voice
+            // call, not the viewing session, so Accept isn't mistaken for
+            // allowing control. The caller stays visible: who is connected
+            // doesn't disappear while the bar rings.
+            text: ringing != null
+                ? cmBarVoiceCallText(cmBarPeople([ringing],
+                    quickSupport: bind.mainOnboardIsQuickSupport()))
+                : cmBarText(people,
+                    recorded: recorded,
+                    activity: cmBarActivity(clients),
+                    organization: cmBarOrganization(clients,
+                        quickSupport: bind.mainOnboardIsQuickSupport())),
             onDrag: () => windowManager.startDragging(),
             onFiles: showFiles
                 ? () => setTab(tab == CmTab.files ? CmTab.access : CmTab.files)
@@ -516,6 +541,14 @@ class ConnectionManagerState extends State<ConnectionManager>
               gFFI.chatModel.setCMTab(primary.id, CmTab.access);
               expand();
             }),
+            onAcceptCall: ringing == null
+                ? null
+                : () => checkClickTime(ringing.id,
+                    () => bind.cmHandleIncomingVoiceCall(id: ringing.id, accept: true)),
+            onDismissCall: ringing == null
+                ? null
+                : () => checkClickTime(ringing.id,
+                    () => bind.cmHandleIncomingVoiceCall(id: ringing.id, accept: false)),
           ),
         ),
         panel: switch (tab) {

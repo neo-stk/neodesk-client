@@ -892,6 +892,8 @@ class CmSessionBar extends StatefulWidget {
     this.filesLabel,
     this.filesOpen = false,
     this.onDrag,
+    this.onAcceptCall,
+    this.onDismissCall,
     this.brand = CmBrand.none,
     this.onPoweredBy,
   });
@@ -904,6 +906,12 @@ class CmSessionBar extends StatefulWidget {
   final CmBarText text;
   final VoidCallback onStop;
   final VoidCallback onExpand;
+
+  /// Accept and dismiss a voice call ringing now (incomingVoiceCall), the
+  /// same Accept and Dismiss the card shows. Both null leaves them out: no
+  /// call is waiting, so the person need not expand the bar to answer.
+  final VoidCallback? onAcceptCall;
+  final VoidCallback? onDismissCall;
 
   /// Null leaves Chat out (nobody to chat with).
   final VoidCallback? onChat;
@@ -1018,6 +1026,25 @@ class _CmSessionBarState extends State<CmSessionBar> {
               label: translate('Chat'),
               size: NdButtonSize.sm,
               onPressed: widget.onChat),
+          const SizedBox(width: 8),
+        ],
+        if (widget.onAcceptCall != null && widget.onDismissCall != null) ...[
+          NdButton.primary(
+              label: translate('Accept'),
+              icon: NdIcons.call,
+              size: NdButtonSize.sm,
+              // What accepting does, so the button's meaning is clear even
+              // where the bar's text is cut short
+              tooltip: translate('android_new_voice_call_tip'),
+              onPressed: widget.onAcceptCall),
+          const SizedBox(width: 8),
+          NdButton(
+              label: translate('Dismiss'),
+              icon: NdIcons.phoneDisabled,
+              kind: NdButtonKind.dangerQuiet,
+              size: NdButtonSize.sm,
+              tooltip: tr('nd-tb-voice-call'),
+              onPressed: widget.onDismissCall),
           const SizedBox(width: 8),
         ],
         NdButton(
