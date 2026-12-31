@@ -9,10 +9,14 @@
 //! runs, the root service, or the command itself, leaves the record on the disk
 //! for the next one (server/kept_records.rs).
 
+use crate::server_rights::{OPEN, OPTION};
 use hbb_common::config::{keys::OPTION_KEY, Config};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Mutex,
+};
 
 /// The types of the alarms that are none. A server takes them sealed only, and
 /// one that doesn't know them refuses them.
@@ -58,6 +62,28 @@ impl By {
         Self { way, admin: crate::headless::invoking_user().filter(|admin| !admin.trim().is_empty()) }
     }
 
+    /// The administrator whose command sets the server, such as `--join`. On
+    /// Windows the window has a process of this kind do its joins.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn this_command() -> Self {
+        #[cfg(windows)]
+        if std::env::args().nth(1).as_deref() == Some(crate::onboard::companion_move::JOIN) {
+            return Self::this_process(Way::ServerPage);
+        }
+        Self::this_process(Way::CommandLine)
+    }
+
+    /// For [`crate::server_rights::SET_BY`]. What has none there comes from a
+    /// window with administrator rights.
+    #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+    pub fn to_text(&self) -> String {
+        json!(self).to_string()
+    }
+
+    pub fn from_text(text: &str) -> Self {
+        serde_json::from_str(text).unwrap_or_else(|_| Self::way(Way::ServerPage))
+    }
+
     /// `shown` ([`crate::server_rights::Shown::to_text`]) with this beside the
     /// server's fields, for the process that keeps the settings.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -80,37 +106,91 @@ impl By {
     }
 }
 
+fn allowed() -> bool {
+    Config::get_option(OPTION) != OPEN && crate::server_rights::granted()
+}
+
 /// Runs `set`, which changes whether the server is allowed, and reports it when
 /// it did: a command that is run again changes nothing.
 pub fn reported(by: By, set: impl FnOnce()) {
-    let allowed = || Config::get_option(crate::server_rights::OPTION) != crate::server_rights::OPEN && crate::server_rights::granted();
     let before = allowed();
     set();
     match (before, allowed()) {
-        (false, true) => report(ALLOWED, by),
-        (true, false) => report(WITHDRAWN, by),
+        (false, true) => report(ALLOWED, by, &Config::get_options(), None),
+        (true, false) => report(WITHDRAWN, by, &Config::get_options(), None),
         _ => {}
     }
 }
 
-/// The app was just installed with a server that its installer fixed.
-pub fn installed_with_server() {
-    report(ALLOWED, By::way(Way::Installer));
+/// An administrator sets the server in `options`, by a join or by hand, and
+/// `allows` it or not. The caller stores them right after, and waits for nothing
+/// before that, so the record goes out when they are there.
+pub fn set_in(options: &HashMap<String, String>, by: By, allows: bool) {
+    let key = options.get(OPTION_KEY).map_or("", |key| key.trim());
+    let before = allowed() && Config::get_option(OPTION_KEY).trim() == key;
+    // Another server that was allowed until now is left and hears nothing
+    if !key.is_empty() && before != allows {
+        report(if allows { ALLOWED } else { WITHDRAWN }, by, options, None);
+    }
+}
+
+/// Runs `set`, with which an install notes whether the server is allowed:
+/// that of the settings it took over (`taken`), or the one its file fixes. An
+/// install over another one, whose settings stay, changes nothing.
+pub fn installed(taken: bool, set: impl FnOnce()) {
+    let new = taken || Config::get_option(OPTION).is_empty() && !Config::get_key_confirmed();
+    set();
+    if new && crate::server_rights::granted() {
+        report(ALLOWED, By::way(Way::Installer), &Config::get_options(), None);
+    }
+}
+
+/// `--enroll` of NeoDesk Headless allows the server in the install-time file,
+/// which the server process finds at its start. The command can't say so
+/// itself: on Windows it has neither the service's settings nor its key.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn enrolled() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if !crate::headless::ENABLED || !crate::is_server() {
+        return;
+    }
+    ONCE.call_once(|| {
+        if let Some(nonce) = crate::onboard::companion::install_file().and_then(|file| enrollment(&file)) {
+            if Config::get_option(OPTION) != Config::get_option(OPTION_KEY) {
+                report(ALLOWED, By::way(Way::CommandLine), &Config::get_options(), Some(nonce));
+            }
+        }
+    });
+}
+
+/// The ID of the record for the `--enroll` that wrote `file`, None once the
+/// server has answered it, which uses up the token. The same after each start
+/// until then, so the server stores it once.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn enrollment(file: &crate::onboard::install_file::InstallFile) -> Option<String> {
+    use hbb_common::sha2::{Digest, Sha256};
+    let token = file.token.trim();
+    (!token.is_empty()).then(|| {
+        let of = format!("NeoDesk server allowed by --enroll\n{}\n{token}", file.key.trim());
+        hex::encode(&Sha256::digest(of.as_bytes())[..16])
+    })
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn report(_typ: i64, _by: By) {}
+fn report(_typ: i64, _by: By, _options: &HashMap<String, String>, _nonce: Option<String>) {}
 
+/// `options`: the ones with the server it is about. `nonce`: the record's ID,
+/// None for a new one.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn report(typ: i64, by: By) {
+fn report(typ: i64, by: By, options: &HashMap<String, String>, nonce: Option<String>) {
     if !crate::server_rights::installed() {
         return;
     }
     #[cfg(test)]
-    TEST_REPORTED.with(|reported| reported.borrow_mut().extend(record(typ, &by, Some(sessions()))));
+    TEST_REPORTED.with(|reported| reported.borrow_mut().extend(record(typ, &by, options, nonce, Some(sessions()))));
     #[cfg(not(test))]
     if crate::is_server() {
-        let Some((url, body)) = record(typ, &by, Some(sessions())) else {
+        let Some((url, body)) = record(typ, &by, options, nonce, Some(sessions())) else {
             return;
         };
         match hbb_common::tokio::runtime::Handle::try_current() {
@@ -124,7 +204,7 @@ fn report(typ: i64, by: By) {
             Err(err) => hbb_common::log::error!("The server doesn't hear of its rights here: {err}"),
         }
     } else if crate::platform::is_root() && (by.way == Way::Installer || !crate::ipc::command::server_runs()) {
-        if let Some((url, body)) = record(typ, &by, None) {
+        if let Some((url, body)) = record(typ, &by, options, nonce, None) {
             if let Err(err) = crate::server::kept_records::leave(url, body) {
                 hbb_common::log::error!("The server doesn't hear of its rights here: {err}");
             }
@@ -135,12 +215,15 @@ fn report(typ: i64, by: By) {
 /// The record and where it goes, None without a server. `sessions`: the ones
 /// that run, None where this process can't know.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn record(typ: i64, by: &By, sessions: Option<Vec<Value>>) -> Option<(String, Value)> {
-    let url = crate::get_audit_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-        "alarm".to_owned(),
-    );
+fn record(
+    typ: i64,
+    by: &By,
+    options: &HashMap<String, String>,
+    nonce: Option<String>,
+    sessions: Option<Vec<Value>>,
+) -> Option<(String, Value)> {
+    let get = |name: &str| options.get(name).cloned().unwrap_or_default();
+    let url = crate::get_audit_server(get("api-server"), get("custom-rendezvous-server"), "alarm".to_owned());
     if url.is_empty() {
         return None;
     }
@@ -160,8 +243,8 @@ fn record(typ: i64, by: &By, sessions: Option<Vec<Value>>) -> Option<(String, Va
         "uuid": crate::encode64(hbb_common::get_uuid()),
         "typ": typ,
         "info": info.to_string(),
-        "nonce": uuid::Uuid::new_v4().to_string(),
-        ABOUT: Config::get_option(OPTION_KEY).trim(),
+        "nonce": nonce.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        ABOUT: get(OPTION_KEY).trim(),
     });
     Some((url, body))
 }
@@ -256,7 +339,8 @@ pub fn take_test_reported() -> Vec<(String, Value)> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use crate::server_rights::{allow, allow_installed, test_installed, withdraw, withdraw_by, Shown, OPEN, OPTION};
+    use crate::ipc::command::{write, Change};
+    use crate::server_rights::{allow, allow_installed, note_import, settle_before_join, test_installed, withdraw, withdraw_by, Shown};
 
     const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
     const OTHER_KEY: &str = "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
@@ -317,6 +401,81 @@ mod tests {
         assert_eq!((typ, &info["way"]), (13, &json!("installer")));
     }
 
+    /// `--join` hands its options over this way, also to the running service.
+    #[test]
+    fn a_join_that_allows_the_server_is_reported() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _installed = test_installed(true);
+        with_server("");
+        take_test_reported();
+        let join = |api: &str, key: &str, vouched: bool| {
+            let changes = [("custom-rendezvous-server", "desk.example"), ("api-server", api), (OPTION_KEY, key)];
+            write(&Change::Join(changes.map(|(name, value)| (name.to_owned(), value.to_owned())).into(), vouched)).unwrap();
+        };
+        // Over plain HTTP it waits for the administrator's word
+        join("https://desk.example", KEY, false);
+        assert!(take_test_reported().is_empty());
+        join("https://desk.example", KEY, true);
+        let (typ, info) = told();
+        assert_eq!((typ, &info["way"]), (13, &json!("command_line")));
+        assert_eq!(Config::get_option(crate::server_rights::SET_BY), "");
+        join("https://desk.example", KEY, true);
+        assert!(take_test_reported().is_empty());
+
+        // Another server, which hears of itself only
+        join("https://new.example", OTHER_KEY, true);
+        let (url, mut record) = take_test_reported().remove(0);
+        assert_eq!((url.as_str(), &record["typ"]), ("https://new.example/api/audit/alarm", &json!(13)));
+        assert!(ready(&mut record));
+        // The same one by an address nobody vouched for loses it
+        join("http://other.example", OTHER_KEY, false);
+        let reported = take_test_reported();
+        assert_eq!(reported.len(), 1);
+        assert_eq!(reported[0].1["typ"], 14);
+    }
+
+    /// Once at the install, whichever step allows the server, and never at a
+    /// start: nobody decides anything there.
+    #[test]
+    fn an_install_is_reported_once_and_a_first_start_never() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _installed = test_installed(true);
+        with_server(KEY);
+        Config::set_option(OPTION.to_owned(), String::new());
+        take_test_reported();
+        settle_before_join();
+        assert_eq!(Config::get_option(OPTION), KEY);
+        assert!(take_test_reported().is_empty());
+
+        // The profile already has the note, as the installer set it there
+        note_import(true, true);
+        allow_installed(KEY);
+        settle_before_join();
+        assert_eq!(told().1["way"], "installer");
+        // An install over it, whose settings stay, and a profile of a person
+        note_import(true, false);
+        note_import(false, true);
+        assert!(take_test_reported().is_empty());
+        // The first install of an app that brings its server without a profile
+        for enrolled in [true, false] {
+            Config::set_option(OPTION.to_owned(), String::new());
+            Config::set_key_confirmed(enrolled);
+            note_import(true, false);
+            assert_eq!(take_test_reported().len(), usize::from(!enrolled));
+        }
+    }
+
+    #[test]
+    fn an_enrollment_has_one_record_until_its_token_is_used_up() {
+        let of = |text: &str| enrollment(&crate::onboard::install_file::InstallFile::parse(text));
+        let fresh = of("server=desk.example\nkey=K\ntoken=one\n").unwrap();
+        assert_eq!(of("server=desk.example\nkey=K\ntoken=one\n"), Some(fresh.clone()));
+        assert_ne!(of("server=desk.example\nkey=K\ntoken=two\n"), Some(fresh));
+        assert_eq!(of("server=desk.example\nkey=K\n"), None);
+    }
+
     #[test]
     fn a_running_session_comes_with_the_servers_reference() {
         let (first, second) = (i32::MAX - 1512, i32::MAX - 1513);
@@ -340,7 +499,7 @@ mod tests {
         let _turn = crate::ipc::device_key_tests::lock();
         let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
         with_server(KEY);
-        let (_, waiting) = record(ALLOWED, &By::way(Way::Installer), None).unwrap();
+        let (_, waiting) = record(ALLOWED, &By::way(Way::Installer), &Config::get_options(), None, None).unwrap();
         let mut sent = waiting.clone();
         sent["id"] = json!("the one before it was enrolled");
         assert!(ready(&mut sent));

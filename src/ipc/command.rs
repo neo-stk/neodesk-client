@@ -346,6 +346,8 @@ fn with(
     if changes.iter().any(|(name, _)| name == config::keys::OPTION_KEY) {
         let vouched = !matches!(change, Change::Join(_, false));
         crate::server_rights::say_set(&mut options, current, vouched);
+        let by = crate::server_rights_audit::By::this_command().to_text();
+        options.insert(crate::server_rights::SET_BY.to_owned(), by);
     }
     options
 }

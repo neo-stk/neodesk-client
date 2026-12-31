@@ -1173,7 +1173,8 @@ pub(crate) fn import_config(path: &str, administrator: bool) {
         }
     }
     if outcome != config::ProfileImport::KeptServiceConfig {
-        crate::server_rights::note_import(administrator);
+        let taken = matches!(outcome, config::ProfileImport::Imported { config2: true, .. });
+        crate::server_rights::note_import(administrator, taken);
     }
     // A run before the install sealed requests with the profile's key; the
     // service that holds that key now continues above its numbers, or the

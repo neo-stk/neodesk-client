@@ -28,7 +28,7 @@
 //! server the build fixes is allowed: the person allows each session, or sets
 //! a password of their own.
 
-use crate::server_rights_audit::{reported, By, Way};
+use crate::server_rights_audit::{reported, set_in, By, Way};
 use hbb_common::{
     config::{
         self,
@@ -60,6 +60,10 @@ pub const OPEN: &str = "none";
 /// with its key, or [`OPEN`] when the server that was allowed goes with it. It
 /// is taken out again and never stored.
 pub const SET_KEY: &str = "nd-set-server-key";
+
+/// Goes along with [`SET_KEY`] and says who sets the server, and how
+/// (server_rights_audit.rs, `By`). It is never stored either.
+pub const SET_BY: &str = "nd-set-server-by";
 
 /// How much of a host's name the question shows.
 const SHOWN_NAME: usize = 60;
@@ -154,10 +158,6 @@ fn is_granted(allowed: &str, key: &str) -> bool {
 /// Whether the build or its installer fixed the server: compiled in, or in
 /// the install-time file, which only an administrator can write.
 fn fixed_by_install() -> bool {
-    #[cfg(test)]
-    if TEST_FIXED.with(|cell| cell.get()) {
-        return true;
-    }
     config::OVERWRITE_SETTINGS
         .read()
         .unwrap()
@@ -169,7 +169,6 @@ fn fixed_by_install() -> bool {
 thread_local! {
     static TEST_GRANTED: std::cell::Cell<Option<bool>> = std::cell::Cell::new(None);
     static TEST_INSTALLED: std::cell::Cell<Option<bool>> = std::cell::Cell::new(None);
-    static TEST_FIXED: std::cell::Cell<bool> = std::cell::Cell::new(false);
 }
 
 /// Sets for this thread's tests whether NeoDesk is installed, until the guard
@@ -256,22 +255,22 @@ fn start_anew() {
         return;
     };
     if Config::get_option(INVITED_TAKEN) != number {
-        Config::set_option(OPTION.to_owned(), OPEN.to_owned());
+        withdraw_by(Way::Installer);
         Config::set_option(INVITED_TAKEN.to_owned(), number);
         crate::hbbs_http::sync::handle_no_strategy();
     }
 }
 
 /// The first time this version runs, the server that is set counts as allowed.
+/// Nobody decides that, so the server isn't told.
 fn settle() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    start_anew();
+    {
+        start_anew();
+        crate::server_rights_audit::enrolled();
+    }
     if Config::get_option(OPTION).is_empty() {
         Config::set_option(OPTION.to_owned(), settled(&Config::get_option(OPTION_KEY)));
-        // An app from before this version has enrolled the computer long ago
-        if fixed_by_install() && !Config::get_key_confirmed() {
-            crate::server_rights_audit::installed_with_server();
-        }
     }
 }
 
@@ -284,13 +283,15 @@ fn settled(key: &str) -> String {
 
 /// An install took over the settings of a person's profile, before the
 /// service starts. `by_administrator`: the profile is an administrator's.
+/// `taken`: it had settings to take over.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn note_import(by_administrator: bool) {
+pub fn note_import(by_administrator: bool, taken: bool) {
     let key = Config::get_option(OPTION_KEY);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let by_administrator = by_administrator && crate::onboard::companion::invited().is_none();
     let allowed = import_allows(by_administrator, &Config::get_option(OPTION), &key);
-    Config::set_option(OPTION.to_owned(), settled(if allowed { key.as_str() } else { "" }));
+    let note = settled(if allowed { key.as_str() } else { "" });
+    crate::server_rights_audit::installed(taken, || Config::set_option(OPTION.to_owned(), note));
 }
 
 /// Whether the server with `key` counts as allowed once an install took over a
@@ -588,6 +589,7 @@ pub(crate) fn with_port(url: &url::Url) -> String {
 /// that note it would take the file's server again.
 pub fn keep(incoming: &mut HashMap<String, String>, current: &HashMap<String, String>) {
     incoming.remove(SET_KEY);
+    incoming.remove(SET_BY);
     for name in [OPTION, PRESET_TAKEN, INVITED_TAKEN] {
         match current.get(name) {
             Some(value) => {
@@ -616,9 +618,11 @@ pub fn say_set(sent: &mut HashMap<String, String>, current: &HashMap<String, Str
 }
 
 /// Takes out of `incoming` the key of the server its sender says to set
-/// ([`SET_KEY`]). Only what an administrator says counts ([`allow_set`]).
+/// ([`SET_KEY`]), with who that is on a second line ([`SET_BY`]). Only what an
+/// administrator says counts ([`allow_set`]).
 pub fn take_set_key(incoming: &mut HashMap<String, String>) -> Option<String> {
-    incoming.remove(SET_KEY)
+    let by = incoming.remove(SET_BY);
+    incoming.remove(SET_KEY).map(|key| format!("{key}\n{}", by.unwrap_or_default()))
 }
 
 /// An administrator set the server with the key `set` in `options`, which are
@@ -631,16 +635,20 @@ pub fn allow_set(options: &mut HashMap<String, String>, set: Option<String>) -> 
     let Some(set) = set else {
         return false;
     };
+    let (set, by) = set.split_once('\n').unwrap_or((&set, ""));
+    let by = By::from_text(by);
     if set == OPEN {
         if !keeps_allowed(options, &Config::get_options()) {
-            options.insert(OPTION.to_owned(), set);
+            options.insert(OPTION.to_owned(), set.to_owned());
+            set_in(options, by, false);
         }
         return false;
     }
     if options.get(OPTION_KEY).map_or("", |key| key.trim()) != set.trim() {
         return false;
     }
-    options.insert(OPTION.to_owned(), settled(&set));
+    options.insert(OPTION.to_owned(), settled(set));
+    set_in(options, by, true);
     true
 }
 
@@ -1008,32 +1016,6 @@ mod tests {
         assert_eq!(Config::get_option(OPTION_KEY), "AKEY", "the computer is still with the server");
         Config::set_option(OPTION.to_owned(), saved.0);
         Config::set_option(OPTION_KEY.to_owned(), saved.1);
-    }
-
-    /// The first start after an install that fixed the server reports it, an
-    /// update of a computer that is enrolled already doesn't.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_first_start_reports_the_server_of_the_installer() {
-        let _turn = crate::ipc::device_key_tests::lock();
-        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
-        let _installed = test_installed(true);
-        TEST_FIXED.with(|cell| cell.set(true));
-        Config::set_option("api-server".to_owned(), "https://desk.example".to_owned());
-        Config::set_option(OPTION_KEY.to_owned(), KEY.to_owned());
-        crate::server_rights_audit::take_test_reported();
-        let mut reports = [false, true].map(|enrolled| {
-            Config::set_option(OPTION.to_owned(), String::new());
-            Config::set_key_confirmed(enrolled);
-            settle();
-            settle();
-            crate::server_rights_audit::take_test_reported()
-        });
-        TEST_FIXED.with(|cell| cell.set(false));
-        assert_eq!(reports.each_ref().map(Vec::len), [1, 0]);
-        let (_, record) = reports[0].remove(0);
-        assert_eq!(record["typ"], 13);
-        assert!(record["info"].as_str().unwrap().contains(r#""way":"installer""#), "{record}");
     }
 
     /// A new install writes the server's rights away ([`withdraw`]); it does not

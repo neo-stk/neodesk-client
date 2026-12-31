@@ -2717,7 +2717,7 @@ fn the_companion_of_an_invite_waits_for_an_administrator() {
     companion::adopt(made());
     assert!(super::is_installed_companion() && super::relay_only());
     // An install takes over an administrator's profile
-    crate::server_rights::note_import(true);
+    crate::server_rights::note_import(true, true);
     let start = || settle_before_ipc(crate::POSTFIX_SERVICE);
     let waits = |why: &str| {
         assert!(super::waits_for_administrator() && !granted(), "{why}");
@@ -2796,8 +2796,12 @@ fn the_companion_of_an_invite_waits_for_an_administrator() {
     set("key", KEY);
     allowed();
     companion::adopt(made());
+    crate::server_rights_audit::take_test_reported();
     start();
     waits("a new install");
+    // The server that loses its word hears of it
+    let reported = crate::server_rights_audit::take_test_reported();
+    assert_eq!(reported.iter().map(|(_, record)| record["typ"].as_i64()).collect::<Vec<_>>(), [Some(14)]);
     // One that brings its own yes takes the place of the invite
     companion::adopt(InstallFile::parse(&format!("companion=Y\nserver=desk.example.com\nkey={KEY}")));
     allowed();
