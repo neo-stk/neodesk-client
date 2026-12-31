@@ -5658,7 +5658,7 @@ impl Connection {
                                 // Fail each blocked file to the caller, so it stops offering
                                 // that file while the rest of the job goes on.
                                 for file_num in dlp_blocked_nums {
-                                    self.send(fs::new_error(r.id, "blocked-by-data-protection", file_num))
+                                    self.send(fs::new_error(r.id, crate::dataprotection::BLOCKED_MESSAGE, file_num))
                                         .await;
                                 }
                                 self.nd_audit_transfer_begins(r.id, true, &r.path, || {
@@ -7659,7 +7659,7 @@ impl Connection {
                 // Fail each blocked file to the caller so it stops offering it
                 // while the rest of the folder goes on.
                 for file_num in dlp_blocked_nums {
-                    self.send(fs::new_error(id, "blocked-by-data-protection", file_num)).await;
+                    self.send(fs::new_error(id, crate::dataprotection::BLOCKED_MESSAGE, file_num)).await;
                 }
 
                 self.nd_audit_transfer_begins(id, false, &path_str, || {
@@ -7823,7 +7823,7 @@ impl Connection {
                 crate::hbbs_http::data_protection::hand_events_to_service().await;
             }
             if allowed.is_empty() {
-                self.send(fs::new_error(job.id, "blocked-by-data-protection", -1)).await;
+                self.send(fs::new_error(job.id, crate::dataprotection::BLOCKED_MESSAGE, -1)).await;
                 return;
             }
             if blocked > 0 {
@@ -10285,7 +10285,7 @@ fn file_transfer_gate(
             );
             // A translation key the viewer localises (desktop from its lang
             // files, the browser viewer from web-ui); #1464.
-            FileSendGate::Block("blocked-by-data-protection")
+            FileSendGate::Block(crate::dataprotection::BLOCKED_MESSAGE)
         }
         crate::dataprotection::Decision::Log => {
             crate::hbbs_http::data_protection::queue_event(
@@ -10311,7 +10311,7 @@ fn file_rename_gate(old_path: &str, new_path: &str) -> FileSendGate {
                 "block",
                 json!({}),
             );
-            FileSendGate::Block("blocked-by-data-protection")
+            FileSendGate::Block(crate::dataprotection::BLOCKED_MESSAGE)
         }
         crate::dataprotection::Decision::Log => {
             crate::hbbs_http::data_protection::queue_event(

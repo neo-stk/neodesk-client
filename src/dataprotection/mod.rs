@@ -185,6 +185,16 @@ pub fn gate(_site: GateSite, path: &str, dir: Direction) -> Decision {
     }
 }
 
+/// The message a blocked transfer shows the person. It is sent to the caller as
+/// the error text, so it must be a whole English sentence, not a short key: a
+/// viewer that doesn't know the key (NeoDesk 1.8.1 and older, RustDesk) shows
+/// the error raw, and a key would read as "blocked-by-...". The sentence is its
+/// own translation key — it is byte-identical to the key in the language files
+/// (src/lang) and the browser viewer's map, so a newer viewer and the browser
+/// translate it while an older one reads the English (#1464).
+pub const BLOCKED_MESSAGE: &str =
+    "This file is blocked by your organisation's data protection policy.";
+
 /// The real path a transfer writes or reads, from the job's base path and one
 /// entry's name. A single file's entry name is often empty and the name is in
 /// the base path, so that is judged; a folder entry carries a relative name, so

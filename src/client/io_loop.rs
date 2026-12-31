@@ -747,7 +747,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     self.handle_job_status(
                                         id,
                                         -1,
-                                        Some("blocked-by-data-protection".to_string()),
+                                        Some(crate::dataprotection::BLOCKED_MESSAGE.to_string()),
                                     );
                                     return true;
                                 }
@@ -1092,7 +1092,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handle_job_status(
                                 id,
                                 -1,
-                                Some("blocked-by-data-protection".to_string()),
+                                Some(crate::dataprotection::BLOCKED_MESSAGE.to_string()),
                             );
                         }
                         decision => {
