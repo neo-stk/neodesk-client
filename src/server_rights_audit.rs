@@ -116,7 +116,9 @@ fn report(typ: i64, by: By) {
         match hbb_common::tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
                 runtime.spawn(async move {
-                    hbb_common::allow_err!(crate::server::audit_outbox::post_kept(url, body).await);
+                    if let Err(err) = crate::server::audit_outbox::post_kept(url, body).await {
+                        hbb_common::log::error!("The server doesn't hear of its rights here: {err}");
+                    }
                 });
             }
             Err(err) => hbb_common::log::error!("The server doesn't hear of its rights here: {err}"),
