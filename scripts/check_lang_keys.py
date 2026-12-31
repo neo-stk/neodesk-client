@@ -135,6 +135,9 @@ NOT_TEXT = {
     "nd-service-log-dir": "IPC name",
     # Version tag of the enrollment proof (src/hbbs_http/enrollment.rs).
     "nd-enrollment-v1": "enrollment proof version",
+    # Signing labels of the device attestation (src/attestation/mod.rs).
+    "nd-attest-bind-v1": "attestation binding label",
+    "nd-attest-chal-v1": "attestation challenge label",
     # The isolation note the server process writes for the windows
     # (src/response/mod.rs NOTE_OPTION, isolation_notice.dart).
     "nd-isolation-note": "response/mod.rs NOTE_OPTION, option",
