@@ -114,7 +114,9 @@ pub trait RecorderApi {
     fn new(ctx: RecorderContext, ctx2: RecorderContext2) -> ResultType<Self>
     where
         Self: Sized;
-    fn write_video(&mut self, frame: &EncodedVideoFrame) -> bool;
+    /// Write one encoded frame. `pts` is the (possibly rebased) timestamp to
+    /// record, which can differ from `frame.pts` after a stream restart.
+    fn write_video(&mut self, frame: &EncodedVideoFrame, pts: i64) -> bool;
 }
 
 #[derive(Debug)]
@@ -130,6 +132,13 @@ pub struct Recorder {
     ctx: RecorderContext,
     ctx2: Option<RecorderContext2>,
     pts: Option<i64>,
+    /// Added to every frame's pts before it is written, so the timestamps in
+    /// the file keep rising even when the incoming stream restarts and its pts
+    /// jumps back (e.g. a display refresh or the host's "switch to refresh").
+    pts_offset: i64,
+    /// The last timestamp actually written to the current file, used to pick a
+    /// new [`Self::pts_offset`] on a backward jump.
+    last_written_pts: Option<i64>,
     check_failed: bool,
 }
 
@@ -154,6 +163,8 @@ impl Recorder {
             ctx,
             ctx2: None,
             pts: None,
+            pts_offset: 0,
+            last_written_pts: None,
             check_failed: false,
         })
     }
@@ -203,6 +214,10 @@ impl Recorder {
             };
             // pts is None when new inner is created
             self.pts = None;
+            // A new file starts a fresh timeline; drop any rebasing carried
+            // over from the previous file.
+            self.pts_offset = 0;
+            self.last_written_pts = None;
             self.send_state(RecordState::NewFile(ctx2.filename.clone()));
         }
         Ok(())
@@ -249,14 +264,16 @@ impl Recorder {
         };
         for f in frames.iter() {
             // Starting between key frames is normal. The muxer cannot use those frames.
-            self.check_pts(f.pts, w, h, format)?;
+            self.check_pts(f.pts);
             if self.pts.is_none() && !f.key {
                 continue;
             }
             self.pts = Some(f.pts);
-            if !self.as_mut().is_some_and(|x| x.write_video(f)) {
+            let pts = f.pts + self.pts_offset;
+            if !self.as_mut().is_some_and(|x| x.write_video(f, pts)) {
                 bail!("failed to write video frame");
             }
+            self.last_written_pts = Some(pts);
         }
         if self.pts.is_none() {
             return Ok(());
@@ -265,21 +282,30 @@ impl Recorder {
         Ok(())
     }
 
-    fn check_pts(&mut self, pts: i64, w: usize, h: usize, format: CodecFormat) -> ResultType<()> {
-        // https://stackoverflow.com/questions/76379101/how-to-create-one-playable-webm-file-from-two-different-video-tracks-with-same-c
+    // The muxer needs timestamps that keep rising within one file (a backward
+    // pts makes an unplayable webm:
+    // https://stackoverflow.com/questions/76379101/how-to-create-one-playable-webm-file-from-two-different-video-tracks-with-same-c).
+    // When the incoming stream restarts and its pts jumps back (a display
+    // refresh, or the host's "switch to refresh" when another display is added
+    // on a reconnect), rebase: shift this and the following frames by a fixed
+    // offset so the written timestamps stay monotonic in the same file, instead
+    // of splitting off a stray short clip. A genuinely new stream (different
+    // size or codec) is handled earlier in `check`, which starts a new file, so
+    // by the time we get here the size and codec are unchanged.
+    fn check_pts(&mut self, pts: i64) {
         let old_pts = self.pts;
         if old_pts.is_some_and(|old| old > pts) {
-            log::info!("pts {:?} -> {}, change record filename", old_pts, pts);
-            self.inner = None;
-            self.ctx2 = None;
-            let res = self.check(w, h, format);
-            if res.is_err() {
-                self.check_failed = true;
-                log::error!("check failed: {:?}", res);
-                res?;
-            }
+            // Continue one step past the last timestamp written to this file.
+            self.pts_offset = self.last_written_pts.unwrap_or(0) + 1 - pts;
+            log::info!(
+                "pts {:?} -> {}, rebase by {} to keep one recording file",
+                old_pts,
+                pts,
+                self.pts_offset
+            );
+            // Wait for the restarted stream's key frame before writing again.
+            self.pts = None;
         }
-        Ok(())
     }
 
     fn send_state(&self, state: RecordState) {
@@ -350,14 +376,14 @@ impl RecorderApi for WebmRecorder {
         })
     }
 
-    fn write_video(&mut self, frame: &EncodedVideoFrame) -> bool {
+    fn write_video(&mut self, frame: &EncodedVideoFrame, pts: i64) -> bool {
         if frame.key {
             self.key = true;
         }
         if self.key {
             let ok = self
                 .vt
-                .add_frame(&frame.data, frame.pts as u64 * 1_000_000, frame.key);
+                .add_frame(&frame.data, pts as u64 * 1_000_000, frame.key);
             if ok {
                 self.written = true;
             }
@@ -415,7 +441,7 @@ impl RecorderApi for HwRecorder {
         })
     }
 
-    fn write_video(&mut self, frame: &EncodedVideoFrame) -> bool {
+    fn write_video(&mut self, frame: &EncodedVideoFrame, _pts: i64) -> bool {
         if frame.key {
             self.key = true;
         }
@@ -457,6 +483,99 @@ mod tests {
     use super::*;
     use hbb_common::message_proto::EncodedVideoFrames;
 
+    fn vp9_key(pts: i64) -> video_frame::Union {
+        video_frame::Union::Vp9s(EncodedVideoFrames {
+            frames: vec![EncodedVideoFrame {
+                key: true,
+                pts,
+                data: vec![1u8; 8].into(),
+                ..Default::default()
+            }]
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    fn vp9_ctx(dir: String, tx: Option<std::sync::mpsc::Sender<RecordState>>) -> RecorderContext {
+        RecorderContext {
+            server: false,
+            id: String::new(),
+            dir,
+            display_idx: 0,
+            camera: false,
+            tx,
+            open: None,
+        }
+    }
+
+    /// A fake muxer that records the timestamp handed to each write.
+    struct PtsCapture(std::sync::Arc<std::sync::Mutex<Vec<i64>>>);
+    impl RecorderApi for PtsCapture {
+        fn new(_: RecorderContext, _: RecorderContext2) -> ResultType<Self> {
+            bail!("PtsCapture is constructed directly in tests");
+        }
+        fn write_video(&mut self, _: &EncodedVideoFrame, pts: i64) -> bool {
+            self.0.lock().unwrap().push(pts);
+            true
+        }
+    }
+
+    #[test]
+    fn a_backward_pts_rebases_into_one_file() {
+        // The stream restarts and its pts jumps back (a display refresh or the
+        // host's "switch to refresh"). The recording must stay in one file with
+        // monotonic timestamps, not split off a stray short clip.
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut recorder = Recorder::new(vp9_ctx(String::new(), Some(tx))).unwrap();
+        recorder.ctx2 = Some(RecorderContext2 {
+            filename: String::new(),
+            width: 640,
+            height: 480,
+            format: CodecFormat::VP9,
+        });
+        recorder.inner = Some(Box::new(PtsCapture(captured.clone())));
+        for pts in [0i64, 10, 20] {
+            recorder.write_frame(&vp9_key(pts), 640, 480).unwrap();
+        }
+        // Stream restart: pts jumps back to 0, same size and codec.
+        recorder.write_frame(&vp9_key(0), 640, 480).unwrap();
+        recorder.write_frame(&vp9_key(10), 640, 480).unwrap();
+        let written = captured.lock().unwrap().clone();
+        let new_files = rx
+            .try_iter()
+            .filter(|s| matches!(s, RecordState::NewFile(_)))
+            .count();
+        assert_eq!(new_files, 0, "rebase must not open a new file: {written:?}");
+        assert_eq!(written.len(), 5, "every frame written: {written:?}");
+        assert!(
+            written.windows(2).all(|w| w[1] > w[0]),
+            "timestamps must stay strictly increasing: {written:?}"
+        );
+    }
+
+    #[test]
+    fn a_size_change_starts_a_new_file() {
+        // A genuinely new stream (different size) still opens a new file.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("nd-rec-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut recorder =
+            Recorder::new(vp9_ctx(dir.to_string_lossy().to_string(), Some(tx))).unwrap();
+        recorder.write_frame(&vp9_key(0), 640, 480).unwrap();
+        recorder.write_frame(&vp9_key(10), 800, 600).unwrap();
+        let new_files = rx
+            .try_iter()
+            .filter(|s| matches!(s, RecordState::NewFile(_)))
+            .count();
+        assert_eq!(new_files, 2, "each size opens its own file");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn waiting_for_a_key_frame_is_not_a_write_failure() {
         struct BrokenWriter;
@@ -464,7 +583,7 @@ mod tests {
             fn new(_: RecorderContext, _: RecorderContext2) -> ResultType<Self> {
                 Ok(Self)
             }
-            fn write_video(&mut self, _: &EncodedVideoFrame) -> bool {
+            fn write_video(&mut self, _: &EncodedVideoFrame, _: i64) -> bool {
                 false
             }
         }
