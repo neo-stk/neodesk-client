@@ -1,0 +1,414 @@
+//! Device verification with the security chip (#1465): the background
+//! service proves its chip to the server over the device API.
+//!
+//! Only the installed service (SYSTEM / root) talks to the chip — the chip
+//! key is machine-scoped, so a signed-in user cannot use it. A process that
+//! is not the privileged service does nothing here.
+//!
+//! The service has its own five-minute poll inside the shared sync loop. On
+//! a poll it decides whether a proof is due — at the service's start, once a
+//! day, or when an administrator asked for one ("Check now"). Whether an
+//! administrator wants one rides on the device-policy answer the app fetches
+//! anyway (`note_recheck`), not on a challenge of its own each tick. Only
+//! when a proof is due does it touch the chip and ask for a challenge, so the
+//! TPM is opened at most once a day plus on a Check now.
+//!
+//! The chip probe has three outcomes: a chip, surely none (no TPM in the
+//! system), and can't say (a busy or broken TPM). Only "surely none" sends a
+//! no-chip report; "can't say" reports nothing and tries again later, so a
+//! busy TPM never flips the device to "reported without its chip".
+//!
+//! A proof is, in order so a first attestation binds before it is challenged:
+//!
+//!   1. POST the binding report      {api}/api/nd/attestation
+//!   2. POST the chip's answer        {api}/api/nd/attestation-challenge
+//!
+//! Any failure — including "can't say" — backs off, from five minutes up to
+//! an hour. Only a finished proof or a no-chip report advances the daily
+//! clock; a plain tick never does.
+//!
+//! The device key stays the identity and is never sealed to the chip; the
+//! chip only vouches for it, and the device key goes into every proof.
+
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+use hbb_common::{config::Config, lazy_static, log};
+use serde_json::{json, Value};
+
+use super::{create_http_client_async_with_url, enrollment, signed_answer};
+use crate::attestation::{self, ChipKey};
+
+lazy_static::lazy_static! {
+    static ref GATE: Mutex<Gate> = Mutex::new(Gate::default());
+}
+
+/// Set by the device-policy read when the server asks for a fresh proof, so
+/// a "Check now" rides on an answer the app already fetches.
+static RECHECK_WANTED: AtomicBool = AtomicBool::new(false);
+
+/// Prove at the service's start, then once a day; a "Check now" brings the
+/// next proof forward to the next poll.
+const PROVE_INTERVAL: Duration = Duration::from_secs(24 * 3600);
+/// The attestation poll, inside the shared loop that ticks far more often.
+const POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
+const BACKOFF_START: Duration = Duration::from_secs(5 * 60);
+const BACKOFF_MAX: Duration = Duration::from_secs(60 * 60);
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The gate that times the poll, the daily proof and the backoff. All its
+/// decisions take `now`, so the tests can drive a fake clock.
+#[derive(Default)]
+struct Gate {
+    /// When the service last finished a cycle (a proof or a no-chip report);
+    /// None until the first in this process. Only a finished cycle sets it.
+    last_cycle: Option<Instant>,
+    /// When the attestation poll last ran — the five-minute gate.
+    last_poll: Option<Instant>,
+    /// Don't poll again before this, after a failure.
+    backoff_until: Option<Instant>,
+    /// The current wait after a failure; grows to BACKOFF_MAX.
+    backoff: Duration,
+}
+
+impl Gate {
+    /// Whether the attestation poll runs now: not inside a backoff, and at
+    /// most every POLL_INTERVAL. Records the poll time when it says yes.
+    fn poll_due(&mut self, now: Instant) -> bool {
+        if self.backoff_until.map_or(false, |t| now < t) {
+            return false;
+        }
+        if self.last_poll.map_or(false, |t| now.saturating_duration_since(t) < POLL_INTERVAL) {
+            return false;
+        }
+        self.last_poll = Some(now);
+        true
+    }
+
+    /// Whether a proof is due: never proved this process, a day since the
+    /// last finished cycle, or an administrator asked for one.
+    fn proof_due(&self, now: Instant, recheck: bool) -> bool {
+        recheck || self.last_cycle.map_or(true, |t| now.saturating_duration_since(t) >= PROVE_INTERVAL)
+    }
+
+    /// A finished proof or no-chip report: advance the daily clock and clear
+    /// the backoff. Only this sets last_cycle — never a plain tick.
+    fn mark_cycle(&mut self, now: Instant) {
+        self.last_cycle = Some(now);
+        self.backoff = Duration::ZERO;
+        self.backoff_until = None;
+    }
+
+    /// A failure (or "can't say"): wait longer next time, up to an hour.
+    fn fail(&mut self, now: Instant) {
+        let step = if self.backoff.is_zero() {
+            BACKOFF_START
+        } else {
+            (self.backoff * 2).min(BACKOFF_MAX)
+        };
+        self.backoff = step;
+        self.backoff_until = Some(now + step);
+    }
+}
+
+/// The device-policy read calls this with the server's recheck flag, so a
+/// "Check now" is picked up without a challenge of our own each tick.
+pub fn note_recheck(wanted: bool) {
+    RECHECK_WANTED.store(wanted, Ordering::Relaxed);
+}
+
+/// What a chip probe found.
+enum ChipProbe {
+    Have(Box<dyn ChipKey>),
+    SurelyNone,
+    CantSay,
+}
+
+/// Probe this machine's chip. Only Windows is wired in slice 1; Linux and
+/// macOS come later and say "can't say" (report nothing) until then, so they
+/// are never marked chip-less by mistake.
+#[cfg(windows)]
+fn open_chip() -> ChipProbe {
+    use crate::attestation::windows::{tpm_presence, TpmChip, TpmPresence};
+    // Whether there is a chip at all is the TPM Base Services' call, kept
+    // apart from opening the provider (which can fail for a moment at boot or
+    // when the TPM is busy). Only "not found" is surely no chip.
+    if let TpmPresence::NotFound = tpm_presence() {
+        return ChipProbe::SurelyNone;
+    }
+    // A chip is there, or TBS can't say yet: try to use it. A failed open is
+    // never "no chip" — report nothing and retry.
+    match TpmChip::open() {
+        Ok(chip) => ChipProbe::Have(Box::new(chip)),
+        Err(e) => {
+            log::debug!("security chip present but not usable now: {e}");
+            ChipProbe::CantSay
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn open_chip() -> ChipProbe {
+    ChipProbe::CantSay
+}
+
+/// The sync loop's turn. A no-op unless this is the privileged service, the
+/// five-minute poll is due, and a proof is due.
+pub async fn sync() {
+    if crate::onboard::is_quick_support() || !crate::resource_control::is_elevated() {
+        return;
+    }
+    let now = Instant::now();
+    if !GATE.lock().unwrap().poll_due(now) {
+        return;
+    }
+    let base = api_base();
+    let device_id = Config::get_id();
+    if base.is_empty() || device_id.is_empty() {
+        return;
+    }
+    let token = match enrollment::StoredToken::load().usable_for(&device_id, &base) {
+        Some(token) => token.to_owned(),
+        None => return,
+    };
+
+    let recheck = RECHECK_WANTED.load(Ordering::Relaxed);
+    if !GATE.lock().unwrap().proof_due(now, recheck) {
+        return;
+    }
+
+    // A proof is due: now touch the chip.
+    match open_chip() {
+        ChipProbe::Have(chip) => {
+            let ed25519_pub = Config::get_key_pair().1;
+            if ed25519_pub.is_empty() {
+                return;
+            }
+            if prove(&base, &device_id, &token, chip.as_ref(), &ed25519_pub).await {
+                RECHECK_WANTED.store(false, Ordering::Relaxed);
+                GATE.lock().unwrap().mark_cycle(now);
+            } else {
+                GATE.lock().unwrap().fail(now);
+            }
+        }
+        ChipProbe::SurelyNone => {
+            if report_no_chip(&base, &device_id, &token).await {
+                RECHECK_WANTED.store(false, Ordering::Relaxed);
+                GATE.lock().unwrap().mark_cycle(now);
+            } else {
+                GATE.lock().unwrap().fail(now);
+            }
+        }
+        ChipProbe::CantSay => {
+            // Report nothing; a busy or broken TPM is not "no chip". Try later.
+            GATE.lock().unwrap().fail(now);
+        }
+    }
+}
+
+fn api_base() -> String {
+    crate::get_api_server(
+        Config::get_option("api-server"),
+        Config::get_option("custom-rendezvous-server"),
+    )
+    .trim_end_matches('/')
+    .to_owned()
+}
+
+/// A proof: the binding report first (so a first attestation binds before it
+/// is challenged), a fresh challenge, then the chip's answer.
+async fn prove(base: &str, device_id: &str, token: &str, chip: &dyn ChipKey, ed25519_pub: &[u8]) -> bool {
+    let Ok(att) = attestation::report_attestation(chip, device_id, ed25519_pub) else {
+        log::debug!("the chip could not sign the binding");
+        return false;
+    };
+    let report = json!({ "device_id": device_id, "platform_data": { "attestation": att } });
+    if post_json(base, "/api/nd/attestation", device_id, token, &report).await.is_none() {
+        return false;
+    }
+    let Some(nonce) = get_challenge(base, device_id, token).await else {
+        return false;
+    };
+    let Ok(signature) = attestation::answer_challenge(chip, device_id, ed25519_pub, &nonce) else {
+        return false;
+    };
+    let answer = json!({ "nonce": nonce, "signature": signature });
+    post_json(base, "/api/nd/attestation-challenge", device_id, token, &answer).await.is_some()
+}
+
+/// Reports that this computer has no security chip.
+async fn report_no_chip(base: &str, device_id: &str, token: &str) -> bool {
+    let report = json!({ "device_id": device_id, "platform_data": {} });
+    post_json(base, "/api/nd/attestation", device_id, token, &report).await.is_some()
+}
+
+/// GETs a fresh challenge and returns its nonce, only when the answer is the
+/// server's (signed).
+async fn get_challenge(base: &str, device_id: &str, token: &str) -> Option<String> {
+    let (nonce_bytes, nonce_text) = signed_answer::nonce();
+    let url = format!("{base}/api/nd/attestation-challenge?nonce={nonce_text}");
+    let client = http_client(&url).await?;
+    let resp = client
+        .get(&url)
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("X-Device-Id", device_id)
+        .timeout(TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() || reqwest::Url::parse(&url).ok().as_ref() != Some(resp.url()) {
+        log::debug!("attestation challenge HTTP {}", resp.status());
+        return None;
+    }
+    let status = resp.status().as_u16();
+    let (signature, signed_at) = signed_answer::read_signature(&resp);
+    let text = resp.text().await.ok()?;
+    if !signed_answer::trusted(
+        signed_answer::Kind::AttestationChallenge,
+        device_id,
+        &nonce_bytes,
+        b"",
+        status,
+        &signature,
+        &signed_at,
+        text.as_bytes(),
+    ) {
+        log::warn!("attestation challenge not signed by the server; ignoring it");
+        return None;
+    }
+    let value: Value = serde_json::from_str(&text).ok()?;
+    if value.get("device_id").and_then(Value::as_str) != Some(device_id) {
+        return None;
+    }
+    value.get("nonce").and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_owned)
+}
+
+/// POSTs JSON with the device token, returning the status on a 2xx, else None.
+async fn post_json(base: &str, path: &str, device_id: &str, token: &str, body: &Value) -> Option<u16> {
+    let url = format!("{base}{path}");
+    let client = http_client(&url).await?;
+    match client
+        .post(&url)
+        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("X-Device-Id", device_id)
+        .json(body)
+        .timeout(TIMEOUT)
+        .send()
+        .await
+    {
+        Ok(resp) if reqwest::Url::parse(&url).ok().as_ref() != Some(resp.url()) => {
+            log::debug!("attestation {path}: redirected");
+            None
+        }
+        Ok(resp) if resp.status().is_success() => Some(resp.status().as_u16()),
+        Ok(resp) => {
+            log::debug!("attestation {path} HTTP {}", resp.status());
+            None
+        }
+        Err(err) => {
+            log::debug!("attestation {path} skipped: {err}");
+            None
+        }
+    }
+}
+
+/// A client that insists on TLS for an https server, as the policy reads do.
+async fn http_client(url: &str) -> Option<reqwest::Client> {
+    if url.to_ascii_lowercase().starts_with("https://") {
+        super::create_http_client_async_with_url_strict(url)
+            .await
+            .map_err(|err| log::warn!("attestation TLS: {err}"))
+            .ok()
+    } else {
+        Some(create_http_client_async_with_url(url).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A fake clock: a base instant we add offsets to, so the daily and poll
+    // gates can be driven without sleeping.
+    fn at(base: Instant, secs: u64) -> Instant {
+        base + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn proves_at_start_then_daily_not_on_every_tick() {
+        let t0 = Instant::now();
+        let mut g = Gate::default();
+
+        // Start: the poll is due and a proof is due; a finished proof marks
+        // the cycle.
+        assert!(g.poll_due(t0));
+        assert!(g.proof_due(t0, false));
+        g.mark_cycle(t0);
+
+        // A day of five-minute ticks: the poll runs, but no proof is due, and
+        // because a plain tick never marks the cycle the daily clock still
+        // counts from the start.
+        let mut tick = 300;
+        while tick < 24 * 3600 {
+            let now = at(t0, tick);
+            assert!(g.poll_due(now), "poll should run at {tick}s");
+            assert!(!g.proof_due(now, false), "no proof should be due at {tick}s");
+            tick += 300;
+        }
+
+        // Just past a day: a proof is due again.
+        let day = at(t0, 24 * 3600 + 300);
+        assert!(g.poll_due(day));
+        assert!(g.proof_due(day, false));
+        g.mark_cycle(day);
+        assert!(!g.proof_due(at(t0, 24 * 3600 + 600), false));
+    }
+
+    #[test]
+    fn poll_is_five_minutes_not_every_tick() {
+        let t0 = Instant::now();
+        let mut g = Gate::default();
+        assert!(g.poll_due(t0));
+        // A tick a few seconds later must not poll.
+        assert!(!g.poll_due(at(t0, 5)));
+        assert!(!g.poll_due(at(t0, 299)));
+        // Five minutes on, it polls again.
+        assert!(g.poll_due(at(t0, 300)));
+    }
+
+    #[test]
+    fn check_now_forces_a_proof_between_daily_ones() {
+        let t0 = Instant::now();
+        let mut g = Gate::default();
+        g.mark_cycle(t0); // just proved, so not daily-due
+        assert!(!g.proof_due(at(t0, 600), false));
+        // An administrator's Check now makes a proof due anyway.
+        assert!(g.proof_due(at(t0, 600), true));
+    }
+
+    #[test]
+    fn a_failure_backs_off_then_recovers() {
+        let t0 = Instant::now();
+        let mut g = Gate::default();
+        assert!(g.poll_due(t0));
+        g.fail(t0);
+        // Inside the backoff the poll does not run, even past five minutes.
+        assert!(!g.poll_due(at(t0, 200)));
+        assert!(!g.poll_due(at(t0, BACKOFF_START.as_secs() - 1)));
+        // After the backoff it polls again.
+        assert!(g.poll_due(at(t0, BACKOFF_START.as_secs() + 1)));
+        // Repeated failures grow the wait to at most an hour.
+        for _ in 0..10 {
+            g.fail(at(t0, BACKOFF_START.as_secs() + 1));
+        }
+        assert_eq!(g.backoff, BACKOFF_MAX);
+        // A finished cycle clears the backoff.
+        g.mark_cycle(at(t0, 10_000));
+        assert!(g.backoff.is_zero() && g.backoff_until.is_none());
+    }
+}

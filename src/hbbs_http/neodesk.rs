@@ -1273,12 +1273,27 @@ pub async fn sync_device_policy() {
         }
     };
     match serde_json::from_str::<Value>(&text) {
-        Ok(answer) if crate::headless::ENABLED => {
-            crate::headless::apply_policy(&answer, &server);
-            crate::onboard::companion::apply_full_client_policy(&answer);
+        Ok(answer) => {
+            // The server's "Check now" for the security chip (#1465) rides on
+            // this answer, so attestation needs no challenge of its own each
+            // tick.
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            crate::hbbs_http::attestation::note_recheck(
+                answer
+                    .get("attestation")
+                    .and_then(|a| a.get("recheck"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            );
+            if crate::headless::ENABLED {
+                crate::headless::apply_policy(&answer, &server);
+                crate::onboard::companion::apply_full_client_policy(&answer);
+            } else if companion {
+                crate::onboard::companion::apply_policy(&answer);
+            } else {
+                crate::onboard::companion::apply_full_client_policy(&answer);
+            }
         }
-        Ok(answer) if companion => crate::onboard::companion::apply_policy(&answer),
-        Ok(answer) => crate::onboard::companion::apply_full_client_policy(&answer),
         Err(err) => log::debug!("Companion policy unreadable: {err}"),
     }
 }

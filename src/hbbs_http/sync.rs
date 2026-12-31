@@ -170,6 +170,7 @@ async fn start_hbbs_sync_async() {
             // server was removed; neither path collects fleet results.
             crate::fleet::retry_dns();
             crate::hbbs_http::resource_policy::sync().await;
+            crate::hbbs_http::attestation::sync().await;
         }
     });
     let mut interval = crate::rustdesk_interval(tokio::time::interval_at(
