@@ -1945,6 +1945,12 @@ pub struct LoginConfigHandler {
     shared_password: Option<String>, // Store the shared password
     pub enable_trusted_devices: bool,
     pub record_state: bool,
+    /// Whether the first-display record state has been applied for this
+    /// session yet. Stays on `self` (reused across `reconnect`), so the
+    /// auto-record option is applied once, the first time a display is
+    /// actually shown, even after earlier failed connection attempts; later
+    /// first-display events (a real reconnect) keep what the viewer had.
+    pub record_state_applied: bool,
     pub record_permission: bool,
     /// The one-time caller secret signal sent with the relay response of
     /// this connection (NeoDesk, A279); the login request carries it to the
@@ -2165,6 +2171,7 @@ impl LoginConfigHandler {
         self.selected_windows_session_id = None;
         self.shared_password = shared_password;
         self.record_state = false;
+        self.record_state_applied = false;
         self.record_permission = true;
 
         // `std::env::remove_var("IS_TERMINAL_ADMIN");` is called in `session_add_sync()` - `flutter_ffi.rs`.
