@@ -7114,6 +7114,8 @@ dependencies = [
  "samplerate",
  "sciter-rs",
  "scrap",
+ "security-framework 2.10.0",
+ "security-framework-sys",
  "serde 1.0.228",
  "serde_derive",
  "serde_json 1.0.118",

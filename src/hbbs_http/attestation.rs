@@ -13,8 +13,8 @@
 //! when a proof is due does it touch the chip and ask for a challenge, so the
 //! TPM is opened at most once a day plus on a Check now.
 //!
-//! The chip probe has three outcomes: a chip, surely none (no TPM in the
-//! system), and can't say (a busy or broken TPM). Only "surely none" sends a
+//! The chip probe has three outcomes: a chip, surely none (no chip in the
+//! system), and can't say (a busy or broken chip, or a Mac without the option). Only "surely none" sends a
 //! no-chip report; "can't say" reports nothing and tries again later, so a
 //! busy TPM never flips the device to "reported without its chip".
 //!
@@ -129,9 +129,13 @@ enum ChipProbe {
     CantSay,
 }
 
-/// Probe this machine's chip. Only Windows is wired in slice 1; Linux and
-/// macOS come later and say "can't say" (report nothing) until then, so they
-/// are never marked chip-less by mistake.
+/// The local option that lets a Mac use its Secure Enclave. Off unless it is
+/// "Y".
+#[cfg(target_os = "macos")]
+const OPTION_ALLOW_SEP: &str = "allow-sep-attestation";
+
+/// Probe this machine's chip. A system without a chip arm says "can't say"
+/// (report nothing), so it is never marked chip-less by mistake.
 #[cfg(windows)]
 fn open_chip() -> ChipProbe {
     use crate::attestation::windows::{tpm_presence, TpmChip, TpmPresence};
@@ -152,7 +156,36 @@ fn open_chip() -> ChipProbe {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn open_chip() -> ChipProbe {
+    // Without the option the Enclave and the keychain are not touched at all.
+    // Read the same store `--option` writes (the service's Config), so the owner
+    // can turn it on with `neodesk --option allow-sep-attestation Y`.
+    if Config::get_option(OPTION_ALLOW_SEP) != "Y" {
+        return ChipProbe::CantSay;
+    }
+    probed(attestation::macos::SepChip::open())
+}
+
+#[cfg(target_os = "linux")]
+fn open_chip() -> ChipProbe {
+    probed(attestation::linux::TpmChip::open())
+}
+
+/// An opened chip, surely none, or an error, which is never "no chip".
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn probed<C: ChipKey + 'static>(opened: Result<Option<C>, attestation::ChipError>) -> ChipProbe {
+    match opened {
+        Ok(Some(chip)) => ChipProbe::Have(Box::new(chip)),
+        Ok(None) => ChipProbe::SurelyNone,
+        Err(e) => {
+            log::debug!("security chip not usable now: {e}");
+            ChipProbe::CantSay
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn open_chip() -> ChipProbe {
     ChipProbe::CantSay
 }
