@@ -308,11 +308,35 @@ fn events_path() -> std::path::PathBuf {
     ))
 }
 
-/// Writes the queue to disk (best effort). Called whenever it changes.
+/// Writes the queue to disk (best effort). Called whenever it changes. The
+/// queue can hold file names, so only the service may read it — unlike the kept
+/// policies, which stay world-readable for the session server. Windows (managed
+/// SYSTEM): the admin/SYSTEM-only private writer; unix: owner-only, 0600 (#1464).
 fn save_queue() {
     let Ok(q) = QUEUE.lock() else { return };
     let text = serde_json::to_string(&*q).unwrap_or_else(|_| "[]".into());
-    let _ = std::fs::write(events_path(), text);
+    let path = events_path();
+    #[cfg(target_os = "windows")]
+    if dataprotection::kept_is_managed() {
+        let _ = crate::headless::windows::write_private_file(&path, text.as_bytes());
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true).mode(0o600);
+        if let Ok(mut f) = options.open(&path) {
+            // An earlier run may have left it world-readable; make it owner-only.
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+            let _ = f.write_all(text.as_bytes());
+        }
+        return;
+    }
+    #[cfg(not(unix))]
+    let _ = std::fs::write(&path, text);
 }
 
 /// Loads the queue from disk once at start, so events raised before a restart
