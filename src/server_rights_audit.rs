@@ -145,6 +145,36 @@ pub fn installed(taken: bool, set: impl FnOnce()) {
     }
 }
 
+/// A new install took the server its rights ([`crate::server_rights::withdraw_for_new_install`]).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn withdrawn_by_install() {
+    report(WITHDRAWN, By::way(Way::Installer), &Config::get_options(), None);
+}
+
+/// Runs `note`, with which a start notes the server that is set, and reports a
+/// server that an install allowed without a step of its own that could: the one
+/// its file or the build fixes, or the one of an administrator's profile it took
+/// over. Only at the first start of a service that was never enrolled. The
+/// confirmed key of a profile is that of the person's app.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn first_start(note: impl FnOnce()) {
+    use crate::server_rights::{fixed_by_install, granted, installed, NEW_SERVICE, NEW_WITH_PROFILE};
+    let new = Config::get_option(NEW_SERVICE);
+    // The package of a new install has noted already that nobody allowed one
+    let first = !new.is_empty() || Config::get_option(OPTION).is_empty();
+    note();
+    if !new.is_empty() {
+        Config::set_option(NEW_SERVICE.to_owned(), String::new());
+    }
+    let with_profile = new == NEW_WITH_PROFILE;
+    let enrolled = !with_profile && (Config::get_key_confirmed() || crate::hbbs_http::neodesk::enrollment_approved());
+    let by_install = installed() && (with_profile || fixed_by_install()) && granted();
+    // Headless gets its server by a command, which is reported
+    if first && !enrolled && by_install && !crate::headless::ENABLED {
+        report(ALLOWED, By::way(Way::Installer), &Config::get_options(), None);
+    }
+}
+
 /// `--enroll` of NeoDesk Headless allows the server in the install-time file,
 /// which the server process finds at its start. The command can't say so
 /// itself: on Windows it has neither the service's settings nor its key.
@@ -185,7 +215,8 @@ fn report(_typ: i64, _by: By, _options: &HashMap<String, String>, _nonce: Option
 fn report(typ: i64, by: By, options: &HashMap<String, String>, nonce: Option<String>) {
     #[cfg(test)]
     TEST_ASKED.lock().unwrap().push((typ, options.get(OPTION_KEY).cloned().unwrap_or_default()));
-    if !crate::server_rights::installed() {
+    // The step of an installer can come before the service is there
+    if by.way != Way::Installer && !crate::server_rights::installed() {
         return;
     }
     #[cfg(test)]
@@ -355,8 +386,12 @@ pub fn take_test_reported() -> Vec<(String, Value)> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use hbb_common::config::LocalConfig;
     use crate::ipc::command::{write, Change};
-    use crate::server_rights::{allow, allow_installed, note_import, settle_before_join, test_installed, withdraw, withdraw_by, Shown};
+    use crate::server_rights::{
+        allow, allow_installed, note_import, settle_before_join, test_fixed, test_installed, withdraw,
+        withdraw_for_new_install, Shown, NEW_BY_PACKAGE, NEW_SERVICE, NEW_WITH_PROFILE,
+    };
 
     const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
     const OTHER_KEY: &str = "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=";
@@ -410,8 +445,9 @@ mod tests {
 
         assert!(allow(&shown));
         assert_eq!(told().1["way"], "command_line");
-        withdraw_by(Way::Installer);
+        withdraw_for_new_install(false);
         assert_eq!((told().1)["way"], "installer");
+        Config::set_option(NEW_SERVICE.to_owned(), String::new());
         allow_installed(KEY);
         let (typ, info) = told();
         assert_eq!((typ, &info["way"]), (13, &json!("installer")));
@@ -480,6 +516,114 @@ mod tests {
             Config::set_key_confirmed(enrolled);
             note_import(true, false);
             assert_eq!(take_test_reported().len(), usize::from(!enrolled));
+        }
+    }
+
+    /// Puts the status of the enrollment back as another test left it.
+    struct EnrollmentStatus(String);
+
+    impl EnrollmentStatus {
+        const NAME: &'static str = "neodesk-enrollment-status";
+
+        fn keep() -> Self {
+            Self(LocalConfig::get_option(Self::NAME))
+        }
+
+        fn set(status: &str) {
+            LocalConfig::set_option(Self::NAME.to_owned(), status.to_owned());
+        }
+    }
+
+    impl Drop for EnrollmentStatus {
+        fn drop(&mut self) {
+            Self::set(&self.0);
+        }
+    }
+
+    /// What an install decided and no step of it could say is told at the first
+    /// start of all, once.
+    #[test]
+    fn the_first_start_tells_what_the_install_decided() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _installed = test_installed(true);
+        let _status = EnrollmentStatus::keep();
+        // Whether the installer fixes the server, the mark of the install, the
+        // note, whether a server confirmed the key and approved the enrollment,
+        // and whether it is told
+        for (fixed, new, note, confirmed, approved, tells) in [
+            // The MSI, and a Mac without a profile
+            (true, "", "", false, false, true),
+            // A Linux package
+            (true, NEW_BY_PACKAGE, OPEN, false, false, true),
+            // An administrator's profile, whose app was enrolled, and a person's
+            (false, NEW_WITH_PROFILE, "", true, false, true),
+            (false, NEW_WITH_PROFILE, OPEN, true, false, false),
+            (true, NEW_WITH_PROFILE, OPEN, true, false, true),
+            // A new version on a computer that has been running
+            (true, "", "", true, false, false),
+            (false, "", "", true, false, false),
+            (false, "", "", false, false, false),
+            // Approved, before a server confirmed the key
+            (true, "", "", false, true, false),
+            (true, NEW_BY_PACKAGE, OPEN, false, true, false),
+            // It has a note
+            (true, "", KEY, false, false, false),
+            (true, "", OPEN, false, false, false),
+            // A package installed again over the settings of an enrolled one, and one
+            // whose server nobody fixed
+            (true, NEW_BY_PACKAGE, OPEN, true, false, false),
+            (false, NEW_BY_PACKAGE, OPEN, false, false, false),
+        ] {
+            let case = format!("fixed {fixed}, {new:?}, note {note:?}, confirmed {confirmed}, approved {approved}");
+            with_server(KEY);
+            Config::set_option(OPTION.to_owned(), note.to_owned());
+            Config::set_option(NEW_SERVICE.to_owned(), new.to_owned());
+            Config::set_key_confirmed(confirmed);
+            EnrollmentStatus::set(if approved { "approved" } else { "" });
+            take_test_reported();
+            let _fixed = fixed.then(test_fixed);
+            settle_before_join();
+            let first = take_test_reported();
+            assert_eq!(first.len(), usize::from(tells), "{case}");
+            for (_, body) in first {
+                assert_eq!(body["typ"], 13, "{case}");
+                assert!(body["info"].as_str().unwrap().contains(r#""way":"installer""#), "{case}");
+            }
+            settle_before_join();
+            assert!(take_test_reported().is_empty(), "{case}: the second start");
+        }
+        // A copy that isn't installed, of a build that has its server
+        let (_installed, _fixed) = (test_installed(false), test_fixed());
+        Config::set_option(OPTION.to_owned(), String::new());
+        Config::set_key_confirmed(false);
+        EnrollmentStatus::set("");
+        settle_before_join();
+        assert!(take_test_reported().is_empty());
+    }
+
+    /// A new package takes the server its rights, but not one the build fixes.
+    #[test]
+    fn a_new_package_tells_only_of_rights_that_end() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        // The package runs this before its service is there
+        let _installed = test_installed(false);
+        for (fixed, file_went, note, tells) in [
+            (false, false, KEY, true),
+            (false, false, "", false),
+            (true, false, KEY, false),
+            (true, false, "", false),
+            (true, true, "", true),
+        ] {
+            with_server(KEY);
+            Config::set_option(OPTION.to_owned(), note.to_owned());
+            take_test_reported();
+            let _fixed = fixed.then(test_fixed);
+            withdraw_for_new_install(file_went);
+            let types: Vec<_> = take_test_reported().iter().map(|(_, body)| body["typ"].as_i64().unwrap()).collect();
+            assert_eq!(types, if tells { vec![14] } else { vec![] }, "fixed {fixed}, file went {file_went}, {note:?}");
+            assert_eq!(Config::get_option(OPTION), OPEN);
         }
     }
 

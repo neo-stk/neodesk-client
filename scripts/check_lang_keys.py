@@ -99,6 +99,7 @@ NOT_TEXT = {
     "nd-set-server-key": "server_rights.rs SET_KEY, an administrator sets the server with this key",
     "nd-set-server-by": "server_rights.rs SET_BY, who sets the server with that key, and how",
     "nd-allowed-server": "server_rights.rs OPTION, the server an administrator allowed full rights",
+    "nd-new-service": "server_rights.rs NEW_SERVICE, an install set up the service and it has never started",
     "nd-invited-install": "server_rights.rs INVITED_TAKEN, the install by an invite whose word was taken back",
     "nd-server-over-http": "server_rights.rs OVER_HTTP, the key of the server last joined over plain HTTP",
     "nd-org-approval": "kOptionNdOrgApproval / onboard/companion.rs ORG_APPROVAL_OPTION",
