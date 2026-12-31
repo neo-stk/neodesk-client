@@ -33,6 +33,9 @@ lazy_static::lazy_static! {
     static ref REMOVALS_TRIED: Mutex<Option<Instant>> = Mutex::new(None);
     static ref FORMER_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
     static ref UNINSTALL_BEGAN: Mutex<Option<Instant>> = Mutex::new(None);
+    /// The arrival number of the last resources list applied, so a list that
+    /// reaches the client late is not applied over a newer one.
+    static ref LAST_APPLIED: Mutex<u64> = Mutex::new(0);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -720,8 +723,9 @@ fn restore_pending_dns(saved: &mut Saved, backend: &mut dyn Backend) -> Result<b
     Ok(true)
 }
 
-/// fleet.resources of `server` on this computer
-pub fn apply(server: &Server, args: &Value) -> (String, Value) {
+/// fleet.resources of `server` on this computer. `seq` is the list's arrival
+/// number from [`super::accept`].
+pub fn apply(seq: u64, server: &Server, args: &Value) -> (String, Value) {
     let _lock = APPLY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     if !host::is_elevated() {
         let revision = args.get("revision").cloned().unwrap_or(Value::Null);
@@ -741,6 +745,16 @@ pub fn apply(server: &Server, args: &Value) -> (String, Value) {
             json!({"revision": revision, "items": [], "code": "uninstalling"}),
         );
     }
+    // Several lists can reach the client at once, each on its own thread. The
+    // list that arrived last wins; one that takes the lock late is not applied
+    // over it. The server ignores the stale answer, so it only has to report
+    // the state that is really in place.
+    let mut last = LAST_APPLIED.lock().unwrap_or_else(|err| err.into_inner());
+    if superseded(&mut last, seq) {
+        let saved = load_saved();
+        return ("ok".to_owned(), json!({"revision": saved.revision, "items": []}));
+    }
+    drop(last);
     let saved = load_saved();
     let mut backend = platform_backend();
     let (mut next, status, result) = reconcile(args, &saved, &mut *backend);
@@ -856,6 +870,17 @@ fn remove_all_with(backend: &mut dyn Backend) -> Result<bool, String> {
     let failed = failed.join("; ");
     log::error!("Resources set up from the console stay on this computer: {failed}");
     Err(failed)
+}
+
+/// True when a resources list with arrival number `seq` reached apply() after
+/// a later one, so it must not be applied over it. When it arrived last, its
+/// number becomes the one to beat.
+fn superseded(last: &mut u64, seq: u64) -> bool {
+    if seq <= *last {
+        return true;
+    }
+    *last = seq;
+    false
 }
 
 fn platform_backend() -> Box<dyn Backend> {
@@ -1360,6 +1385,33 @@ mod unix_backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_resources_list_is_not_applied_over_a_newer_one() {
+        let mut last = 0;
+        // The list that arrived first is applied.
+        assert!(!superseded(&mut last, 1));
+        // One that arrived later is applied and becomes the one to beat.
+        assert!(!superseded(&mut last, 2));
+        // The first, taking the lock late, is skipped; a repeat is too.
+        assert!(superseded(&mut last, 1));
+        assert!(superseded(&mut last, 2));
+        // A later arrival is applied again.
+        assert!(!superseded(&mut last, 3));
+    }
+
+    #[test]
+    fn a_lower_command_id_that_arrives_later_is_applied() {
+        // accept() hands out arrival numbers in call order, whatever the
+        // server's command ids, which go back after a backup restore. So a
+        // list with a lower command id that arrives later still wins.
+        let first = super::super::next_resource_seq(); // e.g. command id 226
+        let later = super::super::next_resource_seq(); // e.g. command id 225
+        assert!(later > first);
+        let mut last = 0;
+        assert!(!superseded(&mut last, first));
+        assert!(!superseded(&mut last, later));
+    }
 
     #[derive(Default)]
     struct Fake {
