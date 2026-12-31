@@ -1681,7 +1681,12 @@ pub fn process_commands_at(
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let server = crate::fleet::Server::of(server_key);
     let mut results = Vec::new();
-    for command in commands {
+    // Take the commands in the order of their ids, so a resources list gets a
+    // later arrival number than the ones sent before it in the same heartbeat.
+    // The server sends them so; sort to be sure.
+    let mut commands = commands.to_vec();
+    commands.sort_by_key(|command| command.get("id").and_then(Value::as_i64).unwrap_or(0));
+    for command in &commands {
         let id = match command.get("id").and_then(Value::as_i64) {
             Some(id) if id > 0 => id,
             _ => continue,

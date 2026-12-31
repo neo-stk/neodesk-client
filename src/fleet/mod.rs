@@ -31,7 +31,10 @@ pub(crate) mod win;
 
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, MutexGuard,
+    },
     time::{Duration, Instant},
 };
 
@@ -42,6 +45,17 @@ use sha2::{Digest, Sha256};
 pub const RUN: &str = "fleet.run";
 pub const RESOURCES: &str = "fleet.resources";
 pub const COMPLIANCE: &str = "fleet.compliance";
+
+/// Arrival number for resources lists. accept() takes the commands of a
+/// heartbeat one after another and hands one out to each resources list, so
+/// apply() can keep the list that arrived last and skip an older one that
+/// takes the lock late. It does not depend on the server's command ids, which
+/// go back when an administrator restores a server's backup.
+static RESOURCE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_resource_seq() -> u64 {
+    RESOURCE_SEQ.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 /// Final results kept to answer a command the server sends again
 const FINISHED_KEPT: usize = 16;
@@ -217,7 +231,8 @@ pub fn accept(
         RESOURCES => {
             let args = args.clone();
             let from = server.clone();
-            start(server, id, move || resources::apply(&from, &args))
+            let seq = next_resource_seq();
+            start(server, id, move || resources::apply(seq, &from, &args))
         }
         _ => {
             let remediate = compliance::remediate_requested(args);
