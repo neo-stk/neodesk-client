@@ -252,6 +252,7 @@ fn take_over(
     to: [&Path; 2],
     administrator: &dyn Fn(u32) -> bool,
 ) -> ResultType<()> {
+    let new = to[0].symlink_metadata().is_err();
     let find = |i: usize| match to[i].symlink_metadata() {
         Ok(_) => Ok(None),
         Err(_) => folder.read(names[i]),
@@ -269,7 +270,7 @@ fn take_over(
     let password_left = key.as_ref().is_some_and(|(_, left)| *left);
     let settings = settings.map(|found| settled(&found.text, by_administrator, whole, password_left)).transpose()?;
     let proxy_stays = settings.as_ref().is_some_and(|(_, stays)| *stays);
-    let settings = settings.map(|(text, _)| text);
+    let settings = settings.map(|(text, _)| if new { marked_new(&text) } else { Ok(text) }).transpose()?;
     for (text, to) in [key.map(|(text, _)| text), settings].into_iter().zip(to) {
         if let Some(text) = text {
             crate::response::write_private(to, text.as_bytes())?;
@@ -279,6 +280,16 @@ fn take_over(
         say_proxy_stays();
     }
     Ok(())
+}
+
+/// `settings` with the mark that their service has never started.
+fn marked_new(settings: &str) -> ResultType<String> {
+    use crate::server_rights::{NEW_SERVICE, NEW_WITH_PROFILE};
+    let mut settings = table(settings)?;
+    if let Some(options) = settings.get_mut("options").and_then(|options| options.as_table_mut()) {
+        options.insert(NEW_SERVICE.to_owned(), NEW_WITH_PROFILE.into());
+    }
+    Ok(toml::to_string(&settings)?)
 }
 
 /// Says in this process's output that the proxy of the person stays behind.
@@ -428,7 +439,7 @@ fn settled(text: &str, by_administrator: bool, whole: bool, mut left: bool) -> R
             }
         }
         let text = |value: Option<&toml::Value>| value.and_then(|v| v.as_str()).unwrap_or_default().to_owned();
-        for name in [crate::server_rights::SET_KEY, crate::server_rights::SET_BY] {
+        for name in [crate::server_rights::SET_KEY, crate::server_rights::SET_BY, crate::server_rights::NEW_SERVICE] {
             options.remove(name);
         }
         let noted = text(options.remove(crate::server_rights::OPTION).as_ref());
@@ -583,6 +594,7 @@ mod tests {
             crate::server_rights::OPTION,
             OPTION_PROXY_NOTE,
             OPTION_LOCKS_LEFT,
+            crate::server_rights::NEW_SERVICE,
             "theme",
             "whitelist",
         ];
@@ -657,7 +669,7 @@ mod tests {
         profile.take(true).unwrap();
         assert_eq!(profile.table("NeoDesk.toml"), KEY_FILE.parse::<toml::Table>().unwrap());
         // The note about the server is the service's own
-        let settings = SETTINGS.replace("nd-allowed-server = \"abc\"\n", "");
+        let settings = SETTINGS.replace("nd-allowed-server = \"abc\"\n", "nd-new-service = \"profile\"\n");
         assert_eq!(profile.table("NeoDesk2.toml"), settings.parse::<toml::Table>().unwrap());
     }
 
@@ -669,7 +681,8 @@ mod tests {
         std::fs::remove_file(mark_of(&profile.of_root("NeoDesk.toml"))).unwrap();
         profile.take(false).unwrap();
         assert_eq!(profile.table("NeoDesk.toml"), KEY_FILE.parse::<toml::Table>().unwrap());
-        let settings = SETTINGS.replace("nd-allowed-server = \"abc\"", "nd-allowed-server = \"none\"");
+        let settings = SETTINGS
+            .replace("nd-allowed-server = \"abc\"", "nd-allowed-server = \"none\"\nnd-new-service = \"profile\"");
         assert_eq!(profile.table("NeoDesk2.toml"), settings.parse::<toml::Table>().unwrap());
     }
 

@@ -52,6 +52,18 @@ pub const OPTION: &str = "nd-allowed-server";
 /// has taken back ([`start_anew`]).
 pub const INVITED_TAKEN: &str = "nd-invited-install";
 
+/// An install left this in the settings of a service that has never started
+/// ([`NEW_BY_PACKAGE`], [`NEW_WITH_PROFILE`]), until its first start.
+pub const NEW_SERVICE: &str = "nd-new-service";
+
+/// A new install of a Linux package.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const NEW_BY_PACKAGE: &str = "package";
+
+/// An install that took over a person's profile (settings_import.rs).
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub const NEW_WITH_PROFILE: &str = "profile";
+
 /// No server is allowed. Not the same as an empty option, which says that
 /// this version hasn't looked yet.
 pub const OPEN: &str = "none";
@@ -157,7 +169,11 @@ fn is_granted(allowed: &str, key: &str) -> bool {
 
 /// Whether the build or its installer fixed the server: compiled in, or in
 /// the install-time file, which only an administrator can write.
-fn fixed_by_install() -> bool {
+pub(crate) fn fixed_by_install() -> bool {
+    #[cfg(test)]
+    if TEST_FIXED.with(|cell| cell.get()) {
+        return true;
+    }
     config::OVERWRITE_SETTINGS
         .read()
         .unwrap()
@@ -169,6 +185,21 @@ fn fixed_by_install() -> bool {
 thread_local! {
     static TEST_GRANTED: std::cell::Cell<Option<bool>> = std::cell::Cell::new(None);
     static TEST_INSTALLED: std::cell::Cell<Option<bool>> = std::cell::Cell::new(None);
+    static TEST_FIXED: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
+
+/// Has the installer fix the server for this thread's tests, until the guard
+/// drops.
+#[cfg(test)]
+pub fn test_fixed() -> impl Drop {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_FIXED.with(|cell| cell.set(false));
+        }
+    }
+    TEST_FIXED.with(|cell| cell.set(true));
+    Reset
 }
 
 /// Sets for this thread's tests whether NeoDesk is installed, until the guard
@@ -275,15 +306,21 @@ fn start_anew() {
 }
 
 /// The first time this version runs, the server that is set counts as allowed.
-/// Nobody decides that, so the server isn't told.
+/// Nobody decides that, so the server isn't told, except of what an install
+/// decided before the first start of all (server_rights_audit.rs, `first_start`).
 fn settle() {
+    let note = || {
+        if Config::get_option(OPTION).is_empty() {
+            Config::set_option(OPTION.to_owned(), settled(&Config::get_option(OPTION_KEY)));
+        }
+    };
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    note();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         start_anew();
         crate::server_rights_audit::enrolled();
-    }
-    if Config::get_option(OPTION).is_empty() {
-        Config::set_option(OPTION.to_owned(), settled(&Config::get_option(OPTION_KEY)));
+        crate::server_rights_audit::first_start(note);
     }
 }
 
@@ -300,6 +337,8 @@ fn settled(key: &str) -> String {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn note_import(by_administrator: bool, taken: bool) {
     forget_set();
+    // A profile can't say that the service is new
+    Config::set_option(NEW_SERVICE.to_owned(), String::new());
     let key = Config::get_option(OPTION_KEY);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let by_administrator = by_administrator && crate::onboard::companion::invited().is_none();
@@ -508,9 +547,23 @@ pub fn withdraw() {
     withdraw_by(Way::CommandLine);
 }
 
-/// [`withdraw`], also for a new install.
-pub fn withdraw_by(way: Way) {
+/// [`withdraw`], also for an install.
+fn withdraw_by(way: Way) {
     reported(By::way(way), || Config::set_option(OPTION.to_owned(), OPEN.to_owned()));
+}
+
+/// [`withdraw`] for a new install of a Linux package, before its service is
+/// there. `file_went`: it removed the file that fixed the server. A server that
+/// is fixed otherwise keeps its rights, whatever the note says.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn withdraw_for_new_install(file_went: bool) {
+    let noted = is_granted(&Config::get_option(OPTION), &Config::get_option(OPTION_KEY));
+    let ends = file_went || noted && !fixed_by_install();
+    Config::set_option(OPTION.to_owned(), OPEN.to_owned());
+    Config::set_option(NEW_SERVICE.to_owned(), NEW_BY_PACKAGE.to_owned());
+    if ends {
+        crate::server_rights_audit::withdrawn_by_install();
+    }
 }
 
 /// Whether the Server page says that an administrator has to allow the server:
@@ -604,7 +657,7 @@ pub(crate) fn with_port(url: &url::Url) -> String {
 pub fn keep(incoming: &mut HashMap<String, String>, current: &HashMap<String, String>) {
     incoming.remove(SET_KEY);
     incoming.remove(SET_BY);
-    for name in [OPTION, PRESET_TAKEN, INVITED_TAKEN] {
+    for name in [OPTION, PRESET_TAKEN, INVITED_TAKEN, NEW_SERVICE] {
         match current.get(name) {
             Some(value) => {
                 incoming.insert(name.to_owned(), value.clone());
