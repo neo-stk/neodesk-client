@@ -23,7 +23,7 @@ pub(crate) mod place;
 pub(crate) mod process;
 pub(crate) mod quote;
 mod resources;
-pub(crate) use resources::retry_removals;
+pub(crate) use resources::{leave_former_server, remove_all as remove_resources, retry_removals};
 mod run;
 pub mod wazuh;
 #[cfg(windows)]
@@ -216,7 +216,8 @@ pub fn accept(
         RUN => accept_run(server, id, args),
         RESOURCES => {
             let args = args.clone();
-            start(server, id, move || resources::apply(&args))
+            let from = server.clone();
+            start(server, id, move || resources::apply(&from, &args))
         }
         _ => {
             let remediate = compliance::remediate_requested(args);
@@ -355,6 +356,43 @@ pub fn take_results(server: &Server) -> Vec<Value> {
         .collect()
 }
 
+/// `--remove-fleet-resources`, with which the uninstallers take away what the
+/// console's resources set up. A command of its own: `--lift-resource-rules`
+/// also runs when the service is only switched off or the app is installed
+/// over itself, and the resources stay then.
+pub fn remove_resources_command() {
+    // On Windows an uninstall runs as an administrator, and only the service
+    // has the rights and the record. So it does it, before it is stopped.
+    #[cfg(windows)]
+    {
+        if !host::is_elevated() {
+            // One that is stopped; it fails for one that runs
+            let _ = crate::platform::windows::start_self_service();
+            crate::ipc::command::wait_for_server();
+        }
+        match crate::ipc::remove_fleet_resources() {
+            Ok(answer) => {
+                log::info!("The service on the resources set up from the console: {answer}");
+                return;
+            }
+            Err(err) => log::info!("The service doesn't remove the resources: {err}"),
+        }
+    }
+    // The packages and the MSI stop the service first and run this as root or
+    // SYSTEM, which does it itself
+    match remove_resources() {
+        Ok(true) => {}
+        Ok(false) => log::info!(
+            "Nothing set up from the console is on record in {}",
+            hbb_common::config::Config::path("").display()
+        ),
+        Err(err) => {
+            log::error!("The resources set up from the console are not all removed: {err}");
+            eprintln!("NeoDesk could not remove everything the console set up here: {err}");
+        }
+    }
+}
+
 // The ledger: "@server;id:status;id:status", the last LEDGER_KEPT fleet.run
 // command ids with the status they had, each of the server named before it.
 // Ids before the first server are of one that isn't known. "running" means
@@ -422,8 +460,9 @@ fn ledger_marked(text: &str, server: &Server) -> String {
 }
 
 /// Runs from before the ledger named the server are of the one the computer
-/// is on when the client starts.
+/// is on when the client starts. So are resources.
 pub fn mark_server(server: &Server) {
+    resources::mark_server(server);
     let _lock = LEDGER_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let text = host::load(LEDGER_OPTION);
     let marked = ledger_marked(&text, server);

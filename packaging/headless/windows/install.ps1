@@ -176,6 +176,9 @@ if ($Uninstall) {
     # Before NeoDesk stops, or the updater starts it again, and once more after
     # it: until then NeoDesk could begin an update
     Remove-Updater
+    # The printers, drives, DNS servers, VPN connections and proxy the console
+    # set up. Only the service can take them away, so before it stops
+    if (Test-Path $exe) { & $exe --remove-fleet-resources | Out-Null }
     Stop-NeoDesk
     Remove-Updater
     # What the server's resource rules changed (policies, quotas, job

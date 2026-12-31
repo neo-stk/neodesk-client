@@ -213,6 +213,7 @@ fi
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
   systemctl stop neodesk >/dev/null 2>&1 || :
   /usr/bin/neodesk --lift-resource-rules || :
+  /usr/bin/neodesk --remove-fleet-resources || :
   systemctl disable neodesk neodesk-isolation >/dev/null 2>&1 || :
 fi
 EOF
@@ -334,6 +335,7 @@ EOF
   cat >> "$RPM/SPECS/neodesk-headless.spec" <<'EOF'
   systemctl stop neodesk >/dev/null 2>&1 || :
   /usr/bin/neodesk --lift-resource-rules || :
+  /usr/bin/neodesk --remove-fleet-resources || :
   systemctl disable neodesk neodesk-isolation >/dev/null 2>&1 || :
 fi
 %postun

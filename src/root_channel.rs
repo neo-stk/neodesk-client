@@ -867,6 +867,9 @@ fn wait_for_server() -> Paired {
     loop {
         crate::fleet::retry_removals();
         let paired = paired_now();
+        if paired.is_none() && had_a_former_server() {
+            crate::fleet::leave_former_server(None);
+        }
         // A new file may be on its way. Without one an administrator took the
         // Mac away from its server, and nobody could end its isolation
         if paired.is_none() && without < GONE_FOR {
@@ -920,6 +923,7 @@ async fn service_loop(paired: Paired, key: ServiceKey) {
         if let Some(why) = left_now(&paired) {
             end_for_another_server(why);
         }
+        crate::fleet::leave_former_server(Some(server.clone()));
         keep(&mut waiting, crate::fleet::take_results(&server));
         keep(&mut waiting, crate::response::take_results());
         app.look(app_is_there(), Instant::now());

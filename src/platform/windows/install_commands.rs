@@ -47,6 +47,17 @@ pub fn stop_service(name: &str) -> String {
     format!("sc stop {}", quoted(name))
 }
 
+/// Has the service take away what the console's resources set up, before the
+/// uninstall stops it: this script runs as an administrator, which can't
+/// (fleet/mod.rs remove_resources_command). Nothing when the app stays.
+pub fn remove_fleet_resources(exe: &str, for_reinstall: bool) -> String {
+    if for_reinstall {
+        return String::new();
+    }
+    // The path can have letters outside ASCII
+    format!("chcp 65001\n    {} --remove-fleet-resources", quoted(exe))
+}
+
 pub fn delete_service(name: &str) -> String {
     format!("sc delete {}", quoted(name))
 }
@@ -1758,6 +1769,15 @@ if exist "C:\Program Files\NeoDesk Desktop\drivers" rd "C:\Program Files\NeoDesk
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn only_an_uninstall_takes_the_consoles_resources_away() {
+        let exe = r"C:\Program Files\NeoDesk Desktop\neodesk.exe";
+        let script = remove_fleet_resources(exe, false);
+        let line = r#""C:\Program Files\NeoDesk Desktop\neodesk.exe" --remove-fleet-resources"#;
+        assert!(script.lines().any(|l| l.trim() == line), "{script}");
+        assert_eq!(remove_fleet_resources(exe, true), "");
     }
 
     #[test]

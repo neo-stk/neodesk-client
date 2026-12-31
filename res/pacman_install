@@ -84,6 +84,7 @@ pre_remove() {
 	# the isolation unit is turned off, so the computer has its network back at
 	# once and after a restart (pacman doesn't run this on an upgrade).
 	/usr/bin/neodesk --lift-resource-rules || :
+	/usr/bin/neodesk --remove-fleet-resources || :
 	systemctl disable neodesk >/dev/null 2>&1 || :
 	rm -f /usr/lib/systemd/system/neodesk.service /etc/systemd/system/neodesk.service
 	rm -f /usr/lib/systemd/system/neodesk-isolation.service

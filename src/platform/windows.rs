@@ -108,6 +108,7 @@ pub mod install_progress;
 mod installer_shell;
 mod verified_update;
 mod msi_registry;
+pub mod service_profile;
 pub(crate) use acl::{current_process_user_sid_string, sid_string, token_user_sid_string};
 pub(crate) use acl::owner_and_dacl;
 pub use acl::{grant_program_files, own_program_files};
@@ -2962,8 +2963,11 @@ fn get_uninstall(kill_self: bool, for_reinstall: bool) -> ResultType<String> {
 
     let mut uninstall_cert_cmd = "".to_string();
     let mut uninstall_printer_cmd = "".to_string();
+    let mut remove_fleet_resources = "".to_string();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_path) = exe.to_str() {
+            remove_fleet_resources =
+                install_commands::remove_fleet_resources(exe_path, for_reinstall);
             let keep = if for_reinstall {
                 format!(" {}", crate::resource_control::KEEP_DRIVE_LOG)
             } else {
@@ -2979,6 +2983,7 @@ fn get_uninstall(kill_self: bool, for_reinstall: bool) -> ResultType<String> {
     }
     Ok(format!(
         "
+    {remove_fleet_resources}
     {unmark}
     {before_uninstall}
     {uninstall_printer_cmd}

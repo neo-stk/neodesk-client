@@ -18,6 +18,8 @@ mod ipc_lock;
 #[path = "ipc/unix_peer.rs"]
 mod unix_peer;
 use ipc_lock::Peer;
+#[cfg(windows)]
+pub use ipc_lock::remove_fleet_resources;
 #[cfg(test)]
 pub(crate) use ipc_lock::TEST_LOCKED_POSTFIX;
 pub use ipc_lock::{is_unlock_pin_set, unlock_process, unlock_with_pin};
@@ -615,6 +617,11 @@ pub enum Data {
     /// answer says "cleared", "none" or "refused".
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     NdUnattendedClear(Option<String>),
+    /// The uninstaller takes away what the console's resources set up
+    /// (fleet/resources.rs, #514): None asks, the answer says "removed",
+    /// "none", "refused" or what failed.
+    #[cfg(windows)]
+    NdFleetRemove(Option<String>),
     /// The chat window's socket and files, through the process that keeps
     /// the device token (nd_chat.rs).
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1820,6 +1827,8 @@ async fn handle(data: Data, stream: &mut Connection, peer: &Peer) {
         Data::NdResponseRelease(None) => ipc_lock::serve_response_release(stream, peer).await,
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         Data::NdUnattendedClear(None) => ipc_lock::serve_unattended_clear(stream, peer).await,
+        #[cfg(windows)]
+        Data::NdFleetRemove(None) => ipc_lock::serve_fleet_remove(stream, peer).await,
         Data::SyncConfig(None) => {
             allow_err!(
                 stream
