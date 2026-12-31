@@ -729,8 +729,6 @@ pub fn test_nat_type() {
             IS_RUNNING.store(false, Ordering::SeqCst);
             return;
         }
-        test_ipv6_sync();
-
         let mut i = 0;
         loop {
             match test_nat_type_() {
@@ -3679,6 +3677,8 @@ async fn test_bind_ipv6() -> ResultType<SocketAddr> {
 }
 
 /// Looks up the public IPv6 address, unless a proxy or WebSocket is in use.
+/// It asks servers of others, so only a connection that can use the address
+/// calls it, never the start of the app.
 pub async fn test_ipv6() -> Option<tokio::task::JoinHandle<()>> {
     if !is_direct_network() {
         return None;
@@ -3842,16 +3842,6 @@ pub async fn punch_udp(
             }
         }
     }
-}
-
-fn test_ipv6_sync() {
-    #[tokio::main(flavor = "current_thread")]
-    async fn func() {
-        if let Some(job) = test_ipv6().await {
-            job.await.ok();
-        }
-    }
-    std::thread::spawn(func);
 }
 
 /// A socket on the public IPv6 address and that address to offer. None with a
