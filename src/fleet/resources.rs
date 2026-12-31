@@ -1000,7 +1000,7 @@ if (-not $letter) {{
 }}
 $local = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='$letter'" -ErrorAction SilentlyContinue
 if ($local -and $local.DriveType -ne 4) {{ throw "$letter is a local drive." }}
-& net.exe use $letter /delete /y 2>&1 | Out-Null
+& cmd.exe /c "net use $letter /delete /y >nul 2>&1"
 $out = & net.exe use $letter $path /persistent:yes 2>&1
 if ($LASTEXITCODE -ne 0) {{ throw ($out | Out-String) }}
 if ($label) {{ try {{ (New-Object -ComObject Shell.Application).NameSpace("$letter\").Self.Name = $label }} catch {{}} }}
