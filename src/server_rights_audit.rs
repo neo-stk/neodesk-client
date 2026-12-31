@@ -386,6 +386,7 @@ pub fn take_test_reported() -> Vec<(String, Value)> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use hbb_common::config::LocalConfig;
     use crate::ipc::command::{write, Change};
     use crate::server_rights::{
         allow, allow_installed, note_import, settle_before_join, test_fixed, test_installed, withdraw,
@@ -518,6 +519,27 @@ mod tests {
         }
     }
 
+    /// Puts the status of the enrollment back as another test left it.
+    struct EnrollmentStatus(String);
+
+    impl EnrollmentStatus {
+        const NAME: &'static str = "neodesk-enrollment-status";
+
+        fn keep() -> Self {
+            Self(LocalConfig::get_option(Self::NAME))
+        }
+
+        fn set(status: &str) {
+            LocalConfig::set_option(Self::NAME.to_owned(), status.to_owned());
+        }
+    }
+
+    impl Drop for EnrollmentStatus {
+        fn drop(&mut self) {
+            Self::set(&self.0);
+        }
+    }
+
     /// What an install decided and no step of it could say is told at the first
     /// start of all, once.
     #[test]
@@ -525,36 +547,40 @@ mod tests {
         let _turn = crate::ipc::device_key_tests::lock();
         let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
         let _installed = test_installed(true);
-        let status = hbb_common::config::LocalConfig::get_option("neodesk-enrollment-status");
-        assert_ne!(status, "approved", "the test's own settings");
+        let _status = EnrollmentStatus::keep();
         // Whether the installer fixes the server, the mark of the install, the
-        // note, whether the server knows the computer, and whether it is told
-        for (fixed, new, note, enrolled, tells) in [
+        // note, whether a server confirmed the key and approved the enrollment,
+        // and whether it is told
+        for (fixed, new, note, confirmed, approved, tells) in [
             // The MSI, and a Mac without a profile
-            (true, "", "", false, true),
+            (true, "", "", false, false, true),
             // A Linux package
-            (true, NEW_BY_PACKAGE, OPEN, false, true),
+            (true, NEW_BY_PACKAGE, OPEN, false, false, true),
             // An administrator's profile, whose app was enrolled, and a person's
-            (false, NEW_WITH_PROFILE, "", true, true),
-            (false, NEW_WITH_PROFILE, OPEN, true, false),
-            (true, NEW_WITH_PROFILE, OPEN, true, true),
+            (false, NEW_WITH_PROFILE, "", true, false, true),
+            (false, NEW_WITH_PROFILE, OPEN, true, false, false),
+            (true, NEW_WITH_PROFILE, OPEN, true, false, true),
             // A new version on a computer that has been running
-            (true, "", "", true, false),
-            (false, "", "", true, false),
-            (false, "", "", false, false),
+            (true, "", "", true, false, false),
+            (false, "", "", true, false, false),
+            (false, "", "", false, false, false),
+            // Approved, before a server confirmed the key
+            (true, "", "", false, true, false),
+            (true, NEW_BY_PACKAGE, OPEN, false, true, false),
             // It has a note
-            (true, "", KEY, false, false),
-            (true, "", OPEN, false, false),
+            (true, "", KEY, false, false, false),
+            (true, "", OPEN, false, false, false),
             // A package installed again over the settings of an enrolled one, and one
             // whose server nobody fixed
-            (true, NEW_BY_PACKAGE, OPEN, true, false),
-            (false, NEW_BY_PACKAGE, OPEN, false, false),
+            (true, NEW_BY_PACKAGE, OPEN, true, false, false),
+            (false, NEW_BY_PACKAGE, OPEN, false, false, false),
         ] {
-            let case = format!("fixed {fixed}, {new:?}, note {note:?}, enrolled {enrolled}");
+            let case = format!("fixed {fixed}, {new:?}, note {note:?}, confirmed {confirmed}, approved {approved}");
             with_server(KEY);
             Config::set_option(OPTION.to_owned(), note.to_owned());
             Config::set_option(NEW_SERVICE.to_owned(), new.to_owned());
-            Config::set_key_confirmed(enrolled);
+            Config::set_key_confirmed(confirmed);
+            EnrollmentStatus::set(if approved { "approved" } else { "" });
             take_test_reported();
             let _fixed = fixed.then(test_fixed);
             settle_before_join();
@@ -571,6 +597,7 @@ mod tests {
         let (_installed, _fixed) = (test_installed(false), test_fixed());
         Config::set_option(OPTION.to_owned(), String::new());
         Config::set_key_confirmed(false);
+        EnrollmentStatus::set("");
         settle_before_join();
         assert!(take_test_reported().is_empty());
     }
