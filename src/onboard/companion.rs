@@ -967,14 +967,18 @@ async fn serve_handoff_connections(
         let take = take.clone();
         hbb_common::tokio::spawn(async move {
             let mut conn = crate::ipc::Connection::new(conn);
-            if let Ok(Some(crate::ipc::Data::UrlLink(link))) = conn.next_timeout(2_000).await {
-                let taken = hbb_common::tokio::task::spawn_blocking(move || take(link))
-                    .await
-                    .unwrap_or(false);
-                let answer = if taken { TAKEN } else { DECLINED };
-                conn.send(&crate::ipc::Data::UrlLink(answer.to_owned()))
-                    .await
-                    .ok();
+            match conn.next_timeout(2_000).await {
+                Ok(Some(crate::ipc::Data::UrlLink(link))) => {
+                    let taken = hbb_common::tokio::task::spawn_blocking(move || take(link))
+                        .await
+                        .unwrap_or(false);
+                    let answer = if taken { TAKEN } else { DECLINED };
+                    conn.send(&crate::ipc::Data::UrlLink(answer.to_owned()))
+                        .await
+                        .ok();
+                }
+                Ok(_) => log::warn!("A hand-off connection sent no link"),
+                Err(err) => log::warn!("A hand-off connection sent no link in time: {err}"),
             }
         });
     }
@@ -983,20 +987,29 @@ async fn serve_handoff_connections(
 /// Hands `link` to the app serving the hand-off pipe `postfix`; true when
 /// it took it.
 pub async fn send_handoff(postfix: &str, link: &str) -> bool {
-    let Ok(mut conn) = crate::ipc::connect_unnamespaced(1_000, postfix).await else {
-        return false;
+    let path = crate::ipc::unnamespaced_ipc_path(postfix);
+    let mut conn = match crate::ipc::connect_unnamespaced(1_000, postfix).await {
+        Ok(conn) => conn,
+        Err(err) => {
+            log::warn!("Hand-off to {path} did not connect: {err}");
+            return false;
+        }
     };
-    if conn
-        .send(&crate::ipc::Data::UrlLink(link.to_owned()))
-        .await
-        .is_err()
-    {
+    if let Err(err) = conn.send(&crate::ipc::Data::UrlLink(link.to_owned())).await {
+        log::warn!("Hand-off to {path} did not send the link: {err}");
         return false;
     }
-    matches!(
-        conn.next_timeout(5_000).await,
-        Ok(Some(crate::ipc::Data::UrlLink(answer))) if answer == TAKEN
-    )
+    match conn.next_timeout(5_000).await {
+        Ok(Some(crate::ipc::Data::UrlLink(answer))) => answer == TAKEN,
+        Ok(_) => {
+            log::warn!("Hand-off to {path} got no answer on the pipe");
+            false
+        }
+        Err(err) => {
+            log::warn!("Hand-off to {path} had no answer in time: {err}");
+            false
+        }
+    }
 }
 
 /// In a quick support app: hands `link` to the installed Companion of this
@@ -1367,6 +1380,11 @@ admission=3f9c"));
 
     #[test]
     fn a_handed_link_reaches_the_running_companion() {
+        // Serialize with the tests that flip this process to the installed
+        // Companion: that switch rewrites the hand-off socket name (to the
+        // Companion's), so a hand-off connect landing in that window reaches a
+        // socket that does not exist and the link is lost (neodeskapp/neodesk-client#600).
+        let _turn = crate::ipc::device_key_tests::lock();
         let postfix = format!("_qs_handoff_test_{}", std::process::id());
         let seen: std::sync::Arc<Mutex<Vec<String>>> = Default::default();
         let take: std::sync::Arc<dyn Fn(String) -> bool + Send + Sync> = {
