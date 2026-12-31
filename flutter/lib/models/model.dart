@@ -485,21 +485,8 @@ class FfiModel with ChangeNotifier {
           parent.target?.recordingModel.updateStatus(evt['start'] == 'true');
         }
       } else if (name == "record_failed") {
-        parent.target?.dialogManager.show((setState, close, context) {
-          return CustomAlertDialog(
-            title: Text(translate('Recording')),
-            content: SelectableText(
-                "${translate('Display')} ${evt['display']}: ${translate('Failed')}\n${evt['dir']}"),
-            actions: [
-              dialogButton('Retry', onPressed: () async {
-                close();
-                await bind.sessionRecordScreen(sessionId: sessionId, start: true);
-                await sessionRefreshVideo(sessionId, pi);
-              }),
-              dialogButton('Cancel', onPressed: close),
-            ],
-          );
-        }, tag: 'record_failed');
+        parent.target?.recordingModel
+            .onRecordFailed(evt['display'], evt['dir']);
       } else if (name == "printer_request") {
         _printJobs.add(PrintJob(
             id: evt['id'],
@@ -3635,6 +3622,55 @@ class RecordingModel with ChangeNotifier {
   RecordingModel(this.parent);
   bool _start = false;
   bool get start => _start;
+
+  // The displays whose recording could not be written, shown in one notice.
+  final Set<int> _failedDisplays = {};
+  String _failedDir = '';
+
+  @visibleForTesting
+  Set<int> get failedDisplays => _failedDisplays;
+
+  // A display's recording could not be saved. Gather every failed display
+  // into a single message instead of one dialog per display, so a retry
+  // that recovers them all leaves nothing stale behind.
+  void onRecordFailed(dynamic display, dynamic dir) {
+    final ffi = parent.target;
+    if (ffi == null) return;
+    final displayNo = int.tryParse('$display');
+    if (displayNo != null) {
+      _failedDisplays.add(displayNo);
+    }
+    _failedDir = '$dir';
+    _showFailedDialog(ffi);
+  }
+
+  void _showFailedDialog(FFI ffi) {
+    final dialogManager = ffi.dialogManager;
+    // Replace any earlier notice so all failed displays share one message.
+    dialogManager.dismissByTag('record_failed');
+    if (_failedDisplays.isEmpty) return;
+    final sessionId = ffi.sessionId;
+    final displays = (_failedDisplays.toList()..sort()).join(', ');
+    dialogManager.show((setState, close, context) {
+      return CustomAlertDialog(
+        title: Text(translate('Recording')),
+        content: SelectableText(
+            "${translate('Display')} $displays: ${translate('Failed')}\n$_failedDir"),
+        actions: [
+          dialogButton('Retry', onPressed: () async {
+            _failedDisplays.clear();
+            close();
+            await bind.sessionRecordScreen(sessionId: sessionId, start: true);
+            await sessionRefreshVideo(sessionId, ffi.ffiModel.pi);
+          }),
+          dialogButton('Cancel', onPressed: () {
+            _failedDisplays.clear();
+            close();
+          }),
+        ],
+      );
+    }, tag: 'record_failed');
+  }
 
   toggle() async {
     if (isIOS) return;
