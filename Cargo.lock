@@ -7097,6 +7097,7 @@ dependencies = [
  "once_cell",
  "openssl",
  "os-version",
+ "p256",
  "parity-tokio-ipc",
  "percent-encoding",
  "piet",

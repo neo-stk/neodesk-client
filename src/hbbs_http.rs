@@ -22,6 +22,10 @@ pub mod recording_rule;
 mod refusal_report;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod resource_policy;
+// Device verification with the security chip (#1465): the service proves
+// its chip over the device API.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod attestation;
 pub mod result_pace;
 pub mod seal_sequence;
 pub mod signed_answer;

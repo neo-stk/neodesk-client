@@ -29,6 +29,7 @@ pub enum Kind {
     SessionCaller,
     ShellCaller,
     SupportCaller,
+    AttestationChallenge,
 }
 
 impl Kind {
@@ -41,6 +42,7 @@ impl Kind {
             Kind::SessionCaller => "session-caller",
             Kind::ShellCaller => "shell-caller",
             Kind::SupportCaller => "support-caller",
+            Kind::AttestationChallenge => "attestation-challenge",
         }
     }
 }
