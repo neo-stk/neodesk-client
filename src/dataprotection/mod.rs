@@ -185,6 +185,15 @@ pub fn gate(_site: GateSite, path: &str, dir: Direction) -> Decision {
     }
 }
 
+/// Whether a whole transfer is blocked: every file of it is blocked. An empty
+/// folder blocks nothing, so `total == 0` is never "the whole job is blocked" —
+/// the person is not told a data protection rule stopped an empty folder
+/// (#1464). Some-but-not-all means the rest still go and the blocked ones are
+/// left out with a notice.
+pub fn blocks_the_whole_job(total: usize, blocked: usize) -> bool {
+    total > 0 && blocked == total
+}
+
 /// The message a blocked transfer shows the person. It is sent to the caller as
 /// the error text, so it must be a whole English sentence, not a short key: a
 /// viewer that doesn't know the key (NeoDesk 1.8.1 and older, RustDesk) shows
@@ -307,6 +316,20 @@ mod tests {
 
     // The cache is process-wide, so the tests that set it run one at a time.
     static CACHE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn an_empty_folder_is_not_a_blocked_transfer() {
+        // Nothing to send, nothing blocked: the person is never told a rule
+        // stopped it.
+        assert!(!blocks_the_whole_job(0, 0));
+        // A folder with safe files and none blocked: goes on.
+        assert!(!blocks_the_whole_job(3, 0));
+        // Some blocked, some not: the rest still go (not the whole job).
+        assert!(!blocks_the_whole_job(3, 1));
+        // Every file blocked (a single file, or a whole folder): the job is blocked.
+        assert!(blocks_the_whole_job(1, 1));
+        assert!(blocks_the_whole_job(3, 3));
+    }
 
     #[test]
     fn the_judged_path_is_the_real_file_not_the_bare_entry_name() {

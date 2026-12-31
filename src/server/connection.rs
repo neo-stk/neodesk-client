@@ -7810,27 +7810,29 @@ impl Connection {
         // Windows CM read is gated in handle_read_job_init_result.
         if job.r#type == fs::JobType::Generic {
             let entries = job.files().to_vec();
-            let mut allowed = Vec::new();
-            let mut blocked = 0usize;
-            for f in &entries {
+            let mut blocked: std::collections::HashSet<i32> = std::collections::HashSet::new();
+            for (i, f) in entries.iter().enumerate() {
                 let judged = crate::dataprotection::final_path(&path, &f.name);
-                match file_send_gate(&judged) {
-                    FileSendGate::Block(_) => blocked += 1,
-                    _ => allowed.push(f.clone()),
+                if let FileSendGate::Block(_) = file_send_gate(&judged) {
+                    blocked.insert(i as i32);
                 }
             }
-            if blocked > 0 {
+            if !blocked.is_empty() {
                 crate::hbbs_http::data_protection::hand_events_to_service().await;
             }
-            if allowed.is_empty() {
+            // Every file blocked (a single blocked file, or a whole folder): the
+            // job never starts. An empty folder has nothing blocked, so it is not
+            // treated as blocked and goes on.
+            if crate::dataprotection::blocks_the_whole_job(entries.len(), blocked.len()) {
                 self.send(fs::new_error(job.id, crate::dataprotection::BLOCKED_MESSAGE, -1)).await;
                 return;
             }
-            if blocked > 0 {
-                if let Err(err) = job.set_files(allowed) {
-                    self.send(fs::new_error(job.id, err.to_string(), -1)).await;
-                    return;
-                }
+            // A folder with some blocked files: keep the whole listing (the caller
+            // sees every file), but mark the blocked ones so the read job skips
+            // them with a notice — the person sees how many were left out and the
+            // rest still go.
+            if !blocked.is_empty() {
+                job.set_dlp_blocked(blocked, crate::dataprotection::BLOCKED_MESSAGE.to_string());
             }
         }
         let files = job.files().to_owned();

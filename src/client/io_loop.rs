@@ -743,7 +743,13 @@ impl<T: InvokeUiSession> Remote<T> {
                                 if dlp_blocked > 0 {
                                     crate::hbbs_http::data_protection::hand_events_to_service().await;
                                 }
-                                if dlp_allowed.is_empty() {
+                                // Every file blocked (a single file, or a whole folder):
+                                // the job never starts. An empty folder blocked nothing,
+                                // so it is not treated as blocked and goes on.
+                                if crate::dataprotection::blocks_the_whole_job(
+                                    dlp_allowed.len() + dlp_blocked,
+                                    dlp_blocked,
+                                ) {
                                     self.handle_job_status(
                                         id,
                                         -1,
@@ -1933,13 +1939,26 @@ impl<T: InvokeUiSession> Remote<T> {
                             // is skipped and their blocks dropped (nothing of them is written);
                             // the neighbours still arrive. The list keeps every file, because
                             // the remote numbers its blocks by the full list.
-                            let is_download = self.write_jobs.iter().any(|j| j.id() == fd.id);
-                            if is_download {
+                            // The real place on THIS computer each file would be
+                            // written: the write job's own target path, not fd.path
+                            // (the other side's path, which it can fill with anything).
+                            let dlp_local_base = self
+                                .write_jobs
+                                .iter()
+                                .find(|j| j.id() == fd.id)
+                                .and_then(|j| match &j.data_source {
+                                    fs::DataSource::FilePath(p) => Some(get_string(p)),
+                                    _ => None,
+                                });
+                            if let Some(local_base) = dlp_local_base {
+                                // Read the kept rules first, as the upload does, so a
+                                // just-started session process doesn't judge with none.
+                                crate::hbbs_http::data_protection::load_kept();
                                 self.dlp_blocked_write.retain(|(jid, _)| *jid != fd.id);
                                 let mut dlp_blocked = 0usize;
                                 for (i, e) in entries.iter().enumerate() {
                                     let judged =
-                                        crate::dataprotection::final_path(&fd.path, &e.name);
+                                        crate::dataprotection::final_path(&local_base, &e.name);
                                     match crate::dataprotection::gate(
                                         crate::dataprotection::GateSite::ReceiveFile,
                                         &judged,
