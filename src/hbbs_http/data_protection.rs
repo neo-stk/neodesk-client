@@ -550,18 +550,25 @@ async fn report_support(
 /// The Devices tab rolls these up to "applies all / part / not yet".
 fn support_type_report(t: &dataprotection::TypeSupport, applies: Applies) -> Value {
     let partial = t.supported && applies == Applies::Partly;
-    let reason = if !t.supported {
-        t.reason.clone()
+    // A short code the console says in the reader's language, with the English
+    // wording as a fallback. The person at the computer — not only an
+    // administrator — can remove rules kept in their own profile.
+    let (reason_code, reason): (&str, String) = if !t.supported {
+        (t.reason_code.as_str(), t.reason.clone())
     } else if partial {
-        "The app is not installed as a service here, so a local administrator could remove the rules."
-            .to_string()
+        (
+            "removable",
+            "The rules are kept in the person's own folder, so somebody at the computer could remove them."
+                .to_string(),
+        )
     } else {
-        String::new()
+        ("", String::new())
     };
     json!({
         "policy_type": clip(&t.policy_type, 100),
         "supported": t.supported,
         "partial": partial,
+        "reason_code": reason_code,
         "reason": clip(&reason, 200),
     })
 }
@@ -708,29 +715,34 @@ mod tests {
         let supported = TypeSupport {
             policy_type: "file_transfer".into(),
             supported: true,
+            reason_code: String::new(),
             reason: String::new(),
         };
         let unsupported = TypeSupport {
             policy_type: "usb".into(),
             supported: false,
-            reason: "NeoDesk does not apply the \"usb\" rule yet".into(),
+            reason_code: "unsupported_type".into(),
+            reason: "This rule type isn't supported yet.".into(),
         };
         // From a service (root service / Headless), the file rules hold fully.
         let full = support_type_report(&supported, Applies::Fully);
         assert_eq!(full["supported"], true);
         assert_eq!(full["partial"], false);
         assert_eq!(full["reason"], "");
-        // An app that isn't installed: supported, but only in part, with a reason
-        // a person reads — a local administrator could remove the rules.
+        assert_eq!(full["reason_code"], "");
+        // An app that isn't installed: supported, but only in part. The code lets
+        // the console say it in the reader's language; the English names the
+        // person at the computer, not an administrator.
         let part = support_type_report(&supported, Applies::Partly);
         assert_eq!(part["supported"], true);
         assert_eq!(part["partial"], true);
-        assert!(part["reason"].as_str().unwrap().contains("administrator"));
-        // An unsupported type stays unsupported whichever way, keeping its reason.
+        assert_eq!(part["reason_code"], "removable");
+        assert!(part["reason"].as_str().unwrap().contains("somebody at the computer"));
+        // An unsupported type stays unsupported whichever way, keeping its code.
         let uns = support_type_report(&unsupported, Applies::Partly);
         assert_eq!(uns["supported"], false);
         assert_eq!(uns["partial"], false);
-        assert!(uns["reason"].as_str().unwrap().contains("usb"));
+        assert_eq!(uns["reason_code"], "unsupported_type");
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

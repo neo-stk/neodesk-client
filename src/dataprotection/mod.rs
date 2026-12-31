@@ -24,7 +24,13 @@ pub use decision::{decide, Decision, Direction, FilePolicy};
 pub struct TypeSupport {
     pub policy_type: String,
     pub supported: bool,
-    /// Why not, when unsupported (an unknown type, or an unknown rule key).
+    /// A short, stable code for why the device applies this type only in part or
+    /// not at all, so the console can say it in the reader's language
+    /// (`unsupported_type`, `newer_server`, `removable`). Empty when it applies
+    /// the type fully.
+    pub reason_code: String,
+    /// The English wording of [`reason_code`], a fallback for a console that
+    /// doesn't know the code.
     pub reason: String,
 }
 
@@ -55,7 +61,8 @@ pub fn parse(answer: &Value) -> Option<Parsed> {
             out.support.push(TypeSupport {
                 policy_type: ptype.clone(),
                 supported: false,
-                reason: format!("NeoDesk does not apply the \"{ptype}\" rule yet"),
+                reason_code: "unsupported_type".to_string(),
+                reason: "This rule type isn't supported yet.".to_string(),
             });
             continue;
         }
@@ -65,6 +72,7 @@ pub fn parse(answer: &Value) -> Option<Parsed> {
                 out.support.push(TypeSupport {
                     policy_type: ptype,
                     supported: true,
+                    reason_code: String::new(),
                     reason: String::new(),
                 });
             }
@@ -73,6 +81,7 @@ pub fn parse(answer: &Value) -> Option<Parsed> {
                 out.support.push(TypeSupport {
                     policy_type: ptype,
                     supported: false,
+                    reason_code: "newer_server".to_string(),
                     reason,
                 });
             }
