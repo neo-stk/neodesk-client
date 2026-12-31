@@ -445,6 +445,10 @@ pub struct ResourcePolicyToken {
     /// root service gives (hbbs_http/attestation.rs)
     #[serde(default)]
     pub recheck: bool,
+    /// The device registered anew with the ID server, which wants a fresh
+    /// proof then as well
+    #[serde(default)]
+    pub registered: bool,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -4514,16 +4518,18 @@ pub(crate) mod device_key_tests {
         Config::set_id("123456789");
         crate::hbbs_http::enrollment::clear_token();
         start_test_listener(postfix);
-        let offer = |device_id: &str| {
+        let offer = |device_id: &str, registered: bool| {
             request(&Data::ResourcePolicyToken(ResourcePolicyToken {
                 api: api.to_owned(),
                 device_id: device_id.to_owned(),
                 token: "device-token".to_owned(),
                 recheck: false,
+                registered,
             }))
         };
 
-        let answers = ask(postfix, &[offer("123456789")]).expect("the test IPC server answers");
+        let answers =
+            ask(postfix, &[offer("123456789", false)]).expect("the test IPC server answers");
         assert!(
             matches!(
                 answer_of(answers.first()),
@@ -4536,11 +4542,22 @@ pub(crate) mod device_key_tests {
             Some("device-token")
         );
         // A token of another ID: the service says it doesn't take it
-        let answers = ask(postfix, &[offer("987654321")]).expect("the test IPC server answers");
+        crate::hbbs_http::attestation::forget_registration();
+        let answers =
+            ask(postfix, &[offer("987654321", true)]).expect("the test IPC server answers");
         assert!(matches!(
             answer_of(answers.first()),
             Some(Data::ResourcePolicyTokenTaken(false))
         ));
+        assert!(!crate::hbbs_http::attestation::polls_soon());
+        // With the right one it hears of a new registration
+        let answers =
+            ask(postfix, &[offer("123456789", true)]).expect("the test IPC server answers");
+        assert!(matches!(
+            answer_of(answers.first()),
+            Some(Data::ResourcePolicyTokenTaken(true))
+        ));
+        assert!(crate::hbbs_http::attestation::polls_soon());
         crate::hbbs_http::enrollment::clear_token();
     }
 

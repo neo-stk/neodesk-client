@@ -33,7 +33,7 @@ use hbb_common::{
 
 use crate::{
     check_port,
-    id_server_udp::{has_new_id, may_confirm, LastKey, NewId, Next, Replies},
+    id_server_udp::{has_new_id, may_confirm, LastAnswer, LastKey, NewId, Next, Replies},
     server::{check_zombie, new as new_server, ConnectionMeta, ServerPtr},
 };
 
@@ -473,6 +473,7 @@ pub struct RendezvousMediator {
     /// sends its result.
     nd_udp: Option<mpsc::UnboundedSender<NewId>>,
     nd_last_key: LastKey,
+    nd_last_answer: LastAnswer,
 }
 
 impl RendezvousMediator {
@@ -650,6 +651,7 @@ impl RendezvousMediator {
             keep_alive: crate::DEFAULT_KEEP_ALIVE,
             nd_udp: Some(new_ids),
             nd_last_key: Default::default(),
+            nd_last_answer: Default::default(),
         };
         let mut replies = Replies::new(&addr);
 
@@ -791,6 +793,14 @@ impl RendezvousMediator {
         server: &ServerPtr,
         update_latency: &mut impl FnMut(),
     ) -> ResultType<()> {
+        // The server then wants a fresh proof of the security chip
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        if self
+            .nd_last_answer
+            .registers_anew(msg.as_ref(), (Instant::now(), std::time::SystemTime::now()))
+        {
+            crate::hbbs_http::attestation::note_registered();
+        }
         match msg {
             Some(rendezvous_message::Union::RegisterPeerResponse(rpr)) => {
                 update_latency();
@@ -932,6 +942,7 @@ impl RendezvousMediator {
             keep_alive: crate::DEFAULT_KEEP_ALIVE,
             nd_udp: None,
             nd_last_key: Default::default(),
+            nd_last_answer: Default::default(),
         };
         let mut timer = crate::rustdesk_interval(interval(crate::TIMER_OUT));
         let mut last_register_sent: Option<Instant> = None;
@@ -1931,6 +1942,7 @@ mod tests {
             keep_alive: 0,
             nd_udp: None,
             nd_last_key: Default::default(),
+            nd_last_answer: Default::default(),
         };
         Config::set_key_confirmed(true);
         Config::set_host_key_confirmed("refused-key-test", true);
@@ -1982,6 +1994,7 @@ mod tests {
             keep_alive: 0,
             nd_udp: None,
             nd_last_key: Default::default(),
+            nd_last_answer: Default::default(),
         };
         let answer = |result: register_pk_response::Result| RendezvousMessage {
             union: Some(rendezvous_message::Union::RegisterPkResponse(RegisterPkResponse {
@@ -1993,6 +2006,8 @@ mod tests {
         // The answer to the first register_peer measured the latency
         Config::update_latency(&host.to_string(), 11_000);
         let server = crate::server::new_for_test();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        crate::hbbs_http::attestation::forget_registration();
         mediator
             .handle_resp(
                 answer(register_pk_response::Result::NOT_DEPLOYED).union,
@@ -2003,6 +2018,8 @@ mod tests {
             .await
             .unwrap();
         assert!(config::get_online_state() <= 0, "waiting for approval is not ready");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(!crate::hbbs_http::attestation::registration_waits());
         mediator
             .handle_resp(
                 answer(register_pk_response::Result::OK).union,
@@ -2013,6 +2030,9 @@ mod tests {
             .await
             .unwrap();
         assert!(Config::get_key_confirmed());
+        // The root service proves the security chip now
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(crate::hbbs_http::attestation::take_registration());
         assert!(
             config::get_online_state() > 0,
             "approved and answering: online, got {}",
@@ -2088,6 +2108,7 @@ mod tests {
             keep_alive: 0,
             nd_udp: None,
             nd_last_key: super::LastKey::Open(0),
+            nd_last_answer: Default::default(),
         };
         Config::set_id("111222333");
         super::NEEDS_DEPLOY.store(false, Ordering::SeqCst);
@@ -2193,6 +2214,7 @@ mod tests {
             keep_alive: 0,
             nd_udp: None,
             nd_last_key: Default::default(),
+            nd_last_answer: Default::default(),
         };
         super::NEEDS_DEPLOY.store(false, Ordering::SeqCst);
         let server = crate::server::new_for_test();
@@ -2352,6 +2374,7 @@ mod tests {
             keep_alive: 0,
             nd_udp: udp.then(|| super::mpsc::unbounded_channel().0),
             nd_last_key: Default::default(),
+            nd_last_answer: Default::default(),
         };
         assert!(mediator(true).with_turns(connection_meta(None, None, "")).nd_takes_turns);
         assert!(!mediator(false).with_turns(connection_meta(None, None, "")).nd_takes_turns);
@@ -2418,6 +2441,7 @@ mod tests {
             keep_alive: 0,
             nd_udp: None,
             nd_last_key: Default::default(),
+            nd_last_answer: Default::default(),
         };
         let msg_punch = PunchHoleSent {
             socket_addr_v6: bytes::Bytes::from_static(b"v6"),
