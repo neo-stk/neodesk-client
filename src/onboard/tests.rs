@@ -3244,6 +3244,11 @@ fn an_install_as_the_service_takes_only_a_server_that_is_allowed() {
 #[test]
 fn before_it_is_installed_the_companion_takes_a_click_and_nothing_of_a_managed_computer() {
     use super::companion_policy;
+    // click_only()/refuses_unencrypted() read in_support_session() and the
+    // console password, which other tests change; hold the lock they hold and
+    // read an isolated config, so none of them runs alongside this one.
+    let _turn = crate::ipc::device_key_tests::lock();
+    let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
     let generic = GenericBuild::set(true);
     assert!(super::is_companion_package());
     assert!(!super::is_installed_companion());
