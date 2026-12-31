@@ -709,38 +709,38 @@ impl<T: InvokeUiSession> Remote<T> {
                                 crate::hbbs_http::data_protection::load_kept();
                                 let mut dlp_allowed: Vec<FileEntry> = Vec::new();
                                 let mut dlp_blocked = 0usize;
+                                let mut tally =
+                                    crate::hbbs_http::data_protection::Tally::default();
                                 for f in job.files() {
                                     // Judge the real file read here (local path joined with the
                                     // entry name), not the bare entry name — a single file's name
                                     // is in `path`, a folder entry's is relative (#1464).
                                     let judged = crate::dataprotection::final_path(&path, &f.name);
-                                    match crate::dataprotection::gate(
+                                    match crate::dataprotection::gate_hit(
                                         crate::dataprotection::GateSite::OutgoingCall,
                                         &judged,
                                         crate::dataprotection::Direction::Outgoing,
                                     ) {
-                                        crate::dataprotection::Decision::Block => {
+                                        Some(hit)
+                                            if matches!(
+                                                hit.action,
+                                                crate::dataprotection::decision::Action::Block
+                                            ) =>
+                                        {
                                             dlp_blocked += 1;
-                                            crate::hbbs_http::data_protection::queue_event(
-                                                "file_transfer_blocked",
-                                                "block",
-                                                serde_json::json!({ "direction": "outgoing" }),
-                                            );
+                                            tally.add(hit, &judged);
                                         }
-                                        crate::dataprotection::Decision::Log => {
+                                        Some(hit) => {
+                                            // Logged, not blocked: the file still goes.
                                             dlp_allowed.push(f.clone());
-                                            crate::hbbs_http::data_protection::queue_event(
-                                                "file_transfer_logged",
-                                                "log",
-                                                serde_json::json!({ "direction": "outgoing" }),
-                                            );
+                                            tally.add(hit, &judged);
                                         }
-                                        crate::dataprotection::Decision::Allow => {
-                                            dlp_allowed.push(f.clone())
-                                        }
+                                        None => dlp_allowed.push(f.clone()),
                                     }
                                 }
-                                if dlp_blocked > 0 {
+                                // One event for the whole transfer (#1464).
+                                tally.report("outgoing");
+                                if !tally.is_empty() {
                                     crate::hbbs_http::data_protection::hand_events_to_service().await;
                                 }
                                 // Every file blocked (a single file, or a whole folder):
@@ -1087,13 +1087,33 @@ impl<T: InvokeUiSession> Remote<T> {
                     // Data protection (#1464): a local rename to or from a blocked
                     // ending while this computer calls out counts like a transfer.
                     crate::hbbs_http::data_protection::load_kept();
-                    match crate::dataprotection::gate_rename(&path, &new_name) {
-                        crate::dataprotection::Decision::Block => {
-                            crate::hbbs_http::data_protection::queue_event(
-                                "file_rename_blocked",
-                                "block",
-                                serde_json::json!({}),
-                            );
+                    let hit = crate::dataprotection::gate_rename_hit(&path, &new_name);
+                    let report = |event: &str, action: &str, h: &crate::dataprotection::Hit| {
+                        let mut d = serde_json::json!({ "count": 1 });
+                        if h.show_names {
+                            let name = new_name
+                                .rsplit(['/', '\\'])
+                                .next()
+                                .unwrap_or(&new_name)
+                                .to_string();
+                            d["files"] = serde_json::json!([name]);
+                        }
+                        crate::hbbs_http::data_protection::queue_file_event(
+                            event,
+                            action,
+                            h.policy_id,
+                            &h.policy_name,
+                            d,
+                        );
+                    };
+                    match hit {
+                        Some(h)
+                            if matches!(
+                                h.action,
+                                crate::dataprotection::decision::Action::Block
+                            ) =>
+                        {
+                            report("file_rename_blocked", "block", &h);
                             crate::hbbs_http::data_protection::hand_events_to_service().await;
                             self.handle_job_status(
                                 id,
@@ -1101,13 +1121,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                 Some(crate::dataprotection::BLOCKED_MESSAGE.to_string()),
                             );
                         }
-                        decision => {
-                            if decision == crate::dataprotection::Decision::Log {
-                                crate::hbbs_http::data_protection::queue_event(
-                                    "file_rename_logged",
-                                    "log",
-                                    serde_json::json!({}),
-                                );
+                        other => {
+                            if let Some(h) = &other {
+                                report("file_rename_logged", "log", h);
                                 crate::hbbs_http::data_protection::hand_events_to_service().await;
                             }
                             let err = fs::rename_file(&path, &new_name)
@@ -1955,35 +1971,32 @@ impl<T: InvokeUiSession> Remote<T> {
                                 // just-started session process doesn't judge with none.
                                 crate::hbbs_http::data_protection::load_kept();
                                 self.dlp_blocked_write.retain(|(jid, _)| *jid != fd.id);
-                                let mut dlp_blocked = 0usize;
+                                let mut tally =
+                                    crate::hbbs_http::data_protection::Tally::default();
                                 for (i, e) in entries.iter().enumerate() {
                                     let judged =
                                         crate::dataprotection::final_path(&local_base, &e.name);
-                                    match crate::dataprotection::gate(
+                                    match crate::dataprotection::gate_hit(
                                         crate::dataprotection::GateSite::ReceiveFile,
                                         &judged,
                                         crate::dataprotection::Direction::Incoming,
                                     ) {
-                                        crate::dataprotection::Decision::Block => {
+                                        Some(hit)
+                                            if matches!(
+                                                hit.action,
+                                                crate::dataprotection::decision::Action::Block
+                                            ) =>
+                                        {
                                             self.dlp_blocked_write.insert((fd.id, i as i32));
-                                            dlp_blocked += 1;
-                                            crate::hbbs_http::data_protection::queue_event(
-                                                "file_transfer_blocked",
-                                                "block",
-                                                serde_json::json!({ "direction": "incoming" }),
-                                            );
+                                            tally.add(hit, &judged);
                                         }
-                                        crate::dataprotection::Decision::Log => {
-                                            crate::hbbs_http::data_protection::queue_event(
-                                                "file_transfer_logged",
-                                                "log",
-                                                serde_json::json!({ "direction": "incoming" }),
-                                            );
-                                        }
-                                        crate::dataprotection::Decision::Allow => {}
+                                        Some(hit) => tally.add(hit, &judged),
+                                        None => {}
                                     }
                                 }
-                                if dlp_blocked > 0 {
+                                // One event for the whole download (#1464).
+                                tally.report("incoming");
+                                if !tally.is_empty() {
                                     crate::hbbs_http::data_protection::hand_events_to_service()
                                         .await;
                                 }

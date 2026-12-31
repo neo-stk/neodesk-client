@@ -201,13 +201,51 @@ const WINDOWS: bool = cfg!(target_os = "windows");
 /// file. The session's file-transfer permission is enforced before this, so it
 /// is not an input here (see [`decision::decide`]).
 pub fn gate(_site: GateSite, path: &str, dir: Direction) -> Decision {
+    match gate_hit(_site, path, dir) {
+        None => Decision::Allow,
+        Some(hit) => match hit.action {
+            decision::Action::Allow => Decision::Allow,
+            decision::Action::Log => Decision::Log,
+            decision::Action::Block => Decision::Block,
+        },
+    }
+}
+
+/// What the gate found for one file: the action and the policy that decided it,
+/// so the one event a transfer reports can name the policy (#1464). None allows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub action: decision::Action,
+    pub policy_id: i64,
+    pub policy_name: String,
+    pub show_names: bool,
+}
+
+/// The gate's hit for one file by its **final** name, against the policies cached
+/// now (re-read every call). None allows. The session's file-transfer permission
+/// is enforced before this, so it is not an input here.
+pub fn gate_hit(_site: GateSite, path: &str, dir: Direction) -> Option<Hit> {
     let name = decision::judge_name(path, WINDOWS);
     let guard = CACHE.read().ok();
     let policies = guard.as_ref().and_then(|c| c.as_ref());
-    match policies {
-        Some(p) => decide(p, &name, dir),
-        None => decide(&[], &name, dir),
-    }
+    let empty: Vec<decision::FilePolicy> = Vec::new();
+    let p = decision::decide_hit(policies.unwrap_or(&empty), &name, dir)?;
+    Some(Hit {
+        action: p.action,
+        policy_id: p.id,
+        policy_name: p.name.clone(),
+        show_names: p.show_names,
+    })
+}
+
+/// The gate's hit for a rename: judged both names and both ways, the stricter
+/// policy wins (a rename has no direction). None allows.
+pub fn gate_rename_hit(old_path: &str, new_path: &str) -> Option<Hit> {
+    [old_path, new_path]
+        .iter()
+        .flat_map(|p| [Direction::Incoming, Direction::Outgoing].map(move |d| (p, d)))
+        .filter_map(|(p, d)| gate_hit(GateSite::Rename, p, d))
+        .max_by(|a, b| a.action.cmp(&b.action))
 }
 
 /// Whether a whole transfer is blocked: every file of it is blocked. An empty

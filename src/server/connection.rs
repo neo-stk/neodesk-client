@@ -5627,16 +5627,25 @@ impl Connection {
                                 // (fs::TransferJob::write_block indexes `files` by it).
                                 self.dlp_blocked_recv.retain(|(id, _)| *id != r.id);
                                 let mut dlp_blocked_nums: Vec<i32> = Vec::new();
+                                let mut tally =
+                                    crate::hbbs_http::data_protection::Tally::default();
                                 for (i, f) in r.files.iter().enumerate() {
                                     // Judge the real path written here (base joined with the
                                     // entry name), not the entry name alone — a single file's
                                     // name is often empty and the name is in r.path (#1464).
                                     let judged = crate::dataprotection::final_path(&r.path, &f.name);
-                                    if let FileSendGate::Block(_) = file_receive_gate(&judged) {
-                                        self.dlp_blocked_recv.insert((r.id, i as i32));
-                                        dlp_blocked_nums.push(i as i32);
+                                    match file_receive_gate(&judged) {
+                                        FileSendGate::Block(_, hit) => {
+                                            self.dlp_blocked_recv.insert((r.id, i as i32));
+                                            dlp_blocked_nums.push(i as i32);
+                                            tally.add(hit, &judged);
+                                        }
+                                        FileSendGate::Log(hit) => tally.add(hit, &judged),
+                                        FileSendGate::Allow => {}
                                     }
                                 }
+                                // One event for the whole upload (#1464).
+                                tally.report("incoming");
                                 crate::hbbs_http::data_protection::hand_events_to_service().await;
                                 let od = can_enable_overwrite_detection(get_version_number(
                                     &self.lr.version,
@@ -5775,7 +5784,7 @@ impl Connection {
                                 // stops it before the file is touched.
                                 let gate = file_rename_gate(&r.path, &r.new_name);
                                 crate::hbbs_http::data_protection::hand_events_to_service().await;
-                                if let FileSendGate::Block(msg) = gate {
+                                if let FileSendGate::Block(msg, _) = gate {
                                     self.send(fs::new_error(r.id, msg, -1)).await;
                                     return true;
                                 }
@@ -7642,14 +7651,22 @@ impl Connection {
                 // blocks by the full list; the caller is told which failed.
                 self.dlp_blocked_send.retain(|(jid, _)| *jid != id);
                 let mut dlp_blocked_nums: Vec<i32> = Vec::new();
+                let mut tally = crate::hbbs_http::data_protection::Tally::default();
                 for (i, f) in file_entries.iter().enumerate() {
                     let judged = crate::dataprotection::final_path(&path_str, &f.name);
-                    if let FileSendGate::Block(_) = file_send_gate(&judged) {
-                        self.dlp_blocked_send.insert((id, i as i32));
-                        dlp_blocked_nums.push(i as i32);
+                    match file_send_gate(&judged) {
+                        FileSendGate::Block(_, hit) => {
+                            self.dlp_blocked_send.insert((id, i as i32));
+                            dlp_blocked_nums.push(i as i32);
+                            tally.add(hit, &judged);
+                        }
+                        FileSendGate::Log(hit) => tally.add(hit, &judged),
+                        FileSendGate::Allow => {}
                     }
                 }
-                if !dlp_blocked_nums.is_empty() {
+                // One event for the whole transfer (#1464).
+                tally.report("outgoing");
+                if !tally.is_empty() {
                     crate::hbbs_http::data_protection::hand_events_to_service().await;
                 }
 
@@ -7811,13 +7828,22 @@ impl Connection {
         if job.r#type == fs::JobType::Generic {
             let entries = job.files().to_vec();
             let mut blocked: std::collections::HashSet<i32> = std::collections::HashSet::new();
+            let mut tally = crate::hbbs_http::data_protection::Tally::default();
             for (i, f) in entries.iter().enumerate() {
                 let judged = crate::dataprotection::final_path(&path, &f.name);
-                if let FileSendGate::Block(_) = file_send_gate(&judged) {
-                    blocked.insert(i as i32);
+                match file_send_gate(&judged) {
+                    FileSendGate::Block(_, hit) => {
+                        blocked.insert(i as i32);
+                        tally.add(hit, &judged);
+                    }
+                    FileSendGate::Log(hit) => tally.add(hit, &judged),
+                    FileSendGate::Allow => {}
                 }
             }
-            if !blocked.is_empty() {
+            // One event for the whole transfer, the strongest action's policy with
+            // a count (and the first names when that policy shows them) (#1464).
+            tally.report("outgoing");
+            if !tally.is_empty() {
                 crate::hbbs_http::data_protection::hand_events_to_service().await;
             }
             // Every file blocked (a single blocked file, or a whole folder): the
@@ -10234,16 +10260,17 @@ fn refusal_at_authorization() -> Option<&'static str> {
 #[derive(Debug, PartialEq, Eq)]
 enum FileSendGate {
     Allow,
-    Log,
-    Block(&'static str),
+    Log(crate::dataprotection::Hit),
+    Block(&'static str, crate::dataprotection::Hit),
 }
 
-/// Runs the SendFile gate for one outgoing file and queues the (nameless) event
-/// for a block or a log. Reads the kept policy first so the rules hold offline
-/// and before this run's first fetch. The session's file-transfer permission is
-/// not an input: a session without it never reaches this (the login refuses the
-/// transfer), so a missing permission is never reported as a data protection
-/// block.
+/// Runs the SendFile gate for one outgoing file and returns the policy it hit.
+/// It does not queue the event: the caller sums a whole transfer (a file or a
+/// folder's files) with a [`Tally`] and reports one event (#1464). Reads the
+/// kept policy first so the rules hold offline and before this run's first
+/// fetch. The session's file-transfer permission is not an input: a session
+/// without it never reaches this (the login refuses the transfer), so a missing
+/// permission is never reported as a data protection block.
 fn file_send_gate(path: &str) -> FileSendGate {
     file_transfer_gate(
         crate::dataprotection::GateSite::SendFile,
@@ -10274,56 +10301,57 @@ fn file_transfer_gate(
     dir: crate::dataprotection::Direction,
 ) -> FileSendGate {
     crate::hbbs_http::data_protection::load_kept();
-    let dir_label = match dir {
-        crate::dataprotection::Direction::Outgoing => "outgoing",
-        crate::dataprotection::Direction::Incoming => "incoming",
-    };
-    match crate::dataprotection::gate(site, path, dir) {
-        crate::dataprotection::Decision::Block => {
-            crate::hbbs_http::data_protection::queue_event(
-                "file_transfer_blocked",
-                "block",
-                json!({ "direction": dir_label }),
-            );
-            // A translation key the viewer localises (desktop from its lang
-            // files, the browser viewer from web-ui); #1464.
-            FileSendGate::Block(crate::dataprotection::BLOCKED_MESSAGE)
-        }
-        crate::dataprotection::Decision::Log => {
-            crate::hbbs_http::data_protection::queue_event(
-                "file_transfer_logged",
-                "log",
-                json!({ "direction": dir_label }),
-            );
-            FileSendGate::Log
-        }
-        crate::dataprotection::Decision::Allow => FileSendGate::Allow,
+    match crate::dataprotection::gate_hit(site, path, dir) {
+        Some(hit) => match hit.action {
+            // A full English sentence the viewer localises (desktop from its
+            // lang files, the browser viewer from web-ui); #1464.
+            crate::dataprotection::decision::Action::Block => {
+                FileSendGate::Block(crate::dataprotection::BLOCKED_MESSAGE, hit)
+            }
+            crate::dataprotection::decision::Action::Log => FileSendGate::Log(hit),
+            crate::dataprotection::decision::Action::Allow => FileSendGate::Allow,
+        },
+        None => FileSendGate::Allow,
     }
 }
 
 /// The Rename gate: a rename through NeoDesk to or from a blocked ending counts
-/// as a transfer, judged both ways (it has no direction). A block stops the
-/// rename.
+/// as a transfer, judged both ways (it has no direction). A rename is one file,
+/// so it queues its own one event here; a block stops the rename.
 fn file_rename_gate(old_path: &str, new_path: &str) -> FileSendGate {
     crate::hbbs_http::data_protection::load_kept();
-    match crate::dataprotection::gate_rename(old_path, new_path) {
-        crate::dataprotection::Decision::Block => {
-            crate::hbbs_http::data_protection::queue_event(
-                "file_rename_blocked",
-                "block",
-                json!({}),
-            );
-            FileSendGate::Block(crate::dataprotection::BLOCKED_MESSAGE)
+    let Some(hit) = crate::dataprotection::gate_rename_hit(old_path, new_path) else {
+        return FileSendGate::Allow;
+    };
+    let show_name = hit.show_names;
+    let name = new_path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(new_path)
+        .to_string();
+    let details = |event: &str, action: &str| {
+        let mut d = json!({ "count": 1 });
+        if show_name {
+            d["files"] = json!([name]);
         }
-        crate::dataprotection::Decision::Log => {
-            crate::hbbs_http::data_protection::queue_event(
-                "file_rename_logged",
-                "log",
-                json!({}),
-            );
-            FileSendGate::Log
+        crate::hbbs_http::data_protection::queue_file_event(
+            event,
+            action,
+            hit.policy_id,
+            &hit.policy_name,
+            d,
+        );
+    };
+    match hit.action {
+        crate::dataprotection::decision::Action::Block => {
+            details("file_rename_blocked", "block");
+            FileSendGate::Block(crate::dataprotection::BLOCKED_MESSAGE, hit)
         }
-        crate::dataprotection::Decision::Allow => FileSendGate::Allow,
+        crate::dataprotection::decision::Action::Log => {
+            details("file_rename_logged", "log");
+            FileSendGate::Log(hit)
+        }
+        crate::dataprotection::decision::Action::Allow => FileSendGate::Allow,
     }
 }
 
@@ -10365,22 +10393,33 @@ mod test {
         // A blocked ending: blocked, so the read job is never created.
         assert!(matches!(
             file_send_gate("/home/u/payroll.exe"),
-            FileSendGate::Block(_)
+            FileSendGate::Block(_, _)
         ));
         // The final name is judged: a ".download" part-file is seen as the
         // name underneath it, so an in-progress .exe is still blocked.
         assert!(matches!(
             file_send_gate("/home/u/payroll.exe.download"),
-            FileSendGate::Block(_)
+            FileSendGate::Block(_, _)
         ));
         // An allowed ending goes through.
         assert_eq!(file_send_gate("/home/u/report.pdf"), FileSendGate::Allow);
 
-        // The events the gate queued carry the action but no file name.
+        // The gate names the policy but queues nothing itself: the caller sums a
+        // transfer and reports one event. Build it from the hit — it carries the
+        // action and a count, and no file name (this policy doesn't show them).
+        let _ = crate::hbbs_http::data_protection::take_queued_for_test();
+        let FileSendGate::Block(_, hit) = file_send_gate("/home/u/payroll.exe") else {
+            panic!("a blocked ending should return Block");
+        };
+        let mut tally = crate::hbbs_http::data_protection::Tally::default();
+        tally.add(hit, "/home/u/payroll.exe");
+        tally.report("outgoing");
         let events = crate::hbbs_http::data_protection::take_queued_for_test();
         assert!(
-            events.iter().any(|e| e["action"] == "block" && e["event_source"] == "file"),
-            "a block was reported: {events:?}"
+            events.iter().any(|e| e["action"] == "block"
+                && e["event_source"] == "file"
+                && e["details"]["count"] == 1),
+            "one block event with a count was reported: {events:?}"
         );
         let blob = serde_json::to_string(&events).unwrap();
         for leak in ["payroll", "report", ".exe", ".pdf"] {
@@ -10414,18 +10453,18 @@ mod test {
         // An incoming .exe is blocked; its folder-mate .pdf still comes through.
         assert!(matches!(
             file_receive_gate("/upload/setup.exe"),
-            FileSendGate::Block(_)
+            FileSendGate::Block(_, _)
         ));
         assert_eq!(file_receive_gate("/upload/notes.pdf"), FileSendGate::Allow);
         // A rename to a blocked ending, or away from one, is blocked; a rename
         // between allowed endings goes through.
         assert!(matches!(
             file_rename_gate("/home/u/notes.pdf", "notes.exe"),
-            FileSendGate::Block(_)
+            FileSendGate::Block(_, _)
         ));
         assert!(matches!(
             file_rename_gate("/home/u/payroll.exe", "payroll.txt"),
-            FileSendGate::Block(_)
+            FileSendGate::Block(_, _)
         ));
         assert_eq!(
             file_rename_gate("/home/u/a.txt", "b.txt"),

@@ -53,10 +53,26 @@ fn api_base() -> String {
 /// transfer is blocked or logged. `details` holds the action and a count, never
 /// a file name (a name is a later, opt-in slice).
 pub fn queue_event(event_type: &str, action: &str, details: Value) {
+    queue_file_event(event_type, action, 0, "", details);
+}
+
+/// Queues a file event that names the policy that decided it (#1464). `policy_id`
+/// 0 means none (a device-side event like an unreadable cache). One event per
+/// transfer: the enforcement sums a transfer with [`Tally`] and reports once, so
+/// a folder with thousands of blocked files is one line, not a flood.
+pub fn queue_file_event(
+    event_type: &str,
+    action: &str,
+    policy_id: i64,
+    policy_name: &str,
+    details: Value,
+) {
     let event = json!({
         "event_source": "file",
         "event_type": event_type,
         "action": action,
+        "policy_id": if policy_id > 0 { json!(policy_id) } else { Value::Null },
+        "policy_name": policy_name,
         "details": details,
     });
     // Only the service keeps, persists and sends events (it runs the fetch loop
@@ -74,6 +90,67 @@ pub fn queue_event(event_type: &str, action: &str, details: Value) {
             }
             b.push(event);
         }
+    }
+}
+
+/// Sums one transfer's blocks or logs into the single event it reports (#1464):
+/// the strongest action's policy, how many files it stopped and the first names
+/// when that policy shows them. A transfer reports at most one event — the
+/// strongest action wins, so a folder with thousands of blocked files is one
+/// line, not a flood that would run into the per-minute cap.
+#[derive(Default)]
+pub struct Tally {
+    hit: Option<crate::dataprotection::Hit>,
+    count: usize,
+    names: Vec<String>,
+}
+
+/// The most file names an event carries when the policy shows them.
+const MAX_NAMES: usize = 20;
+
+impl Tally {
+    /// Records one file the gate blocked or logged, by its final path. Keeps the
+    /// files at the strongest action seen; a stronger action starts the count
+    /// over, a weaker one is left out (the event is the strongest action).
+    pub fn add(&mut self, hit: crate::dataprotection::Hit, path: &str) {
+        use std::cmp::Ordering;
+        match self.hit.as_ref().map(|h| hit.action.cmp(&h.action)) {
+            Some(Ordering::Less) => return,
+            Some(Ordering::Equal) => {} // same action: keep the first policy, add on
+            _ => {
+                // First, or a stronger action: name this policy, count from here.
+                self.hit = Some(hit);
+                self.count = 0;
+                self.names.clear();
+            }
+        }
+        if self.names.len() < MAX_NAMES {
+            let base = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
+            self.names.push(base);
+        }
+        self.count += 1;
+    }
+
+    /// Whether nothing was blocked or logged, so there is no event to hand over.
+    pub fn is_empty(&self) -> bool {
+        self.hit.is_none()
+    }
+
+    /// Queues the one event for this transfer, if anything was blocked or logged.
+    pub fn report(&self, direction: &str) {
+        let Some(hit) = &self.hit else {
+            return;
+        };
+        let (event_type, action) = match hit.action {
+            crate::dataprotection::decision::Action::Block => ("file_transfer_blocked", "block"),
+            crate::dataprotection::decision::Action::Log => ("file_transfer_logged", "log"),
+            crate::dataprotection::decision::Action::Allow => return,
+        };
+        let mut details = json!({ "direction": direction, "count": self.count });
+        if hit.show_names && !self.names.is_empty() {
+            details["files"] = json!(self.names);
+        }
+        queue_file_event(event_type, action, hit.policy_id, &hit.policy_name, details);
     }
 }
 
@@ -821,6 +898,44 @@ mod tests {
         assert_eq!(q[0]["event_source"], "file");
         assert_eq!(q[0]["action"], "block");
         assert!(q[0].get("file_name").is_none() && q[0]["details"].get("name").is_none());
+    }
+
+    #[test]
+    fn a_transfer_reports_one_event_with_the_strongest_policy_and_a_count() {
+        use crate::dataprotection::{decision::Action, Hit};
+        let hit = |action, id, name: &str, show| Hit {
+            action,
+            policy_id: id,
+            policy_name: name.to_string(),
+            show_names: show,
+        };
+        let _ = take_queued_for_test();
+        // A folder: a logged file, then two blocked by different policies. Block
+        // beats log, and the first blocking policy names the event.
+        let mut t = Tally::default();
+        t.add(hit(Action::Log, 9, "Log pdfs", true), "/a/notes.pdf");
+        t.add(hit(Action::Block, 5, "Block exe", true), "/a/setup.exe");
+        t.add(hit(Action::Block, 7, "Other", false), "/a/tool.exe");
+        t.report("outgoing");
+        let q = take_queued_for_test();
+        assert_eq!(q.len(), 1, "one event per transfer, not one per file");
+        assert_eq!(q[0]["event_type"], "file_transfer_blocked");
+        assert_eq!(q[0]["policy_id"], 5);
+        assert_eq!(q[0]["policy_name"], "Block exe");
+        assert_eq!(q[0]["details"]["direction"], "outgoing");
+        // The log is dropped (block is stronger); the two blocked are counted.
+        assert_eq!(q[0]["details"]["count"], 2);
+        // The naming policy shows names, so the blocked files are listed by base name.
+        assert_eq!(q[0]["details"]["files"], json!(["setup.exe", "tool.exe"]));
+
+        // A policy that does not show names carries no file list.
+        let _ = take_queued_for_test();
+        let mut t2 = Tally::default();
+        t2.add(hit(Action::Block, 7, "Other", false), "/a/secret.exe");
+        t2.report("incoming");
+        let q2 = take_queued_for_test();
+        assert_eq!(q2[0]["details"]["count"], 1);
+        assert!(q2[0]["details"].get("files").is_none());
     }
 
     /// The four ways a policy answer can be wrong are all taken for "no answer",
