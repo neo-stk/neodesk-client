@@ -246,13 +246,51 @@ pub fn decide_transfer(filename: &str, dir: Direction) -> Decision {
     gate(GateSite::SendFile, filename, dir)
 }
 
-/// Where the kept copy of the policies lives — next to the config, so the
-/// privileged fetch writes it and the session server reads it.
+/// Where the kept copy of the policies lives. On a system with a root service
+/// (an installed Companion or Desktop on Linux and macOS) it is a shared,
+/// root-owned file beside the install-time file: the service writes it and the
+/// session server reads the same copy, and nobody without administrator rights
+/// can change it (#1464). The service's own profile is private to root, so a
+/// copy kept there is unreadable by the session. Everywhere else one process
+/// keeps and reads it, so the process's own profile is right.
 pub fn kept_path() -> std::path::PathBuf {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if crate::hbbs_http::resource_policy::uses_root_service() {
+        return managed_kept_path();
+    }
     hbb_common::config::Config::path(format!(
         "{}_dataprotection.json",
         *hbb_common::config::APP_NAME.read().unwrap()
     ))
+}
+
+/// The shared, root-owned kept copy, beside the install-time file.
+#[cfg(target_os = "linux")]
+pub(crate) fn managed_kept_path() -> std::path::PathBuf {
+    crate::headless::install_file_path().with_file_name("neodesk-dataprotection.json")
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn managed_kept_path() -> std::path::PathBuf {
+    crate::platform::macos::data_protection_kept_path()
+}
+
+/// Reads the shared kept copy only while root alone can change it and the
+/// folders above it, so a person without administrator rights can neither drop
+/// the rules nor swap in weaker ones. `Ok(None)` means there is no copy yet.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn read_managed_kept() -> Result<Option<String>, String> {
+    let path = managed_kept_path();
+    #[cfg(target_os = "linux")]
+    return crate::platform::managed_file::read(&path);
+    #[cfg(target_os = "macos")]
+    return crate::platform::macos::read_managed(&path);
+}
+
+/// Whether this process keeps the copy in the shared, root-owned place and so
+/// reads it with the owner-and-mode check rather than straight from a profile.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn kept_is_managed() -> bool {
+    crate::hbbs_http::resource_policy::uses_root_service()
 }
 
 /// Writes the kept copy root/SYSTEM-owned and world-readable (others read, only
@@ -260,6 +298,20 @@ pub fn kept_path() -> std::path::PathBuf {
 /// the name is never followed — then renames it into place.
 pub fn write_kept(bytes: &[u8]) -> std::io::Result<()> {
     let path = kept_path();
+    // The shared folder beside the install-time file may not exist yet on a
+    // first run; the service runs as root, so it creates it root-owned and
+    // world-traversable (0755). The per-profile folder already exists.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if kept_is_managed() {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
     let tmp = path.with_extension("tmp");
     match std::fs::remove_file(&tmp) {
         Ok(()) => {}

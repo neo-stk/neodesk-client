@@ -250,7 +250,23 @@ static KEPT_DAMAGE_REPORTED: Mutex<bool> = Mutex::new(false);
 /// reported and the cache keeps whatever it already holds, never read as "no
 /// rules".
 pub fn load_kept() {
-    match kept_outcome(std::fs::read_to_string(dataprotection::kept_path())) {
+    // On a system with a root service the copy is shared and root-owned, so the
+    // session reads it with the owner-and-mode check (a person without
+    // administrator rights can neither drop the rules nor swap in weaker ones).
+    // Everywhere else one process owns it in its own profile.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let outcome = if dataprotection::kept_is_managed() {
+        match dataprotection::read_managed_kept() {
+            Ok(Some(text)) => kept_outcome(Ok(text)),
+            Ok(None) => KeptOutcome::Absent,
+            Err(why) => KeptOutcome::Damaged(why),
+        }
+    } else {
+        kept_outcome(std::fs::read_to_string(dataprotection::kept_path()))
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let outcome = kept_outcome(std::fs::read_to_string(dataprotection::kept_path()));
+    match outcome {
         KeptOutcome::Load(answer) => match dataprotection::parse(&answer) {
             Some(parsed) => {
                 dataprotection::set_file_policies(parsed.file_policies);
@@ -314,7 +330,11 @@ pub async fn sync() {
         // with the device token resource_policy already hands it — no second
         // token path, and no copy a person without administrator rights can
         // change. This session process only forwards the events the gate
-        // buffered, over the same protected service channel.
+        // buffered, over the same protected service channel, and re-reads the
+        // shared, root-owned copy each tick so its gate follows the rules the
+        // service keeps — also when the service wrote them after this process
+        // started (#1464).
+        load_kept();
         hand_events_to_service().await;
         return;
     }

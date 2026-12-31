@@ -357,7 +357,14 @@ pub fn attest_key_path() -> std::path::PathBuf {
     managed_file::attest_key_path(&crate::get_app_name())
 }
 
+/// The shared, root-owned copy of the data protection rules, beside the
+/// install-time file, that both the service and the session read (#1464).
+pub fn data_protection_kept_path() -> std::path::PathBuf {
+    managed_file::folder(&crate::get_app_name()).join("neodesk-dataprotection.json")
+}
+
 pub use managed_file::is_private_to_root;
+pub use managed_file::read as read_managed;
 
 /// The model, the serial number and the macOS version of this Mac.
 pub fn model_serial_system() -> (String, String, String) {
