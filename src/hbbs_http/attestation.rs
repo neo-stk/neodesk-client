@@ -22,6 +22,16 @@
 //! proof is due does the service touch the chip, so the TPM is opened at most
 //! once a day plus on a Check now.
 //!
+//! The server wants a fresh proof after every new registration too, and may
+//! refuse sessions until it has one. So a registration ([`note_registered`])
+//! brings the next poll forward to within 20 seconds, at random, so that the
+//! devices of a restarted server don't all come at once. The poll asks the
+//! server as always, so a registration it doesn't count as new costs one
+//! question and no use of the chip. On Linux and macOS the session host notices
+//! the registration and tells the root service with the device token. A device
+//! that moved to another server, or has another ID or key, starts anew: the
+//! proof of before was for another one.
+//!
 //! The chip probe has three outcomes: a chip, surely none (no chip in the
 //! system), and can't say (a busy or broken chip, or a Mac without the option). Only "surely none" sends a
 //! no-chip report; "can't say" reports nothing and tries again later, so a
@@ -71,6 +81,12 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const BACKOFF_START: Duration = Duration::from_secs(5 * 60);
 const BACKOFF_MAX: Duration = Duration::from_secs(60 * 60);
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// Within what time the poll after a new registration runs, and its least
+/// distance to the one before.
+const SOON: Duration = Duration::from_secs(20);
+/// How often that poll is repeated while the server gives no answer: its API
+/// can take longer to be back than its ID server.
+const SOON_TRIES: u32 = 5;
 
 /// The gate that times the poll, the daily proof and the backoff. All its
 /// decisions take `now`, so the tests can drive a fake clock.
@@ -85,20 +101,65 @@ struct Gate {
     backoff_until: Option<Instant>,
     /// The current wait after a failure; grows to BACKOFF_MAX.
     backoff: Duration,
+    /// When the poll after a new registration runs.
+    soon: Option<Instant>,
+    /// How often that one may be repeated.
+    soon_tries: u32,
+    /// The server, ID and key all of this is about.
+    device: Option<String>,
 }
 
 impl Gate {
-    /// Whether the attestation poll runs now: not inside a backoff, and at
-    /// most every POLL_INTERVAL. Records the poll time when it says yes.
+    /// Whether the attestation poll runs now: not inside a backoff, and every
+    /// POLL_INTERVAL, or earlier after a new registration. Records the poll
+    /// time when it says yes.
     fn poll_due(&mut self, now: Instant) -> bool {
         if self.backoff_until.map_or(false, |t| now < t) {
             return false;
         }
-        if self.last_poll.map_or(false, |t| now.saturating_duration_since(t) < POLL_INTERVAL) {
+        let soon = self.soon.map_or(false, |t| now >= t);
+        let waits = |t| now.saturating_duration_since(t) < POLL_INTERVAL;
+        if !soon && self.last_poll.map_or(false, waits) {
             return false;
         }
         self.last_poll = Some(now);
+        self.soon = None;
         true
+    }
+
+    /// The device registered anew: the next poll runs after `delay`, which is
+    /// at most SOON, but not right after the last one.
+    fn registered(&mut self, now: Instant, delay: Duration) {
+        let earliest = self.last_poll.map_or(now, |t| t + SOON);
+        let at = (now + delay).max(earliest);
+        self.soon = Some(self.soon.map_or(at, |t| t.min(at)));
+        self.soon_tries = SOON_TRIES;
+    }
+
+    /// The poll got its answer, or none: then the one after a registration is
+    /// repeated. That is no failed proof and leaves the backoff alone.
+    fn answered(&mut self, now: Instant, answered: bool) {
+        if answered {
+            self.soon_tries = 0;
+        } else if self.soon_tries > 0 {
+            self.soon_tries -= 1;
+            self.soon = Some(now + SOON);
+        }
+    }
+
+    /// Starts anew when `device` isn't the one from before.
+    fn is_about(&mut self, device: String, now: Instant, delay: Duration) {
+        if self.device.as_ref() == Some(&device) {
+            return;
+        }
+        if self.device.is_some() {
+            *self = Self {
+                last_poll: Some(now),
+                soon: Some(now + delay),
+                ..Default::default()
+            };
+        }
+        self.device = Some(device);
     }
 
     /// Whether a proof is due: never proved this process, a day since the
@@ -153,6 +214,67 @@ pub(crate) fn recheck_handed_over() {
 pub(crate) fn take_recheck(wanted: bool) {
     if wanted {
         RECHECK_WANTED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// In the session host on Linux and macOS: the root service has not heard yet
+/// that the device registered anew.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+static REGISTERED: AtomicBool = AtomicBool::new(false);
+
+/// The ID server took a new registration of this device, so it wants a fresh
+/// proof. Called by the process that registers, which is the service itself on
+/// Windows and with NeoDesk Headless.
+pub(crate) fn note_registered() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if !crate::headless::ENABLED {
+        REGISTERED.store(true, Ordering::Relaxed);
+        return;
+    }
+    poll_soon();
+}
+
+/// In the service: brings the next poll forward.
+pub(crate) fn poll_soon() {
+    let mut gate = GATE.lock().unwrap();
+    gate.registered(Instant::now(), random_delay());
+}
+
+/// For tests: whether the service heard of a new registration.
+#[cfg(test)]
+pub(crate) fn polls_soon() -> bool {
+    GATE.lock().unwrap().soon.is_some()
+}
+
+/// For tests: no registration waits, neither here nor in the service.
+#[cfg(test)]
+pub(crate) fn forget_registration() {
+    GATE.lock().unwrap().soon = None;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    REGISTERED.store(false, Ordering::Relaxed);
+}
+
+fn random_delay() -> Duration {
+    SOON.mul_f64(hbb_common::rand::random::<f64>())
+}
+
+/// In the session host: whether a new registration waits to be passed on.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn registration_waits() -> bool {
+    REGISTERED.load(Ordering::Relaxed)
+}
+
+/// In the session host: takes the new registration to pass it on.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn take_registration() -> bool {
+    REGISTERED.swap(false, Ordering::Relaxed)
+}
+
+/// In the session host: the root service did not get it, if `waits`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn hand_back_registration(waits: bool) {
+    if waits {
+        REGISTERED.store(true, Ordering::Relaxed);
     }
 }
 
@@ -290,13 +412,23 @@ async fn poll(
         return;
     };
     let now = Instant::now();
-    if !GATE.lock().unwrap().poll_due(now) {
-        return;
-    }
+    let key = Config::get_existing_key_pair().unwrap_or_default().1;
+    let device = format!("{base} {device_id} {}", hex::encode(key));
     let recheck = RECHECK_WANTED.load(Ordering::Relaxed);
-    let due = GATE.lock().unwrap().proof_due(now, recheck);
-    if !due && !recheck_asked(base, device_id, token).await {
-        return;
+    let due = {
+        let mut gate = GATE.lock().unwrap();
+        gate.is_about(device, now, random_delay());
+        if !gate.poll_due(now) {
+            return;
+        }
+        gate.proof_due(now, recheck)
+    };
+    if !due {
+        let asked = recheck_asked(base, device_id, token).await;
+        GATE.lock().unwrap().answered(now, asked.is_some());
+        if asked != Some(true) {
+            return;
+        }
     }
 
     // A proof is due: now touch the chip.
@@ -348,10 +480,9 @@ async fn prove(base: &str, device_id: &str, token: &str, chip: &dyn ChipKey, ed2
     if post_json(base, "/api/nd/attestation", device_id, token, &report).await.is_none() {
         return false;
     }
-    let Some(challenge) = get_challenge(base, device_id, token).await else {
+    let Some(nonce) = get_challenge(base, device_id, token).await else {
         return false;
     };
-    let nonce = challenge.nonce;
     let Ok(signature) = attestation::answer_challenge(chip, device_id, ed25519_pub, &nonce) else {
         return false;
     };
@@ -365,26 +496,26 @@ async fn report_no_chip(base: &str, device_id: &str, token: &str) -> bool {
     post_json(base, "/api/nd/attestation", device_id, token, &report).await.is_some()
 }
 
-/// Whether an administrator asks for a fresh proof. The challenge that comes
-/// with the answer stays unused; the server replaces it with the next one. A
-/// server that can't say counts as no, and the next poll asks again.
-async fn recheck_asked(base: &str, device_id: &str, token: &str) -> bool {
-    get_challenge(base, device_id, token)
-        .await
-        .map_or(false, |challenge| challenge.recheck)
+/// Whether the server wants a fresh proof, for an administrator or after a new
+/// registration. None when it doesn't answer. `check=1` asks for that alone:
+/// the server makes no challenge, so one that is being answered stays good.
+async fn recheck_asked(base: &str, device_id: &str, token: &str) -> Option<bool> {
+    let answer = get_signed(base, "check=1&", device_id, token).await?;
+    answer.get("recheck")?.as_bool()
 }
 
-/// The server's answer to a request for a challenge.
-struct Challenge {
-    nonce: String,
-    /// An administrator asked for a fresh proof
-    recheck: bool,
+/// GETs a fresh challenge and returns its nonce.
+async fn get_challenge(base: &str, device_id: &str, token: &str) -> Option<String> {
+    let answer = get_signed(base, "", device_id, token).await?;
+    let nonce = answer.get("nonce")?.as_str()?;
+    (!nonce.is_empty()).then(|| nonce.to_owned())
 }
 
-/// GETs a fresh challenge, only when the answer is the server's (signed).
-async fn get_challenge(base: &str, device_id: &str, token: &str) -> Option<Challenge> {
+/// GETs the challenge route, and returns the answer only when it is the
+/// server's (signed).
+async fn get_signed(base: &str, query: &str, device_id: &str, token: &str) -> Option<Value> {
     let (nonce_bytes, nonce_text) = signed_answer::nonce();
-    let url = format!("{base}/api/nd/attestation-challenge?nonce={nonce_text}");
+    let url = format!("{base}/api/nd/attestation-challenge?{query}nonce={nonce_text}");
     let client = http_client(&url).await?;
     let resp = client
         .get(&url)
@@ -418,12 +549,7 @@ async fn get_challenge(base: &str, device_id: &str, token: &str) -> Option<Chall
     if value.get("device_id").and_then(Value::as_str) != Some(device_id) {
         return None;
     }
-    let nonce = value.get("nonce")?.as_str().filter(|n| !n.is_empty())?;
-    let recheck = value.get("recheck").and_then(Value::as_bool);
-    Some(Challenge {
-        nonce: nonce.to_owned(),
-        recheck: recheck.unwrap_or(false),
-    })
+    Some(value)
 }
 
 /// POSTs JSON with the device token, returning the status on a 2xx, else None.
@@ -551,12 +677,13 @@ mod tests {
     }
 
     /// A server on plain HTTP for the root service, with a device that joined
-    /// it. Its challenges say `recheck`; it keeps the first line and the
-    /// authorization of every request.
+    /// it. It wants a fresh proof while `recheck` is set, and is not back yet
+    /// while `down` is. It keeps what every request asked for.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     struct Server {
         api: String,
         recheck: std::sync::Arc<AtomicBool>,
+        down: std::sync::Arc<AtomicBool>,
         requests: std::sync::mpsc::Receiver<String>,
     }
 
@@ -567,8 +694,9 @@ mod tests {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let api = format!("http://{}", listener.local_addr().unwrap());
             let recheck = std::sync::Arc::new(AtomicBool::new(false));
+            let down = std::sync::Arc::new(AtomicBool::new(false));
             let (sent, requests) = std::sync::mpsc::channel();
-            let asked = recheck.clone();
+            let (asked, away) = (recheck.clone(), down.clone());
             std::thread::spawn(move || {
                 for mut stream in listener.incoming().flatten() {
                     let mut buf = [0u8; 4096];
@@ -577,17 +705,24 @@ mod tests {
                     assert!(request
                         .to_ascii_lowercase()
                         .contains("authorization: bearer device-token"));
-                    let path = request.split(['?', ' ']).take(2).collect::<Vec<_>>();
-                    let _ = sent.send(path.join(" "));
-                    let body = json!({
-                        "device_id": "123456789",
-                        "nonce": "bm9uY2U=",
-                        "recheck": asked.load(Ordering::Relaxed),
-                    })
-                    .to_string();
+                    // Without the nonce for the signature, which always differs
+                    let line = request.split(" HTTP/").next().unwrap();
+                    let line = line.split("nonce=").next().unwrap();
+                    let _ = sent.send(line.trim_end_matches(['?', '&']).to_owned());
+                    let recheck = asked.load(Ordering::Relaxed);
+                    let mut body = json!({ "device_id": "123456789", "recheck": recheck });
+                    if !line.contains("check=1") {
+                        body["nonce"] = json!("bm9uY2U=");
+                    }
+                    let body = body.to_string();
+                    let status = if away.load(Ordering::Relaxed) {
+                        "503 Service Unavailable"
+                    } else {
+                        "200 OK"
+                    };
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     );
                 }
@@ -599,9 +734,11 @@ mod tests {
             enrollment::clear_token();
             *GATE.lock().unwrap() = Gate::default();
             RECHECK_WANTED.store(false, Ordering::Relaxed);
+            REGISTERED.store(false, Ordering::Relaxed);
             Self {
                 api,
                 recheck,
+                down,
                 requests,
             }
         }
@@ -616,7 +753,11 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     const REPORT: &str = "POST /api/nd/attestation";
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    const CHECK: &str = "GET /api/nd/attestation-challenge?check=1";
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     const CHALLENGE: &str = "GET /api/nd/attestation-challenge";
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    const ANSWER: &str = "POST /api/nd/attestation-challenge";
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn not_asked() -> ChipProbe {
@@ -673,20 +814,20 @@ mod tests {
         GATE.lock().unwrap().mark_cycle(Instant::now());
 
         service_turn(not_asked).await;
-        assert_eq!(server.requests(), [CHALLENGE]);
+        assert_eq!(server.requests(), [CHECK]);
 
         server.recheck.store(true, Ordering::Relaxed);
         service_turn(not_asked).await;
         assert!(server.requests().is_empty(), "asked before the next poll");
         next_poll();
         service_turn(|| ChipProbe::SurelyNone).await;
-        assert_eq!(server.requests(), [CHALLENGE, REPORT]);
+        assert_eq!(server.requests(), [CHECK, REPORT]);
 
         // The server took it back with the answer
         server.recheck.store(false, Ordering::Relaxed);
         next_poll();
         service_turn(not_asked).await;
-        assert_eq!(server.requests(), [CHALLENGE]);
+        assert_eq!(server.requests(), [CHECK]);
 
         // What the session host passes on needs no question
         take_recheck(true);
@@ -695,6 +836,131 @@ mod tests {
         service_turn(|| ChipProbe::SurelyNone).await;
         assert_eq!(server.requests(), [REPORT]);
         assert!(!recheck_wanted());
+        enrollment::clear_token();
+    }
+
+    #[test]
+    fn a_new_registration_brings_the_poll_forward() {
+        let t0 = Instant::now();
+        for delay in [0, 7, 20] {
+            let mut g = Gate::default();
+            assert!(g.poll_due(t0));
+            g.mark_cycle(t0);
+            g.registered(at(t0, 100), Duration::from_secs(delay));
+            assert!(delay == 0 || !g.poll_due(at(t0, 99 + delay)));
+            assert!(g.poll_due(at(t0, 100 + delay)));
+            // Once, and only the poll: what is due the server says
+            assert!(!g.poll_due(at(t0, 130 + delay)));
+            assert!(!g.proof_due(at(t0, 100 + delay), false));
+        }
+
+        // Right after a poll it waits, but never beyond the 20 seconds, and
+        // more registrations don't put it off
+        let mut g = Gate::default();
+        assert!(g.poll_due(t0));
+        g.registered(at(t0, 1), Duration::ZERO);
+        g.registered(at(t0, 15), Duration::from_secs(20));
+        assert!(!g.poll_due(at(t0, 19)));
+        assert!(g.poll_due(at(t0, 20)));
+
+        for _ in 0..1000 {
+            assert!(random_delay() <= SOON);
+        }
+    }
+
+    #[test]
+    fn a_new_registration_leaves_the_backoff_alone() {
+        let t0 = Instant::now();
+        let mut g = Gate::default();
+        assert!(g.poll_due(t0));
+        g.fail(t0);
+        g.registered(at(t0, 10), Duration::ZERO);
+        assert!(!g.poll_due(at(t0, BACKOFF_START.as_secs() - 1)));
+        assert_eq!(g.backoff, BACKOFF_START);
+        assert!(g.poll_due(at(t0, BACKOFF_START.as_secs())));
+        g.fail(at(t0, BACKOFF_START.as_secs()));
+        assert_eq!(g.backoff, BACKOFF_START * 2);
+    }
+
+    #[test]
+    fn a_server_that_is_not_back_yet_is_asked_again() {
+        let t0 = Instant::now();
+        let mut g = Gate::default();
+        // The usual poll isn't repeated
+        assert!(g.poll_due(t0));
+        g.answered(t0, false);
+        assert!(!g.poll_due(at(t0, 299)));
+
+        g.registered(at(t0, 100), Duration::ZERO);
+        let mut now = 100;
+        for _ in 0..=SOON_TRIES {
+            assert!(g.poll_due(at(t0, now)));
+            g.answered(at(t0, now), false);
+            assert!(!g.poll_due(at(t0, now + 19)));
+            now += 20;
+        }
+        assert!(!g.poll_due(at(t0, now)), "asked for ever");
+        assert!(g.backoff_until.is_none());
+    }
+
+    #[test]
+    fn another_server_or_key_starts_anew() {
+        let t0 = Instant::now();
+        let mut g = Gate::default();
+        let soon = Duration::from_secs(9);
+        g.is_about("a".to_owned(), t0, soon);
+        assert!(g.poll_due(t0), "the first one waits for nothing");
+        g.fail(t0);
+        g.mark_cycle(t0);
+        g.is_about("a".to_owned(), at(t0, 50), soon);
+        assert!(!g.proof_due(at(t0, 60), false));
+
+        g.is_about("b".to_owned(), at(t0, 60), soon);
+        assert!(!g.poll_due(at(t0, 68)));
+        assert!(g.poll_due(at(t0, 69)));
+        assert!(g.proof_due(at(t0, 69), false));
+    }
+
+    /// The server asks for a proof after a registration: the poll that learns
+    /// of it stores no challenge there, the proof fetches one.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_proof_after_a_registration_fetches_one_challenge() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _allowed = crate::server_rights::test_granted(true);
+        let server = Server::start();
+        enrollment::store_token("device-token", "123456789", &server.api);
+        service_turn(|| ChipProbe::SurelyNone).await;
+        assert_eq!(server.requests(), [REPORT]);
+        let time_passes = || {
+            let mut gate = GATE.lock().unwrap();
+            gate.soon = gate.soon.map(|_| Instant::now());
+        };
+
+        server.recheck.store(true, Ordering::Relaxed);
+        server.down.store(true, Ordering::Relaxed);
+        time_passes();
+        service_turn(not_asked).await;
+        assert!(server.requests().is_empty(), "nobody registered");
+        poll_soon();
+        service_turn(not_asked).await;
+        assert!(server.requests().is_empty(), "right after the last poll");
+        time_passes();
+        service_turn(not_asked).await;
+        assert_eq!(server.requests(), [CHECK]);
+
+        server.down.store(false, Ordering::Relaxed);
+        time_passes();
+        service_turn(|| {
+            let chip = crate::attestation::tests::SoftChip::new("tpm");
+            ChipProbe::Have(Box::new(chip))
+        })
+        .await;
+        assert_eq!(server.requests(), [CHECK, REPORT, CHALLENGE, ANSWER]);
+        time_passes();
+        service_turn(not_asked).await;
+        assert!(server.requests().is_empty());
         enrollment::clear_token();
     }
 }
