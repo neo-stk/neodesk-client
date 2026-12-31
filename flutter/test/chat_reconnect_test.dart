@@ -18,6 +18,9 @@ class _Session extends Fake implements FFI {
   final SessionID sessionId = const Uuid().v4obj();
 }
 
+// Kept here: the model only has a weak reference to it.
+final _session = _Session();
+
 /// Stands in for the real chat window so the test drives the open/close
 /// bookkeeping without rendering the whole panel or the global FFI. The
 /// reconnect reset under test lives in the inherited [setOverlayState]; here
@@ -56,7 +59,7 @@ void main() {
     translateForTest = (text) => text;
     addTearDown(() => translateForTest = null);
 
-    final model = _TestChatModel(WeakReference(_Session()));
+    final model = _TestChatModel(WeakReference(_session));
     addTearDown(model.dispose);
 
     model.setOverlayState(BlockableOverlayState());

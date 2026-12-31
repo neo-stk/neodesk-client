@@ -17,6 +17,9 @@ class _Session extends Fake implements FFI {
   final SessionID sessionId = const Uuid().v4obj();
 }
 
+// Kept here: the model only has a weak reference to it.
+final _session = _Session();
+
 void main() {
   // The toolbar and the chat both fill the host so a tap in the middle lands
   // on whichever paints on top; the counters say which one that was.
@@ -52,7 +55,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    final model = ChatModel(WeakReference(_Session()));
+    final model = ChatModel(WeakReference(_session));
     addTearDown(model.dispose);
     model.setOverlayState(state);
     final chat = OverlayEntry(
