@@ -131,6 +131,8 @@ NOT_TEXT = {
     "nd-tickets-unread": "IPC name",
     "nd-move-invite": "IPC name",
     "nd-move-end": "IPC name",
+    "nd-enrollment-outcome": "IPC name",
+    "nd-service-log-dir": "IPC name",
     # Version tag of the enrollment proof (src/hbbs_http/enrollment.rs).
     "nd-enrollment-v1": "enrollment proof version",
     # The isolation note the server process writes for the windows

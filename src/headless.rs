@@ -813,15 +813,104 @@ pub fn enroll_command(args: &[String]) -> i32 {
         eprintln!("Could not write {}: {err}", install_file_path().display());
         return 1;
     }
-    if restart_service() {
-        println!("This computer registers with the server now. It shows under Devices once the server let it in.");
-    } else {
+    // Read the file we just wrote into this process so the API address is known
+    // for the message below. Only the service registers: it has the device's
+    // own key pair, and on Windows its config lives apart from this command's,
+    // so a register from here would put a second key under the same ID and the
+    // service would then be refused (#1565).
+    crate::onboard::companion::load_install_file();
+    let api = crate::hbbs_http::neodesk::api_base();
+
+    // Start the service and let it register. A service that cannot start is an
+    // error of its own.
+    if !restart_service() {
         #[cfg(windows)]
-        println!("Saved. Start the service to register: sc.exe start {}", crate::get_app_name());
+        eprintln!("Could not start the service. Start it and try again: sc.exe start {}", crate::get_app_name());
         #[cfg(not(windows))]
-        println!("Saved. Start the service to register: sudo systemctl restart neodesk");
+        eprintln!("Could not start the service. Start it and try again: sudo systemctl restart neodesk");
+        return 1;
     }
-    0
+
+    // Wait for what the service's own register came to and report that.
+    match wait_for_enrollment_outcome(ENROLL_WAIT) {
+        Some(outcome) => {
+            let (message, code) = crate::hbbs_http::neodesk::enroll_report(&outcome, &api);
+            if code == 0 {
+                println!("{message}");
+            } else {
+                eprintln!("{message}");
+            }
+            code
+        }
+        None => {
+            eprintln!(
+                "The service hasn't registered yet. Its log says why: {}",
+                service_log_dir()
+            );
+            1
+        }
+    }
+}
+
+/// How long `--enroll` waits for the service's first register of this run.
+#[cfg(any(target_os = "linux", windows))]
+const ENROLL_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Asks the service over the IPC for its last register outcome until it has
+/// one or `wait` runs out. None when the service never answers with one.
+#[cfg(any(target_os = "linux", windows))]
+fn wait_for_enrollment_outcome(
+    wait: std::time::Duration,
+) -> Option<crate::hbbs_http::neodesk::EnrollOutcome> {
+    let rt = hbb_common::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    let deadline = std::time::Instant::now() + wait;
+    while std::time::Instant::now() < deadline {
+        if let Ok(Some(text)) =
+            rt.block_on(crate::ipc::get_config_async(crate::ipc::IPC_ENROLLMENT_OUTCOME, 1_000))
+        {
+            if let Some(outcome) = crate::hbbs_http::neodesk::enroll_outcome_from_ipc(&text) {
+                return Some(outcome);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    None
+}
+
+/// Where to tell the operator the service's log is. The service answers its
+/// own folder over the IPC, which matters on Windows, where the service's
+/// %ProgramData% folder is not this admin command's %APPDATA% one. Falls back
+/// to a best guess when the service does not answer (#1565).
+#[cfg(any(target_os = "linux", windows))]
+fn service_log_dir() -> String {
+    if let Ok(rt) = hbb_common::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        if let Ok(Some(dir)) =
+            rt.block_on(crate::ipc::get_config_async(crate::ipc::IPC_SERVICE_LOG_DIR, 1_000))
+        {
+            if !dir.is_empty() {
+                return dir;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let program_data =
+            std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_owned());
+        format!("{program_data}\\{}\\log\\service", crate::get_app_name())
+    }
+    #[cfg(not(windows))]
+    {
+        hbb_common::config::Config::log_path()
+            .join("service")
+            .to_string_lossy()
+            .into_owned()
+    }
 }
 
 #[cfg(test)]
