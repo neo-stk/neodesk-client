@@ -5,10 +5,11 @@
 //! without any package record, so `apt remove` / `dnf remove` can't take it
 //! off again. This command removes such an install the supported way. It
 //! mirrors the deb's `prerm` + `postrm`: stop and disable the service, lift
-//! the resource rules, delete the installed files, then take the managed
-//! note, the service key and the boot isolation down as a package removal
-//! would, and reset the server's approval so a reinstall must be allowed
-//! again. `--purge` also removes the kept settings and the computer ID.
+//! the resource rules, remove the kept Data protection rules and their event
+//! queue, delete the installed files, then take the managed note, the service
+//! key and the boot isolation down as a package removal would, and reset the
+//! server's approval so a reinstall must be allowed again. `--purge` also
+//! removes the kept settings and the computer ID.
 //!
 //! Safety, because this runs as root and deletes under `/usr`:
 //! - A fixed PATH is set first, so the programs it runs (systemctl, nft, the
@@ -197,6 +198,7 @@ pub fn run(purge: bool, assume_yes: bool) -> ! {
     stop_service();
     lift_resource_rules();
     crate::fleet::remove_resources_command();
+    purge_data_protection();
 
     // Everything that makes a reinstall safe is done while the program is still
     // present, and the program (/usr/share/neodesk, /usr/bin/neodesk) goes
@@ -618,6 +620,14 @@ fn settle_systemd() {
 fn lift_resource_rules() {
     crate::response::release_offline();
     crate::resource_control::lift_command(&[crate::resource_control::KEEP_DRIVE_LOG.to_string()]);
+}
+
+/// Removes the kept Data protection rules and the event queue, from the
+/// admin-only place and the person's profile both, as the deb's prerm does
+/// with `neodesk --purge-data-protection` (#1464). Called in-process while the
+/// program is still present.
+fn purge_data_protection() {
+    crate::hbbs_http::data_protection::purge();
 }
 
 /// Writes nd-allowed-server to 'none' in root's settings, as the deb's postrm
