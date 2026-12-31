@@ -57,7 +57,7 @@ use hbb_common::{
 use hbb_common::{tokio::sync::Mutex as TokioMutex, ResultType};
 use scrap::CodecFormat;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::c_void,
     num::NonZeroI64,
     path::PathBuf,
@@ -77,6 +77,11 @@ pub struct Remote<T: InvokeUiSession> {
     voice_call_request_timestamp: Option<NonZeroI64>,
     read_jobs: Vec<fs::TransferJob>,
     write_jobs: Vec<fs::TransferJob>,
+    // Data protection (#1464): the (job id, file index) of files a download into
+    // this computer is blocked from writing by this computer's own rules — the
+    // remote may be someone else's and enforce nothing. Their blocks are skipped
+    // and dropped, so nothing of them is written here.
+    dlp_blocked_write: HashSet<(i32, i32)>,
     remove_jobs: HashMap<i32, RemoveJob>,
     skipped_files: SkippedFiles,
     resumes: Resumes,
@@ -129,6 +134,7 @@ impl<T: InvokeUiSession> Remote<T> {
             sender,
             read_jobs: Vec::new(),
             write_jobs: Vec::new(),
+            dlp_blocked_write: HashSet::new(),
             remove_jobs: Default::default(),
             skipped_files: Default::default(),
             resumes: Default::default(),
@@ -704,9 +710,13 @@ impl<T: InvokeUiSession> Remote<T> {
                                 let mut dlp_allowed: Vec<FileEntry> = Vec::new();
                                 let mut dlp_blocked = 0usize;
                                 for f in job.files() {
+                                    // Judge the real file read here (local path joined with the
+                                    // entry name), not the bare entry name — a single file's name
+                                    // is in `path`, a folder entry's is relative (#1464).
+                                    let judged = crate::dataprotection::final_path(&path, &f.name);
                                     match crate::dataprotection::gate(
                                         crate::dataprotection::GateSite::OutgoingCall,
-                                        &f.name,
+                                        &judged,
                                         crate::dataprotection::Direction::Outgoing,
                                     ) {
                                         crate::dataprotection::Decision::Block => {
@@ -1916,6 +1926,49 @@ impl<T: InvokeUiSession> Remote<T> {
                                     return true;
                                 }
                             }
+                            // Data protection (#1464): a download into this computer is
+                            // judged by this computer's own rules (incoming) before anything
+                            // is written — the remote may belong to someone else and enforce
+                            // nothing. Blocked files are remembered by index so their digest
+                            // is skipped and their blocks dropped (nothing of them is written);
+                            // the neighbours still arrive. The list keeps every file, because
+                            // the remote numbers its blocks by the full list.
+                            let is_download = self.write_jobs.iter().any(|j| j.id() == fd.id);
+                            if is_download {
+                                self.dlp_blocked_write.retain(|(jid, _)| *jid != fd.id);
+                                let mut dlp_blocked = 0usize;
+                                for (i, e) in entries.iter().enumerate() {
+                                    let judged =
+                                        crate::dataprotection::final_path(&fd.path, &e.name);
+                                    match crate::dataprotection::gate(
+                                        crate::dataprotection::GateSite::ReceiveFile,
+                                        &judged,
+                                        crate::dataprotection::Direction::Incoming,
+                                    ) {
+                                        crate::dataprotection::Decision::Block => {
+                                            self.dlp_blocked_write.insert((fd.id, i as i32));
+                                            dlp_blocked += 1;
+                                            crate::hbbs_http::data_protection::queue_event(
+                                                "file_transfer_blocked",
+                                                "block",
+                                                serde_json::json!({ "direction": "incoming" }),
+                                            );
+                                        }
+                                        crate::dataprotection::Decision::Log => {
+                                            crate::hbbs_http::data_protection::queue_event(
+                                                "file_transfer_logged",
+                                                "log",
+                                                serde_json::json!({ "direction": "incoming" }),
+                                            );
+                                        }
+                                        crate::dataprotection::Decision::Allow => {}
+                                    }
+                                }
+                                if dlp_blocked > 0 {
+                                    crate::hbbs_http::data_protection::hand_events_to_service()
+                                        .await;
+                                }
+                            }
                             // We cannot call cancel_transfer_job/handle_job_status while holding
                             // a mutable borrow from fs::get_job(&mut self.write_jobs), so defer
                             // the error handling until after the borrow scope ends.
@@ -2026,6 +2079,21 @@ impl<T: InvokeUiSession> Remote<T> {
                                     );
                                 }
                             } else {
+                                // Data protection (#1464): a download file this computer's
+                                // rules block — tell the remote to skip it, so it never sends
+                                // it and it is never written here.
+                                if self.dlp_blocked_write.contains(&(digest.id, digest.file_num)) {
+                                    let req = FileTransferSendConfirmRequest {
+                                        id: digest.id,
+                                        file_num: digest.file_num,
+                                        union: Some(
+                                            file_transfer_send_confirm_request::Union::Skip(true),
+                                        ),
+                                        ..Default::default()
+                                    };
+                                    allow_err!(peer.send(&new_send_confirm(req)).await);
+                                    return true;
+                                }
                                 if let Some(job) = fs::get_job(digest.id, &mut self.write_jobs) {
                                     if let Some(file) = job.files().get(digest.file_num as usize) {
                                         if let fs::DataSource::FilePath(p) = &job.data_source {
@@ -2094,6 +2162,12 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         Some(file_response::Union::Block(block)) => {
                             let id = block.id;
+                            // Data protection (#1464): drop a block of a download file this
+                            // computer's rules block, so not a byte is written here (covers a
+                            // resume too — the resumed blocks keep the same file index).
+                            if self.dlp_blocked_write.contains(&(block.id, block.file_num)) {
+                                return true;
+                            }
                             let mut failed = None;
                             let mut save_failed_at = None;
                             if let Some(job) = fs::get_job(id, &mut self.write_jobs) {
@@ -2121,6 +2195,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         Some(file_response::Union::Done(d)) => {
+                            self.dlp_blocked_write.retain(|(jid, _)| *jid != d.id);
                             if !self.resumes.finish(d.id) {
                                 return true;
                             }

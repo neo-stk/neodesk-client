@@ -185,6 +185,21 @@ pub fn gate(_site: GateSite, path: &str, dir: Direction) -> Decision {
     }
 }
 
+/// The real path a transfer writes or reads, from the job's base path and one
+/// entry's name. A single file's entry name is often empty and the name is in
+/// the base path, so that is judged; a folder entry carries a relative name, so
+/// the two are joined. Judging the joined path — not the entry name alone —
+/// closes the hole where an empty or dressed-up entry name slips a blocked
+/// ending past the gate (#1464). The gate reads only the last element, so the
+/// separator used here doesn't matter.
+pub fn final_path(base: &str, name: &str) -> String {
+    if name.is_empty() {
+        base.to_string()
+    } else {
+        format!("{}/{}", base.trim_end_matches(['/', '\\']), name)
+    }
+}
+
 /// A rename counts like a transfer to or from a blocked ending: judge both the
 /// old and the new name and take the stricter. A rename has no direction, so it
 /// is checked both ways.
@@ -282,6 +297,25 @@ mod tests {
 
     // The cache is process-wide, so the tests that set it run one at a time.
     static CACHE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn the_judged_path_is_the_real_file_not_the_bare_entry_name() {
+        use decision::{ending_matches, judge_name, parse_exts};
+        let exe = parse_exts(".exe");
+        // A single file: the entry name is empty, the name is in the base path.
+        // Judging the bare empty name would miss it; the joined path catches it.
+        assert!(ending_matches(&judge_name(&final_path("/tmp/setup.exe", ""), false), &exe));
+        // A folder entry: the base is the folder, the name is relative.
+        assert!(ending_matches(
+            &judge_name(&final_path("/tmp/folder", "sub/run.exe"), false),
+            &exe
+        ));
+        // A safe neighbour in the same folder is not caught.
+        assert!(!ending_matches(
+            &judge_name(&final_path("/tmp/folder", "sub/notes.pdf"), false),
+            &exe
+        ));
+    }
 
     #[test]
     fn a_rename_to_or_from_a_blocked_ending_is_blocked() {

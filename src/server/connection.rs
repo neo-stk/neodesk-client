@@ -636,6 +636,11 @@ pub struct Connection {
     // policy blocks, so their write blocks are dropped and nothing of them is
     // written here. Filled when a Receive is judged, read on each write block.
     dlp_blocked_recv: HashSet<(i32, i32)>,
+    // Data protection (#1464): the (job id, file index) of outgoing files a
+    // policy blocks on the Windows path, where the CM reads the files and this
+    // process can't filter the job. Their blocks from the CM are dropped. The
+    // non-Windows path filters the read job itself (process_new_read_job).
+    dlp_blocked_send: HashSet<(i32, i32)>,
     terminal_service_id: String,
     terminal_persistent: bool,
     // Used to avoid too many repeated scope violation warnings.
@@ -1085,6 +1090,7 @@ impl Connection {
             tx_post_seq,
             cm_read_job_ids: HashSet::new(),
             dlp_blocked_recv: HashSet::new(),
+            dlp_blocked_send: HashSet::new(),
             terminal_service_id: "".to_owned(),
             terminal_persistent: false,
             scope_violation_messages: HashSet::new(),
@@ -5526,21 +5532,12 @@ impl Connection {
                                 let job_type = JobType::from_proto(s.file_type);
                                 match job_type {
                                     JobType::Generic => {
-                                        // Data protection (#1464): judge the file by its final
-                                        // name before any byte is read or sent — a block means the
-                                        // read job is never created, so nothing leaves this
-                                        // computer. `file_send_gate` runs the gate and queues the
-                                        // (nameless) event; the test drives the same function.
-                                        let gate = file_send_gate(&path);
-                                        // Hand any event the gate queued to the service, the one
-                                        // process that keeps and sends them (a no-op on Headless,
-                                        // where the gate already runs in that process).
-                                        crate::hbbs_http::data_protection::hand_events_to_service()
-                                            .await;
-                                        if let FileSendGate::Block(msg) = gate {
-                                            self.send(fs::new_error(id, msg, -1)).await;
-                                            return true;
-                                        }
+                                        // Data protection (#1464): the gate judges each real file
+                                        // this computer sends out, by its final name. For a folder
+                                        // that is every entry of the read job, not the folder's own
+                                        // path — so the gate runs in `process_new_read_job` (one
+                                        // entry or many, before the listing goes out) on this side,
+                                        // and in `handle_read_job_init_result` where the CM reads.
                                         let od = can_enable_overwrite_detection(
                                             get_version_number(&self.lr.version),
                                         );
@@ -5631,7 +5628,11 @@ impl Connection {
                                 self.dlp_blocked_recv.retain(|(id, _)| *id != r.id);
                                 let mut dlp_blocked_nums: Vec<i32> = Vec::new();
                                 for (i, f) in r.files.iter().enumerate() {
-                                    if let FileSendGate::Block(_) = file_receive_gate(&f.name) {
+                                    // Judge the real path written here (base joined with the
+                                    // entry name), not the entry name alone — a single file's
+                                    // name is often empty and the name is in r.path (#1464).
+                                    let judged = crate::dataprotection::final_path(&r.path, &f.name);
+                                    if let FileSendGate::Block(_) = file_receive_gate(&judged) {
                                         self.dlp_blocked_recv.insert((r.id, i as i32));
                                         dlp_blocked_nums.push(i as i32);
                                     }
@@ -5705,6 +5706,7 @@ impl Connection {
                             }
                             Some(file_action::Union::Cancel(c)) => {
                                 self.dlp_blocked_recv.retain(|(id, _)| *id != c.id);
+                                self.dlp_blocked_send.retain(|(id, _)| *id != c.id);
                                 self.send_fs(ipc::FS::CancelWrite { id: c.id });
                                 if self.cm_read_job_ids.remove(&c.id) {
                                     // The connection manager's read for this
@@ -7631,9 +7633,34 @@ impl Connection {
                 let path_str = dir.path.clone();
                 let file_entries: Vec<FileEntry> = dir.entries.into();
 
+                // Data protection (#1464): the CM reads these files with the
+                // session account's rights, so this process can't filter the job;
+                // judge each real file by its final name (outgoing) and remember
+                // the blocked ones by index, so the CM's blocks for them are
+                // dropped (handle_file_block_from_cm) and nothing of them leaves.
+                // The listing still carries every file, because the CM numbers its
+                // blocks by the full list; the caller is told which failed.
+                self.dlp_blocked_send.retain(|(jid, _)| *jid != id);
+                let mut dlp_blocked_nums: Vec<i32> = Vec::new();
+                for (i, f) in file_entries.iter().enumerate() {
+                    let judged = crate::dataprotection::final_path(&path_str, &f.name);
+                    if let FileSendGate::Block(_) = file_send_gate(&judged) {
+                        self.dlp_blocked_send.insert((id, i as i32));
+                        dlp_blocked_nums.push(i as i32);
+                    }
+                }
+                if !dlp_blocked_nums.is_empty() {
+                    crate::hbbs_http::data_protection::hand_events_to_service().await;
+                }
+
                 // Send file directory to client
                 self.send(fs::new_dir(id, path_str.clone(), file_entries.clone()))
                     .await;
+                // Fail each blocked file to the caller so it stops offering it
+                // while the rest of the folder goes on.
+                for file_num in dlp_blocked_nums {
+                    self.send(fs::new_error(id, "blocked-by-data-protection", file_num)).await;
+                }
 
                 self.nd_audit_transfer_begins(id, false, &path_str, || {
                     file_entries.iter().map(|f| (f.name.clone(), f.size as i64)).collect()
@@ -7668,6 +7695,11 @@ impl Connection {
             );
             return;
         }
+        // Data protection (#1464): drop a block of an outgoing file a policy
+        // blocked, so not a byte of it leaves this computer.
+        if self.dlp_blocked_send.contains(&(id, file_num)) {
+            return;
+        }
 
         self.nd_audit_transfer_read(id, file_num, data.len());
         // Forward file block to client
@@ -7685,6 +7717,11 @@ impl Connection {
     }
 
     async fn handle_file_read_done(&mut self, id: i32, file_num: i32) {
+        // Data protection (#1464): a blocked outgoing file sent no bytes and was
+        // already failed to the caller, so don't forward its "done".
+        if self.dlp_blocked_send.contains(&(id, file_num)) {
+            return;
+        }
         // Drop stale completions for cancelled/unknown jobs
         if !self.cm_read_job_ids.remove(&id) {
             log::debug!(
@@ -7742,6 +7779,10 @@ impl Connection {
             );
             return;
         }
+        // Data protection (#1464): never offer to resume a blocked outgoing file.
+        if self.dlp_blocked_send.contains(&(id, file_num)) {
+            return;
+        }
 
         // Forward digest to client for overwrite detection
         let mut digest = FileTransferDigest::new();
@@ -7761,6 +7802,37 @@ impl Connection {
     }
 
     async fn process_new_read_job(&mut self, mut job: fs::TransferJob, path: String) {
+        // Data protection (#1464): this computer sends files out, so the gate
+        // judges each real file by its final name (outgoing) before the listing
+        // goes to the caller. A folder's blocked files are left out so the rest
+        // still go; if every file is blocked the job never starts. A printer job
+        // carries no file to judge by ending. This is the non-Windows read; the
+        // Windows CM read is gated in handle_read_job_init_result.
+        if job.r#type == fs::JobType::Generic {
+            let entries = job.files().to_vec();
+            let mut allowed = Vec::new();
+            let mut blocked = 0usize;
+            for f in &entries {
+                let judged = crate::dataprotection::final_path(&path, &f.name);
+                match file_send_gate(&judged) {
+                    FileSendGate::Block(_) => blocked += 1,
+                    _ => allowed.push(f.clone()),
+                }
+            }
+            if blocked > 0 {
+                crate::hbbs_http::data_protection::hand_events_to_service().await;
+            }
+            if allowed.is_empty() {
+                self.send(fs::new_error(job.id, "blocked-by-data-protection", -1)).await;
+                return;
+            }
+            if blocked > 0 {
+                if let Err(err) = job.set_files(allowed) {
+                    self.send(fs::new_error(job.id, err.to_string(), -1)).await;
+                    return;
+                }
+            }
+        }
         let files = job.files().to_owned();
         let job_type = job.r#type;
         let audit_name = if job_type == fs::JobType::Printer { "Remote print" } else { path.as_str() };

@@ -409,9 +409,30 @@ async fn service_loop() {
     load_queue();
     load_kept();
     loop {
-        run_tick(Applies::Fully, false).await;
+        if service_should_lift(crate::server_rights::withheld(), crate::server_rights::undecided()) {
+            // The computer has left this server's management (an administrator
+            // withdrew it, or it moved servers), so drop the rules and the kept
+            // copy — as resource_policy stops applying its rules. A token missing
+            // for a moment at start is `undecided`, not this, so a brief gap never
+            // lifts them; and a server change re-fetches the new server's rules.
+            dataprotection::forget();
+            let _ = std::fs::remove_file(dataprotection::kept_path());
+        } else {
+            run_tick(Applies::Fully, false).await;
+        }
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
+}
+
+/// Whether the root service drops the rules now. It lifts only when the computer
+/// is settled as not managed by a server (`withheld` and no longer `undecided`):
+/// a token merely missing for a moment at start is still `undecided`, so a brief
+/// gap keeps the rules. A server change is not a lift — the next fetch replaces
+/// them with the new server's. Mirrors resource_policy's "the server, not a
+/// local gap, lifts".
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn service_should_lift(withheld: bool, undecided: bool) -> bool {
+    withheld && !undecided
 }
 
 async fn fetch_and_apply(base: &str, device_id: &str, token: &str, applies: Applies) {
@@ -710,6 +731,19 @@ mod tests {
         assert_eq!(uns["supported"], false);
         assert_eq!(uns["partial"], false);
         assert!(uns["reason"].as_str().unwrap().contains("usb"));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_service_lifts_on_leaving_but_not_on_a_momentary_miss() {
+        // Settled as not managed (the computer left its server): lift.
+        assert!(service_should_lift(true, false));
+        // A token missing for a moment at start (still undecided): keep.
+        assert!(!service_should_lift(true, true));
+        // Managed: keep (a server change is a re-fetch, handled by the fetch,
+        // not a lift here).
+        assert!(!service_should_lift(false, false));
+        assert!(!service_should_lift(false, true));
     }
 
     #[test]
