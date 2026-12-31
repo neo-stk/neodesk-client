@@ -18,10 +18,14 @@
 //!
 //! This module holds the platform-independent parts — the message formats
 //! and the binding and challenge signing — behind the [`ChipKey`] trait. A
-//! real chip plugs in per platform (see [`windows`]); a software simulator
+//! real chip plugs in per platform (`windows`, `macos`, `linux`); a software simulator
 //! stands in for the TPM in the tests, so the whole sign/verify path runs in
 //! CI on any box with no real chip.
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
 #[cfg(windows)]
 pub mod windows;
 
@@ -37,8 +41,9 @@ const CHALLENGE_TAG: &str = "nd-attest-chal-v1";
 
 /// What went wrong talking to the chip. Both of these are "can't say" to the
 /// caller — it reports nothing and retries. Whether a machine has no chip at
-/// all is decided apart from this, by the TPM Base Services
-/// (`windows::tpm_presence`), never inferred from an error here.
+/// all is decided apart from this, never inferred from an error here: by the
+/// TPM Base Services on Windows (`windows::tpm_presence`), by the missing
+/// device node on Linux and by the model on a Mac.
 #[derive(Debug)]
 pub enum ChipError {
     /// The chip could not sign.
@@ -67,7 +72,7 @@ pub trait ChipKey: Send + Sync {
     fn public_sec1(&self) -> Vec<u8>;
 
     /// Sign `message`: ECDSA over SHA-256(message), returned as the raw
-    /// `r || s` (64 bytes) a TPM and the Secure Enclave return.
+    /// `r || s` (64 bytes), each half padded to 32 bytes.
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, ChipError>;
 
     /// Which kind of chip this is, as the console shows it: "tpm" or "sep".
@@ -167,6 +172,55 @@ pub fn answer_challenge<C: ChipKey + ?Sized>(
     Ok(STANDARD.encode(sig))
 }
 
+/// Turns the DER signature the Secure Enclave returns, SEQUENCE { INTEGER r,
+/// INTEGER s }, into the raw `r || s` of [`ChipKey::sign`].
+#[cfg(any(target_os = "macos", test))]
+fn der_to_raw(der: &[u8]) -> Option<Vec<u8>> {
+    /// The content of the element `tag` at the start of `der`, and the rest.
+    /// Nothing in a P-256 signature needs a length of more than one byte.
+    fn element(der: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+        let (&[found, len], rest) = der.split_first_chunk::<2>()?;
+        let len = len as usize;
+        (found == tag && len < 0x80 && len <= rest.len()).then(|| rest.split_at(len))
+    }
+    let (numbers, after) = element(der, 0x30)?;
+    let (r, rest) = element(numbers, 0x02)?;
+    let (s, end) = element(rest, 0x02)?;
+    if !after.is_empty() || !end.is_empty() {
+        return None;
+    }
+    let mut raw = vec![0u8; 64];
+    for (number, half) in [r, s].into_iter().zip(raw.chunks_mut(32)) {
+        // DER drops leading zeros and puts one before a high first bit.
+        let start = number.iter().position(|b| *b != 0)?;
+        let number = &number[start..];
+        half[32usize.checked_sub(number.len())?..].copy_from_slice(number);
+    }
+    Some(raw)
+}
+
+/// Whether the Mac with this model identifier (hw.model) surely has no Secure
+/// Enclave: an Intel Mac without a T1 or T2 chip. Every later Mac has one, so
+/// the list is complete. A model that isn't on it may have one.
+#[cfg(any(target_os = "macos", test))]
+fn mac_without_enclave(model: &str) -> bool {
+    let digits = model.find(|c: char| c.is_ascii_digit());
+    let (family, number) = model.split_at(digits.unwrap_or(model.len()));
+    let Some(Ok(generation)) = number.split(',').next().map(str::parse::<u32>) else {
+        return false;
+    };
+    match family {
+        "MacBook" => generation <= 10,
+        "MacBookAir" => generation <= 7,
+        // Of the 2016 and 2017 ones only those without a Touch Bar
+        "MacBookPro" => generation <= 12 || matches!(number, "13,1" | "14,1"),
+        "iMac" => generation <= 19,
+        "Macmini" => generation <= 7,
+        "MacPro" => generation <= 6,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,7 +229,7 @@ mod tests {
 
     /// Verify a raw r||s P-256 signature over SHA-256(message), the way the
     /// server does, so a test can check the simulator's own output.
-    fn verify_sec1(chip_pub_sec1: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    pub(super) fn verify_sec1(chip_pub_sec1: &[u8], message: &[u8], signature: &[u8]) -> bool {
         let Ok(vk) = VerifyingKey::from_sec1_bytes(chip_pub_sec1) else {
             return false;
         };
@@ -321,5 +375,56 @@ mod tests {
             &binding_message(DEVICE_ID, &id, &chip_pub, nonce),
             &sig,
         ));
+    }
+
+    #[test]
+    fn a_der_signature_becomes_raw() {
+        let chip = SoftChip::new("sep");
+        // Enough signatures that some r or s needs its zeros back
+        for i in 0..2000u32 {
+            let message = i.to_be_bytes();
+            let sig: Signature = chip.signing.sign(&message);
+            let raw = der_to_raw(sig.to_der().as_bytes()).unwrap();
+            assert_eq!(raw, sig.to_bytes().to_vec());
+        }
+        let good = [0x30, 6, 2, 1, 5, 2, 1, 7];
+        let raw = der_to_raw(&good).unwrap();
+        assert_eq!((raw.len(), raw[31], raw[63]), (64, 5, 7));
+        assert!(der_to_raw(&good[..7]).is_none());
+        assert!(der_to_raw(&[&good[..], &[0]].concat()).is_none());
+        assert!(der_to_raw(&[0x30, 6, 2, 1, 0, 2, 1, 7]).is_none());
+        // A number longer than 32 bytes
+        let long = [&[0x30, 38, 2, 33][..], &[1; 33], &[2, 1, 7]].concat();
+        assert!(der_to_raw(&long).is_none());
+    }
+
+    #[test]
+    fn only_intel_macs_without_a_t_chip_have_no_enclave() {
+        for model in [
+            "MacBook10,1",
+            "MacBookAir7,2",
+            "MacBookPro12,1",
+            "MacBookPro14,1",
+            "iMac19,1",
+            "Macmini7,1",
+            "MacPro6,1",
+        ] {
+            assert!(mac_without_enclave(model), "{model}");
+        }
+        for model in [
+            "MacBookAir8,1",
+            "MacBookPro13,2",
+            "MacBookPro14,3",
+            "MacBookPro15,1",
+            "iMacPro1,1",
+            "iMac20,1",
+            "Macmini8,1",
+            "MacPro7,1",
+            "Mac14,2",
+            "VirtualMac2,1",
+            "",
+        ] {
+            assert!(!mac_without_enclave(model), "{model}");
+        }
     }
 }

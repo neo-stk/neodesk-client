@@ -181,6 +181,10 @@ objc_id = "0.1"
 piet = "0.6"
 piet-coregraphics = "0.6"
 foreign-types = "0.3"
+# The Secure Enclave key of the device verification (src/attestation/macos.rs).
+# 2.x, because 3.x needs core-foundation 0.10; both are in the lock file anyway.
+security-framework = { version = "2.10", features = ["OSX_10_12"] }
+security-framework-sys = "2.15"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
 tray-icon = { git = "https://github.com/tauri-apps/tray-icon", version = "0.21.3" }
@@ -253,8 +257,8 @@ os-version = "0.2"
 hound = "3.5"
 docopt = "1.1"
 # Device verification (#1465): the software TPM simulator signs with P-256 in
-# the tests. Production signs in the real chip (Windows CNG), so this is a
-# test-only dependency in slice 1.
+# the tests. Production signs in the real chip, so this is a test-only
+# dependency.
 p256 = { version = "0.13", features = ["ecdsa"] }
 
 [package.metadata.bundle]
