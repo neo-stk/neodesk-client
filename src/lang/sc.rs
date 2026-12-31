@@ -1661,5 +1661,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-lead-managed", "A pustis de s'installatzione, custu elaboradore aderit a {}. Cussu serbidore istabilit tando sas règulas de NeoDesk inoghe. Pro si connètere sena tue, impostare una crae o esecutare atividades serbit in antis su eja de un'amministradore in custu elaboradore. NeoDesk s'aviat cun Windows."),
         ("nd-rcv-waits", "Custu serbidore istabilit sas règulas de NeoDesk in custu elaboradore, ma si podet connètere sena tue, impostare una crae o esecutare atividades petzi a pustis chi un'amministradore at seberadu Permite inoghe."),
         ("nd-transfer-folder-changed", "Su cuntenutu de sa cartella est cambiadu. Torra a incumintzare su trasferimentu."),
+        ("block-input-needs-admin-tip", "Serbint sos deretos de amministradore in s'elaboradore remotu."),
+        ("The remote computer refused to block input. It needs administrator rights there.", "S'elaboradore remotu at refudadu de blocare s'intrada. Inie serbint sos deretos de amministradore."),
+        ("The server doesn't know who is calling. Sign in to NeoDesk and try again.", "Su serbidore non ischit chie est mutende. Intra in NeoDesk e torra a proare."),
+        ("You may not connect to this computer. Ask your administrator.", "Non ti podes connètere a custu elaboradore. Pregonta a s'amministradore tuo."),
     ].iter().cloned().collect();
 }

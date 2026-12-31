@@ -1661,5 +1661,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-lead-managed", "安裝後，這台電腦會加入 {}。之後由該伺服器設定這裡 NeoDesk 的規則。在您不在場時連線、設定密碼或執行工作，需要先由管理員在這台電腦上同意。NeoDesk 會隨 Windows 啟動。"),
         ("nd-rcv-waits", "此伺服器設定這台電腦上 NeoDesk 的規則，但只有管理員在這裡選擇「允許」後，它才能在您不在場時連線、設定密碼或執行工作。"),
         ("nd-transfer-folder-changed", "資料夾內容已變更。請重新開始傳輸。"),
+        ("block-input-needs-admin-tip", "需要遠端電腦上的系統管理員權限。"),
+        ("The remote computer refused to block input. It needs administrator rights there.", "遠端電腦拒絕封鎖輸入。需要在該電腦上擁有系統管理員權限。"),
+        ("The server doesn't know who is calling. Sign in to NeoDesk and try again.", "伺服器無法辨識請求者的身分。請登入 NeoDesk 後再試一次。"),
+        ("You may not connect to this computer. Ask your administrator.", "您無權連線到這台電腦。請洽詢您的管理員。"),
     ].iter().cloned().collect();
 }

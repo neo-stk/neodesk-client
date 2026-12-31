@@ -1661,5 +1661,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-lead-managed", "Įdiegus šis kompiuteris bus prijungtas prie {}. Tada tas serveris čia nustatys „NeoDesk“ taisykles. Prisijungti be jūsų, nustatyti slaptažodį ar vykdyti užduotis galima tik gavus administratoriaus sutikimą šiame kompiuteryje. NeoDesk pasileidžia kartu su Windows."),
         ("nd-rcv-waits", "Šis serveris nustato „NeoDesk“ taisykles šiame kompiuteryje, bet prisijungti be jūsų, nustatyti slaptažodį ar vykdyti užduotis galės tik tada, kai administratorius čia pasirinks „Leisti“."),
         ("nd-transfer-folder-changed", "Aplanko turinys pasikeitė. Pradėkite siuntimą iš naujo."),
+        ("block-input-needs-admin-tip", "Reikia administratoriaus teisių nuotoliniame kompiuteryje."),
+        ("The remote computer refused to block input. It needs administrator rights there.", "Nuotolinis kompiuteris atsisakė blokuoti įvestį. Tam jame reikia administratoriaus teisių."),
+        ("The server doesn't know who is calling. Sign in to NeoDesk and try again.", "Serveris nežino, kas kreipiasi. Prisijunkite prie „NeoDesk“ ir bandykite dar kartą."),
+        ("You may not connect to this computer. Ask your administrator.", "Jums neleidžiama prisijungti prie šio kompiuterio. Kreipkitės į savo administratorių."),
     ].iter().cloned().collect();
 }

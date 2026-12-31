@@ -1661,5 +1661,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-lead-managed", "Po instalaci se tento počítač připojí k {}. Tento server pak určuje pravidla pro NeoDesk zde. Připojení bez vás, nastavení hesla nebo spouštění úloh vyžaduje nejdřív souhlas správce na tomto počítači. NeoDesk se spouští s Windows."),
         ("nd-rcv-waits", "Tento server určuje pravidla pro NeoDesk na tomto počítači, ale připojit se bez vás, nastavit heslo nebo spouštět úlohy může až poté, co zde správce zvolí Povolit."),
         ("nd-transfer-folder-changed", "Obsah složky se změnil. Spusťte přenos znovu."),
+        ("block-input-needs-admin-tip", "Vyžaduje práva správce na vzdáleném počítači."),
+        ("The remote computer refused to block input. It needs administrator rights there.", "Vzdálený počítač odmítl zablokovat vstup. Jsou k tomu na něm potřeba práva správce."),
+        ("The server doesn't know who is calling. Sign in to NeoDesk and try again.", "Server neví, kdo se připojuje. Přihlaste se do NeoDesk a zkuste to znovu."),
+        ("You may not connect to this computer. Ask your administrator.", "K tomuto počítači se nesmíte připojit. Obraťte se na svého správce."),
     ].iter().cloned().collect();
 }

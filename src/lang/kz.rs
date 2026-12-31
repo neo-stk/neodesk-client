@@ -1661,5 +1661,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-lead-managed", "Орнатқаннан кейін бұл компьютер {} серверіне қосылады. Содан кейін осы жердегі NeoDesk ережелерін сол сервер белгілейді. Сізсіз қосылу, құпиясөз орнату немесе тапсырмаларды іске қосу үшін алдымен осы компьютерде әкімшінің келісімі керек. NeoDesk Windows-пен бірге іске қосылады."),
         ("nd-rcv-waits", "Бұл сервер осы компьютердегі NeoDesk ережелерін белгілейді, бірақ әкімші осы жерде «Рұқсат ету» дегенді таңдағаннан кейін ғана сізсіз қосыла, құпиясөз орната немесе тапсырмаларды іске қоса алады."),
         ("nd-transfer-folder-changed", "Қалтаның мазмұны өзгерді. Тасымалдауды қайта бастаңыз."),
+        ("block-input-needs-admin-tip", "Қашықтағы компьютерде әкімші құқықтары қажет."),
+        ("The remote computer refused to block input. It needs administrator rights there.", "Қашықтағы компьютер енгізуді бұғаттаудан бас тартты. Ол үшін онда әкімші құқықтары қажет."),
+        ("The server doesn't know who is calling. Sign in to NeoDesk and try again.", "Сервер кімнің хабарласып тұрғанын білмейді. NeoDesk жүйесіне кіріп, қайталап көріңіз."),
+        ("You may not connect to this computer. Ask your administrator.", "Сізге бұл компьютерге қосылуға болмайды. Әкімшіңізге хабарласыңыз."),
     ].iter().cloned().collect();
 }

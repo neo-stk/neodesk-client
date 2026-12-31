@@ -21,6 +21,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-password-changed-text", "The password on the other computer changed while the connection was down. Enter the new password to connect again."),
         ("nd-remote-paused", "The other computer is paused and doesn't accept connections right now. Ask the person at it to choose Accept connections in NeoDesk."),
         ("nd-tunnel-too-many-connections", "Too many connections from your network right now. Please wait a moment and try again."),
+        ("The server doesn't know who is calling. Sign in to NeoDesk and try again.", "The server doesn't know who is calling. Sign in to NeoDesk and try again."),
+        ("You may not connect to this computer. Ask your administrator.", "You may not connect to this computer. Ask your administrator."),
         ("Connection Error", "Connection error"),
         ("nd-report-abuse", "Report abuse"),
         ("Login Error", "Sign-in error"),

@@ -512,7 +512,11 @@ impl Client {
                     Some(rendezvous_message::Union::PunchHoleResponse(ph)) => {
                         if ph.socket_addr.is_empty() {
                             if !ph.other_failure.is_empty() {
-                                bail!(punch_hole_refusal(&ph.other_failure).to_owned());
+                                bail!(punch_hole_refusal(
+                                    &ph.other_failure,
+                                    signed_in_to_neodesk()
+                                )
+                                .to_owned());
                             }
                             match ph.failure.enum_value() {
                                 Ok(punch_hole_response::Failure::ID_NOT_EXIST) => {
@@ -968,7 +972,8 @@ impl Client {
             {
                 if let Some(rendezvous_message::Union::RelayResponse(rs)) = msg_in.union {
                     if !rs.refuse_reason.is_empty() {
-                        bail!(punch_hole_refusal(&rs.refuse_reason).to_owned());
+                        bail!(punch_hole_refusal(&rs.refuse_reason, signed_in_to_neodesk())
+                            .to_owned());
                     }
                     response = rs;
                     succeed = true;
@@ -4616,14 +4621,42 @@ const ADDRESS_BUSY_REFUSAL: &str =
 /// shows this text meanwhile so the person knows why it is waiting.
 const ADDRESS_BUSY_TEXT: &str = "nd-tunnel-too-many-connections";
 
+/// What the server sends as other_failure (or a relay's refuse_reason) when
+/// it does not put the connection through. The exact text has to match the
+/// server's. On its own it tells the person nothing, so the box shows a
+/// NeoDesk message instead.
+const NOT_AUTHORIZED_REFUSAL: &str = "Not authorized";
+
+/// What the box shows for that refusal when this app's user is not signed in
+/// to NeoDesk: signing in may let the connection through. A plain English
+/// sentence used as its own text key, so a language without a translation
+/// shows the English (translate returns the key unchanged).
+const NOT_AUTHORIZED_SIGN_IN_TEXT: &str =
+    "The server doesn't know who is calling. Sign in to NeoDesk and try again.";
+
+/// What the box shows for that refusal when this app's user is already signed
+/// in: only an administrator can change whether they reach this computer.
+const NOT_AUTHORIZED_ADMIN_TEXT: &str =
+    "You may not connect to this computer. Ask your administrator.";
+
+/// Whether this app's user is signed in to NeoDesk. The Not authorized
+/// refusal reads differently for a signed-in user than for one who still
+/// has to sign in.
+pub fn signed_in_to_neodesk() -> bool {
+    !LocalConfig::get_option("access_token").is_empty()
+}
+
 /// The app's own words for a refusal the server named in a punch-hole's
 /// other_failure or a relay's refuse_reason: a known marker becomes a text
 /// key the box translates, any other text is shown as the server sent it (an
-/// older server, or a reason this app doesn't know yet).
-pub fn punch_hole_refusal(other_failure: &str) -> &str {
+/// older server, or a reason this app doesn't know yet). Not authorized maps
+/// to a NeoDesk message chosen by whether this app's user is signed in.
+pub fn punch_hole_refusal(other_failure: &str, signed_in: bool) -> &str {
     match other_failure {
         PAUSED_TARGET_REFUSAL => PAUSED_TARGET_TEXT,
         ADDRESS_BUSY_REFUSAL => ADDRESS_BUSY_TEXT,
+        NOT_AUTHORIZED_REFUSAL if signed_in => NOT_AUTHORIZED_ADMIN_TEXT,
+        NOT_AUTHORIZED_REFUSAL => NOT_AUTHORIZED_SIGN_IN_TEXT,
         other => other,
     }
 }
@@ -4698,13 +4731,28 @@ mod retry_tests {
 
     /// A computer whose person paused connections is named as paused, in
     /// the app's words, and the box offers no automatic reconnect (#512 of
-    /// neodeskapp/neodesk). Other refusals keep the server's text.
+    /// neodeskapp/neodesk). An unknown refusal keeps the server's text.
     #[test]
     fn a_paused_computer_is_named_as_paused() {
-        let text = punch_hole_refusal("The computer doesn't accept connections right now");
+        let text = punch_hole_refusal("The computer doesn't accept connections right now", false);
         assert_eq!(text, "nd-remote-paused");
         assert!(!check_if_retry("error", "Connection Error", text, true));
-        assert_eq!(punch_hole_refusal("Not authorized"), "Not authorized");
+        assert_eq!(punch_hole_refusal("something new", false), "something new");
+    }
+
+    /// A Not authorized refusal reads as a NeoDesk message that tells the
+    /// person what to do, chosen by whether this app's user is signed in:
+    /// sign in when they are not, ask an administrator when they are.
+    #[test]
+    fn not_authorized_tells_the_person_what_to_do() {
+        assert_eq!(
+            punch_hole_refusal("Not authorized", false),
+            "The server doesn't know who is calling. Sign in to NeoDesk and try again."
+        );
+        assert_eq!(
+            punch_hole_refusal("Not authorized", true),
+            "You may not connect to this computer. Ask your administrator."
+        );
     }
 
     /// An address at its connection limit is named in the app's words, and
@@ -4714,6 +4762,7 @@ mod retry_tests {
     fn an_address_at_its_limit_is_named_and_retried() {
         let text = punch_hole_refusal(
             "Too many connections from your network right now, please try again in a moment",
+            false,
         );
         assert_eq!(text, "nd-tunnel-too-many-connections");
         assert!(check_if_retry("error", "Connection Error", text, true));
