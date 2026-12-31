@@ -2285,9 +2285,15 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         Some(file_response::Union::Error(e)) if e.skipped => {
+                            // A skipped file: note it and keep the job going. The
+                            // job is a write job when this side receives (a
+                            // download) and a read job when it sends (an upload),
+                            // so a data protection skip from the far side is found
+                            // in either list (#1464).
                             let name = self
                                 .write_jobs
                                 .iter()
+                                .chain(self.read_jobs.iter())
                                 .find(|job| job.id() == e.id)
                                 .and_then(|job| job.files().get(e.file_num as usize))
                                 .map(|file| file.name.clone());

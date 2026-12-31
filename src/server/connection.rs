@@ -5647,39 +5647,54 @@ impl Connection {
                                 // One event for the whole upload (#1464).
                                 tally.report("incoming");
                                 crate::hbbs_http::data_protection::hand_events_to_service().await;
-                                let od = can_enable_overwrite_detection(get_version_number(
-                                    &self.lr.version,
-                                ));
-                                self.send_fs(ipc::FS::NewWrite {
-                                    path: r.path.clone(),
-                                    id: r.id,
-                                    file_num: r.file_num,
-                                    files: r
-                                        .files
-                                        .to_vec()
-                                        .drain(..)
-                                        .map(|f| (f.name, f.modified_time))
-                                        .collect(),
-                                    overwrite_detection: od,
-                                    total_size: r.total_size,
-                                    conn_id: self.inner.id(),
-                                });
-                                // Fail each blocked file to the caller, so it stops offering
-                                // that file while the rest of the job goes on.
-                                for file_num in dlp_blocked_nums {
-                                    self.send(fs::new_error(r.id, crate::dataprotection::BLOCKED_MESSAGE, file_num))
-                                        .await;
+                                if crate::dataprotection::blocks_the_whole_job(
+                                    r.files.len(),
+                                    dlp_blocked_nums.len(),
+                                ) {
+                                    // Every file is blocked: fail the whole upload and never
+                                    // open a write job, like the download direction (#1464).
+                                    self.send(fs::new_error(
+                                        r.id,
+                                        crate::dataprotection::BLOCKED_MESSAGE,
+                                        -1,
+                                    ))
+                                    .await;
+                                } else {
+                                    let od = can_enable_overwrite_detection(get_version_number(
+                                        &self.lr.version,
+                                    ));
+                                    self.send_fs(ipc::FS::NewWrite {
+                                        path: r.path.clone(),
+                                        id: r.id,
+                                        file_num: r.file_num,
+                                        files: r
+                                            .files
+                                            .to_vec()
+                                            .drain(..)
+                                            .map(|f| (f.name, f.modified_time))
+                                            .collect(),
+                                        overwrite_detection: od,
+                                        total_size: r.total_size,
+                                        conn_id: self.inner.id(),
+                                    });
+                                    // Skip each blocked file on the caller, so it drops that
+                                    // file and the rest of the job goes on. A plain error
+                                    // would make the caller remove the whole job (#1464).
+                                    for file_num in dlp_blocked_nums {
+                                        self.send(fs::new_skip_error(r.id, crate::dataprotection::BLOCKED_MESSAGE.to_string(), file_num))
+                                            .await;
+                                    }
+                                    self.nd_audit_transfer_begins(r.id, true, &r.path, || {
+                                        r.files.iter().map(|f| (f.name.clone(), f.size as i64)).collect()
+                                    });
+                                    self.post_file_audit(
+                                        FileAuditType::RemoteReceive,
+                                        &r.path,
+                                        Self::get_files_for_audit(fs::JobType::Generic, r.files),
+                                        json!({}),
+                                    );
+                                    self.file_transferred = true;
                                 }
-                                self.nd_audit_transfer_begins(r.id, true, &r.path, || {
-                                    r.files.iter().map(|f| (f.name.clone(), f.size as i64)).collect()
-                                });
-                                self.post_file_audit(
-                                    FileAuditType::RemoteReceive,
-                                    &r.path,
-                                    Self::get_files_for_audit(fs::JobType::Generic, r.files),
-                                    json!({}),
-                                );
-                                self.file_transferred = true;
                             }
                             Some(file_action::Union::RemoveDir(d)) => {
                                 self.send_fs(ipc::FS::RemoveDir {
@@ -5832,9 +5847,20 @@ impl Connection {
                         });
                     }
                     Some(file_response::Union::Digest(d)) => {
-                        // A resume re-judges the file: a blocked one is never
-                        // digested (and so never resumed), it stays failed.
+                        // A blocked upload file (#1464): the sender waits for a
+                        // SendConfirm after its digest, so answer Skip — the same
+                        // message an existing file leads to (ui_cm_interface
+                        // upload_answer) — to move its job on. The skipped error
+                        // that names the file was already sent once when the job
+                        // started; dropping the digest would hang the job.
                         if self.dlp_blocked_recv.contains(&(d.id, d.file_num)) {
+                            self.send(fs::new_send_confirm(FileTransferSendConfirmRequest {
+                                id: d.id,
+                                file_num: d.file_num,
+                                union: Some(file_transfer_send_confirm_request::Union::Skip(true)),
+                                ..Default::default()
+                            }))
+                            .await;
                             return true;
                         }
                         self.send_fs(ipc::FS::CheckDigest {
@@ -7673,10 +7699,11 @@ impl Connection {
                 // Send file directory to client
                 self.send(fs::new_dir(id, path_str.clone(), file_entries.clone()))
                     .await;
-                // Fail each blocked file to the caller so it stops offering it
-                // while the rest of the folder goes on.
+                // Skip each blocked file on the caller so it drops that file and
+                // the rest of the folder goes on. A plain error would make the
+                // caller remove the whole job (#1464).
                 for file_num in dlp_blocked_nums {
-                    self.send(fs::new_error(id, crate::dataprotection::BLOCKED_MESSAGE, file_num)).await;
+                    self.send(fs::new_skip_error(id, crate::dataprotection::BLOCKED_MESSAGE.to_string(), file_num)).await;
                 }
 
                 self.nd_audit_transfer_begins(id, false, &path_str, || {
@@ -7796,8 +7823,18 @@ impl Connection {
             );
             return;
         }
-        // Data protection (#1464): never offer to resume a blocked outgoing file.
+        // Data protection (#1464): a blocked outgoing file. The CM's read job
+        // waits for a send-confirm after its digest, so tell it to skip this
+        // file and move on; dropping the digest would hang the job. The far side
+        // was already told the file is skipped when the job started.
         if self.dlp_blocked_send.contains(&(id, file_num)) {
+            self.send_fs(ipc::FS::SendConfirmForRead {
+                id,
+                file_num,
+                skip: true,
+                offset_blk: 0,
+                conn_id: self.inner.id(),
+            });
             return;
         }
 
