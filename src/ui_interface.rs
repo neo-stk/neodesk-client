@@ -2012,7 +2012,13 @@ mod tests {
     #[test]
     fn a_bracketed_address_needs_a_colon_before_its_port() {
         let check = |address: &str| super::test_if_valid_server(address.to_owned(), false);
-        let form = crate::lang::translate(crate::common::ADDRESS_FORM_KEY.to_owned());
+        // The Flutter build returns the key for Dart to translate; otherwise
+        // the text is translated here. The test matches whichever this build does.
+        let form = if cfg!(feature = "flutter") {
+            crate::common::ADDRESS_FORM_KEY.to_owned()
+        } else {
+            crate::lang::translate(crate::common::ADDRESS_FORM_KEY.to_owned())
+        };
         assert_eq!(check("[fd00::1]3128"), form);
         assert_eq!(check("http://[fd00::1]3128/"), form);
         for valid in ["[fd00::1]:3128", "1.2.3.4:3128", "127.0.0.1:443", "localhost:443"] {
