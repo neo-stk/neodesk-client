@@ -172,31 +172,33 @@ pub fn answer_challenge<C: ChipKey + ?Sized>(
     Ok(STANDARD.encode(sig))
 }
 
-/// Turns the DER signature the Secure Enclave returns, SEQUENCE { INTEGER r,
-/// INTEGER s }, into the raw `r || s` of [`ChipKey::sign`].
-#[cfg(any(target_os = "macos", test))]
-fn der_to_raw(der: &[u8]) -> Option<Vec<u8>> {
-    /// The content of the element `tag` at the start of `der`, and the rest.
-    /// Nothing in a P-256 signature needs a length of more than one byte.
-    fn element(der: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
-        let (&[found, len], rest) = der.split_first_chunk::<2>()?;
-        let len = len as usize;
-        (found == tag && len < 0x80 && len <= rest.len()).then(|| rest.split_at(len))
+/// What the root service keeps in the file at `path`, or what `make` gives,
+/// kept there from now on. Only a missing file is made: one that can't be read
+/// or isn't `trusted`, which means root's alone, is an error. A new one would
+/// make this computer look like another to the server.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn kept_by_root(
+    path: &std::path::Path,
+    trusted: impl Fn(&std::path::Path) -> bool,
+    make: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let kept = match std::fs::read(path) {
+        Ok(kept) => kept,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let made = make()?;
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder).map_err(failed)?;
+            }
+            crate::response::write_private(path, &made).map_err(failed)?;
+            made
+        }
+        Err(e) => return Err(failed(e)),
+    };
+    if !trusted(path) {
+        return Err(format!("{} is not root's alone", path.display()));
     }
-    let (numbers, after) = element(der, 0x30)?;
-    let (r, rest) = element(numbers, 0x02)?;
-    let (s, end) = element(rest, 0x02)?;
-    if !after.is_empty() || !end.is_empty() {
-        return None;
-    }
-    let mut raw = vec![0u8; 64];
-    for (number, half) in [r, s].into_iter().zip(raw.chunks_mut(32)) {
-        // DER drops leading zeros and puts one before a high first bit.
-        let start = number.iter().position(|b| *b != 0)?;
-        let number = &number[start..];
-        half[32usize.checked_sub(number.len())?..].copy_from_slice(number);
-    }
-    Some(raw)
+    Ok(kept)
 }
 
 /// Whether the Mac with this model identifier (hw.model) surely has no Secure
@@ -377,25 +379,25 @@ mod tests {
         ));
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn a_der_signature_becomes_raw() {
-        let chip = SoftChip::new("sep");
-        // Enough signatures that some r or s needs its zeros back
-        for i in 0..2000u32 {
-            let message = i.to_be_bytes();
-            let sig: Signature = chip.signing.sign(&message);
-            let raw = der_to_raw(sig.to_der().as_bytes()).unwrap();
-            assert_eq!(raw, sig.to_bytes().to_vec());
-        }
-        let good = [0x30, 6, 2, 1, 5, 2, 1, 7];
-        let raw = der_to_raw(&good).unwrap();
-        assert_eq!((raw.len(), raw[31], raw[63]), (64, 5, 7));
-        assert!(der_to_raw(&good[..7]).is_none());
-        assert!(der_to_raw(&[&good[..], &[0]].concat()).is_none());
-        assert!(der_to_raw(&[0x30, 6, 2, 1, 0, 2, 1, 7]).is_none());
-        // A number longer than 32 bytes
-        let long = [&[0x30, 38, 2, 33][..], &[1; 33], &[2, 1, 7]].concat();
-        assert!(der_to_raw(&long).is_none());
+    fn a_kept_secret_is_private_and_never_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("nd-attest-{}", uuid::Uuid::new_v4()));
+        let path = folder.join("secret");
+        let never = || -> Result<Vec<u8>, String> { panic!("made again") };
+
+        assert!(kept_by_root(&path, |_| true, || Err("busy".into())).is_err());
+        assert!(!path.exists(), "a failure leaves nothing behind");
+        let made = kept_by_root(&path, |_| true, || Ok(b"first".to_vec()));
+        assert_eq!(made, Ok(b"first".to_vec()));
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(kept_by_root(&path, |_| true, never), Ok(b"first".to_vec()));
+        // One that others may have read is refused, not replaced
+        assert!(kept_by_root(&path, |_| false, never).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

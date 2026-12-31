@@ -1128,6 +1128,11 @@ def build_flutter_dmg(version, features):
     app = macos_app_name()
     bundle = f'./build/macos/Build/Products/Release/{app}.app'
     system2(f'cp -rf ../target/release/service "{bundle}/Contents/MacOS/"')
+    # The background service's program for the Secure Enclave. CryptoKit is in
+    # macOS since 10.15; an older one can't start it, and nothing else needs it.
+    swift_target = 'arm64-apple-macosx11.0' if mac_arch == 'arm64' else 'x86_64-apple-macosx10.15'
+    system2(f'xcrun --sdk macosx swiftc -O -swift-version 5 -target {swift_target} '
+            f'-o "{bundle}/Contents/MacOS/enclave-key" ../src/attestation/macos/enclave_key.swift')
     add_licence_file(f'{bundle}/Contents/Resources', features)
     reseal_macos_bundle(bundle)
     os.chdir("..")
@@ -1143,7 +1148,8 @@ def reseal_macos_bundle(bundle):
     if 'Signature=adhoc' not in details.stderr:
         print(f'{bundle} is not ad-hoc signed, leaving its signature alone')
         return
-    system2(f'codesign --force --sign - "{bundle}/Contents/MacOS/service"')
+    for program in ('service', 'enclave-key'):
+        system2(f'codesign --force --sign - "{bundle}/Contents/MacOS/{program}"')
     system2(f'codesign --force --sign - --preserve-metadata=identifier,entitlements,requirements,flags,runtime "{bundle}"')
     system2(f'codesign --verify --deep --strict --verbose=2 "{bundle}"')
 
