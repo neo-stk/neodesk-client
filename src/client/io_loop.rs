@@ -741,7 +741,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 // One event for the whole transfer (#1464).
                                 tally.report("outgoing");
                                 if !tally.is_empty() {
-                                    crate::hbbs_http::data_protection::hand_events_to_service().await;
+                                    tokio::spawn(crate::hbbs_http::data_protection::hand_events_to_service());
                                 }
                                 // Every file blocked (a single file, or a whole folder):
                                 // the job never starts. An empty folder blocked nothing,
@@ -1114,7 +1114,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             ) =>
                         {
                             report("file_rename_blocked", "block", &h);
-                            crate::hbbs_http::data_protection::hand_events_to_service().await;
+                            tokio::spawn(crate::hbbs_http::data_protection::hand_events_to_service());
                             self.handle_job_status(
                                 id,
                                 -1,
@@ -1124,7 +1124,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         other => {
                             if let Some(h) = &other {
                                 report("file_rename_logged", "log", h);
-                                crate::hbbs_http::data_protection::hand_events_to_service().await;
+                                tokio::spawn(crate::hbbs_http::data_protection::hand_events_to_service());
                             }
                             let err = fs::rename_file(&path, &new_name)
                                 .err()
@@ -1997,8 +1997,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 // One event for the whole download (#1464).
                                 tally.report("incoming");
                                 if !tally.is_empty() {
-                                    crate::hbbs_http::data_protection::hand_events_to_service()
-                                        .await;
+                                    tokio::spawn(crate::hbbs_http::data_protection::hand_events_to_service());
                                 }
                             }
                             // We cannot call cancel_transfer_job/handle_job_status while holding
