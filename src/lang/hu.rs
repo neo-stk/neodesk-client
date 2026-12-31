@@ -1661,5 +1661,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-lead-managed", "Telepítés után ez a számítógép csatlakozik ide: {}. Ezután ez a kiszolgáló határozza meg itt a NeoDesk szabályait. Az Ön nélküli csatlakozáshoz, jelszó beállításához vagy feladatok futtatásához előbb egy rendszergazda jóváhagyása kell ezen a számítógépen. A NeoDesk a Windowsszal együtt indul."),
         ("nd-rcv-waits", "Ez a kiszolgáló határozza meg a NeoDesk szabályait ezen a számítógépen, de csak azután csatlakozhat Ön nélkül, állíthat be jelszót vagy futtathat feladatokat, hogy egy rendszergazda itt az Engedélyezés lehetőséget választotta."),
         ("nd-transfer-folder-changed", "A mappa tartalma megváltozott. Indítsa újra az átvitelt."),
+        ("block-input-needs-admin-tip", "Rendszergazdai jogosultság szükséges a távoli számítógépen."),
+        ("The remote computer refused to block input. It needs administrator rights there.", "A távoli számítógép elutasította a bevitel letiltását. Ehhez ott rendszergazdai jogosultság szükséges."),
+        ("The server doesn't know who is calling. Sign in to NeoDesk and try again.", "A kiszolgáló nem tudja, ki a hívó. Jelentkezzen be a NeoDeskbe, és próbálja újra."),
+        ("You may not connect to this computer. Ask your administrator.", "Ön nem csatlakozhat ehhez a számítógéphez. Kérdezze meg a rendszergazdáját."),
     ].iter().cloned().collect();
 }

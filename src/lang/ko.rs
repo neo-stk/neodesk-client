@@ -1661,5 +1661,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-lead-managed", "설치하면 이 컴퓨터가 {}에 가입합니다. 이후 그 서버가 여기에서 NeoDesk의 규칙을 정합니다. 사용자 없이 연결하거나 비밀번호를 설정하거나 작업을 실행하려면 먼저 이 컴퓨터에서 관리자가 허용해야 합니다. NeoDesk는 Windows와 함께 시작됩니다."),
         ("nd-rcv-waits", "이 서버는 이 컴퓨터에서 NeoDesk의 규칙을 정하지만, 관리자가 여기에서 허용을 선택한 후에만 사용자 없이 연결하거나 비밀번호를 설정하거나 작업을 실행할 수 있습니다."),
         ("nd-transfer-folder-changed", "폴더 내용이 변경되었습니다. 전송을 다시 시작하세요."),
+        ("block-input-needs-admin-tip", "원격 컴퓨터의 관리자 권한이 필요합니다."),
+        ("The remote computer refused to block input. It needs administrator rights there.", "원격 컴퓨터가 입력 차단을 거부했습니다. 해당 컴퓨터의 관리자 권한이 필요합니다."),
+        ("The server doesn't know who is calling. Sign in to NeoDesk and try again.", "서버에서 요청한 사람을 알 수 없습니다. NeoDesk에 로그인한 후 다시 시도하세요."),
+        ("You may not connect to this computer. Ask your administrator.", "이 컴퓨터에 연결할 권한이 없습니다. 관리자에게 문의하세요."),
     ].iter().cloned().collect();
 }

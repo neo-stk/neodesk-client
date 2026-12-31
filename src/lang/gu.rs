@@ -1661,5 +1661,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-lead-managed", "ઇન્સ્ટોલ કર્યા પછી, આ કમ્પ્યુટર {} માં જોડાય છે. પછી તે સર્વર અહીં NeoDesk ના નિયમો નક્કી કરે છે. તમારા વિના કનેક્ટ થવા, પાસવર્ડ સેટ કરવા કે કાર્યો ચલાવવા માટે પહેલાં આ કમ્પ્યુટર પર એડમિનિસ્ટ્રેટરની હા જોઈએ. NeoDesk Windows સાથે શરૂ થાય છે."),
         ("nd-rcv-waits", "આ સર્વર આ કમ્પ્યુટર પર NeoDesk ના નિયમો નક્કી કરે છે, પણ એડમિનિસ્ટ્રેટર અહીં \"મંજૂરી આપો\" પસંદ કરે પછી જ તે તમારા વિના કનેક્ટ થઈ શકે, પાસવર્ડ સેટ કરી શકે કે કાર્યો ચલાવી શકે."),
         ("nd-transfer-folder-changed", "ફોલ્ડરની સામગ્રી બદલાઈ ગઈ છે. ટ્રાન્સફર ફરીથી શરૂ કરો."),
+        ("block-input-needs-admin-tip", "રિમોટ કમ્પ્યુટર પર એડમિનિસ્ટ્રેટર અધિકારો જરૂરી છે."),
+        ("The remote computer refused to block input. It needs administrator rights there.", "રિમોટ કમ્પ્યુટરે ઇનપુટ બ્લોક કરવાની ના પાડી. તે માટે ત્યાં એડમિનિસ્ટ્રેટર અધિકારો જરૂરી છે."),
+        ("The server doesn't know who is calling. Sign in to NeoDesk and try again.", "સર્વરને ખબર નથી કે કોણ કૉલ કરી રહ્યું છે. NeoDesk માં સાઇન ઇન કરો અને ફરી પ્રયાસ કરો."),
+        ("You may not connect to this computer. Ask your administrator.", "તમને આ કમ્પ્યુટર સાથે કનેક્ટ થવાની મંજૂરી નથી. તમારા એડમિનિસ્ટ્રેટરને પૂછો."),
     ].iter().cloned().collect();
 }

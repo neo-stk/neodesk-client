@@ -1661,5 +1661,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("nd-install-lead-managed", "Instalatu ondoren, ordenagailu hau {} zerbitzarira batuko da. Zerbitzari horrek ezarriko ditu hemen NeoDesk-en arauak. Zu gabe konektatzeko, pasahitza jartzeko edo zereginak exekutatzeko, aurrena administratzaile baten baietza behar da ordenagailu honetan. NeoDesk Windows-ekin batera abiarazten da."),
         ("nd-rcv-waits", "Zerbitzari honek ezartzen ditu NeoDesk-en arauak ordenagailu honetan, baina administratzaile batek hemen Baimendu aukeratu ondoren bakarrik konektatu ahal izango da zu gabe, pasahitza jarri edo zereginak exekutatu."),
         ("nd-transfer-folder-changed", "Karpetaren edukia aldatu da. Hasi berriro transferentzia."),
+        ("block-input-needs-admin-tip", "Urruneko ordenagailuan administratzaile-baimenak behar dira."),
+        ("The remote computer refused to block input. It needs administrator rights there.", "Urruneko ordenagailuak uko egin dio sarrera blokeatzeari. Horretarako administratzaile-baimenak behar dira han."),
+        ("The server doesn't know who is calling. Sign in to NeoDesk and try again.", "Zerbitzariak ez daki nor ari den deitzen. Hasi saioa NeoDesk-en eta saiatu berriro."),
+        ("You may not connect to this computer. Ask your administrator.", "Ezin zara ordenagailu honetara konektatu. Galdetu zure administratzaileari."),
     ].iter().cloned().collect();
 }
