@@ -115,6 +115,16 @@ class ChatModel with ChangeNotifier {
   }
 
   void setOverlayState(BlockableOverlayState blockableOverlayState) {
+    if (!identical(_blockableOverlayState, blockableOverlayState)) {
+      // On a reconnect the remote page builds a fresh overlay host, so an
+      // open chat panel lived in the host now thrown away. Drop the stale
+      // entries, or the open flag keeps reading "open" while nothing is
+      // shown: the first click on Chat then only toggles it back to "closed"
+      // and the panel needs a second click. The messages and the unsent
+      // draft live elsewhere, so they survive and come back when it reopens.
+      chatIconOverlayEntry = null;
+      chatWindowOverlayEntry = null;
+    }
     _blockableOverlayState = blockableOverlayState;
 
     _blockableOverlayState.addMiddleBlockedListener((v) {
