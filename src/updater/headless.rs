@@ -746,8 +746,9 @@ fn unpack(place: &Place, package: &Path, release: &VerifiedRelease) -> ResultTyp
     // Windows' own PowerShell writes paths with a backslash
     let name = zip
         .file_names()
+        .flatten()
         .find(|name| name.replace('\\', "/") == wanted)
-        .map(str::to_owned)
+        .map(|name| name.into_owned())
         .with_context(|| format!("the package has no {wanted}"))?;
     let mut file = fs::File::create(place.new_bin())?;
     let size = std::io::copy(&mut zip.by_name(&name)?.take(UNPACKED_AT_MOST + 1), &mut file)?;
@@ -1216,7 +1217,7 @@ mod tests {
         let pack = |names: &[(&str, &str)]| {
             let mut zip = zip::ZipWriter::new(fs::File::create(&package).unwrap());
             for (name, content) in names {
-                zip.start_file(*name, zip::write::FileOptions::default()).unwrap();
+                zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
                 zip.write_all(content.as_bytes()).unwrap();
             }
             zip.finish().unwrap();

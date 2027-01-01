@@ -166,7 +166,7 @@ remote_printer = { path = "libs/remote_printer" }
 impersonate_system = { git = "https://github.com/rustdesk-org/impersonate-system" }
 tauri-winrt-notification = "0.1"
 # The updater of NeoDesk Headless reads its package with it
-zip = { version = "0.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2"
