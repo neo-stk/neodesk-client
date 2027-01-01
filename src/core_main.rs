@@ -1707,13 +1707,14 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut found = Vec::new();
         files(&root.join("res"), &mut found);
+        files(&root.join("packaging/headless/windows"), &mut found);
         files(&root.join("src/platform/privileges_scripts"), &mut found);
         let mut seen = Vec::new();
         for path in found {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            for call in ["/usr/bin/neodesk --", "ExeCommand=\"--", "\\\"$program\\\" --"] {
+            for call in ["/usr/bin/neodesk --", "ExeCommand=\"--", "\\\"$program\\\" --", "& $exe --"] {
                 for rest in text.split(call).skip(1) {
                     let name = rest.split(|c: char| !c.is_ascii_lowercase() && c != '-').next().unwrap_or_default();
                     let option = format!("--{name}");

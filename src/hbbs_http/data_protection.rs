@@ -424,8 +424,9 @@ pub fn load_queue() {
 /// protection rules is left behind (#1464). Best effort — a file that isn't
 /// there is fine. The cache is forgotten so a session process still running
 /// stops enforcing at once. Run by `--purge-data-protection` from each
-/// uninstaller (packaging scripts, the Windows uninstaller, the Mac uninstall
-/// helper, and `neodesk --uninstall`).
+/// uninstaller (packaging scripts, the exe's and the MSI's removal on Windows,
+/// Headless's install.ps1, the Mac uninstall helper, and `neodesk --uninstall`),
+/// once the service is stopped, which would fetch them again.
 pub fn purge() {
     let mut kept: Vec<std::path::PathBuf> = Vec::new();
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

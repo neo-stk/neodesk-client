@@ -72,6 +72,9 @@
 		<!-- The printers, drives, DNS servers, VPN connections and proxy the
 		     console set up, on removal only. -->
 		<CustomAction Id="RemoveFleetResources" ExeCommand="--remove-fleet-resources" Execute="deferred" Impersonate="no" Return="ignore" FileRef="App.exe" />
+		<!-- The Data protection rules the service keeps, with their folder and
+		     the events that wait, on removal only. -->
+		<CustomAction Id="PurgeDataProtection" ExeCommand="--purge-data-protection" Execute="deferred" Impersonate="no" Return="ignore" FileRef="App.exe" />
 		<!-- neodesk:// starts NeoDesk Desktop when it is installed, which hands the
 		     Companion's links on, else the Companion; the installed Companion
 		     records its exe for that. The marker font stays while either app is
@@ -151,11 +154,13 @@
 			<Custom Action="SettleLinks" Before="InstallFinalize" Condition="NOT (Installed AND REMOVE AND NOT UPGRADINGPRODUCTCODE)"/>
 			<Custom Action="SettleLinksLeaving" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"/>
 			<Custom Action="ReleaseUserUriSchemes" Before="RemoveFiles" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"/>
-			<!-- Both do their work themselves, as SYSTEM, once the service is
-			     gone: it would follow the rules again. It can't help here either,
-			     TerminateProcesses ends it before the first deferred action. -->
+			<!-- They do their work themselves, as SYSTEM, once the service is
+			     gone: it would follow the rules again, and fetch them. It can't
+			     help here either, TerminateProcesses ends it before the first
+			     deferred action. -->
 			<Custom Action="LiftResourceRules" After="TryStopDeleteService" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"/>
 			<Custom Action="RemoveFleetResources" After="LiftResourceRules" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"/>
+			<Custom Action="PurgeDataProtection" After="RemoveFleetResources" Condition="Installed AND REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"/>
 
 			<Custom Action="RemoveFirewallRules" Before="RemoveFiles"/>
 			<!-- The old MSI can re-add its rule during RemoveExistingProducts.
