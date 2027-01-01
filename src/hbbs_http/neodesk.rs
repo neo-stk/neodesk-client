@@ -2815,6 +2815,7 @@ mod tests {
 
     #[test]
     fn an_outcome_survives_the_ipc_round_trip() {
+        let _lock = crate::ipc::device_key_tests::lock();
         // The service stores an outcome; --enroll reads it back over the IPC.
         for outcome in [
             EnrollOutcome::Admitted,
