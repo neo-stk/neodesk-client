@@ -674,6 +674,7 @@ pub fn core_main() -> Option<CoreMainAction> {
             // (fleet/mod.rs remove_resources_command)
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             crate::fleet::remove_resources_command();
+            return None;
         } else if args[0] == "--purge-data-protection" {
             // The uninstaller removes the kept Data protection rules and the
             // event queue, from the admin-only place and the profile both
