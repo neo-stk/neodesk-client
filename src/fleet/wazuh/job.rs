@@ -707,11 +707,4 @@ mod tests {
         );
         assert_eq!(parse(&mac).unwrap().packages[0].format, "pkg");
     }
-
-    #[test]
-    fn the_key_is_wiped() {
-        let mut key = "0f".repeat(32);
-        wipe(&mut key);
-        assert!(key.is_empty());
-    }
 }

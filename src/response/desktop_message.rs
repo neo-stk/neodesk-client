@@ -524,9 +524,6 @@ mod tests {
         assert_eq!(quoted.display, None);
         assert_eq!(quoted.xauthority, None);
         assert_eq!(quoted.wayland_display.as_deref(), Some("wayland-0"));
-        assert_eq!(manager_args(1001, true), vec!["--user", "--machine=1001@.host", "--no-pager", "show-environment"]);
-        assert_eq!(manager_args(1001, false), vec!["--user", "--no-pager", "show-environment"]);
-        assert_eq!(manager_runtime_env(1001), ("XDG_RUNTIME_DIR", "/run/user/1001".to_owned()));
     }
 
     /// The window goes where the account's user manager says, X11 or

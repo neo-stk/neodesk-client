@@ -79,7 +79,6 @@ void main() {
         size: const Size(380, 600));
     final order = await tabOrder(tester);
     // ignore: avoid_print
-    print('cm tab order: $order');
     for (final want in [
       tr('nd-cm-perm-input'),
       tr('nd-cm-perm-files'),

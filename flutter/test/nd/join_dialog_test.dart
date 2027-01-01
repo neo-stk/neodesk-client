@@ -4,13 +4,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show globalKey;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/onboarding/joining_view.dart';
 import 'package:flutter_hbb/onboarding/onboarding_flow.dart';
 import 'package:flutter_hbb/onboarding/onboarding_service.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:get/get.dart';
 
 import 'fixtures.dart';
 import 'harness.dart';
@@ -48,22 +46,13 @@ class _CoreLikeService extends FakeOnboardingService {
 }
 
 Future<void> _openJoin(WidgetTester tester, OnboardingService svc) async {
-  useLanguage('en');
-  await loadNdFonts();
-  tester.view.physicalSize = mainSize;
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-  await tester.pumpWidget(GetMaterialApp(
-    navigatorKey: globalKey,
-    theme: NdTheme.theme(Brightness.light, desktop: true),
-    home: Scaffold(
-      body: Center(
+  await pumpApp(
+      tester,
+      Center(
         child: NdButton(
             label: 'Join a server',
             onPressed: () => showJoinServerDialog(svc, currentServer: '')),
-      ),
-    ),
-  ));
+      ));
   await tester.tap(find.text('Join a server'));
   await tester.pumpAndSettle();
   await tester.enterText(

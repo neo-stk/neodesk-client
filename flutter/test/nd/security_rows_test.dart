@@ -6,8 +6,6 @@
 // client core to build, so the first test reads its code, as
 // settings_search_test.dart does.
 
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
@@ -16,20 +14,13 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'harness.dart';
 
-String _securityPageCode() {
-  final s = File('lib/desktop/pages/desktop_setting_page.dart')
-      .readAsStringSync();
-  return s.substring(
-      s.indexOf('class _Safety extends'), s.indexOf('class _Network extends'));
-}
-
 /// [code] without its comments.
 String _withoutComments(String code) =>
     code.split('\n').map((l) => l.replaceFirst(RegExp(r'//.*$'), '')).join('\n');
 
 void main() {
   test('the Security page uses no control of the old design', () {
-    final code = _withoutComments(_securityPageCode());
+    final code = _withoutComments(securityPageCode());
     final old = RegExp(r'(?<![A-Za-z])(Checkbox|Radio|_Radio|ComboBox|'
         r'ElevatedButton|TextField|_SubButton|_SubLabeledWidget)\(');
     expect([for (final m in old.allMatches(code)) m[1]], isEmpty);

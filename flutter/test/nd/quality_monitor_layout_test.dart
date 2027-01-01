@@ -2,8 +2,6 @@
 // each label and value shows whole, on one line and at the text size of
 // the rest, from a wide desktop window down to a phone.
 
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_hbb/common/nd_format.dart';
@@ -23,15 +21,6 @@ QualityMonitorData _data() => QualityMonitorData()
   ..codecFormat = 'H265'
   ..chroma = '4:4:4';
 
-/// Every language of src/lang.
-List<String> _languages() => [
-      for (final f in Directory('../src/lang').listSync().whereType<File>())
-        if (f.path.endsWith('.rs'))
-          f.uri.pathSegments.last.replaceAll('.rs', ''),
-    ]
-      ..remove('template')
-      ..sort();
-
 /// Where the remote page puts it: 10 from the top right of the session.
 /// The key builds it anew in each language.
 Widget _session(String lang) => Stack(children: [
@@ -49,7 +38,7 @@ void main() {
     testWidgets('every label whole at ${size.width.toInt()} wide',
         (tester) async {
       final cut = <String>[];
-      for (final lang in _languages()) {
+      for (final lang in langCodes()) {
         // Flutter has no localizations for some (eo, kz); a system in
         // English shows those texts too.
         final system = Locale(lang);

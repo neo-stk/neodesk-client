@@ -9,6 +9,7 @@ import 'package:flutter_hbb/common/widgets/remote_keyboard.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../nd/harness.dart';
+import 'a11y_helpers.dart';
 
 class _Session {
   final screen = FocusNode(debugLabel: 'screen');
@@ -93,19 +94,6 @@ Future<void> _chord(WidgetTester tester,
   await tester.pump();
 }
 
-List<String> _announcements(WidgetTester tester) {
-  final said = <String>[];
-  tester.binding.defaultBinaryMessenger.setMockDecodedMessageHandler<dynamic>(
-      SystemChannels.accessibility, (dynamic msg) async {
-    final m = msg as Map;
-    if (m['type'] == 'announce') said.add('${(m['data'] as Map)['message']}');
-    return null;
-  });
-  addTearDown(() => tester.binding.defaultBinaryMessenger
-      .setMockDecodedMessageHandler<dynamic>(SystemChannels.accessibility, null));
-  return said;
-}
-
 void main() {
   tearDown(() => releaseChordUsesCommandForTest = null);
 
@@ -117,7 +105,7 @@ void main() {
       releaseChordUsesCommandForTest = false;
       final s = _Session();
       addTearDown(s.dispose);
-      final said = _announcements(tester);
+      final said = recordAnnouncements(tester);
       await pumpScreen(tester, s.build(raw: raw), size: const Size(600, 400));
       final platform = raw ? 'linux' : 'windows';
 
@@ -136,7 +124,7 @@ void main() {
       expect(s.screen.hasFocus, isFalse);
       expect(s.display.hasPrimaryFocus, isTrue,
           reason: 'focus moves to the first toolbar control');
-      expect(said.last,
+      expect(said.last.message,
           'Keyboard released. Press Ctrl+Alt+Shift+G to give it back to the '
           'other computer.');
 
@@ -148,7 +136,7 @@ void main() {
       // The same combination gives it back.
       await _chord(tester, platform: platform);
       expect(s.screen.hasPrimaryFocus, isTrue);
-      expect(said.last,
+      expect(said.last.message,
           'Keyboard goes to Workshop PC. Press Ctrl+Alt+Shift+G to get it '
           'back.');
     });
@@ -189,13 +177,13 @@ void main() {
     releaseChordUsesCommandForTest = true;
     final s = _Session();
     addTearDown(s.dispose);
-    final said = _announcements(tester);
+    final said = recordAnnouncements(tester);
     await pumpScreen(tester, s.build(), size: const Size(600, 400));
     await _chord(tester);
     expect(s.leftRemote, 0, reason: 'Ctrl is not the macOS chord');
     await _chord(tester, command: true);
     expect(s.leftRemote, 1);
-    expect(said.last, contains('Command+Option+Shift+G'));
+    expect(said.last.message, contains('Command+Option+Shift+G'));
   });
 
   testWidgets('a hidden toolbar comes back and gets focus', (tester) async {

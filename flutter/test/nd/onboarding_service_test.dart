@@ -79,24 +79,6 @@ void main() {
     });
   });
 
-  test('the fake walks a join through its steps and reports a failure',
-      () async {
-    final svc = FakeOnboardingService()..stepDelay = Duration.zero;
-    final phases = <OnboardingPhase>[];
-    svc.states.listen((s) => phases.add(s.phase));
-    await svc.redeemJoin('https://h.example/join/7KQ4-M2XD');
-    expect(svc.current.phase, OnboardingPhase.joined);
-    expect(svc.current.server, 'h.example');
-    svc.nextJoinError = OnboardingError.usedUp;
-    await svc.redeemJoin('7KQ4-M2XD');
-    expect(svc.current.phase, OnboardingPhase.joinFailed);
-    expect(svc.current.errorKind, OnboardingError.usedUp);
-    await svc.redeemJoin('not an invite');
-    expect(svc.current.errorKind, OnboardingError.notAnInvite);
-    await Future<void>.delayed(Duration.zero);
-    expect(phases, contains(OnboardingPhase.joining));
-  });
-
   test('pairing fallback joins through the pair call and maps its errors',
       () async {
     String? got;

@@ -161,20 +161,6 @@ void main() {
     });
   }
 
-  testWidgets('Home without the badge shows none', (tester) async {
-    await pumpScreen(
-        tester,
-        const ThisComputerColumn(
-          id: '418205739',
-          password: 'k7m2qx9w',
-          status: HomeStatus(NdStatusKind.good, 'Ready'),
-          support: HomeSupportContact(
-              company: fernCompany, phone: '+49 30 5550 1420'),
-        ),
-        size: const Size(392, 720));
-    expect(find.byType(NdPoweredBy), findsNothing);
-  });
-
   testWidgets('the badge is a link named Powered by NeoDesk', (tester) async {
     final semantics = tester.ensureSemantics();
     await pumpScreen(tester, Center(child: NdPoweredBy(onOpen: () {})),

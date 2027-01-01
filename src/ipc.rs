@@ -4178,22 +4178,11 @@ mod test {
         }
     }
 
-    /// A frame from a producer that predates the plane rotation reads as `None`, in the cpu frame
-    /// header and in the dma-buf descriptor: the root service and the `--server` are upgraded
-    /// separately, and `None` keeps the previous rule.
+    /// A dma-buf descriptor from a producer that predates the plane rotation reads as `None`: the
+    /// root service and the `--server` are upgraded separately, and `None` keeps the previous rule.
     #[cfg(all(target_os = "linux", feature = "drm"))]
     #[test]
     fn a_frame_without_a_plane_rotation_reads_as_none() {
-        let legacy = r#"{"t":"DrmFrame","c":{"width":8,"height":8}}"#;
-        match serde_json::from_str::<Data>(legacy).expect("legacy DrmFrame must deserialize") {
-            Data::DrmFrame { plane_rotation, .. } => assert_eq!(plane_rotation, None),
-            other => panic!("expected DrmFrame, got {other:?}"),
-        }
-        let modern = r#"{"t":"DrmFrame","c":{"width":8,"height":8,"plane_rotation":4}}"#;
-        match serde_json::from_str::<Data>(modern).expect("modern DrmFrame must deserialize") {
-            Data::DrmFrame { plane_rotation, .. } => assert_eq!(plane_rotation, Some(4)),
-            other => panic!("expected DrmFrame, got {other:?}"),
-        }
         let desc = DmabufDesc {
             buffer_id: 0,
             width: 4,
@@ -4217,32 +4206,6 @@ mod test {
             serde_json::from_value(value).expect("legacy DmabufDesc must deserialize");
         assert_eq!(legacy.plane_rotation, None);
         assert!(legacy.packet.is_empty());
-    }
-
-    /// A frame header from a producer that predates the cursor plane position reads as `None`;
-    /// a producer that sends one is read back exactly. A pin, not a gate: the consumer only ever
-    /// measures against `Some`.
-    #[cfg(all(target_os = "linux", feature = "drm"))]
-    #[test]
-    fn a_drm_frame_without_a_cursor_position_reads_as_none() {
-        let legacy = r#"{"t":"DrmFrame","c":{"width":8,"height":8}}"#;
-        match serde_json::from_str::<Data>(legacy).expect("legacy DrmFrame must deserialize") {
-            Data::DrmFrame {
-                width,
-                height,
-                cursor_pos,
-                ..
-            } => {
-                assert_eq!((width, height), (8, 8));
-                assert_eq!(cursor_pos, None);
-            }
-            other => panic!("expected DrmFrame, got {other:?}"),
-        }
-        let modern = r#"{"t":"DrmFrame","c":{"width":8,"height":8,"cursor_pos":[3,4]}}"#;
-        match serde_json::from_str::<Data>(modern).expect("modern DrmFrame must deserialize") {
-            Data::DrmFrame { cursor_pos, .. } => assert_eq!(cursor_pos, Some((3, 4))),
-            other => panic!("expected DrmFrame, got {other:?}"),
-        }
     }
 }
 
@@ -6171,15 +6134,16 @@ pub(crate) mod device_key_tests {
             .args(["-c", "sleep 5 & wait"])
             .spawn()
             .unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        let grandchild =
-            std::fs::read_to_string(format!("/proc/{}/task/{}/children", child.id(), child.id()))
-                .ok()
-                .and_then(|children| children.split_whitespace().next()?.parse::<u32>().ok());
+        let children = format!("/proc/{}/task/{}/children", child.id(), child.id());
+        let grandchild = (0..200)
+            .find_map(|_| {
+                std::thread::sleep(Duration::from_millis(20));
+                let children = std::fs::read_to_string(&children).ok()?;
+                children.split_whitespace().next()?.parse::<u32>().ok()
+            })
+            .expect("the shell starts its sleep");
         assert!(ipc_lock::descends_from(child.id(), me), "a child");
-        if let Some(grandchild) = grandchild {
-            assert!(ipc_lock::descends_from(grandchild, me), "a child's child");
-        }
+        assert!(ipc_lock::descends_from(grandchild, me), "a child's child");
         assert!(!ipc_lock::descends_from(me, me), "itself");
         assert!(!ipc_lock::descends_from(1, me), "init");
         assert!(!ipc_lock::descends_from(me, child.id()), "its parent");

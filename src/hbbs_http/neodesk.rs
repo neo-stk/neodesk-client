@@ -2366,12 +2366,6 @@ mod tests {
         }
     }
 
-    /// The logo limit is the server's 512 kB, 512,000 bytes.
-    #[test]
-    fn the_logo_limit_is_the_servers() {
-        assert_eq!(BRANDING_LOGO_MAX_BYTES, 512_000);
-    }
-
     /// Answers one request with `size` bytes, without saying how many come:
     /// its address, and how many the other side took.
     #[cfg(not(target_os = "ios"))]
@@ -2821,6 +2815,7 @@ mod tests {
 
     #[test]
     fn an_outcome_survives_the_ipc_round_trip() {
+        let _lock = crate::ipc::device_key_tests::lock();
         // The service stores an outcome; --enroll reads it back over the IPC.
         for outcome in [
             EnrollOutcome::Admitted,

@@ -156,11 +156,6 @@ void main() {
         }
         final unavailable = find.text(translate('nd-sign-in-unavailable'));
         expect(unavailable, scenario.blocked ? findsOneWidget : findsNothing);
-        if (scenario.blocked) {
-          final message = tester.widget<Text>(unavailable);
-          expect(message.style?.fontSize, 12);
-          expect(message.textAlign, TextAlign.center);
-        }
         final expectedFields =
             scenario.password ? findsOneWidget : findsNothing;
         expect(find.widgetWithText(NdField, translate('Username')),

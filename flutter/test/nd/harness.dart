@@ -123,6 +123,32 @@ final _tables = <String, Map<String, String>>{};
 Map<String, String> langTable(String code) =>
     _tables.putIfAbsent(code, () => _readLang(code));
 
+/// The language files of src/lang by code, sorted, without the template.
+List<String> langCodes() => [
+      for (final f in Directory('../src/lang').listSync())
+        if (f.path.endsWith('.rs') && !f.path.endsWith('template.rs'))
+          f.uri.pathSegments.last.replaceAll('.rs', '')
+    ]..sort();
+
+/// The languages the app offers, code to name, from LANGS of src/lang.rs.
+Map<String, String> clientLangs() {
+  final src = File('../src/lang.rs').readAsStringSync();
+  final block = src.substring(src.indexOf('pub const LANGS'));
+  return {
+    for (final m in RegExp(r'\("([a-z-]+)", "([^"]+)"\)')
+        .allMatches(block.substring(0, block.indexOf('];'))))
+      m[1]!: m[2]!,
+  };
+}
+
+/// The code of the settings' Security page.
+String securityPageCode() {
+  final s = File('lib/desktop/pages/desktop_setting_page.dart')
+      .readAsStringSync();
+  return s.substring(
+      s.indexOf('class _Safety extends'), s.indexOf('class _Network extends'));
+}
+
 /// The languages the screens are checked in: English, German, two with
 /// long words and two written right to left.
 const checkedLanguages = ['en', 'de', 'fi', 'hu', 'ar', 'he'];

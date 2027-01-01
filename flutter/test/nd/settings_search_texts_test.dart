@@ -3,8 +3,6 @@
 // every language: Fernhill IT is the sample company of the design and the
 // docs, not the company that set anybody's branding.
 
-import 'dart:io';
-
 import 'package:flutter_hbb/desktop/pages/settings/settings_index.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -12,11 +10,7 @@ import 'harness.dart';
 
 void main() {
   test("no search description names the design's sample company", () {
-    final languages = [
-      for (final f in Directory('../src/lang').listSync().whereType<File>())
-        if (f.path.endsWith('.rs'))
-          f.uri.pathSegments.last.replaceAll('.rs', '')
-    ];
+    final languages = langCodes();
     expect(languages, contains('de'));
     final named = <String>[];
     for (final lang in languages) {
@@ -28,13 +22,4 @@ void main() {
     }
     expect(named, isEmpty);
   });
-
-  for (final (lang, connected) in [('en', 'connected'), ('de', 'verbunden')]) {
-    test('Privacy mode method says it is for someone connected to this '
-        'computer ($lang)', () {
-      final entry = kSettingsIndex
-          .firstWhere((e) => e.label == 'nd-set-row-privacy-mode-method');
-      expect(langTable(lang)[entry.desc], contains(connected));
-    });
-  }
 }

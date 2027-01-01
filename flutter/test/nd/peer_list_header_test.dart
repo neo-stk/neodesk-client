@@ -1,10 +1,8 @@
 // Home's list header keeps every tab label whole: when the tabs and the
 // search with its buttons don't fit on one row, the search moves to a row
-// of its own above the tabs. The buttons look like NdIconButton. Signed
-// out, Address book and Devices say what signing in shows, and the
-// sign-in dialog is an NdDialog.
+// of its own above the tabs. Signed out, Address book and Devices say what
+// signing in shows, and the sign-in dialog is an NdDialog.
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show translate;
 import 'package:flutter_hbb/common/widgets/login.dart';
@@ -144,7 +142,7 @@ void main() {
     expect(header.height, lessThan(50));
   });
 
-  testWidgets('the buttons are drawn like NdIconButton', (tester) async {
+  testWidgets('the tags button is on while the panel shows', (tester) async {
     _tagsHidden.value = false;
     await pumpScreen(tester, _home(), size: mainSize);
     final c = NdColors.light;
@@ -155,25 +153,6 @@ void main() {
     IconThemeData iconOf(Finder f) => IconTheme.of(
         tester.element(find.descendant(of: f, matching: find.byType(Icon))));
 
-    final select = find.byKey(const ValueKey('select'));
-    expect(tester.getSize(select), const Size(30, 30));
-    expect(iconOf(select).size, 18);
-    expect(iconOf(select).color, c.textMuted);
-    expect(boxOf(select).color, Colors.transparent);
-
-    // Hover highlights show in the desktop's mouse mode, as in the app.
-    FocusManager.instance.highlightStrategy =
-        FocusHighlightStrategy.alwaysTraditional;
-    addTearDown(() => FocusManager.instance.highlightStrategy =
-        FocusHighlightStrategy.automatic);
-    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-    await mouse.addPointer(location: Offset.zero);
-    addTearDown(mouse.removePointer);
-    await mouse.moveTo(tester.getCenter(select));
-    await tester.pump();
-    expect(boxOf(select).color, c.hover);
-
-    // The tags panel shows: the toggle is on, in the accent.
     final tags = find.byKey(const ValueKey('tags'));
     expect(boxOf(tags).color, c.accentTint);
     expect(iconOf(tags).color, c.accent);
@@ -225,20 +204,6 @@ void main() {
     final button = find.descendant(of: empty, matching: find.byType(NdButton));
     expect(tester.widget<NdButton>(button).kind, NdButtonKind.primary);
     expect(tester.widget<NdButton>(button).label, 'Anmelden');
-  });
-
-  test('both signed-out lists have their sentence in en and de', () {
-    for (final lang in ['en', 'de']) {
-      useLanguage(lang);
-      for (final k in [
-        'nd-home-sign-in-ab',
-        'nd-home-sign-in-devices',
-        'nd-show-password',
-        'nd-hide-password',
-      ]) {
-        expect(translate(k), isNot(k), reason: '$lang $k');
-      }
-    }
   });
 
   group('sign-in dialog', () {

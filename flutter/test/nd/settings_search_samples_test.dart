@@ -4,8 +4,6 @@
 // when to change it now, in every language, and the recordings folder shows
 // the folder this computer saves to.
 
-import 'dart:io';
-
 import 'package:flutter_hbb/common.dart' show translate;
 import 'package:flutter_hbb/desktop/pages/settings/settings_index.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,17 +13,10 @@ import 'harness.dart';
 SettingsIndexEntry _entry(String label) =>
     kSettingsIndex.firstWhere((e) => e.label == label);
 
-/// The language codes of src/lang, without the template.
-List<String> _languages() => [
-      for (final f in Directory('../src/lang').listSync())
-        if (f.path.endsWith('.rs') && !f.path.endsWith('template.rs'))
-          f.uri.pathSegments.last.replaceAll('.rs', '')
-    ];
-
 void main() {
   test('Change ID names no example ID in any language', () {
     final e = _entry('Change ID');
-    for (final lang in _languages()) {
+    for (final lang in langCodes()) {
       useLanguage(lang);
       final text = settingsEntryText(e,
           permanentPasswordSet: false, translate: translate);

@@ -3,21 +3,17 @@ import 'package:flutter_hbb/common/theme/nd_theme.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
-import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class _KeyboardBinding extends Fake implements RustdeskImpl {
+import 'fake_core.dart';
+
+class _KeyboardBinding extends FakeCore {
   final writtenModes = <String>[];
   String? savedMode = kKeyLegacyMode;
   String supportedSources = "";
   String inputSource = 'Input source 2';
-
-  @override
-  String translate(
-          {required String name, required String locale, dynamic hint}) =>
-      name;
 
   @override
   String mainGetInputSource({dynamic hint}) => inputSource;
@@ -34,21 +30,6 @@ class _KeyboardBinding extends Fake implements RustdeskImpl {
 
   @override
   bool mainIsOptionFixed({required String key, dynamic hint}) => false;
-
-  @override
-  String mainGetLocalOption({required String key, dynamic hint}) => '';
-
-  @override
-  String getLocalFlutterOption({required String k, dynamic hint}) => '';
-
-  @override
-  bool isDisableAb({dynamic hint}) => false;
-
-  @override
-  bool isDisableAccount({dynamic hint}) => false;
-
-  @override
-  bool isDisableGroupPanel({dynamic hint}) => false;
 
   @override
   Future<String?> sessionGetKeyboardMode(

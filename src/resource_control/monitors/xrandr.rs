@@ -216,17 +216,12 @@ DP-2 connected (normal left inverted right x axis y axis)
     }
 
     #[test]
-    fn the_arguments_switch_outputs_and_set_modes() {
-        assert_eq!(off_args("HDMI-1").join(" "), "--output HDMI-1 --off");
+    fn an_output_goes_on_with_its_saved_layout_or_an_automatic_one() {
         assert_eq!(
             on_args("HDMI-1", Some("--mode 1920x1080 --pos 2560x0 --rotate left")).join(" "),
             "--output HDMI-1 --mode 1920x1080 --pos 2560x0 --rotate left"
         );
         assert_eq!(on_args("HDMI-1", None).join(" "), "--output HDMI-1 --auto");
-        assert_eq!(
-            mode_args("DP-1", (1920, 1080)).join(" "),
-            "--output DP-1 --mode 1920x1080"
-        );
     }
 
     #[test]

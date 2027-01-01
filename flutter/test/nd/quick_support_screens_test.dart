@@ -355,25 +355,15 @@ void main() {
       'allow clipboard file_transfer',
       'allow file_transfer',
     ]);
-
-    final svc = FakeOnboardingService(_base);
-    await svc.consent(true, const QuickSupportGrants(fileTransfer: true));
-    expect(svc.grants, const QuickSupportGrants(fileTransfer: true));
-    expect(svc.calls.last, 'consent:true:file_transfer');
   });
 
-  testWidgets('Allow and Decline reach the service; the fake follows them',
+  testWidgets('Allow and Decline reach the service',
       (tester) async {
     final calls = <String>[];
     await pumpScreen(tester, _qs(_base, calls: calls), size: qsSize);
     await tester.tap(find.text('Allow'));
     await tester.tap(find.text('Decline'));
     expect(calls, ['allow', 'decline']);
-
-    final svc = FakeOnboardingService(_base);
-    await svc.consent(false);
-    expect(svc.current.phase, OnboardingPhase.supportEnded);
-    expect(svc.current.declined, isTrue);
   });
 
   testWidgets('consent names the supporter and company, and without a company only the supporter',

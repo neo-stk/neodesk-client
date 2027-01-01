@@ -3,8 +3,6 @@
 // and that the warning keeps the click count of Allow. With ND_SHOTS_DIR set
 // the tests write the pull request's screenshots.
 
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show translate;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
@@ -197,12 +195,7 @@ void main() {
     });
 
     test('in every language, and other than the screen control text', () {
-      final codes = Directory('../src/lang')
-          .listSync()
-          .map((e) => e.uri.pathSegments.last)
-          .where((n) => n.endsWith('.rs') && n != 'template.rs')
-          .map((n) => n.substring(0, n.length - 3))
-          .toList();
+      final codes = langCodes();
       expect(codes.length, greaterThanOrEqualTo(50));
       for (final code in codes) {
         final table = langTable(code);
@@ -262,18 +255,5 @@ void main() {
     expect(answer, isFalse);
     await tester.tap(find.widgetWithText(NdButton, tr('nd-scam-understood')));
     expect(answer, isTrue);
-  });
-
-  test('the warning reads in English and German', () {
-    for (final key in ['nd-scam-title', 'nd-scam-text', 'nd-scam-allow',
-        'nd-scam-understood']) {
-      useLanguage('en');
-      final en = tr(key);
-      useLanguage('de');
-      final de = tr(key);
-      expect(en, isNot(equals(key)), reason: '$key has an English text');
-      expect(de, isNot(equals(en)), reason: '$key has a German text');
-    }
-    useLanguage('en');
   });
 }

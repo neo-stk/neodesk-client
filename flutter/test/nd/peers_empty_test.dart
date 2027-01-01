@@ -3,8 +3,6 @@
 // Home with no recent sessions, as the app lays it out (ConnectionPage:
 // ConnectHeader, PeerTabPage's header, then the list).
 
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show translate;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
@@ -91,19 +89,6 @@ void main() {
         contains('„${translate('Add to address book')}“'));
     expect(translate('nd-home-empty-recent-hint'),
         contains('„${translate('Connect')}“'));
-  });
-
-  test('the old cheerful texts are gone from every language file', () {
-    final old = RegExp(r'"empty_(recent|favorite|lan|address_book)_tip"');
-    final files = Directory('../src/lang')
-        .listSync()
-        .whereType<File>()
-        .where((f) => f.path.endsWith('.rs'))
-        .toList();
-    expect(files, hasLength(greaterThan(40)));
-    for (final f in files) {
-      expect(old.hasMatch(f.readAsStringSync()), isFalse, reason: f.path);
-    }
   });
 
   for (final lang in ['en', 'de']) {

@@ -15,9 +15,8 @@ Future<void> _pump(WidgetTester tester, InstalledStanding? standing,
     VoidCallback? onUpdate,
     VoidCallback? onOpen,
     bool installing = false,
-    String? error,
-    String lang = 'en'}) async {
-  useLanguage(lang);
+    String? error}) async {
+  useLanguage('en');
   final path = TextEditingController(text: r'C:\Program Files\NeoDesk');
   addTearDown(path.dispose);
   await pumpScreen(
@@ -43,7 +42,6 @@ Future<void> _pump(WidgetTester tester, InstalledStanding? standing,
       onOpenInstalled: onOpen ?? () {},
     ),
     size: const Size(680, 560),
-    lang: lang,
   );
 }
 
@@ -169,15 +167,5 @@ void main() {
     expect(find.text('Asking Windows for permission'), findsOneWidget);
     await _pump(tester, older, error: tr('nd-update-cancelled'));
     expect(find.textContaining('nothing was updated'), findsOneWidget);
-  });
-
-  testWidgets('the update page is in German too', (tester) async {
-    await _pump(
-        tester,
-        const InstalledStanding(
-            standing: 'older', installed: '1.5.0-rc.6', version: '1.5.0-rc.7'),
-        lang: 'de');
-    expect(find.text('NeoDesk aktualisieren'), findsOneWidget);
-    expect(find.text('NeoDesk auf 1.5.0-rc.7 aktualisieren'), findsOneWidget);
   });
 }

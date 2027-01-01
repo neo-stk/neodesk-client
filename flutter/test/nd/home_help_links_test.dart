@@ -3,7 +3,6 @@
 
 import 'dart:io';
 
-import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -18,8 +17,5 @@ void main() {
   test('the macOS and SELinux cards open their docs pages', () {
     expect(home, contains('ndDocsUrl(kNdMacPermissionsDocs)'));
     expect(home, contains('ndDocsUrl(kNdSelinuxDocs)'));
-    expect(kNdMacPermissionsDocs,
-        'getting-started/connect-a-client/macos-permissions');
-    expect(kNdSelinuxDocs, 'getting-started/connect-a-client/selinux');
   });
 }

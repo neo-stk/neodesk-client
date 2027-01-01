@@ -723,15 +723,11 @@ class FakeOnboardingService extends OnboardingService {
         clearError: true));
   }
 
-  /// The grants of the last Allow.
-  QuickSupportGrants? grants;
-
   @override
   Future<void> consent(bool allow,
       [QuickSupportGrants grants = const QuickSupportGrants()]) async {
     final names = grants.names;
     calls.add('consent:$allow${names.isEmpty ? '' : ':${names.join(',')}'}');
-    if (allow) this.grants = grants;
     emit(_state.copyWith(
         phase: allow
             ? OnboardingPhase.supportWaiting

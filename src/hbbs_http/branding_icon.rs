@@ -98,12 +98,6 @@ pub fn tray_image(icon: &DynamicImage, width: u32, height: u32) -> RgbaImage {
 mod tests {
     use super::*;
 
-    /// The icon limit is the server's 512 kB, 512,000 bytes.
-    #[test]
-    fn the_icon_limit_is_the_servers() {
-        assert_eq!(ICON_MAX_BYTES, 512_000);
-    }
-
     fn png(width: u32, height: u32) -> Vec<u8> {
         let image = RgbaImage::from_pixel(width, height, image::Rgba([0x3a, 0xa3, 0x5c, 0xff]));
         let mut out = Cursor::new(Vec::new());

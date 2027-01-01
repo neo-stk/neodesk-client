@@ -12,13 +12,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'harness.dart';
 
-String _securityPageCode() {
-  final s = File('lib/desktop/pages/desktop_setting_page.dart')
-      .readAsStringSync();
-  return s.substring(
-      s.indexOf('class _Safety extends'), s.indexOf('class _Network extends'));
-}
-
 /// The code of the Advanced page: the parts of _General it shows, the
 /// session defaults (with rows from otherDefaultSettings),
 /// printing, branding and the Wayland card.
@@ -73,7 +66,7 @@ Set<String> _literals(String code) {
 
 void main() {
   privacyModeMethodTests();
-  final code = _securityPageCode();
+  final code = securityPageCode();
   final security = kSettingsIndex.where((e) => e.group == 'security').toList();
 
   test('search names only what the Security page shows', () {
@@ -150,7 +143,7 @@ void privacyModeMethodTests() {
   const method = 'nd-set-row-privacy-mode-method';
 
   test('Privacy mode method follows Black out your screen on Security', () {
-    final code = _securityPageCode();
+    final code = securityPageCode();
     final perms = code.substring(code.indexOf("'Enable privacy mode'"),
         code.indexOf("'Enable remote configuration modification'"));
     expect(perms, contains('privacyModeMethod('));

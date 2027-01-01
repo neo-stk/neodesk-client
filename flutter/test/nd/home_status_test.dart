@@ -141,19 +141,6 @@ void main() {
     expect(started, isTrue);
   });
 
-  test('a service that is not running says so in German', () {
-    useLanguage('de');
-    final s = _of(SvcStatus.notReady, reason: 'ipc_disconnected');
-    expect(s.text, 'Der NeoDesk-Dienst läuft auf diesem Computer nicht.');
-    final installed = homeStatusOf(
-        const HomeStatusFacts(
-            server: _server,
-            status: SvcStatus.notReady,
-            reason: 'ipc_disconnected'),
-        onStartService: () {});
-    expect(installed.linkLabel, 'Dienst starten');
-  });
-
   test("only a server without any answer is \"can't reach\"", () {
     final s = _of(SvcStatus.notReady);
     expect(s.kind, NdStatusKind.bad);

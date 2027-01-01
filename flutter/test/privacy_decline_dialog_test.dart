@@ -2,34 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/theme/nd_theme.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
-import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class _Binding extends Fake implements RustdeskImpl {
-  @override
-  String translate(
-          {required String name, required String locale, dynamic hint}) =>
-      name;
-
-  @override
-  String mainGetLocalOption({required String key, dynamic hint}) => '';
-
-  @override
-  String getLocalFlutterOption({required String k, dynamic hint}) => '';
-
-  @override
-  bool isDisableAb({dynamic hint}) => false;
-
-  @override
-  bool isDisableAccount({dynamic hint}) => false;
-
-  @override
-  bool isDisableGroupPanel({dynamic hint}) => false;
-}
+import 'fake_core.dart';
 
 void main() {
-  final binding = _Binding();
+  final binding = FakeCore();
   setUpAll(() async {
     isTest = true;
     platformFFI.setBindingForTesting(binding);

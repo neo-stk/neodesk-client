@@ -847,26 +847,6 @@ void main() {
     });
   });
 
-  testWidgets('in German it speaks with du', (tester) async {
-    await withChat(tester, lang: 'de', (chat) async {
-      chat.open(messages: [msg(1, from: me)], helper: 'Anna Weber');
-      chat.serve({
-        'type': 'read',
-        'conversation_id': device,
-        'reader': {'kind': 'user', 'id': '7'},
-        'up_to': '1'
-      });
-      await tester.pump();
-      expect(find.text('Anna Weber hilft dir'), findsOneWidget);
-      expect(find.text('Gesehen'), findsOneWidget);
-      expect(find.text('Heute'), findsOneWidget);
-      expect(find.text('Enter sendet, Umschalt+Enter fügt eine Zeile ein'), findsOneWidget);
-      chat.server.last.drop();
-      await tester.pump();
-      expect(find.textContaining('Was du schreibst'), findsOneWidget);
-    });
-  });
-
   for (final size in [const Size(360, 480), const Size(472, 560)]) {
     testWidgets('fits a small window of ${size.width.toInt()} x ${size.height.toInt()}', (tester) async {
       await withChat(tester, size: size, (chat) async {

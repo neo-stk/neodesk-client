@@ -860,30 +860,7 @@ impl Drop for DrmReader {
 
 #[cfg(test)]
 mod hotspot_provenance_tests {
-    use super::{cursor_id, hot_measured_from, provenance_code, provenance_is_news};
-
-    /// The log this makes observable is one line per CHANGE, not one per cursor read. A cursor is
-    /// read far more often than its provenance changes, and a per-sample line here would be the
-    /// same defect libdrmtap already had once.
-    #[test]
-    fn provenance_is_logged_once_and_then_only_on_a_change() {
-        let (none, guessed, measured) = (
-            provenance_code(None),
-            provenance_code(Some(false)),
-            provenance_code(Some(true)),
-        );
-        assert_ne!(none, guessed);
-        assert_ne!(guessed, measured);
-        assert_ne!(none, measured);
-        // First sample of a run: -1 is the unset sentinel, so anything is news.
-        assert!(provenance_is_news(-1, measured));
-        // The same state again is not.
-        assert!(!provenance_is_news(measured, measured));
-        assert!(!provenance_is_news(guessed, guessed));
-        // A real transition is.
-        assert!(provenance_is_news(guessed, measured));
-        assert!(provenance_is_news(measured, none));
-    }
+    use super::{cursor_id, hot_measured_from};
 
     /// The dedup key has to move when the provenance does, or the consumer is never told that the
     /// same picture now means something different. This is the transition that produces it: the

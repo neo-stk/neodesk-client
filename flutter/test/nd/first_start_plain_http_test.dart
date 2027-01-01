@@ -4,28 +4,18 @@
 // Join a server dialog and the installer show.
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show globalKey, translate;
+import 'package:flutter_hbb/common.dart' show translate;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/onboarding/first_start_view.dart';
 import 'package:flutter_hbb/onboarding/onboarding_service.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:get/get.dart';
 
 import 'fixtures.dart';
 import 'harness.dart';
 
 Future<FakeOnboardingService> _firstStart(WidgetTester tester) async {
-  useLanguage('en');
-  await loadNdFonts();
-  tester.view.physicalSize = mainSize;
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
   final svc = FakeOnboardingService();
-  await tester.pumpWidget(GetMaterialApp(
-    navigatorKey: globalKey,
-    theme: NdTheme.theme(Brightness.light, desktop: true),
-    home: Scaffold(body: FirstStartView(service: svc, onSetUpByHand: () {})),
-  ));
+  await pumpApp(tester, FirstStartView(service: svc, onSetUpByHand: () {}));
   await tester.pumpAndSettle();
   return svc;
 }

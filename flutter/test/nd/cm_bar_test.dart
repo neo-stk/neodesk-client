@@ -35,7 +35,7 @@ import 'package:flutter_hbb/models/server_model.dart'
 import 'package:flutter_test/flutter_test.dart';
 
 import '../a11y/a11y_helpers.dart' show recordAnnouncements;
-import 'fixtures.dart' show fernAccent;
+import 'fixtures.dart' show cmPerms, fernAccent;
 import 'harness.dart';
 
 /// The bar's and the card's window sizes.
@@ -74,16 +74,8 @@ final _olga = _client(1, 'Olga Operator', 'neodesk-web-k2j4h8',
 /// vouched click).
 final _mara = _client(1, 'Mara Jensen', 'neodesk-web-mwwuezpy', vouched: true);
 
-List<CmPermission> _perms() => [
-      CmPermission(
-          label: tr('nd-cm-perm-input'), value: true, onChanged: (_) {}),
-      CmPermission(
-          label: tr('nd-cm-perm-clipboard'), value: false, onChanged: (_) {}),
-      CmPermission(
-          label: tr('nd-cm-perm-files'), value: false, onChanged: (_) {}),
-      CmPermission(
-          label: tr('nd-cm-perm-sound'), value: true, onChanged: (_) {}),
-    ];
+List<CmPermission> _perms() => cmPerms(
+    ['input', 'clipboard', 'files', 'sound'], off: ['clipboard', 'files']);
 
 /// The bar as the page builds it for [clients].
 Widget _bar(List<Client> clients, VoidCallback expand,
