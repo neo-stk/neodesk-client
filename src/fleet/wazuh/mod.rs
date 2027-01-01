@@ -49,10 +49,6 @@ pub const NOTICE_OPTION: &str = "nd-wazuh-notice";
 const TAKEN_OVER: &str = "taken-over";
 const TAKEN_AWAY: &str = "removed";
 
-/// Whether the job runs on Windows (as the SYSTEM service). Proven
-/// against a manager by the harness part win-wazuh (W70).
-const ON_WINDOWS: bool = true;
-
 /// How long ensure waits for the agent to connect.
 const CONNECT_WAIT: Duration = Duration::from_secs(90);
 /// What a job keeps of its time for the report at its end.
@@ -62,7 +58,7 @@ const STATE_FILE: &str = "managed.json";
 
 /// Whether the job runs on `os` at all.
 pub fn runs_on(os: &str) -> bool {
-    matches!(os, "linux" | "macos") || (ON_WINDOWS && os == "windows")
+    matches!(os, "linux" | "macos" | "windows")
 }
 
 /// Whether a client on `os` with these rights lists the capabilities: a
@@ -176,12 +172,7 @@ impl Managed {
             },
             servers: servers_from(v.get("servers")?)?,
         };
-        let token = |t: &str| {
-            (1..=64).contains(&t.len())
-                && t.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        };
-        (token(&m.connection)
+        (job::is_token(&m.connection)
             && text::check_address(&m.manager_address).is_ok()
             && m.manager_port > 0
             && text::is_agent_id(&m.agent_id)
@@ -566,7 +557,7 @@ fn ensure(
     changes: &mut Changes,
     store: &dyn StateStore,
 ) -> Outcome {
-    let outcome = ensure_steps(job, job_deadline, changes, store);
+    let outcome = ensure_at(&agent::paths(), job, job_deadline, changes, store);
     if outcome.0 != "ok" {
         forget_unfinished(store);
     }
@@ -611,15 +602,6 @@ fn policy_path(paths: &agent::Paths, policy: Option<&job::Policy>) -> Option<Str
             .to_string_lossy()
             .to_string()
     })
-}
-
-fn ensure_steps(
-    job: &Job,
-    job_deadline: Deadline,
-    changes: &mut Changes,
-    store: &dyn StateStore,
-) -> Outcome {
-    ensure_at(&agent::paths(), job, job_deadline, changes, store)
 }
 
 fn ensure_at(
@@ -933,7 +915,6 @@ fn fetch_and_install(
 fn rights_right(
     agent: &Agent,
     staging: &agent::Staging,
-    keys_too: bool,
     changes: &mut Changes,
 ) -> Result<(), Outcome> {
     if let Ok(Some((conf, id))) = agent.conf_read() {
@@ -943,20 +924,18 @@ fn rights_right(
             Err(err) => return Err(folder_failed(&err, "ossec.conf")),
         }
     }
-    if keys_too {
-        match agent.keys_read() {
-            Ok(Some((mut bytes, id))) => {
-                let written = agent.write_keys(staging, &bytes, Some(id));
-                bytes.iter_mut().for_each(|b| *b = 0);
-                match written {
-                    Ok(Some(_)) => changes.add("keys"),
-                    Ok(None) => {}
-                    Err(err) => return Err(folder_failed(&err, "client.keys")),
-                }
+    match agent.keys_read() {
+        Ok(Some((mut bytes, id))) => {
+            let written = agent.write_keys(staging, &bytes, Some(id));
+            bytes.iter_mut().for_each(|b| *b = 0);
+            match written {
+                Ok(Some(_)) => changes.add("keys"),
+                Ok(None) => {}
+                Err(err) => return Err(folder_failed(&err, "client.keys")),
             }
-            Ok(None) => {}
-            Err(err) => return Err(folder_failed(&err, "client.keys")),
         }
+        Ok(None) => {}
+        Err(err) => return Err(folder_failed(&err, "client.keys")),
     }
     Ok(())
 }
@@ -1172,7 +1151,7 @@ fn manage_at(
         Err(outcome) => return outcome,
     };
     // An adopted agent's key keeps its content, and gets NeoDesk's rights
-    if let Err(outcome) = rights_right(&agent, &staging, true, changes) {
+    if let Err(outcome) = rights_right(&agent, &staging, changes) {
         return fail_after_writes(undo, &agent, &staging, outcome, changes, job_deadline);
     }
     let next = Managed {
@@ -1675,7 +1654,7 @@ fn upgrade_at(
         Ok(staging) => staging,
         Err(err) => return folder_failed(&err, "the staging folder in the agent's folder"),
     };
-    if let Err(outcome) = rights_right(&agent, &staging, true, changes) {
+    if let Err(outcome) = rights_right(&agent, &staging, changes) {
         return outcome;
     }
     if let Err((status, code, why)) =
@@ -3321,7 +3300,7 @@ mod tests {
         let agent = Agent::open(&paths).unwrap().unwrap();
         let staging = agent.staging().unwrap();
         let mut changes = Changes::default();
-        rights_right(&agent, &staging, true, &mut changes).unwrap();
+        rights_right(&agent, &staging, &mut changes).unwrap();
         assert_eq!(changes.0, ["config", "keys"]);
         assert_eq!(
             (read(&paths, "ossec.conf"), read(&paths, "client.keys")),
@@ -3335,7 +3314,7 @@ mod tests {
         };
         assert_eq!((mode("ossec.conf"), mode("client.keys")), (0o660, 0o640));
         let mut again = Changes::default();
-        rights_right(&agent, &staging, true, &mut again).unwrap();
+        rights_right(&agent, &staging, &mut again).unwrap();
         assert!(again.0.is_empty(), "{:?}", again.0);
     }
 

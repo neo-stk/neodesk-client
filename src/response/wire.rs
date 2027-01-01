@@ -83,9 +83,7 @@ pub fn is_format_char(c: char) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Common {
     pub action_id: String,
-    pub issued_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
-    pub server_time: DateTime<Utc>,
     pub it_name: String,
 }
 
@@ -139,7 +137,7 @@ pub fn check_common(
     let device_id = str_of(args, "device_id").ok_or_else(|| invalid("device_id"))?;
     let key_fp = str_of(args, "key_fp").ok_or_else(|| invalid("key_fp"))?;
     let time = |key: &str| str_of(args, key).and_then(parse_time).ok_or_else(|| invalid(key));
-    let issued_at = time("issued_at")?;
+    time("issued_at")?;
     let expires_at = time("expires_at")?;
     let server_time = time("server_time")?;
     // The command's own expires_at must say the same, to the second: the
@@ -171,9 +169,7 @@ pub fn check_common(
     }
     Ok(Common {
         action_id: action_id.to_owned(),
-        issued_at,
         expires_at,
-        server_time,
         it_name: it_name.to_owned(),
     })
 }

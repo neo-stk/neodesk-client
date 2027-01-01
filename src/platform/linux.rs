@@ -412,14 +412,6 @@ pub fn is_login_screen_wayland() -> bool {
     is_gdm_user(&values[1]) && get_display_server_of_session(&values[0]) == DISPLAY_SERVER_WAYLAND
 }
 
-/// greetd starts its greeter with no `XDG_SESSION_TYPE`, so logind records the session as
-/// `Type=tty` whatever the greeter draws with, and the display server then reads as x11. A greeter
-/// whose user has a compositor socket is a Wayland login screen all the same (cosmic-greeter,
-/// gtkgreet, ReGreet, ...); a console greeter (tuigreet, agreety) has none and is left as it was.
-/// A display server forced to x11 keeps the greeter on the x11 path, as `adopt_wayland_tty_greeter`
-/// does, so the login gate does not refuse a greeter the service serves over X11. See
-/// `is_wayland_login_screen_props`.
-///
 /// Whether logind classes the session `sid` as a login screen
 /// (`Class=greeter`), whatever its account is called and whatever it draws
 /// with. False when logind can't say.
@@ -3356,12 +3348,6 @@ mod desktop {
                 // service over `_drm` and to a render node, never to the compositor or the portal,
                 // which is the entire reason it works at a login screen. `try_start_server_` skips
                 // empty entries, so the greeter child simply does not get them.
-                //
-                // `is_login_wayland` needs `is_gdm_user(username)`, and a current GDM runs its
-                // greeter as `gdm-greeter`, which that helper does not match -- measured on the
-                // test host, where the greeter server therefore takes the branch below and gets a
-                // fully populated environment. This is for the display managers whose greeter user
-                // does match, and for greetd's Wayland greeters (`adopt_wayland_tty_greeter`).
                 #[cfg(feature = "drm")]
                 if super::drm_capture_enabled() {
                     self.get_home();

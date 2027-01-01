@@ -778,6 +778,7 @@ pub fn safe_in_script(value: &str) -> bool {
 /// The parts of the exe installer's script (platform/windows.rs
 /// install_me), each as the script has it. `write_version` comes after the
 /// program's copy and runs only when the installed program is the new one.
+#[cfg_attr(test, derive(Default))]
 pub struct InstallSteps<'a> {
     pub uninstall_str: &'a str,
     pub path: &'a str,
@@ -1157,32 +1158,12 @@ if exist "C:\Program Files\NeoDesk Desktop\drivers" rd "C:\Program Files\NeoDesk
         assert!(write.contains("|| set \"ND_PROGRAM_NOT_REPLACED=1\""), "{write}");
         let script = install_script(&InstallSteps {
             uninstall_str: "UNINSTALL-OLD",
-            path: r"C:\Program Files\NeoDesk Desktop",
-            remove_renamed: "",
             copy_exe: "XCOPY-PROGRAM",
-            extra_files: "",
-            subkey: "\"HKLM\\X\"",
-            display_icon: "icon",
             app_name: "NeoDesk Desktop",
-            version: "1.6.1",
-            build_date: "2026-12-12 10:00",
-            version_major: "1",
-            version_minor: "6",
-            version_build: "1",
-            nested_exe: "neodesk.exe",
-            size: 1,
             write_version: &write,
-            mk_shortcut_commands: "",
-            uninstall_shortcut_commands: "",
-            tray_shortcuts: "",
-            shortcuts: "",
-            tmp_path: "%RUSTDESK_OUTPUT_DIR%",
-            dels: "",
-            marker_font: "",
-            import_config: "",
             after_install: "AFTER-INSTALL",
             install_remote_printer: "SET-UP-PRINTER",
-            sleep: "",
+            ..Default::default()
         });
         let at = |part: &str| script.find(part).unwrap_or_else(|| panic!("{part} missing"));
         assert!(at("UNINSTALL-OLD") < at("XCOPY-PROGRAM"));
@@ -1484,33 +1465,9 @@ if exist "C:\Program Files\NeoDesk Desktop\drivers" rd "C:\Program Files\NeoDesk
         );
         // In the install script the service comes before the final check
         let script = install_script(&InstallSteps {
-            uninstall_str: "",
-            path: r"C:\Program Files\NeoDesk Desktop",
-            remove_renamed: "",
             copy_exe: "XCOPY",
-            extra_files: "",
-            subkey: "\"HKLM\\X\"",
-            display_icon: "icon",
-            app_name: "NeoDesk Desktop",
-            version: "1.6.1",
-            build_date: "",
-            version_major: "1",
-            version_minor: "6",
-            version_build: "1",
-            nested_exe: "neodesk.exe",
-            size: 1,
-            write_version: "",
-            mk_shortcut_commands: "",
-            uninstall_shortcut_commands: "",
-            tray_shortcuts: "",
-            shortcuts: "",
-            tmp_path: "%RUSTDESK_OUTPUT_DIR%",
-            dels: "",
-            marker_font: "",
-            import_config: "",
             after_install: &create_service("NeoDesk Desktop", r"C:\Program Files\NeoDesk Desktop\neodesk.exe"),
-            install_remote_printer: "",
-            sleep: "",
+            ..Default::default()
         });
         let at = |part: &str| script.find(part).unwrap_or_else(|| panic!("{part} missing"));
         assert!(at("sc start ") < at("if defined ND_PROGRAM_NOT_REPLACED exit /b 1"));

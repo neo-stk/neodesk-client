@@ -161,13 +161,8 @@ class ServerModel with ChangeNotifier {
       final connectionStatus =
           jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
       final statusNum = connectionStatus['status_num'] as int;
-      final connectionMode =
-          connectionStatus['connection_mode'] as String? ?? '';
       final connectionModeRevision =
           connectionStatus['connection_mode_revision'] as int? ?? 0;
-      if (stateGlobal.connectionMode.value != connectionMode) {
-        stateGlobal.connectionMode.value = connectionMode;
-      }
       if (stateGlobal.connectionModeRevision.value != connectionModeRevision) {
         stateGlobal.connectionModeRevision.value = connectionModeRevision;
       }

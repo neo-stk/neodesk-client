@@ -1,7 +1,7 @@
 //! NeoDesk-specific HTTP helpers for the official desktop client.
 //!
-//! Branding sync (`/api/branding`), device enrollment (`/api/devices/register`),
-//! and health/server-key probes. Base URL comes from configured `api-server`.
+//! Branding sync (`/api/branding`) and device enrollment
+//! (`/api/devices/register`). Base URL comes from configured `api-server`.
 
 use std::{
     fs,
@@ -71,7 +71,6 @@ const BRANDING_LOGO_TIMEOUT: Duration = Duration::from_secs(30);
 const BRANDING_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const TELEMETRY_KEY_POLL_INTERVAL: Duration = Duration::from_secs(3600);
 const OPTION_ENROLLMENT_STATUS: &str = "neodesk-enrollment-status";
-const OPTION_ENROLLMENT_LAST_ATTEMPT: &str = "neodesk-enrollment-last-attempt";
 
 /// Applied SKU from bake-in (`conn-type: incoming` → Support Agent).
 #[inline]
@@ -206,16 +205,6 @@ pub fn device_identity_fields() -> Value {
             out["waits_for_administrator"] = Value::Bool(true);
         }
     }
-    #[cfg(not(any(
-        windows,
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "android",
-        target_os = "ios"
-    )))]
-    {
-        out["companion"] = serde_json::json!(crate::onboard::is_installed_companion());
-    }
     if config::is_remote_connection_mode_controlled() {
         if let Some(object) = connection_policy_fields().as_object() {
             for (key, value) in object {
@@ -295,33 +284,9 @@ const TELEMETRY_KEY_GONE_INTERVAL: Duration = Duration::from_secs(60);
 /// How long "this server has no telemetry key" holds before asking again.
 const TELEMETRY_KEY_ABSENT_INTERVAL: Duration = Duration::from_secs(600);
 
-pub fn api_base() -> String {
-    let api = crate::get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    );
-    api.trim_end_matches('/').to_owned()
-}
-
-/// GET `{api}/api/health` — returns Ok(json) when API is reachable.
-#[allow(dead_code)]
-pub async fn fetch_health() -> ResultType<Value> {
-    let base = api_base();
-    if base.is_empty() {
-        bail!("NeoDesk API server is not configured");
-    }
-    let url = format!("{base}/api/health");
-    let client = create_http_client_async_with_url(&url).await;
-    let resp = client.get(&url).send().await?;
-    let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        bail!("health check failed: HTTP {status} {text}");
-    }
-    match serde_json::from_str(&text) {
-        Ok(v) => Ok(v),
-        Err(_) => Ok(Value::String(text)),
-    }
+/// The API server's address without a slash at the end.
+pub(crate) fn api_base() -> String {
+    crate::common::configured_api_server().trim_end_matches('/').to_owned()
 }
 
 /// GET `{api}/api/branding` — optional white-label payload from the panel.
@@ -350,29 +315,6 @@ async fn fetch_branding(base: &str, conditional: bool) -> ResultType<Value> {
         bail!("branding fetch failed: the answer is too large");
     };
     Ok(serde_json::from_slice(&body).unwrap_or(Value::Null))
-}
-
-/// GET `{api}/api/server-key` — public key helpers for Network auto-fill UX.
-#[allow(dead_code)]
-pub async fn fetch_server_key() -> ResultType<String> {
-    let base = api_base();
-    if base.is_empty() {
-        bail!("NeoDesk API server is not configured");
-    }
-    let url = format!("{base}/api/server-key");
-    let client = create_http_client_async_with_url(&url).await;
-    let resp = client.get(&url).send().await?;
-    let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        bail!("server-key fetch failed: HTTP {status}");
-    }
-    if let Ok(v) = serde_json::from_str::<Value>(&text) {
-        if let Some(k) = v.get("key").and_then(|x| x.as_str()) {
-            return Ok(k.to_owned());
-        }
-    }
-    Ok(text.trim().to_owned())
 }
 
 /// Whether the telemetry key fetched from `from` that long ago still holds
@@ -824,10 +766,6 @@ pub(crate) fn record_enrollment_answer(
         }
     }
     LocalConfig::set_option(OPTION_ENROLLMENT_STATUS.to_owned(), status.to_owned());
-    LocalConfig::set_option(
-        OPTION_ENROLLMENT_LAST_ATTEMPT.to_owned(),
-        format!("{}", hbb_common::get_time()),
-    );
     match enrollment::token_change(status, token) {
         enrollment::TokenChange::Keep => {}
         enrollment::TokenChange::Replace(token) => {
@@ -2210,12 +2148,6 @@ pub async fn sync_client_branding_from(base: &str) {
         return;
     }
     apply_branding_payload(&base, payload, logo_known);
-}
-
-/// Whether Settings → Branding should be read-only (managed by server).
-#[allow(dead_code)]
-pub fn is_branding_managed_by_server() -> bool {
-    is_server_managed()
 }
 
 #[cfg(test)]

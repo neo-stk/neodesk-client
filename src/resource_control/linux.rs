@@ -430,9 +430,7 @@ fn system_devices() -> Result<Vec<(String, String)>, String> {
         }
         if let Ok(meta) = std::fs::metadata(&source) {
             let rdev = meta.rdev();
-            let major = ((rdev >> 8) & 0xfff) | ((rdev >> 32) & !0xfff);
-            let minor = (rdev & 0xff) | ((rdev >> 12) & !0xff);
-            let dev = format!("{major}:{minor}");
+            let dev = format!("{}:{}", hbb_common::libc::major(rdev), hbb_common::libc::minor(rdev));
             if known(&dev) {
                 out.push((point, dev));
             }

@@ -62,7 +62,7 @@ device signed; a heartbeat without one gets no commands. Instead of
 | `v` | 1. Another number is refused (`invalid_job`). |
 | `action` | `ensure` or `report`; `remove`, `manage` and `upgrade` for a client that lists `wazuh_agent_v2` (below). A client without them answers them `unsupported_action`. |
 | `connection` | The connection's id, `[A-Za-z0-9_-]{1,64}`. The client keeps it in its own state (below) and echoes it. |
-| `ref` | The install this job belongs to, `[A-Za-z0-9_-]{1,64}`. The server finds its enrolment by it; the client only echoes it. |
+| `ref` | The install this job belongs to, `[A-Za-z0-9_-]{1,64}`. The server finds its enrolment by it; the client only checks its form. |
 | `manager.address` | A DNS name (`[A-Za-z0-9.-]`, labels of 1 to 63, at most 253) or an IPv4 or IPv6 address, without brackets. |
 | `manager.port` | 1 to 65535, 1514 when missing. |
 | `manager.protocol` | `tcp` (default) or `udp`. |

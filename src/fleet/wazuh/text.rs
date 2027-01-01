@@ -75,11 +75,6 @@ pub fn check_label(value: &str) -> Result<(), Invalid> {
     Ok(())
 }
 
-/// A path for `<location>`: absolute, one line, no XML characters.
-pub fn check_location(path: &str) -> Result<(), Invalid> {
-    check_path(path, "audit_file")
-}
-
 /// An absolute path of one line without XML characters; `what` names the
 /// value when it isn't one.
 fn check_path(path: &str, what: &'static str) -> Result<(), Invalid> {
@@ -139,7 +134,7 @@ impl Block {
             check_label(value)?;
         }
         if let Some(path) = &self.audit_file {
-            check_location(path)?;
+            check_path(path, "audit_file")?;
         }
         if let Some(path) = &self.policy {
             check_path(path, "sca_policy")?;

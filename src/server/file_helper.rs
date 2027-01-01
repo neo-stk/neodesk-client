@@ -179,14 +179,7 @@ fn conn_id_of(args: &[String]) -> i32 {
 
 /// Runs `future` on a runtime of its own, as the helper's main.
 fn block_on<F: std::future::Future<Output = ResultType<()>>>(future: F) {
-    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(rt) => rt,
-        Err(e) => {
-            log::error!("file helper: no runtime: {e}");
-            return;
-        }
-    };
-    if let Err(e) = rt.block_on(future) {
+    if let Some(Err(e)) = crate::common::block_on("file helper", future) {
         log::info!("file helper ends: {e}");
     }
 }

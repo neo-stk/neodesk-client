@@ -86,12 +86,6 @@ impl ReleaseChord {
         ChordOutcome::Pass
     }
 
-    /// Forget held keys, for example when the window lost focus and the
-    /// releases went elsewhere.
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-
     /// Forget the held modifiers but remember a fired G, so its release is
     /// still kept from the remote computer.
     pub fn reset_modifiers(&mut self) {
@@ -211,11 +205,6 @@ impl ReleaseGuard {
         self.pending_since = None;
     }
 
-    /// True while key presses are kept back for a fired chord.
-    pub fn is_pending(&self) -> bool {
-        self.pending_since.is_some()
-    }
-
     /// Ends a pending release that waited longer than [RELEASE_PENDING_MAX].
     pub fn expire(&mut self, now: std::time::Instant) {
         if matches!(self.pending_since,
@@ -300,16 +289,6 @@ mod tests {
         assert_eq!(press(&mut c, G, true), Fire);
     }
 
-    #[test]
-    fn reset_forgets_held_keys() {
-        let mut c = ReleaseChord::default();
-        press(&mut c, Ctrl, false);
-        press(&mut c, Alt, false);
-        press(&mut c, Shift, false);
-        c.reset();
-        assert_eq!(press(&mut c, G, false), Pass);
-    }
-
     use std::time::{Duration, Instant};
 
     fn key(g: &mut ReleaseGuard, k: ChordKey, down: bool, left: bool, at: Instant) -> GuardAction {
@@ -369,7 +348,6 @@ mod tests {
         assert_eq!(key(&mut g, Other, true, true, soon), GuardAction::Drop);
         let late = t + RELEASE_PENDING_MAX + Duration::from_millis(1);
         assert_eq!(key(&mut g, Other, true, true, late), GuardAction::Forward);
-        assert!(!g.is_pending());
     }
 
     #[test]

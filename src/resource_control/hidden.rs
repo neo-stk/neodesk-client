@@ -47,7 +47,7 @@ pub struct Plan<T> {
     pub refused: Vec<String>,
 }
 
-/// Windows: the drive letters to hide, as NoDrives' bit mask (A is bit 0).
+/// Windows: the drive letters to hide.
 pub fn windows(entries: &[String], system_drive: char) -> Plan<char> {
     let mut plan = Plan::default();
     let system_drive = system_drive.to_ascii_uppercase();
@@ -68,6 +68,7 @@ pub fn windows(entries: &[String], system_drive: char) -> Plan<char> {
     plan
 }
 
+/// The letters as NoDrives' bit mask (A is bit 0).
 pub fn no_drives_mask(letters: &[char]) -> u32 {
     letters
         .iter()

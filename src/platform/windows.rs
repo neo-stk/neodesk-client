@@ -100,7 +100,9 @@ mod app_entry;
 pub mod app_links;
 mod install_background;
 mod install_commands;
-pub(crate) use install_commands::firewall_rules_override;
+pub(crate) use install_commands::{
+    firewall_rules_override, silent_install_status, takes_portable_elevation,
+};
 mod link_schemes;
 mod installer_files;
 mod installer_handoff;
@@ -2876,18 +2878,6 @@ fn register_user_uri_scheme(hcu: &RegKey, scheme: &str, command: &str) {
     }
 }
 
-/// Constructs the uninstall command string for the application.
-///
-/// # Parameters
-/// - `kill_self`: The command will kill the process of current app name. If `true`, it will kill
-///   the current process as well. If `false`, it will exclude the current process from the kill
-///   command.
-/// - `uninstall_printer`: If `true`, includes commands to uninstall the remote printer.
-///
-/// # Details
-/// The `uninstall_printer` parameter determines whether the command to uninstall the remote printer
-/// is included in the generated uninstall script. If `uninstall_printer` is `false`, the printer
-/// related command is omitted from the script.
 /// The version this install reports to its server: the Companion's own
 /// version for a Companion build, the app's otherwise.
 fn reported_version() -> String {
@@ -2951,6 +2941,14 @@ fn note_installed_version() {
     }
 }
 
+/// Constructs the uninstall command string for the application.
+///
+/// # Parameters
+/// - `kill_self`: The command will kill the process of current app name. If `true`, it will kill
+///   the current process as well. If `false`, it will exclude the current process from the kill
+///   command.
+/// - `for_reinstall`: If `true`, the app is installed again right after: the script leaves the
+///   remote printer alone. If `false`, it uninstalls that too.
 fn get_uninstall(kill_self: bool, for_reinstall: bool) -> ResultType<String> {
     let (subkey, path, start_menu, installed_exe) = get_install_info();
     let installer_state = get_windows_installer_state(&subkey)?;
@@ -5655,39 +5653,20 @@ pub fn try_kill_broker() {
         .spawn());
 }
 
-/// Whether [`message_box`] puts its text on the clipboard: when the caller
-/// asks for it, and always without a dialog (NO_DIALOG=Y), where the
-/// clipboard is the only place the text is kept.
-fn message_box_copies(copy_to_clipboard: bool, nodialog: bool) -> bool {
-    copy_to_clipboard || nodialog
-}
-
-/// The text a message box shows: the text, and with `copied` the line that
-/// says it is on the clipboard too.
-fn message_box_text(text: &str, copied: bool, copied_line: &str) -> String {
-    if copied {
-        format!("{text}\n\n{copied_line}")
-    } else {
-        text.to_owned()
-    }
-}
-
 /// Shows `text` in a message box. With `copy_to_clipboard` the text also
 /// goes on the clipboard, and the box says so.
 pub fn message_box(text: &str, copy_to_clipboard: bool) {
     let mut text = text.to_owned();
     let nodialog = std::env::var("NO_DIALOG").unwrap_or_default() == "Y";
-    if message_box_copies(copy_to_clipboard, nodialog) {
+    // Without a dialog the clipboard is the only place the text is kept
+    if copy_to_clipboard || nodialog {
         use arboard::Clipboard as ClipboardContext;
         match ClipboardContext::new() {
             Ok(mut ctx) => {
                 ctx.set_text(&text).ok();
                 if !nodialog {
-                    text = message_box_text(
-                        &text,
-                        true,
-                        &crate::lang::translate("nd-msgbox-copied".to_owned()),
-                    );
+                    let copied = crate::lang::translate("nd-msgbox-copied".to_owned());
+                    text = format!("{text}\n\n{copied}");
                 }
             }
             _ => {}
@@ -6360,17 +6339,6 @@ const ELEVATED_SILENT_INSTALL_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// waits for, and the service is stopped meanwhile.
 const ELEVATED_UPDATE_LIMIT: Duration = Duration::from_secs(10 * 60);
 
-/// Whether core_main relaunches the portable app elevated or as SYSTEM
-/// ([`install_commands::takes_portable_elevation`]).
-pub fn takes_portable_elevation(installed: bool, elevate: bool, command: Option<&str>) -> bool {
-    install_commands::takes_portable_elevation(installed, elevate, command)
-}
-
-/// The exit status of `--silent-install` (core_main).
-pub fn silent_install_status(allowed: bool, installed: bool) -> i32 {
-    install_commands::silent_install_status(allowed, installed)
-}
-
 pub fn is_msi_installed() -> std::io::Result<bool> {
     let (subkey, _, _, _) = get_install_info();
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
@@ -6936,20 +6904,6 @@ pub fn companion_uninstall_blocked() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_message_box_copies_when_the_caller_asks_whatever_the_text_ends_with() {
-        // The text no longer decides: a text ending in "!" is copied too.
-        assert!(message_box_copies(true, false));
-        assert!(!message_box_copies(false, false));
-        // Without a dialog the clipboard is the only place the text is kept.
-        assert!(message_box_copies(false, true));
-        assert_eq!(
-            message_box_text("Done!", true, "This text is also on the clipboard."),
-            "Done!\n\nThis text is also on the clipboard."
-        );
-        assert_eq!(message_box_text("Done!", false, "unused"), "Done!");
-    }
 
     // Test-only reusable Win32 HANDLE RAII helper.
     // If a future non-test path needs the same pattern, move it out of this test module.

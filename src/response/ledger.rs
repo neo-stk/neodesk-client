@@ -77,12 +77,8 @@ impl Ledger {
                 .iter()
                 .min_by_key(|(_, e)| e.expires_at)
                 .map(|(id, _)| id.clone());
-            match oldest {
-                Some(id) => {
-                    self.entries.remove(&id);
-                }
-                None => break,
-            }
+            let Some(id) = oldest else { break };
+            self.entries.remove(&id);
         }
     }
 }

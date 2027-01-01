@@ -1301,16 +1301,7 @@ fn moved_console(known: &Console) -> Option<Console> {
 }
 
 fn block_on<F: std::future::Future>(future: F) -> Option<F::Output> {
-    match hbb_common::tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => Some(runtime.block_on(future)),
-        Err(err) => {
-            log::error!("Onboarding could not start a runtime: {err}");
-            None
-        }
-    }
+    crate::common::block_on("onboarding", future)
 }
 
 /// Redeems a join code from a link or code. For a support link it starts
@@ -2025,13 +2016,7 @@ pub fn send_feedback(answers: String) {
 
 /// Posts `body` to the console of `channel`: "sent" or "failed".
 fn send_feedback_now(channel: &feedback::Channel, body: &Value) -> &'static str {
-    let Ok(runtime) = hbb_common::tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        return "failed";
-    };
-    runtime.block_on(async {
+    block_on(async {
         let Ok(http) = http::Http::new(channel.console.clone()).await else {
             return "failed";
         };
@@ -2040,6 +2025,7 @@ fn send_feedback_now(channel: &feedback::Channel, body: &Value) -> &'static str 
             Err(_) => "failed",
         }
     })
+    .unwrap_or("failed")
 }
 
 /// The Companion that Install installs.
@@ -2555,13 +2541,6 @@ pub fn click_may_let_in(vouched: bool) -> bool {
     caller::click_may_let_in(in_support_session(), vouched)
 }
 
-/// The caller of a relayed login on the Companion that gets in without the
-/// person's Allow: the server vouched for it and the device's rule allows
-/// it now (A279, [`unattended`]). Any other outcome keeps the Allow prompt.
-pub async fn unattended_caller(check: &CallerCheck) -> UnattendedOutcome {
-    unattended::unattended_caller(check).await
-}
-
 /// Who the caller of a login with the right device password is, when the
 /// server names it (#673, the password_caller module): a relayed login with the
 /// caller secret, outside a Get help session (where the one-time password
@@ -2824,12 +2803,6 @@ pub const POLICY_PASSWORD_REFUSED: &str = "The organization of this computer req
 /// on the Companion, installed or not, which has none (A279).
 pub fn logon_screen_password_allowed(option_on: bool, on_logon_screen: bool) -> bool {
     companion_policy::logon_screen_password_allowed(option_on, on_logon_screen, is_companion_package())
-}
-
-/// The notification at the start of an unattended session, shown by the
-/// connection manager in the signed-in person's session.
-pub fn show_unattended_notice(name: &str, company: &str) {
-    unattended::show_notice(name, company);
 }
 
 /// The branding's company name, as the process that syncs it has it.

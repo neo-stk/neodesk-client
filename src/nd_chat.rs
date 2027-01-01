@@ -107,10 +107,7 @@ pub(crate) struct Access {
 /// The device token when it was issued for this device and server, as the
 /// enrollment requests use it. The tickets of the Companion use it too.
 pub(crate) fn access() -> Option<Access> {
-    let api = crate::get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    );
+    let api = crate::common::configured_api_server();
     let api = api.trim_end_matches('/').to_owned();
     if api.is_empty() || crate::is_public(&api) {
         return None;
@@ -562,8 +559,6 @@ fn took(generation: u64, text: &str) {
     }
 }
 
-/// The socket of `generation` is gone, or was never opened (`refused`
-/// with the token it was for): every member gets `why` and leaves.
 /// A welcome for a member that joins later: its server_time moved on by
 /// the time since the welcome came, so the member's clock offset is the
 /// one of now.
@@ -1165,7 +1160,7 @@ pub mod window {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let (status, body) = match block_on(ask_upload(postfix, name, bytes)).flatten() {
+        let (status, body) = match crate::common::block_on("chat", ask_upload(postfix, name, bytes)).flatten() {
             Some(NdChat::Uploaded { status, body }) => (status, body),
             _ => (0, String::new()),
         };
@@ -1206,7 +1201,7 @@ pub mod window {
         if !downloadable(&id) {
             return answer(404);
         }
-        let (status, bytes) = block_on(ask_download(postfix, id, inline))
+        let (status, bytes) = crate::common::block_on("chat", ask_download(postfix, id, inline))
             .flatten()
             .unwrap_or((0, None));
         if let Some(bytes) = bytes {
@@ -1241,19 +1236,6 @@ pub mod window {
             return None;
         }
         Some((200, Some(bytes.freeze())))
-    }
-
-    fn block_on<F: std::future::Future>(future: F) -> Option<F::Output> {
-        match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(runtime) => Some(runtime.block_on(future)),
-            Err(err) => {
-                log::error!("chat: no runtime: {err}");
-                None
-            }
-        }
     }
 
     /// Shows an OS notification for {"title", "body", "link"?}. Clicking it

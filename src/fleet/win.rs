@@ -244,22 +244,7 @@ fn run_in_session(session: u32, command_line: &str, timeout: Duration) -> Result
 
     let tail = Arc::new(Mutex::new(Tail::new(MAX_OUTPUT)));
     let (done_tx, done_rx) = mpsc::channel::<()>();
-    {
-        let tail = tail.clone();
-        let mut reader = reader;
-        std::thread::spawn(move || {
-            let mut buffer = [0_u8; 8192];
-            while let Ok(n) = reader.read(&mut buffer) {
-                if n == 0 {
-                    break;
-                }
-                if let Ok(mut tail) = tail.lock() {
-                    tail.push(&buffer[..n]);
-                }
-            }
-            let _ = done_tx.send(());
-        });
-    }
+    process::read_into(reader, tail.clone(), done_tx);
 
     let millis = timeout.as_millis().min(u32::MAX as u128 - 1) as u32;
     let waited = unsafe { WaitForSingleObject(process.0, millis) };

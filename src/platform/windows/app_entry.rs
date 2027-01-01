@@ -119,7 +119,7 @@ fn restore_missing(app_name: &str, path: &str, exe: &str, ext: &str) -> ResultTy
     }
     // The shortcuts first: the entry says that all of it is there
     for (file, bytes) in shortcuts(app_name, path, exe, ext)? {
-        std::fs::write(&file, bytes).map_err(|err| anyhow_at(&file, err))?;
+        std::fs::write(&file, bytes).map_err(|err| hbb_common::anyhow::anyhow!("{}: {err}", file.display()))?;
     }
     let (key, _) = hklm.create_subkey(subkey)?;
     let version = crate::VERSION.replace('-', ".");
@@ -146,10 +146,6 @@ fn restore_missing(app_name: &str, path: &str, exe: &str, ext: &str) -> ResultTy
     // Last: without it the entry counts as missing
     key.set_value("DisplayName", &app_name.to_owned())?;
     Ok(true)
-}
-
-fn anyhow_at(file: &Path, err: std::io::Error) -> hbb_common::anyhow::Error {
-    hbb_common::anyhow::anyhow!("{}: {err}", file.display())
 }
 
 /// The shortcuts of the install, as the person chose them (install_me).

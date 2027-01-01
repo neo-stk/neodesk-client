@@ -547,6 +547,31 @@ pub mod client {
     #[cfg(all(test, windows, feature = "flutter"))]
     static INPUT_SOURCE_TESTS: Mutex<()> = Mutex::new(());
 
+    /// A session with the remote keyboard on, and what it sends.
+    #[cfg(all(test, windows, feature = "flutter"))]
+    fn test_session(
+        session_id: hbb_common::SessionID,
+        name: &str,
+    ) -> (
+        Arc<Session<flutter::FlutterHandler>>,
+        hbb_common::tokio::sync::mpsc::UnboundedReceiver<crate::client::Data>,
+    ) {
+        let conn_type = hbb_common::rendezvous_proto::ConnType::DEFAULT_CONN;
+        let session = Arc::new(Session::<flutter::FlutterHandler> {
+            server_keyboard_enabled: Arc::new(std::sync::RwLock::new(true)),
+            ..Default::default()
+        });
+        session
+            .lc
+            .write()
+            .unwrap()
+            .initialize(name.into(), conn_type, None, false, None, None, None, "");
+        let (sender, events) = hbb_common::tokio::sync::mpsc::unbounded_channel();
+        *session.sender.write().unwrap() = Some(sender);
+        flutter::sessions::insert_session(session_id, conn_type, session.clone());
+        (session, events)
+    }
+
     #[cfg(all(test, windows, feature = "flutter"))]
     #[test]
     fn windows_grab_serialises_opted_in_unicode_and_tab_for_the_owner() {
@@ -556,23 +581,7 @@ pub mod client {
 
         let _lock = INPUT_SOURCE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let session_id = SessionID::from_u128(0x101);
-        let session = Arc::new(Session::<flutter::FlutterHandler> {
-            server_keyboard_enabled: Arc::new(RwLock::new(true)),
-            ..Default::default()
-        });
-        session.lc.write().unwrap().initialize(
-            "unicode-grab-test".into(),
-            ConnType::DEFAULT_CONN,
-            None,
-            false,
-            None,
-            None,
-            None,
-            "",
-        );
-        let (sender, mut events) = mpsc::unbounded_channel();
-        *session.sender.write().unwrap() = Some(sender);
-        flutter::sessions::insert_session(session_id, ConnType::DEFAULT_CONN, session.clone());
+        let (session, mut events) = test_session(session_id, "unicode-grab-test");
         let previous_session = flutter::get_cur_session_id();
         flutter::set_cur_session_id(session_id);
         let previous_enabled = IS_RDEV_ENABLED.swap(true, Ordering::SeqCst);
@@ -651,23 +660,7 @@ pub mod client {
         let _lock = INPUT_SOURCE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         const TAB_HID: i32 = 0x2B;
         let session_id = SessionID::from_u128(0x201);
-        let session = Arc::new(Session::<flutter::FlutterHandler> {
-            server_keyboard_enabled: Arc::new(RwLock::new(true)),
-            ..Default::default()
-        });
-        session.lc.write().unwrap().initialize(
-            "unicode-source-2-test".into(),
-            ConnType::DEFAULT_CONN,
-            None,
-            false,
-            None,
-            None,
-            None,
-            "",
-        );
-        let (sender, mut events) = mpsc::unbounded_channel();
-        *session.sender.write().unwrap() = Some(sender);
-        flutter::sessions::insert_session(session_id, ConnType::DEFAULT_CONN, session.clone());
+        let (session, mut events) = test_session(session_id, "unicode-source-2-test");
         let previous_enabled = IS_RDEV_ENABLED.swap(false, Ordering::SeqCst);
         let previous_packet = rdev::is_unicode_packet_enabled();
         set_unicode_input_enabled(true);

@@ -21,12 +21,6 @@ fn run(program: &str, args: &[&str], input: Option<&str>) -> Result<String, Stri
     run_with(program, args, input, false)
 }
 
-/// [`run`], with the error output after the standard one.
-#[cfg(target_os = "macos")]
-fn run_all(program: &str, args: &[&str], input: Option<&str>) -> Result<String, String> {
-    run_with(program, args, input, true)
-}
-
 fn run_with(program: &str, args: &[&str], input: Option<&str>, both: bool) -> Result<String, String> {
     let mut command = Command::new(program);
     command
@@ -112,8 +106,6 @@ pub(crate) fn can_isolate_here() -> bool {
     // Only the background service of a Mac isolates; it owns the state
     #[cfg(target_os = "macos")]
     let tool = super::in_service() && pfctl(&["-s", "info"], None).is_ok();
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    let tool = false;
     tool
 }
 
@@ -121,7 +113,7 @@ pub(crate) fn can_isolate_here() -> bool {
 /// notes and the token of `-E` there.
 #[cfg(target_os = "macos")]
 fn pfctl(args: &[&str], input: Option<&str>) -> Result<String, String> {
-    run_all("/sbin/pfctl", args, input)
+    run_with("/sbin/pfctl", args, input, true)
 }
 
 /// NeoDesk's reference on pf's enable, kept over a restart of the service:
@@ -208,16 +200,13 @@ fn enable_boot_unit() {
 
 /// The ports of a role in the server's list; what the device's own
 /// configuration of that role gets.
-fn role_ports(allow: &AllowList, role: &str, default: &[Port]) -> Vec<Port> {
-    let mut ports: BTreeSet<Port> = allow
+fn role_ports(allow: &AllowList, role: &str) -> Vec<Port> {
+    let ports: BTreeSet<Port> = allow
         .entries
         .iter()
         .filter(|e| e.role == role)
         .flat_map(|e| e.ports.iter().copied())
         .collect();
-    if ports.is_empty() {
-        ports.extend(default.iter().copied());
-    }
     ports.into_iter().collect()
 }
 
@@ -254,10 +243,7 @@ pub fn host_port(address: &str) -> Option<(String, Option<u16>)> {
 /// The device's own servers by role, with the ports to allow (wire format
 /// 5.3: "the device adds its own configuration on top").
 fn own_entries(allow: &AllowList) -> Vec<(String, Vec<Port>)> {
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let wazuh = crate::fleet::wazuh::managed_servers();
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    let wazuh: Vec<crate::fleet::wazuh::text::Server> = Vec::new();
     own_entries_with(allow, &wazuh)
 }
 
@@ -271,12 +257,9 @@ fn own_entries_with(
     let tcp = |port| Port { port, tcp: true };
     let udp = |port| Port { port, tcp: false };
     let mut out = Vec::new();
-    let api = crate::common::get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    );
+    let api = crate::common::configured_api_server();
     if let Some((host, port)) = host_port(&api) {
-        let mut ports = role_ports(allow, "api", &[]);
+        let mut ports = role_ports(allow, "api");
         if let Some(port) = port {
             ports.push(tcp(port));
         }
@@ -288,20 +271,17 @@ fn own_entries_with(
     let id_server = Config::get_option("custom-rendezvous-server");
     if let Some((host, port)) = host_port(&id_server) {
         let p = port.unwrap_or(hbb_common::config::RENDEZVOUS_PORT as u16);
-        let mut ports = role_ports(allow, "signal", &[]);
+        let mut ports = role_ports(allow, "signal");
         ports.extend([tcp(p), udp(p), tcp(p.wrapping_sub(1))]);
         out.push((host, ports));
     }
     let relay = Config::get_option("relay-server");
     if let Some((host, port)) = host_port(&relay) {
-        let mut ports = role_ports(allow, "relay", &[]);
+        let mut ports = role_ports(allow, "relay");
         ports.push(tcp(port.unwrap_or(hbb_common::config::RELAY_PORT as u16)));
         out.push((host, ports));
     }
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    out.extend(manager_entries(wazuh, &role_ports(allow, "wazuh_manager", &[])));
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    let _ = wazuh;
+    out.extend(manager_entries(wazuh, &role_ports(allow, "wazuh_manager")));
     out
 }
 
@@ -632,11 +612,6 @@ impl System {
         Ok(())
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    fn check_platform(&mut self, _plan: &Plan) -> Result<(), FwError> {
-        Ok(())
-    }
-
     #[cfg(target_os = "macos")]
     fn release_platform(&mut self) -> Result<(), String> {
         pfctl(&["-a", rules::PF_ANCHOR, "-F", "rules"], None)?;
@@ -740,16 +715,6 @@ impl System {
     fn release_platform(&mut self) -> Result<(), String> {
         self.counted = None;
         windows_remove(None, None)
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    fn isolate_platform(&mut self, _plan: &Plan) -> Result<(), FwError> {
-        Err((code::UNSUPPORTED_OS, "This platform can't isolate.".to_owned()))
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    fn release_platform(&mut self) -> Result<(), String> {
-        Ok(())
     }
 }
 

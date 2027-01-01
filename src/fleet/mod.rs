@@ -78,10 +78,7 @@ pub(crate) fn device_identity() -> identity::FleetIdentity {
     )
 }
 
-/// Whether this process runs as SYSTEM (Windows) or root.
-pub fn host_is_elevated() -> bool {
-    host::is_elevated()
-}
+pub use host::is_elevated as host_is_elevated;
 
 pub fn is_fleet_command(name: &str) -> bool {
     matches!(name, RUN | RESOURCES | COMPLIANCE)
@@ -142,9 +139,7 @@ fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|err| err.into_inner())
 }
 
-pub(crate) fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
+pub(crate) use crate::telemetry::now_rfc3339;
 
 /// One entry of the heartbeat's results
 fn entry(id: i64, status: &str, result: Value) -> Value {

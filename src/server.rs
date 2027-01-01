@@ -489,11 +489,6 @@ pub(crate) async fn accept_connection(
     }
 }
 
-#[cfg(test)]
-pub fn new_for_test() -> ServerPtr {
-    new()
-}
-
 pub async fn create_relay_connection(
     server: ServerPtr,
     relay_server: String,

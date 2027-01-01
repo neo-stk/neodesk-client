@@ -68,26 +68,16 @@ pub fn logon_screen_password_allowed(option_on: bool, on_logon_screen: bool, com
 /// approve mode option says: on the Companion outside a Get help session.
 /// The option may lag (it is set when the policy is read, and a Get help
 /// session puts back what it found), and with it a caller would see the
-/// password prompt instead of waiting for Allow.
-pub fn click_only(companion: bool, support_session: bool) -> bool {
-    click_only_with(companion, support_session, false)
-}
-
-/// [`click_only`] for a Companion that may have a password the console set:
-/// then the password counts too.
+/// password prompt instead of waiting for Allow. With a password the console
+/// set, the password counts too.
 pub fn click_only_with(companion: bool, support_session: bool, console_password: bool) -> bool {
     companion && !support_session && !console_password
 }
 
 /// The options after a Get help session on the Companion: what the session
 /// found, with the Companion's own way in ([`connection_options`]) over it,
-/// as the session may have started before the policy was read.
-pub fn options_after_session(saved: Vec<(String, String)>, companion: bool) -> Vec<(String, String)> {
-    options_after_session_with(saved, companion, false)
-}
-
-/// [`options_after_session`] with the Companion's way in for a password the
-/// console set ([`connection_options_with`]).
+/// as the session may have started before the policy was read. With a password
+/// the console set, its way in is that of [`connection_options_with`].
 pub fn options_after_session_with(
     saved: Vec<(String, String)>,
     companion: bool,
@@ -608,21 +598,21 @@ mod tests {
 
     #[test]
     fn the_companion_takes_clicks_only_outside_a_get_help_session() {
-        assert!(click_only(true, false));
-        assert!(!click_only(true, true));
-        assert!(!click_only(false, false));
+        assert!(click_only_with(true, false, false));
+        assert!(!click_only_with(true, true, false));
+        assert!(!click_only_with(false, false, false));
         let saved = vec![
             ("approve-mode".to_owned(), "".to_owned()),
             ("verification-method".to_owned(), "use-permanent-password".to_owned()),
             ("temporary-password-length".to_owned(), "6".to_owned()),
         ];
-        let after = options_after_session(saved.clone(), true);
+        let after = options_after_session_with(saved.clone(), true, false);
         let get = |key: &str| after.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
         assert_eq!(get("approve-mode"), Some("click"));
         assert_eq!(get("verification-method"), Some("use-temporary-password"));
         assert_eq!(get("temporary-password-length"), Some("6"));
         assert_eq!(after.len(), 3);
-        assert_eq!(options_after_session(saved.clone(), false), saved);
+        assert_eq!(options_after_session_with(saved.clone(), false, false), saved);
     }
 
     /// With a password the console set, the Companion takes that password as

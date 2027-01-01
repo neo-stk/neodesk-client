@@ -74,7 +74,7 @@ fn trim_output(value: String) -> String {
 }
 
 /// Now as RFC 3339 in UTC with milliseconds: "2026-12-02T14:03:05.123Z".
-fn now_rfc3339() -> String {
+pub(crate) fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 

@@ -137,11 +137,7 @@ pub fn can_lock_listed() -> bool {
 /// Locks the signed-in person's session.
 pub fn lock_screen() -> Outcome {
     if !can_lock() {
-        return Outcome::refused(if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
-            code::NOT_ELEVATED
-        } else {
-            code::UNSUPPORTED_OS
-        });
+        return Outcome::refused(code::NOT_ELEVATED);
     }
     lock_platform()
 }
@@ -378,11 +374,6 @@ fn lock_platform() -> Outcome {
         std::thread::sleep(Duration::from_millis(250));
     }
     lock_result(1, 1, 0)
-}
-
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn lock_platform() -> Outcome {
-    Outcome::refused(code::UNSUPPORTED_OS)
 }
 
 /// Whether this build shows the message window: the Windows service,

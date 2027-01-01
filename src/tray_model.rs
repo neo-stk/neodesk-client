@@ -37,7 +37,6 @@ impl Online {
 pub struct Standing {
     pub banned: bool,
     pub enrollment: String,
-    pub reason: String,
     pub signal: String,
 }
 
@@ -511,7 +510,8 @@ mod tests {
                     "banned" => f.standing.banned = value == "1",
                     "enrollment" => f.standing.enrollment = value.to_owned(),
                     "signal" => f.standing.signal = value.to_owned(),
-                    "said" => f.standing.reason = value.to_owned(),
+                    // The reason the server gives: no menu entry shows it
+                    "said" => {}
                     "stopped" => f.service_stopped = value == "1",
                     "noserver" => f.no_server = value == "1",
                     _ => panic!("unknown fact in {line}"),

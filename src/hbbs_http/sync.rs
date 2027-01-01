@@ -1436,7 +1436,7 @@ mod tests {
         );
     }
 
-    fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+    pub(super) fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1711,7 +1711,7 @@ mod tests {
     }
 
     /// Reads `answer`; its envelope opens to `opened`, or fails to open.
-    fn read(answer: Value, opened: Result<Value, String>) -> HeartbeatAnswer {
+    pub(super) fn read(answer: Value, opened: Result<Value, String>) -> HeartbeatAnswer {
         read_heartbeat_answer(&answer.to_string(), |_| opened).unwrap()
     }
 
@@ -1844,15 +1844,14 @@ mod tests {
     }
 }
 
-/// Paused heartbeats (neodeskapp/neodesk#433). Apart from the tests above,
-/// which need the flutter feature.
-#[cfg(all(test, not(target_os = "ios")))]
+/// Paused heartbeats (neodeskapp/neodesk#433).
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod pause_tests {
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     use super::{
-        heartbeat_request, pause_report_note, paused_heartbeat, read_heartbeat_answer,
-        takes_paused_heartbeats, HeartbeatAnswer, Sealing,
+        heartbeat_request, pause_report_note, paused_heartbeat, takes_paused_heartbeats,
+        tests::read, Sealing,
     };
 
     /// Only every few heartbeats are sealed. With a refused key the ones
@@ -1879,11 +1878,6 @@ mod pause_tests {
         ] {
             assert_eq!(&heartbeat_request(&v, sealing, https, &mut failed), want, "{step}");
         }
-    }
-
-    /// Reads `answer`; its envelope opens to `opened`, or fails to open.
-    fn read(answer: Value, opened: Result<Value, String>) -> HeartbeatAnswer {
-        read_heartbeat_answer(&answer.to_string(), |_| opened).unwrap()
     }
 
     /// A paused computer tells only a server that said, inside its sealed
@@ -1923,18 +1917,10 @@ mod pause_tests {
     }
 }
 
-/// The host-owned privacy recovery record and the server's strategy. Not
-/// behind the flutter feature: the pull requests' tests build without it.
-#[cfg(all(test, not(target_os = "ios")))]
+/// The host-owned privacy recovery record and the server's strategy.
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod host_option_tests {
-    use super::{apply_strategy_options, config, Config, HashMap};
-
-    fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect()
-    }
+    use super::{apply_strategy_options, config, tests::map, Config, HashMap};
 
     /// A strategy neither sets nor clears the service's privacy recovery
     /// record: it is written back beneath HKLM.

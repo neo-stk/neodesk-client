@@ -43,7 +43,7 @@ pub struct TrayMenu {
     retired: Vec<Menu>,
     /// The chat with support as the tray holds it (tray_chat.rs).
     chat: Option<u32>,
-    chats: mpsc::Receiver<crate::tray_chat::ChatReport>,
+    chats: mpsc::Receiver<Option<u32>>,
 }
 
 impl TrayMenu {
@@ -60,7 +60,7 @@ impl TrayMenu {
             shown: Vec::new(),
             changed: true,
             report: Report {
-                facts: facts_of(&local_options(), Online::Connecting, ""),
+                facts: facts_of(&config::Config::get_options(), Online::Connecting, ""),
                 id: String::new(),
             },
             reports,
@@ -89,7 +89,7 @@ impl TrayMenu {
             self.changed = true;
         }
         while let Ok(chat) = self.chats.try_recv() {
-            self.chat = chat.entry;
+            self.chat = chat;
             self.changed = true;
         }
         if self
@@ -343,11 +343,6 @@ pub(crate) fn register_toast_sender(app_id: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// This process's own copy of the options, until the service answers.
-fn local_options() -> HashMap<String, String> {
-    config::Config::get_options()
-}
-
 fn facts_of(options: &HashMap<String, String>, online: Online, reason: &str) -> Facts {
     let get = |key: &str| options.get(key).cloned().unwrap_or_default();
     let custom = get("custom-rendezvous-server");
@@ -379,7 +374,6 @@ fn standing_of(raw: &str) -> Standing {
     Standing {
         banned: map.get("banned").and_then(|v| v.as_bool()) == Some(true),
         enrollment: text("enrollment"),
-        reason: text("reason"),
         signal: text("signal"),
     }
 }
@@ -389,11 +383,23 @@ fn standing_of(raw: &str) -> Standing {
 /// and sends a report whenever they change.
 #[tokio::main(flavor = "current_thread")]
 async fn watch(sender: mpsc::Sender<Report>) {
-    let mut options = local_options();
+    // This process's own copy, until the service answers
+    let mut options = config::Config::get_options();
     let mut id = String::new();
     let mut tickets = 0;
     let companion = crate::onboard::is_companion_package();
     let mut last: Option<Report> = None;
+    let mut report = |mut facts: Facts, tickets: u32, id: &str| {
+        facts.tickets = tickets;
+        let report = Report {
+            facts,
+            id: id.to_owned(),
+        };
+        if last.as_ref() != Some(&report) {
+            sender.send(report.clone()).ok();
+            last = Some(report);
+        }
+    };
     loop {
         if let Ok(mut c) = crate::ipc::connect(1000, "").await {
             let mut online = None;
@@ -436,28 +442,10 @@ async fn watch(sender: mpsc::Sender<Report>) {
                 let Some(online) = online else {
                     continue;
                 };
-                let mut facts = facts_of(&options, online, "");
-                facts.tickets = tickets;
-                let report = Report {
-                    facts,
-                    id: id.clone(),
-                };
-                if last.as_ref() != Some(&report) {
-                    sender.send(report.clone()).ok();
-                    last = Some(report);
-                }
+                report(facts_of(&options, online, ""), tickets, &id);
             }
         }
-        let mut facts = facts_of(&options, Online::NotReady, "ipc_disconnected");
-        facts.tickets = tickets;
-        let report = Report {
-            facts,
-            id: id.clone(),
-        };
-        if last.as_ref() != Some(&report) {
-            sender.send(report.clone()).ok();
-            last = Some(report);
-        }
+        report(facts_of(&options, Online::NotReady, "ipc_disconnected"), tickets, &id);
         hbb_common::sleep(1.).await;
     }
 }

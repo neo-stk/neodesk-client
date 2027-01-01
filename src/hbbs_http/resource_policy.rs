@@ -159,12 +159,7 @@ async fn read_when_due(base: &str, device_id: &str, token: &str) -> bool {
 }
 
 pub(crate) fn api_base() -> String {
-    crate::get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    )
-    .trim_end_matches('/')
-    .to_owned()
+    super::neodesk::api_base()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

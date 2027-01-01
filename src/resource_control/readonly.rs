@@ -45,13 +45,6 @@ LABEL=\"neodesk_ro_end\"\n"
     )
 }
 
-/// Whether a disk is removable or external, from what sysfs says about it:
-/// its `removable` flag, whether it sits on a USB interface, and whether
-/// it is an SD card (an MMC device of type SD; eMMC is internal).
-pub fn external(removable: bool, on_usb: bool, sd_card: bool) -> bool {
-    removable || on_usb || sd_card
-}
-
 /// A mount of /proc/self/mountinfo: its point, major:minor, file system
 /// type, and whether it is mounted read-write.
 #[derive(Clone, Debug, PartialEq)]
@@ -149,14 +142,6 @@ mod tests {
             "{rule}"
         );
         assert_eq!(rule.matches("LABEL=").count(), 2);
-    }
-
-    #[test]
-    fn only_removable_and_external_disks_count() {
-        assert!(external(true, false, false));
-        assert!(external(false, true, false));
-        assert!(external(false, false, true));
-        assert!(!external(false, false, false));
     }
 
     #[test]

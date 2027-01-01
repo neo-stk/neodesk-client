@@ -585,7 +585,7 @@ impl PrivacyMode for PrivacyModeImpl {
         // Preparation created this monitor before ensure_virtual_display could record it.
         // turn_on_privacy hands it to its guard, or gives it back when it stops earlier.
         if let Some(earlier) = self.prepared_display.replace(display) {
-            drop(PreparedDisplay(Some(earlier)));
+            super::give_back_display(earlier);
         }
         Ok(())
     }

@@ -289,9 +289,7 @@ fn refusal_of_store() -> &'static str {
 }
 
 fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+    hbb_common::get_time() / 1000
 }
 
 /// Keeps what a version from before [`Taken::server`] took as the
@@ -553,10 +551,7 @@ pub async fn server_answer(id: &str, salt: &str, challenge: &str) -> Option<Vec<
     if token.is_empty() || salt.is_empty() || challenge.is_empty() {
         return None;
     }
-    let api = crate::common::get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    );
+    let api = crate::common::configured_api_server();
     if api.is_empty() {
         return None;
     }
@@ -595,12 +590,8 @@ mod tests {
         v[name].as_str().unwrap().to_owned()
     }
 
-    fn unhex(s: &str) -> Vec<u8> {
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
-    }
-
     fn vector_keys() -> (sign::PublicKey, sign::SecretKey) {
-        let seed = sign::Seed::from_slice(&unhex(&field("ed25519_seed_hex"))).unwrap();
+        let seed = sign::Seed::from_slice(&hex::decode(&field("ed25519_seed_hex")).unwrap()).unwrap();
         sign::keypair_from_seed(&seed)
     }
 
@@ -610,7 +601,7 @@ mod tests {
     #[test]
     fn the_servers_vector_opens_and_checks() {
         let (pk, sk) = vector_keys();
-        assert_eq!(pk.0.to_vec(), unhex(&field("ed25519_public_hex")));
+        assert_eq!(pk.0.to_vec(), hex::decode(&field("ed25519_public_hex")).unwrap());
         let plain = open_packet(&field("packet_base64"), &pk.0, &sk.0).expect("opens");
         assert_eq!(String::from_utf8(plain.clone()).unwrap(), field("plaintext"));
         let p = check_packet(&plain, FORMAT, "123456789", 1795000000, 0).expect("checks");

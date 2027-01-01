@@ -94,7 +94,7 @@ pub fn paths() -> Paths {
 /// block's text, from its begin line to its end line with that line's
 /// break, in lower-case hex.
 pub fn block_digest(block: &str) -> String {
-    hex(&Sha256::digest(block.as_bytes()))
+    hex::encode(Sha256::digest(block.as_bytes()))
 }
 
 /// The fingerprint of an enrolment key: SHA-256 of [`KEY_FP_PREFIX`] and
@@ -103,7 +103,7 @@ pub fn key_fingerprint(key: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(KEY_FP_PREFIX);
     hash.update(key);
-    hex(&hash.finalize())
+    hex::encode(hash.finalize())
 }
 
 /// What `client.keys` says of the agent: its id and its key's
@@ -307,9 +307,8 @@ impl Agent {
     }
 
     /// `ossec.conf`, at most [`MAX_CONF`] bytes.
-    #[cfg(unix)]
     pub fn conf(&self) -> std::io::Result<Option<Vec<u8>>> {
-        self.etc.read("ossec.conf", MAX_CONF)
+        Ok(self.conf_read()?.map(|(bytes, _)| bytes))
     }
 
     /// `ossec.conf` as [`Agent::conf`], and which file it was.
@@ -332,11 +331,6 @@ impl Agent {
     #[cfg(windows)]
     pub fn staging(&self) -> std::io::Result<Staging> {
         Ok(Staging)
-    }
-
-    #[cfg(windows)]
-    pub fn conf(&self) -> std::io::Result<Option<Vec<u8>>> {
-        Ok(self.conf_read()?.map(|(bytes, _)| bytes))
     }
 
     /// The agent id and key fingerprint of `client.keys`' first line.
@@ -910,7 +904,7 @@ pub fn store_checked(
             format!("The package can't be written: {err}"),
         )
     })?;
-    let got = hex(&hash.finalize());
+    let got = hex::encode(hash.finalize());
     if !hash_matches(&got, want) {
         return Err(failed(
             "hash_mismatch",
@@ -920,21 +914,9 @@ pub fn store_checked(
     Ok(written)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// The hash check: equal in every digit.
 pub fn hash_matches(got: &str, want: &str) -> bool {
     got.len() == 128 && got.eq_ignore_ascii_case(want)
-}
-
-/// SHA-512 of a file, as the download computes it.
-#[cfg(test)]
-pub fn sha512_of(path: &Path) -> String {
-    let mut hash = Sha512::new();
-    hash.update(std::fs::read(path).unwrap());
-    hex(&hash.finalize())
 }
 
 /// Installs the package. A fresh install tells Wazuh's installer the

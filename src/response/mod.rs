@@ -537,14 +537,6 @@ fn record_release(released: state::Released, why: &str) {
     }
 }
 
-/// The uninstaller: every rule of NeoDesk's goes, whatever the state says.
-pub fn remove_rules() {
-    let mut fw = firewall::System::default();
-    if let Err(err) = state::Enforcer::release(&mut fw) {
-        log::error!("response: removing the isolation rules failed: {err}");
-    }
-}
-
 fn ledger_get(one: &mut OneShot) -> &mut ledger::Ledger {
     one.ledger.get_or_insert_with(|| {
         let mut l = ledger::load(&ledger_path());
@@ -590,11 +582,6 @@ fn finish(id: i64, action_id: &str, expires_at: chrono::DateTime<Utc>, outcome: 
 pub fn take_results() -> Vec<Value> {
     let mut one = ONE_SHOT.lock().unwrap_or_else(|e| e.into_inner());
     one.queue.drain(..).collect()
-}
-
-/// Whether results wait: the loop then sends a heartbeat at once.
-pub fn has_results() -> bool {
-    ONE_SHOT.lock().map(|one| !one.queue.is_empty()).unwrap_or(false)
 }
 
 /// What to do with an action by what the device knows of its `action_id`.
