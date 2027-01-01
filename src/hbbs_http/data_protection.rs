@@ -1104,6 +1104,16 @@ pub(crate) fn take_queued_for_test() -> Vec<Value> {
     out
 }
 
+/// The event queue for one test alone, emptied: a test that reads the queue
+/// holds this, or a test beside it takes its events.
+#[cfg(test)]
+pub(crate) fn queue_for_test() -> std::sync::MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|failed| failed.into_inner());
+    let _ = take_queued_for_test();
+    guard
+}
+
 async fn http_client(url: &str) -> Option<reqwest::Client> {
     if url.to_ascii_lowercase().starts_with("https://") {
         super::create_http_client_async_with_url_strict(url)
@@ -1278,7 +1288,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_service_takes_the_real_event_the_gate_makes() {
-        let _ = take_queued_for_test();
+        let _queue = queue_for_test();
         // The real event is what Tally::report / queue_file_event build: it
         // carries policy_id and policy_name and, when the policy shows them, the
         // file names. Before the #1464 review the service refused exactly this
@@ -1318,7 +1328,7 @@ mod tests {
 
     #[test]
     fn the_receiver_stamps_a_handed_over_event_as_the_caller_side() {
-        let _ = take_queued_for_test();
+        let _queue = queue_for_test();
         // The window's event carries no "side"; the receiver stamps side:caller
         // so a window can't pass its event off as the other side (#1464).
         let ev = json!({
@@ -1339,7 +1349,7 @@ mod tests {
     fn an_event_is_queued_with_the_action_and_no_file_name() {
         // In a test this process isn't the service, so the event waits in the
         // session buffer; take_queued_for_test drains both paths.
-        let _ = take_queued_for_test();
+        let _queue = queue_for_test();
         queue_event("transfer_blocked", "block", json!({"count": 1}));
         let q = take_queued_for_test();
         assert_eq!(q.len(), 1);
@@ -1357,7 +1367,7 @@ mod tests {
             policy_name: name.to_string(),
             show_names: show,
         };
-        let _ = take_queued_for_test();
+        let _queue = queue_for_test();
         // A folder: a logged file, then two blocked by different policies. Block
         // beats log, and the first blocking policy names the event.
         let mut t = Tally::default();
@@ -1442,7 +1452,7 @@ mod tests {
         assert!(matches!(kept_outcome(Ok("not json".into())), KeptOutcome::Damaged(_)));
 
         // The report is queued once and carries no file name.
-        let _ = take_queued_for_test();
+        let _queue = queue_for_test();
         *KEPT_DAMAGE_REPORTED.lock().unwrap() = false;
         report_kept_damage("doesn't parse");
         report_kept_damage("doesn't parse");

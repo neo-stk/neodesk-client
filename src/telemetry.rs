@@ -2324,6 +2324,8 @@ mod tests {
     /// one is reported by those, not by the change taken before it.
     #[test]
     fn a_refused_connection_mode_is_reported_as_the_change_it_was() {
+        // Only the server that asked hears of it, and other tests change the server
+        let _server = crate::ipc::device_key_tests::lock();
         // This build takes no such change, which is a refusal like any other
         let command = json!({"command_id": "c-8", "mode": "incoming-only", "revision": 8});
         assert_eq!(process_connection_mode_command(&command)["status"], "rejected");

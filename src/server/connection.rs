@@ -10434,7 +10434,7 @@ mod test {
         // set_file_policies alone would be wiped by load_kept finding no file.
         set_file_policies(parse(&answer).expect("a policy list").file_policies);
         crate::dataprotection::write_kept(answer.to_string().as_bytes()).unwrap();
-        let _ = crate::hbbs_http::data_protection::take_queued_for_test();
+        let _queue = crate::hbbs_http::data_protection::queue_for_test();
 
         // A blocked ending: blocked, so the read job is never created.
         assert!(matches!(
@@ -10494,7 +10494,7 @@ mod test {
         }]);
         set_file_policies(parse(&answer).expect("a policy list").file_policies);
         crate::dataprotection::write_kept(answer.to_string().as_bytes()).unwrap();
-        let _ = crate::hbbs_http::data_protection::take_queued_for_test();
+        let _queue = crate::hbbs_http::data_protection::queue_for_test();
 
         // An incoming .exe is blocked; its folder-mate .pdf still comes through.
         assert!(matches!(
