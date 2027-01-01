@@ -1125,6 +1125,82 @@ pub fn core_main() -> Option<CoreMainAction> {
         }
     }
     //_async_logger_holder.map(|x| x.flush());
+    go_on(args, flutter_args)
+}
+
+/// The commands of [`core_main`]: the program ends once their work is done. The
+/// installers and uninstallers wait for that.
+const COMMANDS: &[&str] = &[
+    "--after-install",
+    "--allow-server",
+    "--assign",
+    "--before-uninstall",
+    "--build-date",
+    "--check-hwcodec-config",
+    "--claim-rustdesk-scheme",
+    "--clear-unattended-access",
+    "--config",
+    "--deploy",
+    "--enroll",
+    "--file-helper",
+    "--get-id",
+    "--import-config",
+    "--install-idd",
+    "--install-remote-printer",
+    "--install-service",
+    "--leave-server",
+    "--lift-resource-rules",
+    "--option",
+    "--password",
+    "--portable-service",
+    "--purge-data-protection",
+    "--release-response",
+    "--release-rustdesk-scheme",
+    "--release-user-uri-schemes",
+    "--remove",
+    "--remove-fleet-resources",
+    "--server",
+    "--service",
+    "--service-key",
+    "--set-id",
+    "--set-unlock-pin",
+    "--settle-links",
+    "--settle-links-leaving",
+    "--silent-install",
+    "--start-service",
+    "--terminal-helper",
+    "--tray",
+    "--uninstall",
+    "--uninstall-amyuni-idd",
+    "--uninstall-cert",
+    "--uninstall-remote-printer",
+    "--uninstall-service",
+    "--unlock-settings",
+    "--update",
+    "--version",
+    "--whiteboard",
+    "-gtk-sudo",
+];
+
+/// The options after which the app starts all the same.
+#[cfg(test)]
+const STARTS_THE_APP: &[&str] = &["--cm"];
+
+/// Whether the program ends after the work for its first argument.
+fn ends_after(option: &str) -> bool {
+    COMMANDS.contains(&option)
+}
+
+/// What comes after the work for `args`: the end for a command, else the app.
+/// The only way from [`core_main`]'s commands into the app, so one whose branch
+/// doesn't return ends here.
+fn go_on(
+    args: Vec<String>,
+    #[cfg_attr(not(feature = "flutter"), allow(unused_variables))] flutter_args: Vec<String>,
+) -> Option<CoreMainAction> {
+    if args.first().is_some_and(|option| ends_after(option)) {
+        return None;
+    }
     #[cfg(windows)]
     if !crate::onboard::is_quick_support() {
         crate::platform::ensure_user_uri_schemes();
@@ -1580,6 +1656,75 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    /// The uninstallers wait for these. One that went on into the app would hold
+    /// the removal until somebody ends it.
+    #[test]
+    fn a_command_ends_and_never_starts_the_app() {
+        for command in COMMANDS {
+            assert!(go_on(args(&[command]), args(&[])).is_none(), "{command}");
+            assert!(go_on(args(&[command, "more"]), args(&[])).is_none(), "{command} more");
+        }
+        // Headless has no app
+        #[cfg(all(target_os = "linux", not(feature = "headless")))]
+        for starts in [&[][..], STARTS_THE_APP, &["--install"]] {
+            assert!(matches!(go_on(args(starts), args(&[])), Some(CoreMainAction::StartUi(_))), "{starts:?}");
+        }
+    }
+
+    /// Whoever adds an option says whether the program ends after it.
+    #[test]
+    fn every_option_of_core_main_says_whether_it_ends() {
+        let source = include_str!("core_main.rs").replace("\r\n", "\n");
+        let start = source.find("pub fn core_main()").unwrap();
+        let dispatch = &source[start..start + source[start..].find("\n}\n").unwrap()];
+        let options: Vec<_> = dispatch.split("args[0] == \"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+        assert!(options.contains(&"--remove-fleet-resources") && options.contains(&"--cm"));
+        for option in &options {
+            assert_ne!(ends_after(option), STARTS_THE_APP.contains(option), "{option}");
+        }
+        for command in COMMANDS {
+            assert!(options.contains(command), "core_main has no {command}");
+        }
+    }
+
+    /// What the packages, the MSI and the Mac's uninstaller run ends.
+    #[test]
+    fn the_installers_run_only_commands_that_end() {
+        fn files(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    files(&path, found);
+                } else {
+                    found.push(path);
+                }
+            }
+        }
+        // They end before the commands: platform/settings_import.rs
+        const EARLIER: &[&str] = &["--new-install", "--take-settings"];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut found = Vec::new();
+        files(&root.join("res"), &mut found);
+        files(&root.join("src/platform/privileges_scripts"), &mut found);
+        let mut seen = Vec::new();
+        for path in found {
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for call in ["/usr/bin/neodesk --", "ExeCommand=\"--", "\\\"$program\\\" --"] {
+                for rest in text.split(call).skip(1) {
+                    let name = rest.split(|c: char| !c.is_ascii_lowercase() && c != '-').next().unwrap_or_default();
+                    let option = format!("--{name}");
+                    assert!(ends_after(&option) || EARLIER.contains(&option.as_str()), "{}: {option}", path.display());
+                    seen.push(option);
+                }
+            }
+        }
+        for option in ["--remove-fleet-resources", "--lift-resource-rules", "--purge-data-protection", "--settle-links"] {
+            assert!(seen.iter().any(|one| one == option), "no installer runs {option}");
+        }
     }
 
     /// Root is the administrator of an installed client, and of NeoDesk
