@@ -122,6 +122,45 @@ pub fn reported(by: By, set: impl FnOnce()) {
     }
 }
 
+/// Runs `set`, with which `--leave-server` takes the note back, and reports it
+/// when the server had full rights here and has none after it. The note alone
+/// doesn't say that: the installer's file or the build can fix the server.
+pub fn withdrawn(set: impl FnOnce()) {
+    let file = leaving_file();
+    let before = crate::server_rights::granted();
+    set();
+    if before && (file.is_some() || !crate::server_rights::granted()) {
+        report(WITHDRAWN, By::way(Way::CommandLine), &Config::get_options(), file);
+    }
+}
+
+/// The ID of the record when the server is fixed by Desktop's install-time file,
+/// which the command removes next. The root service and the person's server
+/// process have the same one: when only root can read the file, the service
+/// alone knows that the server had rights. So both report it, and the server
+/// stores it once.
+fn leaving_file() -> Option<String> {
+    #[cfg(test)]
+    if let Some(file) = TEST_LEAVING_FILE.with(|file| file.borrow().clone()) {
+        return Some(file);
+    }
+    #[cfg(target_os = "linux")]
+    if crate::onboard::companion::desktop_file_fixes_server() {
+        let modified = std::fs::metadata(crate::headless::install_file_path()).and_then(|file| file.modified());
+        let since = modified.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        return Some(record_id(&["left", Config::get_option(OPTION_KEY).trim(), &since.as_nanos().to_string()]));
+    }
+    None
+}
+
+/// An ID that is the same wherever the record is about `parts`.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn record_id(parts: &[&str]) -> String {
+    use hbb_common::sha2::{Digest, Sha256};
+    let of = format!("NeoDesk server rights\n{}", parts.join("\n"));
+    hex::encode(&Sha256::digest(of.as_bytes())[..16])
+}
+
 /// An administrator sets the server in `options`, by a join or by hand, and
 /// `allows` it or not. The caller stores them right after, and waits for nothing
 /// before that, so the record goes out when they are there.
@@ -198,19 +237,15 @@ pub fn enrolled() {
 /// until then, so the server stores it once.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn enrollment(file: &crate::onboard::install_file::InstallFile) -> Option<String> {
-    use hbb_common::sha2::{Digest, Sha256};
     let token = file.token.trim();
-    (!token.is_empty()).then(|| {
-        let of = format!("NeoDesk server allowed by --enroll\n{}\n{token}", file.key.trim());
-        hex::encode(&Sha256::digest(of.as_bytes())[..16])
-    })
+    (!token.is_empty()).then(|| record_id(&["enrolled", file.key.trim(), token]))
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn report(_typ: i64, _by: By, _options: &HashMap<String, String>, _nonce: Option<String>) {}
 
 /// `options`: the ones with the server it is about. `nonce`: the record's ID,
-/// None for a new one.
+/// None for a new one. With an ID it can come from both processes.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn report(typ: i64, by: By, options: &HashMap<String, String>, nonce: Option<String>) {
     #[cfg(test)]
@@ -236,7 +271,7 @@ fn report(typ: i64, by: By, options: &HashMap<String, String>, nonce: Option<Str
             }
             Err(err) => hbb_common::log::error!("The server doesn't hear of its rights here: {err}"),
         }
-    } else if crate::platform::is_root() && (by.way == Way::Installer || !crate::ipc::command::server_runs()) {
+    } else if crate::platform::is_root() && (by.way == Way::Installer || nonce.is_some() || !crate::ipc::command::server_runs()) {
         if let Some((url, body)) = record(typ, &by, options, nonce, None) {
             if let Err(err) = crate::server::kept_records::leave(url, body) {
                 hbb_common::log::error!("The server doesn't hear of its rights here: {err}");
@@ -358,8 +393,23 @@ fn running_sessions(running: &[i32]) -> Vec<Value> {
     running.iter().take(MAX_SESSIONS).map(session).collect()
 }
 
+/// Says for this thread's tests that the server is fixed by Desktop's file,
+/// whose record has this ID, until the guard drops.
+#[cfg(test)]
+pub fn test_leaving_file(id: &str) -> impl Drop {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_LEAVING_FILE.with(|file| *file.borrow_mut() = None);
+        }
+    }
+    TEST_LEAVING_FILE.with(|file| *file.borrow_mut() = Some(id.to_owned()));
+    Reset
+}
+
 #[cfg(test)]
 thread_local! {
+    static TEST_LEAVING_FILE: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
     static TEST_REPORTED: std::cell::RefCell<Vec<(String, Value)>> = std::cell::RefCell::new(Vec::new());
 }
 
@@ -600,6 +650,49 @@ mod tests {
         EnrollmentStatus::set("");
         settle_before_join();
         assert!(take_test_reported().is_empty());
+    }
+
+    /// `--leave-server` is told when the server had full rights and loses them,
+    /// whatever gave it them.
+    #[test]
+    fn leaving_is_told_when_the_servers_rights_end() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _installed = test_installed(true);
+        // The note, whether something fixes the server, whether that is Desktop's
+        // file, which goes, and whether it is told
+        for (note, fixed, file, tells) in [
+            (KEY, false, false, true),
+            // The installer named the server: a new package notes that nobody
+            // allowed one
+            (OPEN, true, true, true),
+            // A root --join leaves both
+            (KEY, true, true, true),
+            // The build fixes it, so it keeps its rights
+            (OPEN, true, false, false),
+            (KEY, true, false, false),
+            // It had none, also where the person can't read the file
+            (OPEN, false, false, false),
+        ] {
+            let case = format!("note {note:?}, fixed {fixed}, by the file {file}");
+            with_server(KEY);
+            Config::set_option(OPTION.to_owned(), note.to_owned());
+            take_test_reported();
+            let _fixed = fixed.then(test_fixed);
+            let _file = file.then(|| test_leaving_file("the file's"));
+            withdraw();
+            let reported = take_test_reported();
+            assert_eq!(reported.len(), usize::from(tells), "{case}");
+            for (_, body) in reported {
+                assert_eq!(body["typ"], 14, "{case}");
+                assert!(body["info"].as_str().unwrap().contains(r#""way":"command_line""#), "{case}");
+                // Both processes say it with the one ID
+                assert_eq!(body["nonce"] == "the file's", file, "{case}");
+            }
+            assert_eq!(Config::get_option(OPTION), OPEN, "{case}");
+        }
+        assert_eq!(record_id(&["left", KEY, "1"]), record_id(&["left", KEY, "1"]));
+        assert_ne!(record_id(&["left", KEY, "1"]), record_id(&["left", KEY, "2"]));
     }
 
     /// A new package takes the server its rights, but not one the build fixes.

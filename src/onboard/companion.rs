@@ -119,6 +119,14 @@ pub(super) fn apply_install_file(file: &InstallFile) {
     }
 }
 
+/// Whether the server is fixed by Desktop's install-time file, which
+/// `--leave-server` removes. Not one that the build fixes, whose values win.
+#[cfg(target_os = "linux")]
+pub fn desktop_file_fixes_server() -> bool {
+    let desktops = FILE.lock().unwrap().as_ref().map_or(false, InstallFile::is_desktop);
+    desktops && INSERTED.lock().unwrap().iter().any(|name| name == keys::OPTION_KEY)
+}
+
 /// A quick support app started from the Companion's folder (a link of
 /// another server) is not the Companion: what the install-time file set
 /// goes again.
