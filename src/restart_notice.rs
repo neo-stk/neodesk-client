@@ -64,10 +64,7 @@ pub fn restart_sent(id: &str, alias: &str, hostname: &str) {
         first,
     });
     let token = LocalConfig::get_option("access_token");
-    let api = crate::common::get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    );
+    let api = crate::common::configured_api_server();
     if restart_watch::wants_mail(&LocalConfig::get_option(OPTION_MAIL), &token, &api) {
         send(Job::Mail {
             id: id.to_owned(),
@@ -95,17 +92,7 @@ fn send(job: Job) {
 }
 
 fn run(mut rx: mpsc::UnboundedReceiver<Job>) {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(err) => {
-            log::error!("restart notice: no runtime: {err}");
-            return;
-        }
-    };
-    runtime.block_on(async move {
+    crate::common::block_on("restart notice", async move {
         while let Some(job) = rx.recv().await {
             match job {
                 Job::Watch {

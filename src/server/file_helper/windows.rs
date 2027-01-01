@@ -67,7 +67,6 @@ fn own_primary_token() -> ResultType<Handle> {
 /// The running helper: ends with the session (the bridge drops it).
 pub struct Helper {
     process: Handle,
-    pub pid: u32,
 }
 
 impl Drop for Helper {
@@ -109,7 +108,7 @@ fn start(user: &str, conn_id: i32, args_of: impl FnOnce(&str) -> String) -> Resu
     let info = terminal_helper::launch_with_token(UserToken::new(token.0 as usize), &args_of(&name))
     .map_err(|e| anyhow!("the file helper did not start as {user}: {e}"))?;
     log::info!("NeoDesk Headless: file helper {} runs as {user}", info.pid);
-    Ok((Helper { process: info.handle.0 as Handle, pid: info.pid }, server))
+    Ok((Helper { process: info.handle.0 as Handle }, server))
 }
 
 /// Waits for the helper on its pipe and frames the connection.

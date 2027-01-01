@@ -488,12 +488,7 @@ fn finish(now: Instant, outcome: Result<(), Failed>) {
 }
 
 fn api_base() -> String {
-    crate::get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    )
-    .trim_end_matches('/')
-    .to_owned()
+    super::neodesk::api_base()
 }
 
 /// A proof: the binding report first (so a first attestation binds before it

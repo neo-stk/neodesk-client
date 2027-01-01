@@ -11,7 +11,7 @@ use hbb_common::{
 };
 use std::{
     sync::Mutex,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 /// How long a computed state is reused: the checks start processes (Linux,
@@ -108,9 +108,7 @@ fn device_keys() -> Option<nd_signin::DeviceKeys> {
 }
 
 fn now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+    hbb_common::get_time() / 1000
 }
 
 /// Handles the nd.signin or nd.signin2 packet of a connection that may use the keyboard:

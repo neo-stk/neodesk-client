@@ -20,6 +20,8 @@
 
 use hbb_common::config;
 
+use super::http::OnboardError;
+
 const CODE_LENGTH: usize = 8;
 const CODE_ALPHABET: &str = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
 const FILE_PREFIX_SETUP: &str = "neodesk-setup-";
@@ -118,13 +120,6 @@ impl Invite {
     }
 }
 
-/// Why a text is not an invite.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkError {
-    /// Neither a link nor a code.
-    NotALink,
-}
-
 /// Upper-cases the code and drops spaces and dashes, as the server does.
 pub fn normalize_code(code: &str) -> String {
     code.chars()
@@ -178,14 +173,14 @@ fn console_of_url(url: &url::Url, https: bool) -> Option<Console> {
 
 /// Reads what a person pasted or a link handed over: a join or support link
 /// of the console, a `neodesk://` link, or a bare code.
-pub fn parse(text: &str) -> Result<Invite, LinkError> {
+pub fn parse(text: &str) -> Result<Invite, OnboardError> {
     let text = text.trim();
     if let Some(invite) = parse_deep_link(text) {
         return invite;
     }
     let lower = text.to_ascii_lowercase();
     if lower.starts_with("https://") || lower.starts_with("http://") {
-        return parse_web_link(text).ok_or(LinkError::NotALink);
+        return parse_web_link(text).ok_or(OnboardError::NotALink);
     }
     valid_code(text)
         .map(|code| Invite {
@@ -193,7 +188,7 @@ pub fn parse(text: &str) -> Result<Invite, LinkError> {
             console: None,
             code,
         })
-        .ok_or(LinkError::NotALink)
+        .ok_or(OnboardError::NotALink)
 }
 
 fn parse_web_link(text: &str) -> Option<Invite> {
@@ -221,13 +216,13 @@ fn parse_web_link(text: &str) -> Option<Invite> {
 
 /// `Some(Err)` for a `neodesk://` link that is not an invite, None for
 /// any other text.
-fn parse_deep_link(text: &str) -> Option<Result<Invite, LinkError>> {
+fn parse_deep_link(text: &str) -> Option<Result<Invite, OnboardError>> {
     let prefix = format!("{}://", config::URI_SCHEME);
     // A cut inside a character is None, not a panic
     if !text.get(..prefix.len())?.eq_ignore_ascii_case(&prefix) {
         return None;
     }
-    Some(parse_deep_link_rest(&text[prefix.len()..]).ok_or(LinkError::NotALink))
+    Some(parse_deep_link_rest(&text[prefix.len()..]).ok_or(OnboardError::NotALink))
 }
 
 fn parse_deep_link_rest(rest: &str) -> Option<Invite> {
@@ -425,7 +420,7 @@ mod tests {
             "https://user@desk.example.com/join/ABCDEF23",
             "ftp://desk.example.com/join/ABCDEF23",
         ] {
-            assert_eq!(parse(text), Err(LinkError::NotALink), "{text}");
+            assert_eq!(parse(text), Err(OnboardError::NotALink), "{text}");
         }
     }
 
@@ -463,7 +458,7 @@ mod tests {
             // The scheme's length ends inside the last letter
             "123456789é",
         ] {
-            assert_eq!(parse(text), Err(LinkError::NotALink), "{text}");
+            assert_eq!(parse(text), Err(OnboardError::NotALink), "{text}");
         }
     }
 
@@ -478,8 +473,8 @@ mod tests {
                 code: "7KQ4M2XD".to_owned()
             }
         );
-        assert_eq!(parse("hello"), Err(LinkError::NotALink));
-        assert_eq!(parse(""), Err(LinkError::NotALink));
+        assert_eq!(parse("hello"), Err(OnboardError::NotALink));
+        assert_eq!(parse(""), Err(OnboardError::NotALink));
     }
 
     #[test]

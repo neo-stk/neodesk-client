@@ -1212,10 +1212,7 @@ pub fn is_supported_uni_link(arg: &str) -> bool {
 #[cfg(target_os = "macos")]
 pub fn get_full_name() -> String {
     // The Companion's launchd jobs have names of their own (neodesk#812)
-    #[cfg(target_os = "macos")]
     let name = crate::platform::macos::job_stem();
-    #[cfg(not(target_os = "macos"))]
-    let name = hbb_common::config::EXE_NAME.to_owned();
     format!("{}.{}", hbb_common::config::ORG.read().unwrap(), name)
 }
 
@@ -1237,6 +1234,18 @@ pub fn get_custom_rendezvous_server(custom: String) -> String {
         return config::PROD_RENDEZVOUS_SERVER.read().unwrap().clone();
     }
     "".to_owned()
+}
+
+/// Runs `future` on a new runtime of this thread; None, with a line in the log
+/// that names `what`, when there is none.
+pub(crate) fn block_on<F: std::future::Future>(what: &str, future: F) -> Option<F::Output> {
+    match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => Some(runtime.block_on(future)),
+        Err(err) => {
+            log::error!("{what}: no runtime: {err}");
+            None
+        }
+    }
 }
 
 #[inline]
@@ -1762,7 +1771,8 @@ pub(crate) fn is_sealed_api_url(url: &str, api: &str) -> bool {
     .any(|suffix| url.contains(suffix))
 }
 
-fn configured_api_server() -> String {
+/// The API server this process's own settings name.
+pub(crate) fn configured_api_server() -> String {
     get_api_server(
         Config::get_option("api-server"),
         Config::get_option("custom-rendezvous-server"),
@@ -2632,10 +2642,7 @@ pub(crate) async fn sealed_call_for_other_process(
     if !seals_neodesk_requests() {
         return Err("this process does not seal requests".to_owned());
     }
-    let api = get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    );
+    let api = configured_api_server();
     if api.is_empty() {
         return Err("no API server is set up".to_owned());
     }
@@ -3287,13 +3294,8 @@ pub fn load_custom_client() {
     // The Companion's install-time file next to the app, after the signed
     // config, whose settings win (onboard/companion.rs). A quick support
     // process started from the Companion's folder is not the Companion.
-    #[cfg(windows)]
-    if !crate::onboard::is_quick_support() {
-        crate::onboard::companion::load_install_file();
-    }
-    // The installed Companion on a Mac: the file only root writes
-    // (platform/macos/managed_file.rs)
-    #[cfg(target_os = "macos")]
+    // On a Mac it is the file only root writes (platform/macos/managed_file.rs)
+    #[cfg(any(windows, target_os = "macos"))]
     if !crate::onboard::is_quick_support() {
         crate::onboard::companion::load_install_file();
     }

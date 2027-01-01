@@ -49,9 +49,6 @@ lazy_static::lazy_static! {
         Mutex::new(linux::UdevBackend::new(linux::Local::default()));
 }
 
-/// The kinds of rule, in the server's order.
-pub const KINDS: [&str; 5] = ["usb", "optical", "monitors", "disks", "quotas"];
-
 pub const COMPLIANT: &str = "compliant";
 pub const PARTIAL: &str = "partial";
 pub const NONCOMPLIANT: &str = "noncompliant";
@@ -201,8 +198,12 @@ impl Outcome {
 /// one that allows everything when there is none, and makes the system
 /// match it.
 pub trait Backend {
-    fn usb(&mut self, rule: &UsbRule) -> Outcome;
-    fn optical(&mut self, rule: &OpticalRule) -> Outcome;
+    fn usb(&mut self, rule: &UsbRule) -> Outcome {
+        nothing_to_do_or(rule.limits(), NOT_ON_THIS_SYSTEM)
+    }
+    fn optical(&mut self, rule: &OpticalRule) -> Outcome {
+        nothing_to_do_or(rule.limits(), NOT_ON_THIS_SYSTEM)
+    }
     /// Whether the disk this system runs from is a USB drive, which a USB
     /// storage rule would take away
     fn system_disk_on_usb(&mut self) -> Result<bool, String> {
@@ -252,14 +253,7 @@ pub trait Backend {
 /// everything.
 pub struct NoBackend;
 
-impl Backend for NoBackend {
-    fn usb(&mut self, rule: &UsbRule) -> Outcome {
-        nothing_to_do_or(rule.limits(), NOT_ON_THIS_SYSTEM)
-    }
-    fn optical(&mut self, rule: &OpticalRule) -> Outcome {
-        nothing_to_do_or(rule.limits(), NOT_ON_THIS_SYSTEM)
-    }
-}
+impl Backend for NoBackend {}
 
 pub const NOT_ON_THIS_SYSTEM: &str = "NeoDesk can't enforce this rule on this system";
 pub const NO_READONLY: &str = "NeoDesk can't make disks read-only on this system";
@@ -536,28 +530,6 @@ impl Policy {
     }
 }
 
-/// Whether a rule of the kinds without a backend (monitors) limits
-/// anything: any field that differs from the value that allows everything.
-fn other_limits(kind: &str, rule: &Value) -> bool {
-    let n = |field: &str| rule.get(field).and_then(Value::as_i64).unwrap_or(0);
-    let percent = |field: &str| !matches!(n(field), 0 | 100);
-    match kind {
-        "monitors" => {
-            n("max_count") > 0
-                || rule
-                    .get("resolution")
-                    .and_then(Value::as_str)
-                    .map_or(false, |r| r != "any")
-                || percent("brightness_percent")
-                || rule
-                    .get("power_schedule")
-                    .and_then(Value::as_str)
-                    .map_or(false, |s| !s.trim().is_empty())
-        }
-        _ => false,
-    }
-}
-
 /// Applies `policy` through `backend` and says per kind what came of it.
 /// `elevated` is whether this process may change the system; without it
 /// nothing changes and every rule that limits something is unsupported.
@@ -608,14 +580,6 @@ pub fn apply(
         Some(rule) => put("quotas", quotas(&rule, elevated, backend)),
         None => put("quotas", unreadable()),
     }
-    for kind in ["monitors"] {
-        if let Some(rule) = policy.rules.get(kind) {
-            put(
-                kind,
-                nothing_to_do_or(other_limits(kind, rule), NOT_ON_THIS_SYSTEM),
-            );
-        }
-    }
     out
 }
 
@@ -626,16 +590,7 @@ pub fn report_body(policy: &Policy, outcomes: &BTreeMap<String, Outcome>) -> Val
 
 /// Whether this process may change the system: SYSTEM on Windows, root
 /// elsewhere, as the installed service runs.
-pub fn is_elevated() -> bool {
-    #[cfg(windows)]
-    {
-        crate::platform::windows::is_root()
-    }
-    #[cfg(unix)]
-    {
-        unsafe { hbb_common::libc::geteuid() == 0 }
-    }
-}
+pub use crate::fleet::host_is_elevated as is_elevated;
 
 /// Applies `policy` on this computer with its backend and answers the
 /// report's body. Waits for the system, so it runs off the async loop.
@@ -646,7 +601,7 @@ pub fn run(policy: &Policy) -> Value {
 fn run_with(policy: &Policy, elevated: bool) -> Value {
     let _one = APPLYING.lock().unwrap_or_else(|err| err.into_inner());
     #[cfg(windows)]
-    let outcomes = if !elevated {
+    let mut outcomes = if !elevated {
         apply(policy, false, &mut NoBackend)
     } else {
         match windows::load_changed() {
@@ -675,7 +630,7 @@ fn run_with(policy: &Policy, elevated: bool) -> Value {
         }
     };
     #[cfg(target_os = "linux")]
-    let outcomes = if !elevated {
+    let mut outcomes = if !elevated {
         apply(policy, false, &mut NoBackend)
     } else {
         let mut backend = LINUX.lock().unwrap_or_else(|err| err.into_inner());
@@ -717,11 +672,8 @@ fn run_with(policy: &Policy, elevated: bool) -> Value {
         outcomes
     };
     #[cfg(target_os = "macos")]
-    let outcomes = macos::apply(policy, elevated);
+    let mut outcomes = macos::apply(policy, elevated);
     // The monitor rule is followed in the signed-in session (monitors.rs)
-    #[allow(unused_mut)]
-    let mut outcomes = outcomes;
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     match monitors::run(policy.rules.get("monitors"), elevated) {
         Some(outcome) => {
             outcomes.insert("monitors".to_owned(), outcome);
@@ -854,7 +806,6 @@ mod tests {
         let p = policy(json!({"policy": {
             "usb": {"storage_policy": "whitelist", "whitelist": ["0781:5583"], "audit_log": true},
             "optical": {"policy": "blocked", "audit_log": true},
-            "monitors": {"max_count": 2, "resolution": "any", "brightness_percent": 100, "power_schedule": ""},
             "disks": {"readonly": false, "encryption_required": false, "smart_monitoring": false, "hidden_partitions": []},
             "quotas": {"cpu_limit_percent": 50, "ram_limit_percent": 100, "bandwidth_limit_bps": 0, "disk_quota_bytes": 0, "process_whitelist": []}
         }, "updated_at": "t1"}));
@@ -871,10 +822,9 @@ mod tests {
         );
         assert_eq!(
             states(&out),
-            "disks=compliant monitors=unsupported optical=noncompliant quotas=compliant usb=compliant"
+            "disks=compliant optical=noncompliant quotas=compliant usb=compliant"
         );
         assert_eq!(out["optical"].detail, "access denied");
-        assert_eq!(out["monitors"].detail, NOT_ON_THIS_SYSTEM);
         assert_eq!(
             report_body(&p, &out)["kinds"]["usb"],
             json!({"state": "compliant"}),
@@ -1107,22 +1057,6 @@ mod tests {
 
     #[test]
     fn rules_that_allow_everything_limit_nothing() {
-        for (kind, rule, limits) in [
-            (
-                "monitors",
-                json!({"max_count": 0, "resolution": "any", "brightness_percent": 100, "power_schedule": ""}),
-                false,
-            ),
-            ("monitors", json!({"brightness_percent": 0}), false),
-            ("monitors", json!({"resolution": "1920x1080"}), true),
-            (
-                "monitors",
-                json!({"power_schedule": "off:22:00-06:00"}),
-                true,
-            ),
-        ] {
-            assert_eq!(other_limits(kind, &rule), limits, "{kind} {rule}");
-        }
         for (rule, state) in [
             (
                 json!({"cpu_limit_percent": 100, "ram_limit_percent": 100}),

@@ -4,7 +4,7 @@ use hbb_common::audit::{PasswordChange, Peer, Route, SessionKind, Start, Via};
 fn s() -> Settings {
     Settings {
         key: key_id(b"k"),
-        password: hex(&hmac_sha256(b"k", b"stored")),
+        password: hex::encode(&hmac_sha256(b"k", b"stored")),
         approve_mode: Some(ApproveMode::Password),
         verification_method: Some(VerificationMethod::PermanentPassword),
         rendezvous: parsed_server("desk.example.com"),
@@ -92,14 +92,14 @@ fn the_watcher_nudges_the_writer_and_leaves_the_state_alone_while_off() {
 fn the_password_digest_is_keyed_and_tells_changes_apart() {
     // RFC 4231, test case 2
     assert_eq!(
-        hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+        hex::encode(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
         "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
     );
-    let a = hex(&hmac_sha256(b"key one", b"stored"));
-    assert_ne!(a, hex(&hmac_sha256(b"key two", b"stored")), "another key, another digest");
+    let a = hex::encode(&hmac_sha256(b"key one", b"stored"));
+    assert_ne!(a, hex::encode(&hmac_sha256(b"key two", b"stored")), "another key, another digest");
     assert!(!a.contains("stored"));
     let mut new = s();
-    new.password = hex(&hmac_sha256(b"k", b"other"));
+    new.password = hex::encode(&hmac_sha256(b"k", b"other"));
     assert_eq!(
         diff(&s(), &new),
         vec![DeviceEvent::UnattendedChanged(AccessChange::Password(PasswordChange::Changed))]
@@ -115,7 +115,7 @@ fn the_password_digest_is_keyed_and_tells_changes_apart() {
 fn a_new_digest_key_is_a_new_baseline_not_a_change() {
     let mut new = s();
     new.key = key_id(b"another key");
-    new.password = hex(&hmac_sha256(b"another key", b"stored"));
+    new.password = hex::encode(&hmac_sha256(b"another key", b"stored"));
     assert!(diff(&s(), &new).is_empty(), "the same password under another key");
     assert_ne!(key_id(b"k"), key_id(b"another key"));
 }

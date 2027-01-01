@@ -3,7 +3,6 @@ use super::{OpticalRule, Outcome, Policy, UsbRule, COMPLIANT, NONCOMPLIANT, PART
 use hbb_common::{config::Config, log};
 
 // The disk and usage rules of neodeskapp/neodesk#708 and #709, one file each
-mod bandwidth;
 mod health;
 mod programs;
 mod volumes;
@@ -83,12 +82,6 @@ fn persist(policy: &Policy) -> std::io::Result<()> {
 struct Checks;
 
 impl super::Backend for Checks {
-    fn usb(&mut self, rule: &UsbRule) -> Outcome {
-        super::NoBackend.usb(rule)
-    }
-    fn optical(&mut self, rule: &OpticalRule) -> Outcome {
-        super::NoBackend.optical(rule)
-    }
     fn system_disk_encrypted(&mut self) -> Option<Result<bool, String>> {
         // isactive prints true or false whatever the language
         Some(
@@ -116,7 +109,7 @@ impl super::Backend for Checks {
         super::nothing_to_do_or(limits.limits(), super::jobs::MACOS)
     }
     fn bandwidth(&mut self, bps: Option<u64>) -> Outcome {
-        bandwidth::apply(bps)
+        super::nothing_to_do_or(bps.is_some(), super::bandwidth::MACOS_UNSUPPORTED)
     }
     fn disk_quota(&mut self, bytes: Option<u64>) -> Outcome {
         super::nothing_to_do_or(bytes.is_some(), super::disk_quota::MACOS)

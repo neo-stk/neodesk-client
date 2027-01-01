@@ -38,7 +38,6 @@ pub type Children = Arc<Mutex<(bool, HashMap<(String, String), Child>)>>;
 pub struct UiStatus {
     pub status_num: i32,
     pub status_reason: String,
-    pub connection_mode: String,
     pub connection_mode_revision: u64,
     #[cfg(not(feature = "flutter"))]
     pub key_confirmed: bool,
@@ -61,7 +60,6 @@ lazy_static::lazy_static! {
     static ref UI_STATUS : Arc<Mutex<UiStatus>> = Arc::new(Mutex::new(UiStatus{
         status_num: 0,
         status_reason: "connecting".to_owned(),
-        connection_mode: config::connection_mode().to_owned(),
         connection_mode_revision: LocalConfig::get_connection_mode_revision(),
         #[cfg(not(feature = "flutter"))]
         key_confirmed: false,
@@ -1524,14 +1522,6 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
 
     loop {
         if let Ok(mut c) = ipc::connect(1000, "").await {
-            // Request password/id immediately so UI is not stuck on "Generating ..." for ~1s.
-            c.send(&ipc::Data::Config(("temporary-password".to_owned(), None)))
-                .await
-                .ok();
-            c.send(&ipc::Data::Config(("id".to_owned(), None)))
-                .await
-                .ok();
-            c.send(&ipc::Data::Options(None)).await.ok();
             let mut timer = crate::rustdesk_interval(time::interval(time::Duration::from_secs(1)));
             loop {
                 tokio::select! {
@@ -1563,11 +1553,6 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                     *TEMPORARY_PASSWD.lock().unwrap() = value;
                                 } else if name == ipc::IPC_PROXY_UNUSABLE {
                                     proxy_unusable = value == "Y";
-                                } else if name == "connection-mode" {
-                                    let mut status = UI_STATUS.lock().unwrap();
-                                    status.connection_mode = value;
-                                    status.connection_mode_revision =
-                                        LocalConfig::get_connection_mode_revision();
                                 }
                             }
                             Ok(Some(ipc::Data::ConnectionModeChanged(Some(mode)))) => {
@@ -1575,9 +1560,7 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                     #[cfg(feature = "flutter")]
                                     crate::flutter::sessions::close_outgoing_sessions();
                                 }
-                                let mut status = UI_STATUS.lock().unwrap();
-                                status.connection_mode = mode;
-                                status.connection_mode_revision =
+                                UI_STATUS.lock().unwrap().connection_mode_revision =
                                     LocalConfig::get_connection_mode_revision();
                             }
                             #[cfg(feature = "flutter")]
@@ -1598,7 +1581,6 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                 *UI_STATUS.lock().unwrap() = UiStatus {
                                     status_num: x as _,
                                     status_reason,
-                                    connection_mode: config::connection_mode().to_owned(),
                                     connection_mode_revision:
                                         LocalConfig::get_connection_mode_revision(),
                                     #[cfg(not(feature = "flutter"))]
@@ -1672,7 +1654,6 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
         *UI_STATUS.lock().unwrap() = UiStatus {
             status_num: -1,
             status_reason: "ipc_disconnected".to_owned(),
-            connection_mode: config::connection_mode().to_owned(),
             connection_mode_revision: LocalConfig::get_connection_mode_revision(),
             #[cfg(not(feature = "flutter"))]
             key_confirmed,

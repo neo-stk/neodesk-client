@@ -133,9 +133,7 @@ fn trigger(uuid: &str) {
 }
 
 pub fn apply(entries: &[String]) -> Outcome {
-    let mut system: Vec<&str> = super::SYSTEM_MOUNTS.to_vec();
-    system.push("/");
-    let plan = hidden::linux(entries, &system);
+    let plan = hidden::linux(entries, &super::SYSTEM_MOUNTS);
     let before = fs::read_to_string(RULES_FILE).unwrap_or_default();
     let mounts = readonly::mounts(&fs::read_to_string("/proc/self/mountinfo").unwrap_or_default());
     let (hide, unknown) = file_systems(&plan.hide, &before, &mounts, |point| {

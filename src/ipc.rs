@@ -2640,9 +2640,6 @@ fn is_service_sync_postfix(postfix: &str) -> bool {
     postfix == crate::POSTFIX_SERVICE
 }
 
-/// The root service's IPC. The session host receives a private snapshot
-/// after it proves it was started by the service or LaunchAgent. Other
-/// clients get the same redacted snapshot they get on the main channel.
 /// The process at the other end of a connection to the audit channel,
 /// when it is the session host this root service started (or root): its
 /// process id. Checked at accept by peer credentials, as for `_service`.
@@ -2727,6 +2724,9 @@ pub(crate) fn proxy_in(config: &Config2) -> String {
         .unwrap_or_default()
 }
 
+/// The root service's IPC. The session host receives a private snapshot
+/// after it proves it was started by the service or LaunchAgent. Other
+/// clients get the same redacted snapshot they get on the main channel.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn handle_service_sync(data: Data, stream: &mut Connection, peer: &Peer) {
     let public_config = || {

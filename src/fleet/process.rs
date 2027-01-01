@@ -150,7 +150,7 @@ pub fn run(mut command: Command, timeout: Duration) -> std::io::Result<Outcome> 
     })
 }
 
-fn read_into(
+pub(super) fn read_into(
     mut source: impl Read + Send + 'static,
     tail: Arc<Mutex<Tail>>,
     done: mpsc::Sender<()>,

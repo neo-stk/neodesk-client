@@ -230,7 +230,7 @@ pub mod window {
             serde_json::Value::String(text) => text.as_bytes().to_vec(),
             other => other.to_string().into_bytes(),
         };
-        match block_on(ask(&method, &path, body)).flatten() {
+        match crate::common::block_on("tickets", ask(&method, &path, body)).flatten() {
             Some((status, bytes)) => answer(
                 status,
                 bytes
@@ -253,7 +253,7 @@ pub mod window {
         if !allowed("GET", &path) || !path.contains("/attachments/") {
             return answer(404);
         }
-        let Some((status, bytes)) = block_on(ask("GET", &path, Vec::new())).flatten() else {
+        let Some((status, bytes)) = crate::common::block_on("tickets", ask("GET", &path, Vec::new())).flatten() else {
             return answer(0);
         };
         if status == 200 {
@@ -294,19 +294,6 @@ pub mod window {
             return None;
         }
         Some((status, Some(bytes.freeze())))
-    }
-
-    fn block_on<F: std::future::Future>(future: F) -> Option<F::Output> {
-        match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(runtime) => Some(runtime.block_on(future)),
-            Err(err) => {
-                log::error!("tickets: no runtime: {err}");
-                None
-            }
-        }
     }
 
     /// The signed-in person's full name, else their account name.

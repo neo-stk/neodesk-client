@@ -21,7 +21,7 @@ use std::{
 
 use winapi::{
     shared::{
-        minwindef::{DWORD, FALSE},
+        minwindef::FALSE,
         ntdef::LUID,
     },
     um::{
@@ -65,11 +65,6 @@ extern "system" {
         flags: u32,
     ) -> i32;
     fn DisplayConfigGetDeviceInfo(packet: *mut DISPLAYCONFIG_DEVICE_INFO_HEADER) -> i32;
-}
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetTickCount() -> DWORD;
 }
 
 const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
@@ -239,7 +234,7 @@ pub fn idle_seconds() -> Result<u64, String> {
     if unsafe { GetLastInputInfo(&mut info) } == FALSE {
         return Err(format!("GetLastInputInfo: {}", std::io::Error::last_os_error()));
     }
-    let now = unsafe { GetTickCount() };
+    let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
     Ok(u64::from(now.wrapping_sub(info.dwTime)) / 1000)
 }
 

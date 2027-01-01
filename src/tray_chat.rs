@@ -277,7 +277,7 @@ impl TrayChat {
     /// [`NOT_CHAT`]) and, with chat off, the server's wait in seconds.
     /// `spread` is a number from 0 to 1 for the backoff. Answers when to
     /// try again.
-    pub fn closed(&mut self, status: u16, retry_after: u32, spread: f64) -> Option<Duration> {
+    pub fn closed(&mut self, status: u16, retry_after: u32, spread: f64) -> Duration {
         self.connected = false;
         if status == 0 || status == 503 {
             self.start_tries = START_TRIES;
@@ -290,35 +290,35 @@ impl TrayChat {
                 self.attempt = 0;
             }
             self.start_tries -= 1;
-            return Some(self.backoff(spread));
+            return self.backoff(spread);
         }
         match status {
             401 | 403 => {
                 self.available = false;
-                Some(REFUSED_RECHECK)
+                REFUSED_RECHECK
             }
             404 | NOT_CHAT => {
                 self.available = false;
-                Some(NO_CHAT_RECHECK)
+                NO_CHAT_RECHECK
             }
             crate::nd_chat::NO_TOKEN => {
                 self.available = false;
-                Some(NO_TOKEN_RECHECK)
+                NO_TOKEN_RECHECK
             }
             crate::nd_chat::CHAT_OFF => {
                 self.available = false;
-                Some(if retry_after > 0 {
+                if retry_after > 0 {
                     Duration::from_secs(retry_after as u64)
                 } else {
                     CHAT_OFF_RECHECK
-                })
+                }
             }
-            503 if retry_after > 0 => Some(Duration::from_secs(retry_after as u64)),
+            503 if retry_after > 0 => Duration::from_secs(retry_after as u64),
             429 => {
                 let b = self.backoff(spread);
-                Some(if b < TOO_MANY_WAIT { TOO_MANY_WAIT + b } else { b })
+                if b < TOO_MANY_WAIT { TOO_MANY_WAIT + b } else { b }
             }
-            _ => Some(self.backoff(spread)),
+            _ => self.backoff(spread),
         }
     }
 
@@ -332,39 +332,19 @@ impl TrayChat {
     }
 }
 
-/// What the tray's chat tells the menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ChatReport {
-    /// [`TrayChat::entry`].
-    pub entry: Option<u32>,
-}
-
 /// Holds the chat for the tray: joins the socket of the process with the
 /// device token through its IPC, feeds [`TrayChat`], shows its
-/// notifications and sends what the menu shows to `sender`. Runs until the
-/// tray ends.
-pub fn watch(sender: std::sync::mpsc::Sender<ChatReport>) {
-    use hbb_common::tokio;
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(err) => {
-            hbb_common::log::error!("tray chat: no runtime: {err}");
-            return;
-        }
-    };
-    runtime.block_on(async move {
+/// notifications and sends the menu's chat entry ([`TrayChat::entry`]) to
+/// `sender` when it changes. Runs until the tray ends.
+pub fn watch(sender: std::sync::mpsc::Sender<Option<u32>>) {
+    crate::common::block_on("tray chat", async move {
         let mut chat = TrayChat {
             companion: crate::onboard::is_companion_package(),
             ..Default::default()
         };
         let mut last = None;
         let mut report = |chat: &TrayChat| {
-            let now = ChatReport {
-                entry: chat.entry(),
-            };
+            let now = chat.entry();
             if last != Some(now) {
                 sender.send(now).ok();
                 last = Some(now);
@@ -389,13 +369,9 @@ pub fn watch(sender: std::sync::mpsc::Sender<ChatReport>) {
         loop {
             let (status, retry_after) =
                 crate::nd_chat::hold("", &mut chat, &mut notify, &mut report).await;
-            let Some(wait) = chat.closed(status, retry_after, hbb_common::rand::random::<f64>())
-            else {
-                report(&chat);
-                return;
-            };
+            let wait = chat.closed(status, retry_after, hbb_common::rand::random::<f64>());
             report(&chat);
-            tokio::time::sleep(wait).await;
+            hbb_common::tokio::time::sleep(wait).await;
         }
     });
 }
@@ -577,7 +553,7 @@ mod tests {
         assert_eq!(chat.frame(&json!({"type": "welcome", "v": 2}).to_string()), Err(()));
         let mut chat = TrayChat::default();
         assert_eq!(chat.frame("not json"), Err(()));
-        assert_eq!(chat.closed(NOT_CHAT, 0, 0.5), Some(Duration::from_secs(600)));
+        assert_eq!(chat.closed(NOT_CHAT, 0, 0.5), Duration::from_secs(600));
         assert_eq!(chat.entry(), None);
     }
 
@@ -585,25 +561,24 @@ mod tests {
     fn the_waits_follow_the_window() {
         let secs = Duration::from_secs;
         let mut chat = connected();
-        assert_eq!(chat.closed(404, 0, 0.5), Some(secs(600)));
+        assert_eq!(chat.closed(404, 0, 0.5), secs(600));
         assert_eq!(chat.entry(), None);
         chat.frame(&welcome()).unwrap();
         assert_eq!(chat.entry(), Some(0));
-        assert_eq!(chat.closed(crate::nd_chat::NO_TOKEN, 0, 0.5), Some(NO_TOKEN_RECHECK));
-        assert_eq!(chat.closed(crate::nd_chat::CHAT_OFF, 450, 0.5), Some(secs(450)));
+        assert_eq!(chat.closed(crate::nd_chat::NO_TOKEN, 0, 0.5), NO_TOKEN_RECHECK);
+        assert_eq!(chat.closed(crate::nd_chat::CHAT_OFF, 450, 0.5), secs(450));
         assert_eq!(chat.entry(), None, "no chat entry while chat is off");
-        assert_eq!(chat.closed(crate::nd_chat::CHAT_OFF, 0, 0.5), Some(secs(600)));
-        let too_many = chat.closed(429, 0, 0.5).unwrap();
+        assert_eq!(chat.closed(crate::nd_chat::CHAT_OFF, 0, 0.5), secs(600));
+        let too_many = chat.closed(429, 0, 0.5);
         assert!(too_many >= secs(30), "{too_many:?}");
         for status in [401, 403] {
             let mut chat = connected();
             assert_eq!(
-                chat.closed(status, 0, 0.5),
-                Some(secs(60)),
+                chat.closed(status, 0, 0.5), secs(60),
                 "{status}: the service holds the refusal, the tray asks it again"
             );
             assert_eq!(chat.entry(), None);
-            assert_eq!(chat.closed(status, 0, 0.5), Some(secs(60)), "{status}: no growth");
+            assert_eq!(chat.closed(status, 0, 0.5), secs(60), "{status}: no growth");
             chat.frame(&welcome()).unwrap();
             assert_eq!(chat.entry(), Some(0), "{status}: a new token brings the chat back");
         }
@@ -620,11 +595,11 @@ mod tests {
             let waits: Vec<_> = (0..5).map(|_| chat.closed(status, 0, 0.5)).collect();
             assert_eq!(
                 waits,
-                [Some(ms(1000)), Some(ms(2000)), Some(ms(4000)), Some(ms(8000)), Some(ms(16000))],
+                [ms(1000), ms(2000), ms(4000), ms(8000), ms(16000)],
                 "{status}: the server or the service is starting"
             );
             assert_eq!(chat.entry(), Some(0), "{status}: the entry stays while it starts");
-            let settled = chat.closed(status, 0, 0.5).unwrap();
+            let settled = chat.closed(status, 0, 0.5);
             // The start tries end; then each status waits its own recheck. No
             // token is retried within seconds (#612), the others wait longer.
             let floor = if status == crate::nd_chat::NO_TOKEN {
@@ -640,11 +615,11 @@ mod tests {
     #[test]
     fn a_server_that_is_starting_is_asked_again_after_its_retry_after() {
         let mut chat = connected();
-        assert_eq!(chat.closed(503, 5, 0.5), Some(Duration::from_secs(5)));
+        assert_eq!(chat.closed(503, 5, 0.5), Duration::from_secs(5));
         assert_eq!(chat.entry(), Some(0), "the entry stays while the server starts");
         assert_eq!(
             chat.closed(404, 0, 0.5),
-            Some(Duration::from_millis(1000)),
+            Duration::from_millis(1000),
             "a 404 during the start is part of it"
         );
         assert_eq!(chat.entry(), Some(0));
@@ -655,7 +630,7 @@ mod tests {
         let mut chat = connected();
         chat.closed(0, 0, 0.5);
         chat.frame(&welcome()).unwrap();
-        assert_eq!(chat.closed(403, 0, 0.5), Some(Duration::from_secs(60)));
+        assert_eq!(chat.closed(403, 0, 0.5), Duration::from_secs(60));
         assert_eq!(chat.entry(), None);
     }
 
@@ -664,13 +639,13 @@ mod tests {
         let mut chat = connected();
         let mut waits = vec![];
         for _ in 0..7 {
-            waits.push(chat.closed(0, 0, 0.5).unwrap().as_millis());
+            waits.push(chat.closed(0, 0, 0.5).as_millis());
         }
         assert_eq!(waits, [1000, 2000, 4000, 8000, 16000, 30000, 30000]);
         assert_eq!(chat.entry(), Some(0), "a drop keeps the entry");
         chat.frame(&welcome()).unwrap();
-        assert_eq!(chat.closed(0, 0, 0.0).unwrap().as_millis(), 800);
-        assert_eq!(chat.closed(500, 0, 1.0).unwrap().as_millis(), 2400);
+        assert_eq!(chat.closed(0, 0, 0.0).as_millis(), 800);
+        assert_eq!(chat.closed(500, 0, 1.0).as_millis(), 2400);
     }
 
     // A device has no token for the first few seconds after it joins. The
@@ -687,8 +662,7 @@ mod tests {
         let mut chat = TrayChat::default();
         for n in 1..=5 {
             assert_eq!(
-                chat.closed(crate::nd_chat::NO_TOKEN, 0, 0.5),
-                Some(NO_TOKEN_RECHECK),
+                chat.closed(crate::nd_chat::NO_TOKEN, 0, 0.5), NO_TOKEN_RECHECK,
                 "no-token try {n} is retried within seconds and the wait stays flat"
             );
         }

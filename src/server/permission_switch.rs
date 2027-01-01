@@ -160,11 +160,7 @@ mod tests {
         let effect = switch_effect("file", true, true);
         assert_eq!(switch_subscriptions("file", effect, all), [(Service::FileClipboard, true)]);
         let off = Wanted { clipboard: false, file_clipboard: false, cursor: false };
-        assert_eq!(switch_subscriptions("clipboard", effect_for("clipboard"), off), [(Service::Clipboard, false)]);
-    }
-
-    fn effect_for(name: &str) -> SwitchEffect {
-        switch_effect(name, true, true)
+        assert_eq!(switch_subscriptions("clipboard", switch_effect("clipboard", true, true), off), [(Service::Clipboard, false)]);
     }
 
     #[test]

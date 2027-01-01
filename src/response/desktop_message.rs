@@ -64,17 +64,11 @@ impl Tool {
     }
 }
 
-/// The tool to use and its file: zenity from the first folder of `dirs`
-/// that has an executable one, else kdialog the same way, else none (the
-/// device then lists no message capability). `executable` says whether a
-/// path is an executable file.
-pub fn find_tool(dirs: &[&Path], executable: impl Fn(&Path) -> bool) -> Option<(Tool, PathBuf)> {
-    find_tools(dirs, executable).into_iter().next()
-}
-
 /// Every tool found, in the order they are tried: zenity's file, then
 /// kdialog's, each from the first folder of `dirs` that has one. A tool
-/// that can't start after all gives way to the next.
+/// that can't start after all gives way to the next; without one the device
+/// lists no message capability. `executable` says whether a path is an
+/// executable file.
 pub fn find_tools(dirs: &[&Path], executable: impl Fn(&Path) -> bool) -> Vec<(Tool, PathBuf)> {
     [Tool::Zenity, Tool::Kdialog]
         .into_iter()
@@ -415,12 +409,12 @@ mod tests {
     fn zenity_first_then_kdialog_from_the_system_folders_only() {
         let dirs = [Path::new("/usr/bin"), Path::new("/bin")];
         let has = |files: &'static [&'static str]| move |p: &Path| files.iter().any(|f| Path::new(f) == p);
-        assert_eq!(find_tool(&dirs, has(&["/usr/bin/zenity", "/usr/bin/kdialog"])), Some((Tool::Zenity, "/usr/bin/zenity".into())));
-        assert_eq!(find_tool(&dirs, has(&["/bin/zenity"])), Some((Tool::Zenity, "/bin/zenity".into())));
+        assert_eq!(find_tools(&dirs, has(&["/usr/bin/zenity", "/usr/bin/kdialog"])).into_iter().next(), Some((Tool::Zenity, "/usr/bin/zenity".into())));
+        assert_eq!(find_tools(&dirs, has(&["/bin/zenity"])).into_iter().next(), Some((Tool::Zenity, "/bin/zenity".into())));
         // A zenity that isn't executable doesn't hide kdialog
-        assert_eq!(find_tool(&dirs, has(&["/usr/bin/kdialog"])), Some((Tool::Kdialog, "/usr/bin/kdialog".into())));
-        assert_eq!(find_tool(&dirs, has(&["/home/me/bin/zenity"])), None);
-        assert_eq!(find_tool(&dirs, |_| false), None);
+        assert_eq!(find_tools(&dirs, has(&["/usr/bin/kdialog"])).into_iter().next(), Some((Tool::Kdialog, "/usr/bin/kdialog".into())));
+        assert_eq!(find_tools(&dirs, has(&["/home/me/bin/zenity"])).into_iter().next(), None);
+        assert_eq!(find_tools(&dirs, |_| false).into_iter().next(), None);
         assert_eq!(
             find_tools(&dirs, has(&["/bin/zenity", "/usr/bin/kdialog"])),
             vec![(Tool::Zenity, "/bin/zenity".into()), (Tool::Kdialog, "/usr/bin/kdialog".into())]

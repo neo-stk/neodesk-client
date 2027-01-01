@@ -200,12 +200,6 @@ async fn wait_for_peer_close(stream: &mut super::Stream, timeout: Duration) {
 /// wait for the peer to close (`wait_for_peer_close`).
 struct StreamSlot(Option<super::Stream>);
 
-impl StreamSlot {
-    fn take(&mut self) -> Option<super::Stream> {
-        self.0.take()
-    }
-}
-
 impl std::ops::Deref for StreamSlot {
     type Target = super::Stream;
     fn deref(&self) -> &super::Stream {
@@ -1864,7 +1858,7 @@ impl Connection {
         );
         // A declined pending session keeps its admission place while it waits
         let unauthorized = conn.unauthorized_id.take();
-        let stream = conn.stream.take();
+        let stream = conn.stream.0.take();
         drop(conn);
         drop(_raii_control_permissions_id);
         drop(_raii_id);
@@ -2381,10 +2375,7 @@ impl Connection {
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         let reason = next.or_else(|| crate::device_audit::refusal_of(message));
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-        let reason = next.or_else(|| {
-            let _ = message;
-            None
-        });
+        let (reason, _) = (next, message);
         if let Some(reason) = reason {
             self.nd_audit_refused(reason);
         }
@@ -3453,7 +3444,7 @@ impl Connection {
         if !self.nd_unattended_asked {
             self.nd_unattended_asked = true;
             use crate::onboard::UnattendedOutcome;
-            match crate::onboard::unattended_caller(check).await {
+            match crate::onboard::unattended::unattended_caller(check).await {
                 UnattendedOutcome::LetIn(unattended) => {
                     self.nd_caller = Some(unattended.helper.clone());
                     self.nd_unattended = Some(unattended);
@@ -3773,7 +3764,7 @@ impl Connection {
         simulate: bool,
         show_cursor: bool,
     ) {
-        self.note_peer_input();
+        crate::onboard::note_input();
         self.tx_input
             .send(MessageInput::Mouse(InputMouse {
                 msg,
@@ -3789,7 +3780,7 @@ impl Connection {
     #[inline]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn input_pointer(&self, msg: PointerDeviceEvent, conn_id: i32) {
-        self.note_peer_input();
+        crate::onboard::note_input();
         self.tx_input
             .send(MessageInput::Pointer((msg, conn_id)))
             .ok();
@@ -3843,7 +3834,7 @@ impl Connection {
     fn input_key(&self, msg: KeyEvent, press: bool) {
         // to-do: if is the legacy mode, and the key is function key "LockScreen".
         // Switch to the primary display.
-        self.note_peer_input();
+        crate::onboard::note_input();
         self.tx_input.send(MessageInput::Key((msg, press))).ok();
     }
 
@@ -3880,12 +3871,6 @@ impl Connection {
         self.input_key(key_event.clone(), false);
         key_event.set_control_key(ControlKey::Return);
         self.input_key(key_event, true);
-    }
-
-    /// Input of this connection's peer arrived.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn note_peer_input(&self) {
-        crate::onboard::note_input();
     }
 
     fn verify_h1(&self, h1: &[u8]) -> bool {
@@ -10867,6 +10852,25 @@ mod test {
         }
     }
 
+    /// A signed-in connection as the list keeps it.
+    fn authed_conn(
+        conn_id: i32,
+        conn_type: AuthConnType,
+        session_key: SessionKey,
+        sender: mpsc::UnboundedSender<Data>,
+    ) -> AuthedConn {
+        AuthedConn {
+            conn_id,
+            conn_type,
+            session_key,
+            sender,
+            printer: false,
+            #[cfg(all(target_os = "windows", feature = "flutter"))]
+            print_notes: Default::default(),
+            by_permanent_password: false,
+        }
+    }
+
     /// Privacy mode of one session ends the other remote desktops. Files,
     /// terminals and tunnels don't show the screen and stay.
     #[test]
@@ -10882,16 +10886,8 @@ mod test {
         .map(|(conn_id, conn_type)| {
             let (sender, receiver) = mpsc::unbounded_channel();
             told.push((conn_id, receiver));
-            AuthedConn {
-                conn_id,
-                conn_type,
-                session_key: SessionKey { peer_id: "900200003".into(), name: "test".into(), session_id: conn_id as _ },
-                sender,
-                printer: false,
-                #[cfg(all(target_os = "windows", feature = "flutter"))]
-                print_notes: Default::default(),
-                by_permanent_password: false,
-            }
+            let key = SessionKey { peer_id: "900200003".into(), name: "test".into(), session_id: conn_id as _ };
+            authed_conn(conn_id, conn_type, key, sender)
         })
         .collect();
         privacy_mode::close_other_remote_sessions_of(&conns, 1);
@@ -10910,14 +10906,13 @@ mod test {
         let id = i32::MAX - 1040;
         assert!(!admitted_by_permanent_password(id), "not admitted");
         AUTHED_CONNS.lock().unwrap().push(AuthedConn {
-            conn_id: id,
-            conn_type: AuthConnType::Remote,
-            session_key: SessionKey { peer_id: "900200002".into(), name: "test".into(), session_id: 1040 },
-            sender: mpsc::unbounded_channel().0,
-            printer: false,
-            #[cfg(all(target_os = "windows", feature = "flutter"))]
-            print_notes: Default::default(),
             by_permanent_password: true,
+            ..authed_conn(
+                id,
+                AuthConnType::Remote,
+                SessionKey { peer_id: "900200002".into(), name: "test".into(), session_id: 1040 },
+                mpsc::unbounded_channel().0,
+            )
         });
         assert!(admitted_by_permanent_password(id));
         assert!(sessions_by_permanent_password().contains(&(id, true)), "the sweep reads the same record");
@@ -11306,16 +11301,7 @@ mod test {
             name: "".to_owned(),
             session_id,
         };
-        let conn = |conn_id, conn_type, session_key| AuthedConn {
-            conn_id,
-            conn_type,
-            session_key,
-            sender: mpsc::unbounded_channel().0,
-            printer: false,
-            #[cfg(all(target_os = "windows", feature = "flutter"))]
-            print_notes: Default::default(),
-            by_permanent_password: false,
-        };
+        let conn = |conn_id, conn_type, session_key| authed_conn(conn_id, conn_type, session_key, mpsc::unbounded_channel().0);
         let (mine, remote) = (key(7, "peer"), AuthConnType::Remote);
         assert!(replaced_by(&conn(3, remote, mine.clone()), 2, &mine));
         for other in [
@@ -11417,7 +11403,7 @@ mod test {
     async fn test_unauthorized_limit_bounds_live_handshakes() {
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let _key = crate::ipc::device_key_tests::lock();
-        let server = crate::server::new_for_test();
+        let server = crate::server::new();
         let mut controllers = Vec::new();
         let mut handshakes = Vec::new();
         for i in 0..MAX_UNAUTHORIZED_CONNS {
@@ -11479,7 +11465,7 @@ mod test {
     async fn test_login_deadline_tells_the_controller_it_timed_out() {
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let _key = crate::ipc::device_key_tests::lock();
-        let server = crate::server::new_for_test();
+        let server = crate::server::new();
         let (served, mut controller, _) = stalled_incoming().await;
         let addr: SocketAddr = "192.0.2.77:1".parse().unwrap();
         let connection = tokio::spawn(async move {
@@ -11522,7 +11508,7 @@ mod test {
             ("password", true, LOGIN_MSG_PASSWORD_WRONG),
         ] {
             Config::set_option("approve-mode".to_owned(), approve_mode.to_owned());
-            let server = crate::server::new_for_test();
+            let server = crate::server::new();
             let (served, mut controller, _) = stalled_incoming().await;
             let addr: SocketAddr = "192.0.2.81:1".parse().unwrap();
             let connection = tokio::spawn(async move {
@@ -11569,7 +11555,7 @@ mod test {
         let _key = crate::ipc::device_key_tests::lock();
         crate::onboard::GENERIC_BUILD_FOR_TEST.with(|g| g.set(Some(true)));
         assert!(crate::onboard::refuses_unencrypted(false));
-        let server = crate::server::new_for_test();
+        let server = crate::server::new();
         let (served, mut controller, _) = stalled_incoming().await;
         let addr: SocketAddr = "192.0.2.78:1".parse().unwrap();
         // Direct IP access: no handshake, so the connection stays unencrypted. The runtime of
@@ -11618,7 +11604,7 @@ mod test {
             (0, "Timeout".to_owned()),
         ] {
             let _min = crate::kx_minimum::test_minimum(minimum);
-            let server = crate::server::new_for_test();
+            let server = crate::server::new();
             let (served, mut controller, _) = stalled_incoming().await;
             // What a controller without a server key sends in place of its key
             controller.send(&Message::new()).await.unwrap();
@@ -11656,7 +11642,7 @@ mod test {
         use hbb_common::tokio::io::AsyncWriteExt;
         let _serial = UNAUTHORIZED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let _key = crate::ipc::device_key_tests::lock();
-        let server = crate::server::new_for_test();
+        let server = crate::server::new();
         let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
             .await
             .unwrap();

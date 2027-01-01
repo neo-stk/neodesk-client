@@ -18,7 +18,6 @@ class StateGlobal {
   final RxBool showRemoteToolBar = false.obs;
   final svcStatus = SvcStatus.notReady.obs;
   final RxInt videoConnCount = 0.obs;
-  final RxString connectionMode = ''.obs;
   final RxInt connectionModeRevision = 0.obs;
   final RxBool isFocused = false.obs;
   // for mobile and web

@@ -298,10 +298,7 @@ fn left(paired: &Paired, file: Option<&Paired>, key: &str, api: &str) -> Option<
 }
 
 fn left_now(paired: &Paired) -> Option<&'static str> {
-    let api = crate::common::get_api_server(
-        Config::get_option(keys::OPTION_API_SERVER),
-        Config::get_option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER),
-    );
+    let api = crate::common::configured_api_server();
     left(paired, paired_now().as_ref(), &Config::get_option(keys::OPTION_KEY), &api)
 }
 
@@ -839,9 +836,7 @@ const SEQUENCE_AHEAD: Duration = Duration::from_secs(24 * 3600);
 /// what the server has seen.
 fn next_sequence() -> ResultType<u64> {
     let app = hbb_common::config::APP_NAME.read().unwrap().clone();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as u64);
+    let now = hbb_common::get_time().max(0) as u64;
     Ok(crate::hbbs_http::seal_sequence::next_by_clock(
         &Config::path(format!("{app}_root_sequence")),
         now,

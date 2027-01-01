@@ -15,8 +15,6 @@ use crate::ipc::ConnectionTmpl;
 
 /// The account the helper starts as, read before the fork.
 struct Account {
-    #[allow(dead_code)]
-    name: CString,
     uid: Uid,
     gid: Gid,
     groups: Vec<Gid>,
@@ -30,7 +28,7 @@ fn account(user: &str) -> ResultType<Account> {
     let name = CString::new(found.name.clone())?;
     let groups = nix::unistd::getgrouplist(&name, found.gid)
         .map_err(|e| anyhow!("can't read the groups of {user}: {e}"))?;
-    Ok(Account { name, uid: found.uid, gid: found.gid, groups, home: found.dir })
+    Ok(Account { uid: found.uid, gid: found.gid, groups, home: found.dir })
 }
 
 /// Makes `cmd` start as the account: in the child, between fork and exec,

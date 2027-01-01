@@ -70,14 +70,7 @@ pub fn summary(disks: &[Disk]) -> (Option<bool>, String) {
     }
     let mut detail = format!("{} healthy", disks_word(good));
     if unknown > 0 {
-        detail.push_str(&format!(
-            ", {} without health data",
-            if unknown == 1 {
-                "1 more".to_owned()
-            } else {
-                format!("{unknown} more")
-            }
-        ));
+        detail.push_str(&format!(", {unknown} more without health data"));
     }
     (Some(false), detail)
 }

@@ -127,8 +127,6 @@ pub struct Job {
     /// Values of the labels in the order of [`text::LABEL_KEYS`]
     pub labels: [String; 3],
     pub audit_file: bool,
-    /// The install this job belongs to; only echoed
-    pub reference: String,
     /// The server says that the agent here is one a former NeoDesk server of
     /// this computer managed: ensure, manage and remove take its record.
     /// Never an agent NeoDesk doesn't manage: that is the action `manage`
@@ -160,7 +158,7 @@ fn text_of<'a>(object: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// An id the server gives: `[A-Za-z0-9_-]{1,64}`.
-fn is_token(value: &str) -> bool {
+pub(super) fn is_token(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value
             .bytes()
@@ -191,8 +189,9 @@ pub fn parse(object: &Value) -> Result<Job, Bad> {
     if !connection.is_empty() && !is_token(&connection) {
         return Err(invalid("connection"));
     }
-    let reference = text_of(object, "ref").unwrap_or("").to_owned();
-    if !reference.is_empty() && !is_token(&reference) {
+    // The install this job belongs to: only the server uses it
+    let reference = text_of(object, "ref").unwrap_or("");
+    if !reference.is_empty() && !is_token(reference) {
         return Err(invalid("ref"));
     }
     let mut job = Job {
@@ -202,7 +201,6 @@ pub fn parse(object: &Value) -> Result<Job, Bad> {
         packages: Vec::new(),
         labels: Default::default(),
         audit_file: false,
-        reference,
         take_over: false,
         enrolment: None,
         agent_id: String::new(),
@@ -324,10 +322,7 @@ fn parse_policy(policy: &Value) -> Result<Policy, Bad> {
     {
         return Err(invalid("sca_policy"));
     }
-    let got: String = Sha256::digest(content.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let got = hex::encode(Sha256::digest(content.as_bytes()));
     if !got.eq_ignore_ascii_case(sha256) {
         return Err(invalid("sca_policy"));
     }
@@ -465,7 +460,6 @@ mod tests {
         assert_eq!(job.packages[1].sha512, "cd".repeat(64));
         assert_eq!(job.labels[2], "org-1");
         assert!(job.audit_file && !job.take_over);
-        assert_eq!(job.reference, "3f9c0d7e21b84a6f");
         // An old server's manage_existing is ignored like any unknown member
         let old = parse(&with(ensure(), &["manage_existing"], json!(true))).unwrap();
         assert!(!old.take_over);

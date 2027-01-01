@@ -608,7 +608,7 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     log::debug!("conn_id: {}", id);
                                     // Unattended access (A279): the person hears who connected
                                     if let Some(company) = unattended.as_deref().filter(|_| authorized && vouched) {
-                                        crate::onboard::show_unattended_notice(&name, company);
+                                        crate::onboard::unattended::show_notice(&name, company);
                                     }
                                     self.cm.add_connection(id, is_file_transfer, is_view_camera, is_terminal, port_forward, peer_id, name, avatar, authorized, keyboard, clipboard, audio, file, restart, recording, block_input, privacy_mode, from_switch, vouched, vouched_via, named_via, ask_always, scam_warning, switch_sides, company, self.tx.clone());
                                     self.conn_id = id;

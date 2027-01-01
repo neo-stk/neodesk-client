@@ -38,6 +38,7 @@ fn disks() -> Result<Vec<Disk>, String> {
         let dir = entry.path();
         let dev = read(&dir.join("dev"));
         let removable = read(&dir.join("removable")) == "1";
+        // An MMC device of type SD is a card; eMMC is internal
         let sd_card = read(&dir.join("device/type")) == "SD";
         let on_usb = super::on_usb(Path::new("/sys"), &dev).unwrap_or(false);
         let mut devices = vec![(name.clone(), dev)];
@@ -53,7 +54,7 @@ fn disks() -> Result<Vec<Disk>, String> {
         }
         out.push(Disk {
             devices,
-            external: plan::external(removable, on_usb, sd_card),
+            external: removable || on_usb || sd_card,
         });
     }
     Ok(out)

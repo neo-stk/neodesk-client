@@ -184,12 +184,6 @@ fn submit(event: DeviceEvent) -> bool {
     pipeline().map_or(false, |p| p.submit(Record::now(event)))
 }
 
-/// Why the audit file is unavailable in this process, for the service to
-/// report ("audit file unavailable: <reason>"); None while it is usable.
-pub fn status() -> Option<String> {
-    audit::file::status()
-}
-
 /// The envelope of every line, read when it is written.
 pub fn context() -> Context {
     let os = match std::env::consts::OS {
@@ -205,10 +199,7 @@ pub fn context() -> Context {
         version: crate::VERSION.to_owned(),
         rendezvous: Config::get_rendezvous_server(),
         relay: Config::get_option(keys::OPTION_RELAY_SERVER),
-        api: crate::common::get_api_server(
-            Config::get_option(keys::OPTION_API_SERVER),
-            Config::get_option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER),
-        ),
+        api: crate::common::configured_api_server(),
         file_names: file_names(),
     }
 }
@@ -348,7 +339,7 @@ impl Settings {
             password: if storage.is_empty() {
                 String::new()
             } else {
-                hex(&hmac_sha256(key, storage.as_bytes()))
+                hex::encode(&hmac_sha256(key, storage.as_bytes()))
             },
             approve_mode: ApproveMode::parse(&Config::get_option(keys::OPTION_APPROVE_MODE)),
             verification_method: VerificationMethod::parse(&Config::get_option(keys::OPTION_VERIFICATION_METHOD)),
@@ -360,14 +351,10 @@ impl Settings {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// A name for a key: the first bytes of its SHA-256.
 fn key_id(key: &[u8]) -> String {
     use hbb_common::sha2::{Digest, Sha256};
-    hex(&Sha256::digest(key)[..8])
+    hex::encode(&Sha256::digest(key)[..8])
 }
 
 /// HMAC-SHA256 (RFC 2104).
@@ -669,14 +656,7 @@ fn serve_audit_channel() {
     std::thread::Builder::new()
         .name("device-audit-channel".to_owned())
         .spawn(|| {
-            let rt = match hbb_common::tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                Ok(rt) => rt,
-                Err(err) => {
-                    log::error!("device audit: no runtime for the audit channel: {err}");
-                    return;
-                }
-            };
-            rt.block_on(async {
+            crate::common::block_on("device audit channel", async {
                 use std::sync::{Arc, Mutex};
                 let mut incoming = match crate::ipc::new_listener(config::SERVICE_AUDIT_POSTFIX).await {
                     Ok(i) => i,

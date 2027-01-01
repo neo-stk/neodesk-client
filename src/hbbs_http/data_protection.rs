@@ -40,12 +40,7 @@ pub(crate) fn registered() {
 }
 
 fn api_base() -> String {
-    crate::get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    )
-    .trim_end_matches('/')
-    .to_owned()
+    super::neodesk::api_base()
 }
 
 /// Queues a file event for the next report. Call it from the enforcement when a

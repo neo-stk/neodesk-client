@@ -106,10 +106,6 @@ pub fn mbit(bps: u64) -> String {
     }
 }
 
-/// The pf anchor an earlier NeoDesk build loaded its rules into on macOS;
-/// flushing it takes them away.
-pub const PF_ANCHOR: &str = "com.apple/neodesk";
-
 /// Why macOS doesn't follow the limit: pf matches a rule's user only in its
 /// filter rules, and the dummynet rules that slow traffic down run before
 /// them and ignore it (xnu bsd/net/pf.c, pf_test_dummynet), so a limit

@@ -217,11 +217,6 @@ fn lock_exclusive(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(unix, windows)))]
-fn lock_exclusive(_file: &File) -> io::Result<()> {
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

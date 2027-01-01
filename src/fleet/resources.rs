@@ -909,13 +909,9 @@ fn platform_backend() -> Box<dyn Backend> {
 #[cfg(windows)]
 mod windows_backend {
     use super::*;
-    use crate::fleet::win;
+    use crate::fleet::{host::ps_quote as q, win};
 
     pub struct Windows(pub dns::System);
-
-    fn q(value: &str) -> String {
-        host::ps_quote(value)
-    }
 
     /// A printer at a host name or IP address gets a TCP/IP port of its own
     fn port_name(address: &str) -> String {

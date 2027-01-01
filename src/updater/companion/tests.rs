@@ -91,7 +91,6 @@ fn a_generic_release_gives_the_installed_format() {
             version: "0.0.15".to_owned(),
             sha256: HASH.to_owned(),
             size: 5,
-            format: "exe".to_owned(),
         }
     );
     let msi = verified_package(Kind::Generic, &manifest, &sig, &k.public, "0.0.14", None, "x86_64", "msi").unwrap();

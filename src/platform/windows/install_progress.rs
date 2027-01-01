@@ -6,13 +6,12 @@
 //! starts and the install window waits for its window.
 
 use std::{
-    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
 };
 
 struct Progress {
-    folder: PathBuf,
+    folder: String,
     /// The size of what gets copied, in KB.
     total_kb: u64,
     /// The install folder's size when the install began (an update replaces
@@ -30,9 +29,9 @@ static PROGRESS: Mutex<Option<Progress>> = Mutex::new(None);
 
 /// The install script is about to ask for permission and run.
 pub fn begin(folder: &str, total_kb: u64) {
-    let first_kb = size_kb(Path::new(folder));
+    let first_kb = super::get_directory_size_kb(folder);
     *PROGRESS.lock().unwrap() = Some(Progress {
-        folder: PathBuf::from(folder),
+        folder: folder.to_owned(),
         total_kb,
         first_kb,
         least_kb: first_kb,
@@ -56,7 +55,7 @@ pub fn failed(error: &str) {
         Some(p) => p.error = Some(error.to_owned()),
         None => {
             *lock = Some(Progress {
-                folder: PathBuf::new(),
+                folder: String::new(),
                 total_kb: 0,
                 first_kb: 0,
                 least_kb: 0,
@@ -92,7 +91,7 @@ pub fn json() -> String {
     if p.script_done {
         return serde_json::json!({ "step": "starting", "percent": 100 }).to_string();
     }
-    let now = size_kb(&p.folder);
+    let now = super::get_directory_size_kb(&p.folder);
     if now != p.first_kb {
         p.copying = true;
     }
@@ -127,14 +126,8 @@ pub fn is_cancelled(error: &str) -> bool {
 /// 30 seconds.
 pub fn wait_for_client_window() {
     use winapi::um::winuser::{FindWindowW, IsWindowVisible};
-    let title: Vec<u16> = crate::get_app_name()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let class: Vec<u16> = "FLUTTER_RUNNER_WIN32_WINDOW"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let title = super::wide_string(&crate::get_app_name());
+    let class = super::wide_string(super::FLUTTER_RUNNER_WIN32_WINDOW_CLASS);
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(30) {
         let hwnd = unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) };
@@ -145,29 +138,4 @@ pub fn wait_for_client_window() {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-}
-
-/// A folder's size in KB, without following links.
-fn size_kb(path: &Path) -> u64 {
-    let mut total = 0u64;
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
-                continue;
-            };
-            if meta.is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                stack.push(entry.path());
-            } else {
-                total = total.saturating_add(meta.len());
-            }
-        }
-    }
-    total / 1024
 }

@@ -267,7 +267,6 @@ pub struct Package {
     pub version: String,
     pub sha256: String,
     pub size: u64,
-    pub format: String,
 }
 
 #[derive(Deserialize)]
@@ -480,7 +479,6 @@ fn checked_package(
         version,
         sha256: asset.sha256.to_ascii_lowercase(),
         size: asset.size,
-        format: asset.format.clone(),
     })
 }
 
@@ -762,10 +760,7 @@ fn find_program(root: &std::path::Path) -> Option<std::path::PathBuf> {
 #[cfg_attr(all(windows, not(feature = "headless")), allow(dead_code))]
 pub(crate) fn joined_api() -> String {
     use hbb_common::config::Config;
-    let api = crate::common::get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    );
+    let api = crate::common::configured_api_server();
     if api.is_empty() || crate::is_public(&api) {
         return String::new();
     }

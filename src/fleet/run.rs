@@ -451,14 +451,10 @@ fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
 
 impl TempFile {
     pub fn create(extension: &str, contents: &[u8]) -> std::io::Result<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "neodesk-fleet-{}.{extension}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let mut file = create_private(&path)?;
+        let file_guard = Self::empty(extension);
+        let mut file = create_private(&file_guard.0)?;
         #[cfg(test)]
-        CREATED.with(|created| created.borrow_mut().push(path.clone()));
-        let file_guard = Self(path);
+        CREATED.with(|created| created.borrow_mut().push(file_guard.0.clone()));
         file.write_all(contents)?;
         file.sync_all()?;
         Ok(file_guard)

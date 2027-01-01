@@ -1959,7 +1959,7 @@ mod tests {
             .handle_resp(
                 answer.union,
                 super::Sink::Framed(&mut socket, &target),
-                &crate::server::new_for_test(),
+                &crate::server::new(),
                 &mut || {},
             )
             .await
@@ -2005,7 +2005,7 @@ mod tests {
         };
         // The answer to the first register_peer measured the latency
         Config::update_latency(&host.to_string(), 11_000);
-        let server = crate::server::new_for_test();
+        let server = crate::server::new();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         crate::hbbs_http::attestation::forget_registration();
         mediator
@@ -2113,7 +2113,7 @@ mod tests {
         Config::set_id("111222333");
         super::NEEDS_DEPLOY.store(false, Ordering::SeqCst);
         *super::SOLVING_PK_MISMATCH.lock().await = "".to_owned();
-        let server = crate::server::new_for_test();
+        let server = crate::server::new();
         for messages in rounds {
             let (new_ids, mut looked_into) = super::mpsc::unbounded_channel();
             mediator.nd_udp = udp.then_some(new_ids);
@@ -2217,7 +2217,7 @@ mod tests {
             nd_last_answer: Default::default(),
         };
         super::NEEDS_DEPLOY.store(false, Ordering::SeqCst);
-        let server = crate::server::new_for_test();
+        let server = crate::server::new();
         let mut mediator = started();
         assert!(!mediator.nd_last_key.waits(), "it sent none yet");
         // The server answers the move of a device, after errors too
@@ -2305,7 +2305,7 @@ mod tests {
         tokio::spawn(async move {
             loop {
                 super::SHOULD_EXIT.store(false, Ordering::SeqCst);
-                let server = crate::server::new_for_test();
+                let server = crate::server::new();
                 RendezvousMediator::start_udp(server, host.clone()).await.ok();
             }
         })
@@ -2450,7 +2450,7 @@ mod tests {
         mediator
             .punch_udp_hole(
                 host,
-                crate::server::new_for_test(),
+                crate::server::new(),
                 msg_punch,
                 connection_meta(None, None, ""),
                 None,
@@ -2485,7 +2485,7 @@ mod tests {
                 Arc::new(socket),
                 peer,
                 peer,
-                crate::server::new_for_test(),
+                crate::server::new(),
                 connection_meta(None, None, ""),
                 slot,
             )

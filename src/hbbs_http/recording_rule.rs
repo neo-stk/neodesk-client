@@ -31,13 +31,9 @@ use super::{create_http_client_async_with_url, enrollment, refusal_report};
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct Rule {
     #[serde(default)]
-    pub mode: String,
-    #[serde(default)]
     pub may_record: bool,
     #[serde(default)]
     pub must_record: bool,
-    #[serde(default)]
-    pub policy_forbids: bool,
     /// Whether a recording could start now (storage, size cap, key)
     #[serde(default = "yes")]
     pub can_record: bool,
@@ -73,12 +69,7 @@ pub const CANT_RECORD: &str =
 
 /// The API address and the device token, when this computer has both.
 pub fn credentials() -> Option<(String, String)> {
-    let base = crate::get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    )
-    .trim_end_matches('/')
-    .to_owned();
+    let base = super::neodesk::api_base();
     let device_id = Config::get_id();
     if base.is_empty() || device_id.is_empty() {
         return None;
@@ -331,7 +322,6 @@ mod tests {
 
     fn rule(mode: &str, can: bool) -> Rule {
         Rule {
-            mode: mode.to_owned(),
             may_record: mode != "off",
             must_record: mode == "always",
             can_record: can,
