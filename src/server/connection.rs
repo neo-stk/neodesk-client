@@ -2882,27 +2882,28 @@ impl Connection {
         } else {
             (0, AuthConnType::Remote)
         };
-        self.authed_conn_id = Some(self::raii::AuthedConnID::new(
-            self.inner.id(),
-            auth_conn_type,
-            self.session_key(),
-            self.tx_from_authed.clone(),
-            self.lr.clone(),
-            ends_when_unattended_off(self.conn_audit_primary_auth),
-            #[cfg(all(target_os = "windows", feature = "flutter"))]
-            self.print_notes.clone(),
-        ));
-        // The server's decision may have arrived after the check above,
-        // while the login waited for its terminal, tunnel or recording
-        // check: registered now, a later decision ends it (the heartbeat's
-        // sweep sees it), an earlier one is seen here (#1040)
-        if permanent_refused_at_authorization(self.conn_audit_primary_auth) {
+        let primary = self.conn_audit_primary_auth;
+        self.authed_conn_id = register_login(
+            || {
+                self::raii::AuthedConnID::new(
+                    self.inner.id(),
+                    auth_conn_type,
+                    self.session_key(),
+                    self.tx_from_authed.clone(),
+                    self.lr.clone(),
+                    ends_when_unattended_off(primary),
+                    #[cfg(all(target_os = "windows", feature = "flutter"))]
+                    self.print_notes.clone(),
+                )
+            },
+            || permanent_refused_at_authorization(primary),
+        );
+        if self.authed_conn_id.is_none() {
             log::info!(
                 "#{} Refused: the server switched unattended access off while the login waited, so the permanent password lets nobody in",
                 self.inner.id
             );
             self.authorized = false;
-            self.authed_conn_id = None;
             // A tunnel's target socket may be open already: it closes now
             // and never reaches raw forwarding
             self.port_forward_socket = None;
@@ -9905,6 +9906,17 @@ fn has_valid_password() -> bool {
     return password::has_valid_password();
 }
 
+/// Registers a login that passed its checks, then asks once more whether it is
+/// refused. The server's decision about unattended access may have arrived
+/// while the login waited for its terminal, tunnel or recording check:
+/// registered, a later decision ends it (the heartbeat's sweep sees it), and an
+/// earlier one is seen here (#1040). None for a refused login, whose
+/// registration is gone again.
+fn register_login<T>(register: impl FnOnce() -> T, refused: impl FnOnce() -> bool) -> Option<T> {
+    let registered = register();
+    (!refused()).then_some(registered)
+}
+
 /// Whether a login about to be let in by the permanent password is refused
 /// now, because the server's decision arrived while it waited.
 fn permanent_refused_at_authorization(primary: ConnAuditPrimaryAuth) -> bool {
@@ -10911,6 +10923,78 @@ mod test {
         assert!(sessions_by_permanent_password().contains(&(id, true)), "the sweep reads the same record");
         AUTHED_CONNS.lock().unwrap().retain(|c| c.conn_id != id);
         assert!(!admitted_by_permanent_password(id));
+    }
+
+    /// The server switches unattended access off while a login that passed its
+    /// check is registered (#1040). Wherever the decision lands, a login by the
+    /// permanent password doesn't stay in: the second check refuses it, or the
+    /// sweep that comes with the decision finds it. One by the one-time password
+    /// stays.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_login_registered_while_unattended_access_goes_off_doesnt_stay_in() {
+        use crate::onboard::unattended_off;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Arrives {
+            BeforeTheRegistration,
+            BeforeTheSecondCheck,
+            AfterTheSecondCheck,
+        }
+        struct Registered(i32);
+        impl Drop for Registered {
+            fn drop(&mut self) {
+                AUTHED_CONNS.lock().unwrap().retain(|c| c.conn_id != self.0);
+            }
+        }
+        // NeoDesk Headless takes no decision (W108)
+        if crate::headless::ENABLED {
+            return;
+        }
+        // Tests under this lock put the whole config back at their end
+        let _config = crate::ipc::device_key_tests::lock();
+        let before = Config::get_option(unattended_off::OPTION);
+        let id = i32::MAX - 1041;
+        for primary in [ConnAuditPrimaryAuth::PermanentPassword, ConnAuditPrimaryAuth::TemporaryPassword] {
+            for arrives in [Arrives::BeforeTheRegistration, Arrives::BeforeTheSecondCheck, Arrives::AfterTheSecondCheck] {
+                Config::set_option(unattended_off::OPTION.to_owned(), "on".to_owned());
+                let swept = std::cell::Cell::new(false);
+                // As note_unattended_access: store the decision, then end the
+                // sessions the list has
+                let decision = |now: Arrives| {
+                    if now == arrives {
+                        Config::set_option(unattended_off::OPTION.to_owned(), "off".to_owned());
+                        swept.set(unattended_off::sessions_to_end("off", false, &sessions_by_permanent_password()).contains(&id));
+                    }
+                };
+                assert!(!permanent_refused_at_authorization(primary), "the first check lets it pass");
+                let registered = register_login(
+                    || {
+                        decision(Arrives::BeforeTheRegistration);
+                        AUTHED_CONNS.lock().unwrap().push(AuthedConn {
+                            conn_id: id,
+                            conn_type: AuthConnType::Remote,
+                            session_key: SessionKey { peer_id: "900200004".into(), name: "test".into(), session_id: 1041 },
+                            sender: mpsc::unbounded_channel().0,
+                            printer: false,
+                            #[cfg(all(target_os = "windows", feature = "flutter"))]
+                            print_notes: Default::default(),
+                            by_permanent_password: ends_when_unattended_off(primary),
+                        });
+                        Registered(id)
+                    },
+                    || {
+                        decision(Arrives::BeforeTheSecondCheck);
+                        permanent_refused_at_authorization(primary)
+                    },
+                );
+                decision(Arrives::AfterTheSecondCheck);
+                let stays = registered.is_some() && !swept.get();
+                assert_eq!(stays, primary == ConnAuditPrimaryAuth::TemporaryPassword, "{primary:?}, {arrives:?}");
+                let listed = AUTHED_CONNS.lock().unwrap().iter().any(|c| c.conn_id == id);
+                assert_eq!(listed, registered.is_some(), "a refused login leaves the list");
+            }
+        }
+        Config::set_option(unattended_off::OPTION.to_owned(), before);
     }
 
     /// The tunnel keeps the connection's receiver of session ends: an end
