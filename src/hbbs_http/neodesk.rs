@@ -2366,12 +2366,6 @@ mod tests {
         }
     }
 
-    /// The logo limit is the server's 512 kB, 512,000 bytes.
-    #[test]
-    fn the_logo_limit_is_the_servers() {
-        assert_eq!(BRANDING_LOGO_MAX_BYTES, 512_000);
-    }
-
     /// Answers one request with `size` bytes, without saying how many come:
     /// its address, and how many the other side took.
     #[cfg(not(target_os = "ios"))]

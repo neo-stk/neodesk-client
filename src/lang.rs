@@ -460,28 +460,6 @@ mod test {
         assert!(missing.is_empty(), "no German text for: {missing:?}");
     }
 
-    /// The labels for the other side's things ("their cursor", "lock their
-    /// computer", "let them control this computer") name the other computer
-    /// or the person at it in German, instead of a "their" that reads as
-    /// the formal "your".
-    #[test]
-    fn test_german_names_the_other_side() {
-        for key in [
-            "Mute",
-            "Show remote cursor",
-            "Insert Lock",
-            "OS Password",
-            "Follow remote cursor",
-            "Follow remote window focus",
-            "nd-tb-their-computer",
-            "nd-set-row-show-their-screens-in-the-toolbar",
-            "Switch Sides",
-        ] {
-            let text = super::de::T.get(key).copied().unwrap_or_default();
-            assert!(text.contains("andere"), "{key}: {text}");
-        }
-    }
-
     /// The server answers OFFLINE for an ID no computer has, so the text
     /// for it says the ID may not exist, in every language: someone who
     /// mistyped the ID doesn't wait for a computer that never comes online.

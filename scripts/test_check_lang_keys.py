@@ -323,9 +323,6 @@ class Rule2KeySets(CheckTestCase):
         report = self.tree.report(all_complete=True)
         self.assertEqual(len(self.group(report, "2. fr.rs lacks")), len([k for k in EN if k.startswith("nd-")]) - 1)
 
-    def test_the_repository_requires_every_file(self):
-        self.assertIsNone(SHIPPED_COMPLETE)
-
     def test_complete_none_requires_every_file(self):
         with _patched(clk, "COMPLETE", None):
             report = self.tree.report()

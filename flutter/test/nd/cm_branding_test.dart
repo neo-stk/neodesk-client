@@ -65,17 +65,8 @@ Widget _card(CmBrand brand, Widget screen) => NdWindowFrame(
       child: screen,
     );
 
-List<CmPermission> _perms() => [
-      for (final k in [
-        'nd-cm-perm-input',
-        'nd-cm-perm-clipboard',
-        'nd-cm-perm-files',
-        'nd-cm-perm-sound',
-        'nd-cm-perm-restart',
-        'nd-cm-perm-record',
-      ])
-        CmPermission(label: tr(k), value: true, onChanged: (_) {}),
-    ];
+List<CmPermission> _perms() =>
+    cmPerms(['input', 'clipboard', 'files', 'sound', 'restart', 'record']);
 
 /// A request from someone the server didn't confirm.
 Widget requestScreen(CmBrand brand) {

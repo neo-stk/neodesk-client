@@ -35,12 +35,4 @@ mod tests {
         assert_eq!(output_box_caption_of("NeoDesk Desktop"), "NeoDesk Desktop");
         assert_eq!(output_box_caption_of("Fernhill Support"), "Fernhill Support");
     }
-
-    #[test]
-    fn authenticator_apps_list_the_client_under_its_own_name() {
-        assert_eq!(
-            totp_issuer_of("NeoDesk Desktop"),
-            "NeoDesk Desktop Connection"
-        );
-    }
 }

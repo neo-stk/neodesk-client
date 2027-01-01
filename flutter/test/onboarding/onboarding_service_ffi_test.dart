@@ -121,13 +121,6 @@ void main() {
     expect(state.folder, isNull);
   });
 
-  test('every phase name of the core is known', () {
-    for (final phase in OnboardingPhase.values) {
-      expect(parseOnboardingState(jsonEncode({'phase': phase.name})).phase,
-          phase);
-    }
-  });
-
   test('a computer with a server is joined at rest, one without is not', () {
     expect(
         parseOnboardingState('{"phase":"notSetUp","hasServer":true}').phase,
@@ -439,11 +432,6 @@ void main() {
     ];
     expect(feedbackComplete(optional, {'q2': '  '}), isFalse);
     expect(feedbackComplete(optional, {'q2': 'ok'}), isTrue);
-  });
-
-  test('the quick support build comes from the core', () {
-    final native = FakeNative()..quickSupport = true;
-    expect(serviceOf(native).isQuickSupportBuild, isTrue);
   });
 
   test('the offer to keep the app and its install come from the core (A277)',

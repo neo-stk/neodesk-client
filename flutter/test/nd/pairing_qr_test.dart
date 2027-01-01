@@ -81,14 +81,6 @@ void main() {
     expect(find.textContaining('panel'), findsNothing);
   });
 
-  testWidgets('the setup card speaks German (de)', (tester) async {
-    await pumpScreen(tester, _setup(), size: const Size(420, 360), lang: 'de');
-    expect(find.text('Mit deinem Support-Team verbinden'), findsOneWidget);
-    expect(find.text('Serveradresse'), findsOneWidget);
-    expect(find.text('Verbinden'), findsOneWidget);
-    expect(find.textContaining('Connect'), findsNothing);
-  });
-
   for (final (lang, title) in [
     ('en', 'Your support team adds this computer in the NeoDesk console with '
         'this code.'),

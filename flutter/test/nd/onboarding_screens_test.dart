@@ -4,7 +4,6 @@ import 'package:flutter_hbb/onboarding/joining_view.dart';
 import 'package:flutter_hbb/onboarding/onboarding_flow.dart';
 import 'package:flutter_hbb/onboarding/onboarding_service.dart';
 import 'package:flutter_hbb/onboarding/onboarding_service_ffi.dart';
-import 'package:flutter_hbb/onboarding/setup_by_hand.dart';
 import 'package:flutter_hbb/common/widgets/branding_logo.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -53,12 +52,6 @@ void main() {
     // server is set.
     expect(finished, 1);
     expect(svc.calls, ['dismissFailedJoin']);
-
-    final failed = FakeOnboardingService(const OnboardingState(
-        phase: OnboardingPhase.joinFailed, errorKind: OnboardingError.refused));
-    failed.dismissFailedJoin();
-    expect(failed.current.phase, OnboardingPhase.notSetUp);
-    expect(failed.current.errorKind, isNull);
   });
 
   forBothThemes('first start', (tester, b) async {
@@ -79,44 +72,6 @@ void main() {
         size: mainSize,
         brightness: b);
     await shot(tester, 'client-first-start-error', b);
-  });
-
-  forBothThemes('set up by hand', (tester, b) async {
-    final svc = FakeOnboardingService();
-    await pumpScreen(
-        tester,
-        Builder(
-          builder: (context) => withDialog(
-            context,
-            mainWindow(FirstStartView(
-                service: svc, onSetUpByHand: () {}, initialText: '')),
-            SetupByHandDialog(
-              initial: const HandSetup(
-                  idServer: fernServer,
-                  key: '0eVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw='),
-              onSave: (_) async => const HandSetupErrors(),
-              onCancel: () {},
-            ),
-          ),
-        ),
-        size: mainSize,
-        brightness: b);
-    await shot(tester, 'client-setup-by-hand', b);
-  });
-
-  forBothThemes('joining progress', (tester, b) async {
-    await pumpScreen(
-        tester,
-        mainWindow(JoiningView(
-            state: _progress,
-            logo: fernLogo(),
-            onDone: () {},
-            onTryAnother: () {},
-            onSetUpByHand: () {})),
-        size: mainSize,
-        brightness: b,
-        accent: fernAccent);
-    await shot(tester, 'client-joining-progress', b);
   });
 
   forBothThemes('joining progress with the icon', (tester, b) async {
@@ -277,20 +232,4 @@ void main() {
       expect(find.textContaining(connection), findsOneWidget);
     });
   }
-
-  forBothThemes('joining failed', (tester, b) async {
-    await pumpScreen(
-        tester,
-        mainWindow(JoiningView(
-            state: const OnboardingState(
-                phase: OnboardingPhase.joinFailed,
-                server: fernServer,
-                errorKind: OnboardingError.usedUp),
-            onDone: () {},
-            onTryAnother: () {},
-            onSetUpByHand: () {})),
-        size: mainSize,
-        brightness: b);
-    await shot(tester, 'client-joining-failed', b);
-  });
 }

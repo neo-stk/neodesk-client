@@ -7,33 +7,17 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/common/theme/nd_theme.dart';
 import 'package:flutter_hbb/common/widgets/resizable_side_panel.dart';
 import 'package:flutter_hbb/consts.dart';
-import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class _LocalOptions extends Fake implements RustdeskImpl {
+import 'fake_core.dart';
+
+class _LocalOptions extends FakeCore {
   final values = <String, String>{};
 
   @override
   String mainGetLocalOption({required String key, dynamic hint}) =>
       values[key] ?? '';
-
-  @override
-  String translate(
-          {required String name, required String locale, dynamic hint}) =>
-      name;
-
-  @override
-  String getLocalFlutterOption({required String k, dynamic hint}) => '';
-
-  @override
-  bool isDisableAb({dynamic hint}) => false;
-
-  @override
-  bool isDisableAccount({dynamic hint}) => false;
-
-  @override
-  bool isDisableGroupPanel({dynamic hint}) => false;
 
   @override
   Future<void> mainLoadFavPeers({dynamic hint}) async {}

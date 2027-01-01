@@ -1,10 +1,10 @@
-// Screens to compare the icons of the session window and the file transfer
-// window with the session toolbar's: the window controls, the new tab
-// button, the chat window's close and the file manager's buttons.
+// The icons of the session window and the file transfer window: the window
+// controls, the new tab button, the chat window's close and the file
+// manager's buttons.
 //
 // The windows need a running session, so these are put together from the
-// widgets the windows use (title bar, AddButton, NdToolbarButton,
-// ChatWindowTitleBar, MenuButton, fileManagerIcon), laid out as the windows
+// widgets the windows use (title bar, AddButton, ChatWindowTitleBar,
+// MenuButton, fileManagerIcon), laid out as the windows
 // lay them out.
 
 import 'package:flutter/material.dart';
@@ -12,7 +12,6 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/desktop/pages/file_manager_page.dart';
-import 'package:flutter_hbb/desktop/widgets/nd_toolbar_button.dart';
 import 'package:flutter_hbb/desktop/widgets/menu_button.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -41,62 +40,6 @@ Widget _sessionTabLead() => Row(mainAxisSize: MainAxisSize.min, children: [
       const SizedBox(width: 4),
       getConnectionIcon(true, true, size: 18),
     ]);
-
-Widget _toolbar(BuildContext context) {
-  final c = context.nd;
-  return Column(mainAxisSize: MainAxisSize.min, children: [
-    Container(
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-        color: c.bgFloat,
-        borderRadius: NdSize.r,
-        border: Border.all(color: c.rule),
-        boxShadow: c.shadowFloat,
-      ),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        NdToolbarButton(
-            icon: NdIcons.keyboard,
-            label: tr('nd-tb-keyboard'),
-            onPressed: () {}),
-        NdToolbarButton(
-            icon: NdIcons.files, label: tr('nd-tb-files'), onPressed: () {}),
-        NdToolbarButton(icon: NdIcons.chat, label: 'Chat', onPressed: () {}),
-        NdToolbarButton(
-            icon: NdIcons.fullscreen,
-            label: tr('nd-tb-full-screen'),
-            onPressed: () {}),
-        NdToolbarButton(
-            icon: NdIcons.moreHoriz, label: tr('nd-tb-more'), onPressed: () {}),
-        Container(
-            width: 1,
-            height: 24,
-            margin: const EdgeInsets.symmetric(horizontal: 6),
-            color: c.rule),
-        NdToolbarButton(
-            icon: NdIcons.callEnd,
-            label: tr('nd-tb-end'),
-            danger: true,
-            onPressed: () {}),
-      ]),
-    ),
-    // The handle under the toolbar: drag, full screen, hide.
-    Container(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-      decoration: BoxDecoration(
-        color: c.bgFloat,
-        border: Border.all(color: c.rule),
-        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(4)),
-      ),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(NdIcons.dragIndicator, size: 20, color: c.textMuted),
-        const SizedBox(width: 8),
-        const Icon(NdIcons.fullscreen, size: 20),
-        const SizedBox(width: 8),
-        const Icon(NdIcons.expandLess, size: 20),
-      ]),
-    ),
-  ]);
-}
 
 Widget _chatWindow(BuildContext context) {
   final c = context.nd;
@@ -153,12 +96,6 @@ Widget _sessionWindow() => Builder(
         child: Container(
           color: context.nd.canvas,
           child: Stack(children: [
-            Align(
-              alignment: Alignment.topCenter,
-              child: Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: _toolbar(context)),
-            ),
             Positioned(
                 right: 24,
                 top: 120,

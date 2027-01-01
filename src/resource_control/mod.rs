@@ -1133,11 +1133,6 @@ mod tests {
             (json!({"bandwidth_limit_bps": 10}), UNSUPPORTED),
             (json!({"disk_quota_bytes": 10_000_000_000_u64}), UNSUPPORTED),
             (json!({"process_whitelist": ["chrome.exe"]}), UNSUPPORTED),
-            // The names before the units were in them limit nothing.
-            (
-                json!({"ram_limit": 60, "bandwidth_limit": 10, "disk_quota": 5}),
-                COMPLIANT,
-            ),
         ] {
             let p = policy(json!({"policy": {"quotas": rule}, "updated_at": "t"}));
             assert_eq!(

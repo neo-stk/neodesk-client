@@ -62,18 +62,8 @@ void main() {
           'Waiting account auth');
     });
 
-    test('the new texts have English and German', () {
-      for (final lang in ['en', 'de']) {
-        useLanguage(lang);
-        for (final k in [
-          'nd-sign-in-with-neodesk',
-          'nd-sign-in-browser-waiting',
-        ]) {
-          expect(translate(k), isNot(k), reason: '$lang $k');
-        }
-      }
+    test("the server's answers have German texts", () {
       useLanguage('de');
-      expect(translate('nd-sign-in-with-neodesk'), 'Mit NeoDesk anmelden');
       expect(translate('Sign-in was declined in the browser'),
           isNot('Sign-in was declined in the browser'));
       expect(

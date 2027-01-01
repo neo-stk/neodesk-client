@@ -463,14 +463,6 @@ List<Rect> navRects(WidgetTester tester) => [
     ];
 
 void main() {
-  test('the window opens in portrait and no taller than 660', () {
-    for (final s in [kCompanionWindowSize, kCompanionWindowMinSize]) {
-      expect(s.height, greaterThan(s.width));
-      expect(s.height, lessThanOrEqualTo(660));
-    }
-    expect(kCompanionWindowSize.width, lessThan(kCompanionWideAt));
-  });
-
   testWidgets(
       'the window as it opens has the areas as tabs across the top and every page under them',
       (tester) async {

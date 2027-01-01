@@ -363,8 +363,7 @@ fn a_macos_companion_takes_the_dmg_of_its_arch() {
     let arm = take("aarch64").unwrap().unwrap();
     assert_eq!((arm.name.as_str(), arm.size, arm.version.as_str()), ("NeoDesk-Companion-0.0.15-macOS-arm64.dmg", 9, "0.0.15"));
     assert_eq!(take("x86_64").unwrap().unwrap().size, 10);
-    // Windows takes none of them, and a release without macOS packages has none
-    assert_eq!(verified_package(Kind::Generic, &manifest, &sig, &k.public, "0.0.14", None, "x86_64", "exe").unwrap().size, 5);
+    // A release without macOS packages has none
     let windows_only = generic_manifest("0.0.15");
     let sig2 = signature(&windows_only, &k.secret);
     assert!(verified_package_on("macos", Kind::Generic, &windows_only, &sig2, &k.public, "0.0.14", None, "x86_64", "exe").is_err());
@@ -436,10 +435,8 @@ fn the_app_of_an_embedded_build_is_found_at_the_top_or_one_folder_down() {
     assert_eq!(app_in_unpacked(&deeper, "Acme Support"), None);
     #[cfg(unix)]
     {
-        let linked = make(&["real/Acme Support.app"]);
+        let linked = make(&["real"]);
         std::os::unix::fs::symlink(linked.join("real/Acme Support.app"), linked.join("Acme Support.app")).unwrap();
-        std::fs::remove_dir_all(linked.join("real")).ok();
-        std::fs::create_dir_all(linked.join("real")).unwrap();
         std::os::unix::fs::symlink(&top, linked.join("real/Acme Support.app")).unwrap();
         assert_eq!(app_in_unpacked(&linked, "Acme Support"), None);
     }

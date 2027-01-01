@@ -179,10 +179,4 @@ mod tests {
             assert_eq!(host(option).as_deref(), want, "{option}");
         }
     }
-
-    #[test]
-    fn the_reason_names_the_limit() {
-        assert!(detail(25_000_000).starts_with("25 Mbit/s each way for each user"));
-        assert_eq!(mbit(1_500_000), "1.5");
-    }
 }

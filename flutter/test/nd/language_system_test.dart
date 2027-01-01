@@ -2,8 +2,6 @@
 // the system, "System (English)" as the design has it, instead of
 // "Default" (neodeskapp/neodesk#421).
 
-import 'dart:io';
-
 import 'package:flutter_hbb/desktop/pages/settings/settings_widgets.dart'
     show systemLanguageCode, systemLanguageLabel;
 import 'package:flutter_test/flutter_test.dart';
@@ -11,16 +9,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'harness.dart';
 
 /// The codes and names as main_get_langs gives them: "Deutsch (de)".
-Map<String, String> _clientLangs({bool hideCjk = false}) {
-  final src = File('../src/lang.rs').readAsStringSync();
-  final block = src.substring(src.indexOf('pub const LANGS'));
-  return {
-    for (final m in RegExp(r'\("([a-z-]+)", "([^"]+)"\)')
-        .allMatches(block.substring(0, block.indexOf('];'))))
-      if (!hideCjk || !RegExp(r'^(zh|ja|ko)').hasMatch(m.group(1)!))
-        m.group(1)!: '${m.group(2)} (${m.group(1)})',
-  };
-}
+Map<String, String> _clientLangs({bool hideCjk = false}) => {
+      for (final MapEntry(key: code, value: name) in clientLangs().entries)
+        if (!hideCjk || !RegExp(r'^(zh|ja|ko)').hasMatch(code))
+          code: '$name ($code)',
+    };
 
 void main() {
   test('the system locale gives the code src/lang.rs resolves it to', () {

@@ -22,17 +22,11 @@ void _noop() {}
 /// languages_fit_test.dart).
 Widget homeScreen({
   bool branded = false,
-  bool empty = false,
-  bool offline = false,
   Widget? serverLogo,
 }) {
   return Builder(builder: (context) {
-    final status = offline
-        ? HomeStatus(NdStatusKind.bad,
-            tr('nd-home-status-offline', [fernServer]),
-            linkLabel: tr('nd-home-try-now'), onLink: () {})
-        : HomeStatus(
-            NdStatusKind.good, tr('nd-home-status-ready', [fernServer]));
+    final status = HomeStatus(
+        NdStatusKind.good, tr('nd-home-status-ready', [fernServer]));
     final left = ThisComputerColumn(
       id: '418205739',
       password: 'k7m2qx9w',
@@ -49,25 +43,21 @@ Widget homeScreen({
           : null,
       poweredBy: branded ? const NdPoweredBy(onOpen: _noop) : null,
     );
-    final list = empty
-        ? PeerListEmpty(
-            text: tr('nd-home-empty-recent'),
-            hint: tr('nd-home-empty-recent-hint'))
-        : Column(children: [
-            for (var i = 0; i < _rows.length; i++)
-              NdPeerRow(
-                name: _rows[i].$1,
-                id: _rows[i].$2,
-                platform: _rows[i].$3,
-                lastSeen: _rows[i].$4,
-                online: _rows[i].$5,
-                favourite: _rows[i].$6,
-                showStatus: !offline,
-                forceHover: i == 0 && !offline,
-                onConnect: () {},
-                onMenu: (_) {},
-              ),
-          ]);
+    final list = Column(children: [
+      for (var i = 0; i < _rows.length; i++)
+        NdPeerRow(
+          name: _rows[i].$1,
+          id: _rows[i].$2,
+          platform: _rows[i].$3,
+          lastSeen: _rows[i].$4,
+          online: _rows[i].$5,
+          favourite: _rows[i].$6,
+          showStatus: true,
+          forceHover: i == 0,
+          onConnect: () {},
+          onMenu: (_) {},
+        ),
+    ]);
     final right = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -121,17 +111,6 @@ void main() {
             of: find.byType(BrandingLogoImage), matching: find.byType(Image))),
         const Size(18, 18));
     await shot(tester, 'client-home-branded-icon', b);
-  });
-
-  forBothThemes('home empty', (tester, b) async {
-    await pumpScreen(tester, homeScreen(empty: true), size: mainSize, brightness: b);
-    await shot(tester, 'client-home-empty', b);
-  });
-
-  forBothThemes('home offline', (tester, b) async {
-    await pumpScreen(tester, homeScreen(offline: true),
-        size: mainSize, brightness: b);
-    await shot(tester, 'client-home-offline', b);
   });
 
   testWidgets('Copy puts the ID without spaces on the clipboard',

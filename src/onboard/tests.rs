@@ -17,7 +17,7 @@ use super::{
     caller,
     grants::Grants,
     http::{self, Http, OnboardError},
-    join::{redeem_join, DeviceIdentity, ServerSettings},
+    join::{redeem_join, DeviceIdentity, Joined, ServerSettings},
     link::Console,
     support::{self, Command, SupportHost, Timing},
     Phase, SharedState, State,
@@ -27,7 +27,6 @@ use super::{
 pub(super) struct Request {
     method: String,
     pub(super) path: String,
-    query: String,
     headers: HashMap<String, String>,
     body: Value,
 }
@@ -108,12 +107,9 @@ fn serve(stream: TcpStream, handler: &Handler, kept: &Mutex<Vec<Request>>) {
     if !version.starts_with("HTTP/") {
         return;
     }
+    // Route on the path without the query (e.g. ?nonce=), as a real server does
+    let path = path.split_once('?').map_or(path, |(path, _)| path);
     let (method, path) = (method.to_owned(), path.to_owned());
-    // Route on the path; the query (e.g. ?nonce=) is kept apart, as a real server does
-    let (path, query) = match path.split_once('?') {
-        Some((p, q)) => (p.to_owned(), q.to_owned()),
-        None => (path, String::new()),
-    };
     let mut headers = HashMap::new();
     loop {
         let mut header = String::new();
@@ -139,7 +135,6 @@ fn serve(stream: TcpStream, handler: &Handler, kept: &Mutex<Vec<Request>>) {
     let request = Request {
         method,
         path,
-        query,
         headers,
         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
     };
@@ -162,6 +157,14 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
         .build()
         .unwrap()
         .block_on(future)
+}
+
+/// A join at `console` over a connection of its own.
+fn join(console: Console, code: &str, device: &DeviceIdentity, proof: &[(String, String)]) -> Result<Joined, OnboardError> {
+    block_on(async {
+        let http = Http::new(console).await?;
+        redeem_join(&http, code, device, proof).await
+    })
 }
 
 fn device() -> DeviceIdentity {
@@ -209,10 +212,7 @@ fn join_sends_the_device_and_reads_the_answer() {
         _ => (405, Value::Null),
     });
 
-    let joined = block_on(async {
-        let http = Http::new(console.console()).await?;
-        redeem_join(&http, "ABCDEF23", &device(), &[]).await
-    })
+    let joined = join(console.console(), "ABCDEF23", &device(), &[])
     .unwrap();
     assert_eq!(joined.server.id_server, "desk.example.com");
     assert_eq!(joined.server.key, "c2VydmVyLWtleQ==");
@@ -235,10 +235,7 @@ fn join_sends_the_device_and_reads_the_answer() {
     );
     assert_eq!(sent[0].bearer(), None);
 
-    let wrong = block_on(async {
-        let http = Http::new(console.console()).await?;
-        redeem_join(&http, "ZZZZZZZZ", &device(), &[]).await
-    });
+    let wrong = join(console.console(), "ZZZZZZZZ", &device(), &[]);
     assert_eq!(wrong, Err(OnboardError::InvalidOrExpired));
 }
 
@@ -251,10 +248,7 @@ fn a_join_refused_for_its_key_keeps_the_servers_words_and_the_invite() {
             json!({"success": false, "error": "device_refused", "message": REASON}),
         )
     });
-    let err = block_on(async {
-        let http = Http::new(console.console()).await?;
-        redeem_join(&http, "ABCDEF23", &device(), &[]).await
-    })
+    let err = join(console.console(), "ABCDEF23", &device(), &[])
     .unwrap_err();
 
     let link = "http://127.0.0.1/join/ABCDEF23";
@@ -408,10 +402,7 @@ fn a_console_that_does_not_answer_is_unreachable() {
         host: "127.0.0.1".to_owned(),
         port: Some(port),
     };
-    let result = block_on(async {
-        let http = Http::new(console).await?;
-        redeem_join(&http, "ABCDEF23", &device(), &[]).await
-    });
+    let result = join(console, "ABCDEF23", &device(), &[]);
     assert_eq!(result, Err(OnboardError::Unreachable));
 }
 
@@ -1203,10 +1194,6 @@ fn join_errors_are_in_the_app_language() {
         "127.0.0.1 didn't accept this computer: Device is banned"
     );
     assert_eq!(
-        refused.message_in("127.0.0.1", "de"),
-        "127.0.0.1 hat diesen Computer nicht angenommen: Device is banned"
-    );
-    assert_eq!(
         OnboardError::Server(502).message_in("desk.example.com", "en"),
         "desk.example.com couldn't finish the request (HTTP 502). Try again later."
     );
@@ -1229,20 +1216,6 @@ fn join_errors_are_in_the_app_language() {
         assert!(!en.starts_with("nd-") && !en.contains("{}"), "{err:?}: {en}");
         assert_ne!(en, de, "{err:?}");
     }
-}
-
-/// A computer refused for its join proof gets both ways out the server's
-/// own text names: update NeoDesk, or have the old device deleted. The
-/// join screen's next line ("When your administrator has done that, try
-/// the same invite again") needs the second.
-#[test]
-fn a_refused_join_proof_names_the_administrator_too() {
-    let en = http::refusal_words_in("join_proof", "x", "en");
-    assert!(en.contains("Update NeoDesk"), "{en}");
-    assert!(en.contains("delete the old device"), "{en}");
-    let de = http::refusal_words_in("join_proof", "x", "de");
-    assert!(de.contains("Aktualisiere NeoDesk"), "{de}");
-    assert!(de.contains("das alte Gerät löschen"), "{de}");
 }
 
 #[test]
@@ -1756,10 +1729,7 @@ fn joining_console() -> FakeConsole {
 /// request the console read.
 fn sent_join(device: &DeviceIdentity, proof: &[(String, String)]) -> Request {
     let console = joining_console();
-    block_on(async {
-        let http = Http::new(console.console()).await?;
-        redeem_join(&http, "ABCDEF23", device, proof).await
-    })
+    join(console.console(), "ABCDEF23", device, proof)
     .unwrap();
     let mut sent = console.requests_to("/api/onboard/join");
     assert_eq!(sent.len(), 1);
@@ -1849,9 +1819,7 @@ fn a_join_proves_the_key_its_body_sends() {
 #[test]
 fn a_join_without_a_server_process_is_signed_with_the_key_of_this_process() {
     use crate::ipc::device_key_tests::*;
-    let _lock = DEVICE_KEY_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
+    let _lock = lock();
     let _files = ConfigFilesGuard::new();
     let (_, public) = own_key_pair();
 
@@ -1876,9 +1844,7 @@ fn a_join_without_a_server_process_is_signed_with_the_key_of_this_process() {
 fn a_join_without_a_proof_from_the_service_goes_out_unsigned() {
     use crate::ipc::device_key_tests::*;
     const REASON: &str = "This computer's ID is already enrolled. The join has to prove its key.";
-    let _lock = DEVICE_KEY_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
+    let _lock = lock();
     let _files = ConfigFilesGuard::new();
     let _not_holder = NotSecretsHolder::new();
     let (_, service_public) = test_key_pair();
@@ -1896,10 +1862,7 @@ fn a_join_without_a_proof_from_the_service_goes_out_unsigned() {
             )
         }
     });
-    let result = block_on(async {
-        let http = Http::new(console.console()).await?;
-        redeem_join(&http, "ABCDEF23", &device, &proof).await
-    });
+    let result = join(console.console(), "ABCDEF23", &device, &proof);
     assert_eq!(result, Err(OnboardError::Refused(REASON.to_owned())));
     let sent = console.requests_to("/api/onboard/join");
     assert_eq!(sent.len(), 1, "the join did not go out");
@@ -1932,9 +1895,7 @@ fn a_join_without_the_service_fails_before_its_code_is_used() {
 #[test]
 fn a_join_from_a_window_without_the_device_key_sends_no_key_of_its_own() {
     use crate::ipc::device_key_tests::*;
-    let _lock = DEVICE_KEY_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
+    let _lock = lock();
     let _files = ConfigFilesGuard::new();
     let legacy = test_key_pair();
     let _not_holder = NotSecretsHolder::new();
@@ -3346,10 +3307,7 @@ fn a_join_over_plain_http_leaves_the_server_to_the_administrators_word() {
         let server = json!({"id_server": "desk.example", "api_server": API, "key": KEY});
         (200, json!({"success": true, "server": server, "device_token": "t0k"}))
     });
-    let joined = block_on(async {
-        let http = Http::new(console.console()).await?;
-        redeem_join(&http, "ABCDEF23", &device(), &[]).await
-    })
+    let joined = join(console.console(), "ABCDEF23", &device(), &[])
     .unwrap();
     for (noted, key, api, https, allowed) in [
         (OPEN, "", "", false, false),
@@ -3817,9 +3775,7 @@ fn the_servers_decision_closes_the_permanent_password_until_the_server_opens_it(
     use super::unattended_off::OPTION;
     use hbb_common::config::Config;
     // Tests under this lock put the whole config back at their end
-    let _config = crate::ipc::device_key_tests::DEVICE_KEY_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _config = crate::ipc::device_key_tests::lock();
     let before = Config::get_option(OPTION);
     Config::set_option(OPTION.to_owned(), String::new());
     assert!(!super::permanent_password_refused(), "never decided: as before");
@@ -3866,9 +3822,7 @@ fn the_clear_of_the_servers_decision_is_in_the_device_audit_file() {
     use hbb_common::audit::{AccessChange, DeviceEvent, ServerDecision};
     use hbb_common::config::Config;
     // Tests under this lock put the whole config back at their end
-    let _config = crate::ipc::device_key_tests::DEVICE_KEY_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _config = crate::ipc::device_key_tests::lock();
     let before = Config::get_option(OPTION);
     crate::device_audit::take_test_emitted();
     for (kept, old) in [("off", ServerDecision::Off), ("on", ServerDecision::On), ("garbled", ServerDecision::Off)] {

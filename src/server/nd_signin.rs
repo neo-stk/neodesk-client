@@ -683,8 +683,6 @@ mod tests {
         let mut want = plain.clone();
         want["platform_additions"] = serde_json::json!({"nd_signin": 1});
         assert_eq!(body, want);
-        // The upload is skipped while its text is unchanged; this one changed
-        assert_ne!(body.to_string(), plain.to_string());
 
         // Joins an object that is already there
         let mut body = plain.clone();

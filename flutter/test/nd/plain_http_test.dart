@@ -4,32 +4,19 @@
 // anyway.
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show globalKey;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd_dialog_host.dart';
 import 'package:flutter_hbb/onboarding/onboarding_flow.dart';
 import 'package:flutter_hbb/onboarding/onboarding_service.dart';
 import 'package:flutter_hbb/onboarding/setup_by_hand.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:get/get.dart';
 
 import 'fixtures.dart';
-import 'harness.dart';
 
 const _insecure = "doesn't use a secure connection";
 
-Future<void> _app(WidgetTester tester, Widget Function() open,
-    {String lang = 'en'}) async {
-  useLanguage(lang);
-  await loadNdFonts();
-  tester.view.physicalSize = mainSize;
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-  await tester.pumpWidget(GetMaterialApp(
-    navigatorKey: globalKey,
-    theme: NdTheme.theme(Brightness.light, desktop: true),
-    home: Scaffold(body: Center(child: open())),
-  ));
+Future<void> _app(WidgetTester tester, Widget Function() open) async {
+  await pumpApp(tester, Center(child: open()));
   await tester.tap(find.text('Open'));
   await tester.pumpAndSettle();
 }
@@ -43,16 +30,14 @@ Future<void> _finishJoin(WidgetTester tester) async {
 Finder _fields() => find.descendant(
     of: find.byType(NdDialog), matching: find.byType(EditableText));
 
-Future<FakeOnboardingService> _openJoin(WidgetTester tester,
-    {String lang = 'en'}) async {
+Future<FakeOnboardingService> _openJoin(WidgetTester tester) async {
   final svc = FakeOnboardingService(
       const OnboardingState(phase: OnboardingPhase.joined));
   await _app(
       tester,
       () => NdButton(
           label: 'Open',
-          onPressed: () => showJoinServerDialog(svc, currentServer: '')),
-      lang: lang);
+          onPressed: () => showJoinServerDialog(svc, currentServer: '')));
   return svc;
 }
 
@@ -118,19 +103,6 @@ void main() {
     expect(find.textContaining(_insecure), findsNothing);
     expect(svc.calls, ['redeemJoin:$link']);
     await _finishJoin(tester);
-  });
-
-  testWidgets('the warning is in German too', (tester) async {
-    final svc = await _openJoin(tester, lang: 'de');
-    await tester.enterText(
-        _fields().first, 'http://10.10.10.74:5000/join/K7Q4-M2XD');
-    await tester.pump();
-    await tester.tap(find.text('Weiter'));
-    await tester.pumpAndSettle();
-    expect(svc.calls, isEmpty);
-    expect(find.textContaining('nutzt keine sichere Verbindung'),
-        findsOneWidget);
-    expect(find.text('Trotzdem fortfahren'), findsOneWidget);
   });
 
   testWidgets('Set up by hand warns before saving a typed http:// address',

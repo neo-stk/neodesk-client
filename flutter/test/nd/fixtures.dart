@@ -1,12 +1,17 @@
 // Made-up data of the design mockups (Fernhill IT, Mara Jensen, Tom Becker).
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show translate;
+import 'package:flutter_hbb/common.dart' show globalKey, translate;
 import 'package:flutter_hbb/common/widgets/branding_logo.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/pages/cm/cm_widgets.dart';
 import 'package:flutter_hbb/models/branding_model.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
+
+import 'harness.dart';
 
 const fernAccent = '#3aa35c';
 const fernServer = 'help.fernhill.example';
@@ -83,3 +88,30 @@ Widget withDialog(BuildContext context, Widget page, Widget dialog) => Stack(
     );
 
 const mainSize = Size(1100, 720);
+
+/// [body] in the app as the main window runs it, for what opens dialogs and
+/// pages of its own. Starts no frame after the first.
+Future<void> pumpApp(WidgetTester tester, Widget body,
+    {String lang = 'en'}) async {
+  useLanguage(lang);
+  await loadNdFonts();
+  tester.view.physicalSize = mainSize;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(GetMaterialApp(
+    navigatorKey: globalKey,
+    theme: NdTheme.theme(Brightness.light, desktop: true),
+    home: Scaffold(body: body),
+  ));
+}
+
+/// The switches of the connection window by [names] ('input' for
+/// nd-cm-perm-input), on except those in [off].
+List<CmPermission> cmPerms(List<String> names, {List<String> off = const []}) =>
+    [
+      for (final name in names)
+        CmPermission(
+            label: tr('nd-cm-perm-$name'),
+            value: !off.contains(name),
+            onChanged: (_) {}),
+    ];

@@ -6,6 +6,7 @@ import 'package:flutter_hbb/desktop/pages/cm/cm_widgets.dart';
 import 'package:flutter_hbb/onboarding/joining_view.dart' show formatNdId;
 import 'package:flutter_test/flutter_test.dart';
 
+import 'fixtures.dart';
 import 'harness.dart';
 
 /// The connection window's size.
@@ -29,28 +30,10 @@ Widget _cmWindow(Widget body, Widget foot) => Builder(
       ),
     );
 
-List<CmPermission> _perms({bool all = false, ValueChanged<bool>? onFirst}) => [
-      CmPermission(
-          label: tr('nd-cm-perm-input'),
-          value: true,
-          onChanged: onFirst ?? (_) {}),
-      CmPermission(
-          label: tr('nd-cm-perm-clipboard'), value: true, onChanged: (_) {}),
-      CmPermission(
-          label: tr('nd-cm-perm-files'), value: true, onChanged: (_) {}),
-      CmPermission(
-          label: tr('nd-cm-perm-sound'), value: true, onChanged: (_) {}),
-      CmPermission(
-          label: tr('nd-cm-perm-restart'), value: false, onChanged: (_) {}),
-      CmPermission(
-          label: tr('nd-cm-perm-record'), value: false, onChanged: (_) {}),
-      if (all) ...[
-        CmPermission(
-            label: tr('nd-cm-perm-block'), value: false, onChanged: (_) {}),
-        CmPermission(
-            label: tr('nd-cm-perm-privacy'), value: false, onChanged: (_) {}),
-      ],
-    ];
+List<CmPermission> _perms({bool all = false}) => cmPerms([
+      'input', 'clipboard', 'files', 'sound', 'restart', 'record', //
+      if (all) ...['block', 'privacy'],
+    ], off: ['restart', 'record', 'block', 'privacy']);
 
 /// A quick support caller as the window names it (A271).
 CmCaller _qsCaller({required bool vouched}) => cmCaller(

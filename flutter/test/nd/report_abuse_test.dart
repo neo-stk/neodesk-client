@@ -11,6 +11,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/cm/cm_widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'fixtures.dart';
 import 'harness.dart';
 
 const _cmSize = Size(380, 600);
@@ -24,16 +25,8 @@ Widget _frame(Widget child) => NdWindowFrame(
       child: child,
     );
 
-List<CmPermission> _perms() => [
-      CmPermission(
-          label: tr('nd-cm-perm-input'), value: true, onChanged: (_) {}),
-      CmPermission(
-          label: tr('nd-cm-perm-clipboard'), value: true, onChanged: (_) {}),
-      CmPermission(
-          label: tr('nd-cm-perm-files'), value: false, onChanged: (_) {}),
-      CmPermission(
-          label: tr('nd-cm-perm-sound'), value: true, onChanged: (_) {}),
-    ];
+List<CmPermission> _perms() =>
+    cmPerms(['input', 'clipboard', 'files', 'sound'], off: ['files']);
 
 /// The card of a running session, as the page builds it.
 Widget _session(VoidCallback onReportAbuse) => _frame(CmScreen(

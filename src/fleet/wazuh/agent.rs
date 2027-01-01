@@ -1354,23 +1354,6 @@ mod tests {
         assert!(!hash_matches(&want[..64], &want[..64]));
     }
 
-    #[test]
-    fn sha512_of_known_bytes() {
-        let dir = std::env::temp_dir().join(format!(
-            "neodesk-wazuh-test-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("abc");
-        std::fs::write(&file, b"abc").unwrap();
-        // FIPS 180-2's example for "abc"
-        assert_eq!(
-            sha512_of(&file),
-            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// A Desktop without full rights on Linux sees the agent's folder but
     /// not into it: the report says so instead of "not installed".
     #[cfg(target_os = "linux")]

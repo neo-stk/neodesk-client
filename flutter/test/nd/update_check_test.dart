@@ -2,7 +2,6 @@
 // the core's answer to a check is read.
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show translate;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/desktop/pages/settings/settings_widgets.dart';
 import 'package:flutter_hbb/desktop/widgets/update_check.dart';
@@ -36,10 +35,6 @@ Widget _about({
       onUpdateAction: onAction,
     );
 
-/// [child] on the page background, as the settings page and home show it.
-Widget _page(Widget child) =>
-    Builder(builder: (c) => ColoredBox(color: c.nd.bg, child: child));
-
 void main() {
   group('settings the server manages', () {
     test('the managed list names the settings the strategy sets', () {
@@ -52,13 +47,6 @@ void main() {
       expect(serverManagedIn('', ''), isFalse);
       // A key is matched whole, not as a part of another
       expect(serverManagedIn('update-channel-x', 'update-channel'), isFalse);
-    });
-
-    test('a managed setting says who manages it', () {
-      useLanguage('en');
-      expect(translate('nd-managed-by-admin'), 'Managed by your admin');
-      useLanguage('de');
-      expect(translate('nd-managed-by-admin'), 'Von deinem Admin verwaltet');
     });
   });
 
@@ -115,14 +103,6 @@ void main() {
         expect(r.hasUpdate, isFalse, reason: answer);
         expect(r.error, isNotNull, reason: answer);
       }
-    });
-
-    test('German', () {
-      useLanguage('de');
-      final r = UpdateCheckResult.parse(
-          '{"version":"1.5.0-rc.9","url":"$_url"}');
-      expect(r.message(), 'Version 1.5.0-rc.9 ist erschienen.');
-      expect(r.actionLabel(canInstall: true), 'Auf 1.5.0-rc.9 aktualisieren');
     });
   });
 
@@ -207,47 +187,6 @@ void main() {
       await tester.tap(find.widgetWithText(NdButton, "What's new"));
       await tester.tap(find.byType(NdIconButton));
       expect((acted, notes, closed), (1, 1, 1));
-    });
-  }
-
-  // Pictures for the pull request (ND_SHOTS_DIR): About after a check found
-  // a release, and the home notice, in the reporter's German.
-  for (final b in Brightness.values) {
-    testWidgets('pictures of About and the notice (${b.name})', (tester) async {
-      useLanguage('de');
-      final r = UpdateCheckResult.parse(
-          '{"version":"1.5.0-rc.9","url":"$_url"}');
-      await pumpScreen(
-          tester,
-          _page(_about(
-              result: r.message(),
-              actionLabel: r.actionLabel(canInstall: true),
-              onAction: () {})),
-          size: const Size(720, 640),
-          brightness: b,
-          lang: 'de');
-      await shot(tester, 'client-about-update', b);
-      await pumpScreen(
-          tester,
-          _page(Padding(
-            padding: const EdgeInsets.all(16),
-            child: Align(
-              alignment: Alignment.topLeft,
-              child: SizedBox(
-                width: 520,
-                child: UpdateNotice(
-                    version: '1.5.0-rc.9',
-                    canInstall: true,
-                    onAction: () {},
-                    onWhatsNew: () {},
-                    onClose: () {}),
-              ),
-            ),
-          )),
-          size: const Size(552, 120),
-          brightness: b,
-          lang: 'de');
-      await shot(tester, 'client-update-notice', b);
     });
   }
 }

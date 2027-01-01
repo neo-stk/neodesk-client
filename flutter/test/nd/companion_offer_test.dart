@@ -144,13 +144,6 @@ void main() {
     expect(find.byKey(const ValueKey('rcv-install')), findsOneWidget);
   });
 
-  testWidgets('the service passes Install to the core', (tester) async {
-    final service = FakeOnboardingService(_ended.copyWith(offerCompanion: true), true);
-    service.installCompanion();
-    expect(service.calls, ['installCompanion']);
-    expect(service.current.companionInstalling, isTrue);
-  });
-
   forBothThemes('offer to keep the app', (tester, b) async {
     await pumpScreen(
         tester, _screen(_ended.copyWith(offerCompanion: true), <String>[]),

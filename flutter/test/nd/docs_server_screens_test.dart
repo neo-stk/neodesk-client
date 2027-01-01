@@ -4,7 +4,6 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart' show globalKey;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd_dialog_host.dart';
 import 'package:flutter_hbb/onboarding/first_start_view.dart';
@@ -13,7 +12,6 @@ import 'package:flutter_hbb/onboarding/onboarding_service.dart';
 import 'package:flutter_hbb/onboarding/setup_by_hand.dart';
 import 'package:flutter_hbb/companion/get_help_view.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:get/get.dart';
 
 import 'fixtures.dart';
 import 'harness.dart';
@@ -24,16 +22,7 @@ const _de =
 
 Future<void> _app(WidgetTester tester, Widget page,
     {String lang = 'en'}) async {
-  useLanguage(lang);
-  await loadNdFonts();
-  tester.view.physicalSize = mainSize;
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-  await tester.pumpWidget(GetMaterialApp(
-    navigatorKey: globalKey,
-    theme: NdTheme.theme(Brightness.light, desktop: true),
-    home: Scaffold(body: page),
-  ));
+  await pumpApp(tester, page, lang: lang);
   await tester.pumpAndSettle();
 }
 

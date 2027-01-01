@@ -8,14 +8,12 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart' show globalKey;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/companion/companion_setup.dart';
 import 'package:flutter_hbb/models/branding_model.dart';
 import 'package:flutter_hbb/onboarding/onboarding_flow.dart';
 import 'package:flutter_hbb/onboarding/onboarding_service.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:get/get.dart';
 
 import 'fixtures.dart';
 import 'harness.dart';
@@ -27,16 +25,7 @@ const _joinText = 'This computer joins the server desk.fernhill.example. '
     'The people who run it can then help you on this computer.';
 
 Future<void> _app(WidgetTester tester) async {
-  useLanguage('en');
-  await loadNdFonts();
-  tester.view.physicalSize = mainSize;
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-  await tester.pumpWidget(GetMaterialApp(
-    navigatorKey: globalKey,
-    theme: NdTheme.theme(Brightness.light, desktop: true),
-    home: const Scaffold(body: SizedBox()),
-  ));
+  await pumpApp(tester, const SizedBox());
   await tester.pumpAndSettle();
   // The link brings the window to the front first.
   tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(

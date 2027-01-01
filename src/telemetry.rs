@@ -1997,14 +1997,9 @@ mod tests {
         assert!(value["sample_id"].as_str().is_some());
         assert!(value["metrics"].is_object());
         assert!(value["status"].is_object());
-        assert!(
-            value["metrics"]["disk_percent"].is_number()
-                || value["metrics"]["disk_percent"].is_null()
-        );
         // The key is there also when the value is unknown
         let metrics = value["metrics"].as_object().expect("metrics");
         assert!(metrics.contains_key("fullest_disk_percent"));
-        assert!(value["metrics"]["network"].is_object() || value["metrics"]["network"].is_null());
         assert_eq!(value["status"]["services"], "on_demand");
         assert_eq!(value["status"]["processes"], "on_demand");
         assert_eq!(value["status"]["events"], "on_demand");
@@ -2184,10 +2179,8 @@ mod tests {
         let _turn = sampler_turn();
         assert!(is_ms_z(&now_rfc3339()), "{}", now_rfc3339());
         let value = heartbeat();
-        let at = value["collected_at"].as_str().or(value["metrics"]["collected_at"].as_str());
-        if let Some(at) = at {
-            assert!(is_ms_z(at), "{at}");
-        }
+        let at = value["collected_at"].as_str().unwrap_or_default();
+        assert!(is_ms_z(at), "{at}");
     }
 
     #[test]

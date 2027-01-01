@@ -60,11 +60,4 @@ void main() {
     await tester.pump();
     expect(find.text('Install'), findsOneWidget);
   });
-
-  testWidgets('the German notice says du', (tester) async {
-    await pumpScreen(tester, notice(() => false, () {}),
-        size: const Size(480, 200), lang: 'de');
-    expect(find.textContaining('Installiere den Hintergrunddienst'),
-        findsOneWidget);
-  });
 }

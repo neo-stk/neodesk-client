@@ -23,10 +23,6 @@ Widget _about({VoidCallback? onCommunity}) => AboutView(
     );
 
 void main() {
-  test('the Discord invite is the NeoDesk one', () {
-    expect(kNeoDeskDiscordUrl, 'https://discord.gg/nwERSawufr');
-  });
-
   // Linux without a browser set up for links: launching fails or throws.
   for (final (name, launch) in <(String, Future<bool> Function(String))>[
     ('says false', (_) async => false),

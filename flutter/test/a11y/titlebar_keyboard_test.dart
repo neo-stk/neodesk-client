@@ -85,7 +85,6 @@ void main() {
 
     final order = await tabOrder(tester);
     // ignore: avoid_print
-    print('title bar tab order: $order');
     for (final want in ['Home', 'Settings', 'Close Settings', 'Back']) {
       expect(order.any((s) => s == want), isTrue,
           reason: '$want is not reachable with Tab');

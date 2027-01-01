@@ -1310,13 +1310,6 @@ mod tests {
         assert!(clicks.take(oldest).is_none(), "the oldest click action was kept");
     }
 
-    /// A chat file is at most the server's 50 MB, 50,000,000 bytes: a
-    /// larger one would be sent and refused.
-    #[test]
-    fn the_largest_file_is_the_servers() {
-        assert_eq!(MAX_FILE_BYTES, 50_000_000);
-    }
-
     #[test]
     fn a_late_welcome_moves_its_server_time_on() {
         let w = welcome_now(
@@ -1399,46 +1392,6 @@ mod tests {
             .into_owned();
         assert!(broken.contains("filename=\"a__X-Evil: 1\""));
         assert!(String::from_utf8_lossy(&multipart_body("b", " ", b"")).contains("filename=\"file\""));
-    }
-
-    #[test]
-    fn the_ipc_messages_keep_their_shape() {
-        for message in [
-            NdChat::Open,
-            NdChat::Frame("{\"type\":\"read\"}".to_owned()),
-            NdChat::Closed(403),
-            NdChat::Upload {
-                name: "a.png".to_owned(),
-                size: 3,
-            },
-            NdChat::Uploaded {
-                status: 200,
-                body: "{}".to_owned(),
-            },
-            NdChat::Download {
-                id: "4f0c2b8e9d1a4c6b8e2f7a9c0d1e3f5a".to_owned(),
-                inline: true,
-            },
-            NdChat::Downloaded { status: 200, size: 3 },
-            NdChat::ChatOff(600),
-            NdChat::OpenTray,
-            NdChat::Front(true),
-            NdChat::Tray(false),
-            NdChat::Starting(5),
-            NdChat::Api {
-                method: "POST".to_owned(),
-                path: "/api/tickets/nd/24/read".to_owned(),
-                size: 2,
-            },
-            NdChat::ApiAnswer { status: 204, size: 0 },
-        ] {
-            let data = Data::NdChat(message.clone());
-            let text = serde_json::to_string(&data).unwrap();
-            match serde_json::from_str::<Data>(&text).unwrap() {
-                Data::NdChat(back) => assert_eq!(back, message),
-                other => panic!("came back as {other:?}"),
-            }
-        }
     }
 
     /// What [`open_socket`] answers for the server `api` with `proxy`

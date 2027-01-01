@@ -7,21 +7,14 @@ import 'dart:io';
 import 'package:flutter_hbb/desktop/pages/settings/settings_index.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// The keys de.rs has a German text for.
-Set<String> _germanKeys() {
-  final re = RegExp(r'^\s*\("((?:[^"\\]|\\.)*)",\s*"((?:[^"\\]|\\.)+)"\),',
-      multiLine: true);
-  return {
-    for (final m in re.allMatches(File('../src/lang/de.rs').readAsStringSync()))
-      m[1]!.replaceAll(r'\"', '"')
-  };
-}
+import 'harness.dart';
 
 /// Keys whose German is the English word, so de.rs leaves them out.
 const _sameInGerman = {'Code', '2FA'};
 
 void main() {
-  final german = _germanKeys();
+  /// The keys de.rs has a German text for.
+  final german = langTable('de').keys.toSet();
 
   test('the Pair with code dialog has German text', () {
     final page = File('lib/desktop/pages/desktop_setting_page.dart')

@@ -10,20 +10,11 @@ import 'harness.dart';
 // Languages spoken without one country of their own: no flag.
 const _noFlag = {'ca', 'eo', 'eu', 'sc'};
 
-List<String> _clientLanguages() {
-  final src = File('../src/lang.rs').readAsStringSync();
-  final block = src.substring(src.indexOf('pub const LANGS'));
-  return RegExp(r'\("([a-z-]+)",')
-      .allMatches(block.substring(0, block.indexOf('];')))
-      .map((m) => m.group(1)!)
-      .toList();
-}
-
 void main() {
   setUpAll(loadNdFonts);
 
   test('every client language has a flag file or is one without a country', () {
-    final langs = _clientLanguages();
+    final langs = clientLangs().keys;
     expect(langs, contains('de'));
     for (final code in langs) {
       if (_noFlag.contains(code)) {

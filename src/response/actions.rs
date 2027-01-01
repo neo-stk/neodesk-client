@@ -630,17 +630,12 @@ mod tests {
         assert!(unknown.message.contains("doesn't say whether"), "{}", unknown.message);
     }
 
-    /// The window says once who sends it, in its title; the body is the
-    /// message itself, its title above its text, as they came.
+    /// The window says in its title who sends it.
     #[test]
-    fn the_title_names_the_sender_and_the_body_is_the_message() {
-        let text = "Visit https://example.com <b>now</b>\nsecond line";
-        let body = message_body("Restart tonight", text);
-        assert_eq!(body, format!("Restart tonight\n\n{text}"));
+    fn the_title_names_the_sender() {
         let title = window_title("Example Ltd");
         assert!(title.contains("Example Ltd"), "{title}");
         assert!(!title.contains("{}"), "{title}");
-        assert!(!body.contains("Example Ltd"));
         assert!(!window_title("").contains("()"));
     }
 

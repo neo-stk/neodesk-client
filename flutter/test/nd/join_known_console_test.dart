@@ -5,41 +5,29 @@
 // the person changed goes with the code, to that address only.
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show globalKey;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/onboarding/first_start_view.dart';
 import 'package:flutter_hbb/onboarding/onboarding_flow.dart';
 import 'package:flutter_hbb/onboarding/onboarding_service.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:get/get.dart';
 
 import 'fixtures.dart';
-import 'harness.dart';
 
 const _known = 'http://10.10.10.74:5000';
 
 Future<FakeOnboardingService> _join(WidgetTester tester,
     {String? serverTypedOver}) async {
-  useLanguage('en');
-  await loadNdFonts();
-  tester.view.physicalSize = mainSize;
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
   final svc = FakeOnboardingService(
       const OnboardingState(phase: OnboardingPhase.joined))
     ..stepDelay = const Duration(milliseconds: 10);
-  await tester.pumpWidget(GetMaterialApp(
-    navigatorKey: globalKey,
-    theme: NdTheme.theme(Brightness.light, desktop: true),
-    home: Scaffold(
-      body: Center(
+  await pumpApp(
+      tester,
+      Center(
         child: NdButton(
             label: 'Join a server',
             onPressed: () => showJoinServerDialog(svc,
                 currentServer: '10.10.10.74', knownConsole: _known)),
-      ),
-    ),
-  ));
+      ));
   await tester.tap(find.text('Join a server'));
   await tester.pumpAndSettle();
   final fields = find.descendant(
