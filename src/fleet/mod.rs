@@ -23,7 +23,9 @@ pub(crate) mod place;
 pub(crate) mod process;
 pub(crate) mod quote;
 mod resources;
-pub(crate) use resources::{leave_former_server, remove_all as remove_resources, retry_removals, revision as resources_revision};
+pub(crate) use resources::{leave_former_server, remove_all as remove_resources, retry_removals};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use resources::revision as resources_revision;
 mod run;
 pub mod wazuh;
 #[cfg(windows)]

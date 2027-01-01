@@ -729,10 +729,12 @@ pub(super) fn not_elevated(args: &Value) -> Value {
 /// The revision of the list of `server` this computer has on record, empty
 /// without one, as after an uninstall that kept the settings. Doesn't wait for
 /// a list that is being set up: the server knows that one is on its way.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn revision(server: &Server) -> String {
     revision_of(load_saved(), server)
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 fn revision_of(saved: Saved, server: &Server) -> String {
     if server.may_be(&Server(saved.server)) { saved.revision } else { String::new() }
 }
