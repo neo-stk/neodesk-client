@@ -375,9 +375,13 @@ for relative, first, then in (
     text = read(relative)
     if not 0 <= text.find(first) < text.find(then):
         failures.append(f"{relative}: remove the Data protection rules after the service is stopped")
-for relative in ("src/platform/linux.rs", "src/platform/macos.rs", "src/platform/privileges_scripts/uninstall.scpt"):
+for relative in ("src/platform/linux.rs", "src/platform/macos.rs"):
     if REMOVE_RESOURCES in read(relative):
         failures.append(f"{relative}: switching the service off keeps the resources")
+# On a Mac that is the uninstall: the pairing goes too, so no server could take
+# the resources away later (neo-stk/neodesk-client#646)
+if f'--lift-resource-rules keep-drive-log || true; \\"$program\\" {REMOVE_RESOURCES} || true;' not in read("src/platform/privileges_scripts/uninstall.scpt"):
+    failures.append(f"src/platform/privileges_scripts/uninstall.scpt: run {REMOVE_RESOURCES} after --lift-resource-rules")
 
 flatpak = read("flatpak/rustdesk.json")
 require("flatpak/rustdesk.json", flatpak, '"command": "neodesk"')
