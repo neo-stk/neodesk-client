@@ -1318,7 +1318,7 @@ mod tests {
         };
         let to = STANDARD.decode(envelope["response_key"].as_str().unwrap()).unwrap();
         let work = read_answer(&answer(&to), &paired_server.paired(), &question).unwrap();
-        assert_eq!(work.commands.len(), 1);
+        assert_eq!(work.commands.len(), 2);
         let other = hbb_common::hybrid::PrivateKey::generate().unwrap();
         assert!(read_answer(&answer(other.public_key()), &paired_server.paired(), &question).is_err());
     }
