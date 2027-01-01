@@ -69,6 +69,11 @@ impl Why {
     }
 }
 
+/// When to ask again after a read that opened no answer.
+pub(crate) fn failed(why: Option<Why>) -> poll::Failed {
+    why.map_or(poll::Failed::Refused, |why| why.failed)
+}
+
 /// Whether a telemetry-key fetch reached the server. A key or a 404 is an
 /// answer; so are the errors that mean the server replied — busy (429), a
 /// refused or lesser key ([`NoKey`], e.g. a server set back to before the
@@ -543,5 +548,116 @@ mod tests {
         assert!(!key_reached(&Err(anyhow!("telemetry key fetch failed: HTTP 503"))));
         assert!(!key_reached(&Err(anyhow!("error sending request for url"))));
         assert!(!key_reached(&Err(anyhow!("expected value at line 1 column 1"))));
+    }
+}
+
+/// A server that seals the rule reads, for the tests of who reads them: it
+/// refuses a device whose key it hasn't got, as the server does right after
+/// joining (neodeskapp/neodesk api/secure_http.go).
+#[cfg(test)]
+pub(crate) mod test_server {
+    use super::*;
+    use crate::{
+        ipc::device_key_tests::{test_key_pair, write_key_pair_to_file},
+        telemetry_hybrid::{hash, tests::seal_answer},
+    };
+    use hbb_common::{config::keys::OPTION_KEY, hybrid, sodiumoxide::crypto::sign};
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        sync::{mpsc, Arc},
+    };
+
+    pub(crate) struct Server {
+        pub api: String,
+        sealing_key: neodesk::SealingKey,
+        /// The devices whose key it has
+        keys: Arc<Mutex<HashSet<String>>>,
+        /// The ID of each read and whether it was answered
+        reads: mpsc::Receiver<(String, bool)>,
+    }
+
+    impl Server {
+        /// The server in this process's settings from now on, which answers a
+        /// read with `body`.
+        pub fn start(body: Value) -> Self {
+            let (public, secret) = sign::gen_keypair();
+            let sealing = hybrid::PrivateKey::generate().unwrap();
+            let sealing_key = neodesk::SealingKey {
+                id: "k1".to_owned(),
+                public_key: STANDARD.encode([9u8; 32]),
+                hybrid: Some(sealing.public_key().to_vec()),
+                seals_rule_reads_hint: true,
+            };
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let api = format!("http://{}", listener.local_addr().unwrap());
+            let keys = Arc::new(Mutex::new(HashSet::<String>::new()));
+            let (sent, reads) = mpsc::channel();
+            let known = keys.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let mut stream = BufReader::new(stream);
+                    let (mut line, mut length) = (String::new(), 0);
+                    while stream.read_line(&mut line).unwrap_or(0) > 2 {
+                        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = value.trim().parse().unwrap();
+                        }
+                        line.clear();
+                    }
+                    let mut request = vec![0; length];
+                    stream.read_exact(&mut request).unwrap();
+                    let request: Value = serde_json::from_slice(&request).expect("a sealed read");
+                    let envelope = &request["neodesk_envelope"];
+                    let id = envelope["device_id"].as_str().unwrap().to_owned();
+                    let knows = known.lock().unwrap().contains(&id);
+                    let (status, answer) = if knows {
+                        let to = STANDARD.decode(envelope["response_key"].as_str().unwrap()).unwrap();
+                        let key = hash(sealing.public_key());
+                        let sealed = seal_answer(body.to_string().as_bytes(), &id, &key, &to, &secret);
+                        ("200 OK", json!({ "neodesk_envelope": sealed }))
+                    } else {
+                        ("401 Unauthorized", json!({ "error": "secure_envelope_rejected", "code": "no_device_key" }))
+                    };
+                    let _ = sent.send((id, knows));
+                    let answer = answer.to_string();
+                    let _ = write!(
+                        stream.get_mut(),
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                        answer.len()
+                    );
+                }
+            });
+            Config::set_option("api-server".to_owned(), api.clone());
+            Config::set_option(OPTION_KEY.to_owned(), STANDARD.encode(public.0));
+            Self { api, sealing_key, keys, reads }
+        }
+
+        /// The computer joins as `id`, with a key of its own that the server
+        /// doesn't have yet.
+        pub fn join(&self, id: &str) {
+            Config::set_id(id);
+            write_key_pair_to_file(&test_key_pair());
+            // Loads the key from the file
+            Config::set_holds_secrets(true);
+            neodesk::record_enrollment_answer("approved", Some(&format!("token of {id}")), id, &self.api);
+            neodesk::test_sealing_key(&self.api, &self.sealing_key);
+        }
+
+        /// The server takes the key of `id`.
+        pub fn takes_key(&self, id: &str) {
+            self.keys.lock().unwrap().insert(id.to_owned());
+        }
+
+        /// The reads since the last look: the ID and whether it was answered.
+        pub fn reads(&self) -> Vec<(String, bool)> {
+            self.reads.try_iter().collect()
+        }
+    }
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            neodesk::forget_telemetry_server_key();
+            super::super::enrollment::clear_token();
+        }
     }
 }

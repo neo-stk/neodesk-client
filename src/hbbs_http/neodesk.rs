@@ -30,6 +30,7 @@ use serde_json::Value;
 use super::branding_answer::{
     self, BrandingIconPayload, BrandingLogoPayload, BrandingPayload, BrandingStep,
 };
+use super::poll::{self, Failed, Gate};
 use super::sealed_calls::NoKey;
 use super::{create_http_client_async_with_url, enrollment};
 use crate::telemetry_hybrid::server_key_is_signed;
@@ -562,6 +563,17 @@ pub fn forget_telemetry_server_key() {
     *TELEMETRY_KEY_ABSENT.lock().unwrap() = None;
 }
 
+/// For tests: the server at `api` has this key.
+#[cfg(test)]
+pub(crate) fn test_sealing_key(api: &str, key: &SealingKey) {
+    *TELEMETRY_SERVER_KEY.lock().unwrap() = Some(TelemetryServerKey {
+        key: key.clone(),
+        from: api.to_owned(),
+        fetched_at: Instant::now(),
+        fetched_on: SystemTime::now(),
+    });
+}
+
 /// GET `{api}/api/telemetry/key` — public X25519 key used for HTTP payload
 /// protection. The key is cached briefly so heartbeat does not add a request
 /// for every sample.
@@ -822,7 +834,7 @@ pub(crate) fn record_enrollment_answer(
             enrollment::store_token(&token, device_id, api);
             forget_telemetry_server_key();
             // Its policy is read at once
-            *LAST_POLICY_POLL.lock().unwrap() = None;
+            *POLICY_GATE.lock().unwrap() = Gate::default();
             log::info!("NeoDesk device token stored");
         }
         enrollment::TokenChange::Clear => enrollment::clear_token(),
@@ -1366,7 +1378,8 @@ pub fn add_enrollment_fields(body: &mut Value, fields: &[(&'static str, String)]
 }
 
 lazy_static::lazy_static! {
-    static ref LAST_POLICY_POLL: Mutex<Option<Instant>> = Mutex::new(None);
+    /// When the device policy is read.
+    static ref POLICY_GATE: Mutex<Gate> = Mutex::new(Gate::default());
 }
 
 /// The largest registration the servers since 4.0.0 take, in bytes. A larger
@@ -1426,8 +1439,12 @@ fn note_registration_size(refused: bool, size: usize, url: &str) {
     }
 }
 
-/// How often the Companion reads its policy.
-const POLICY_POLL_INTERVAL: Duration = Duration::from_secs(300);
+/// In the process that reads the policy: the ID server took a new registration
+/// of this device.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn registered() {
+    POLICY_GATE.lock().unwrap().registered(Instant::now(), poll::random_delay());
+}
 
 /// GET `{api}/api/nd/device-policy` with the device token, every five
 /// minutes, in the sync loop of the process that keeps the token: the
@@ -1454,7 +1471,7 @@ pub async fn sync_device_policy() {
     if crate::headless::ENABLED {
         let rejected = token.is_none() && LocalConfig::get_option(OPTION_ENROLLMENT_STATUS) == "rejected";
         if crate::headless::forget_former_policy(&server, rejected) {
-            *LAST_POLICY_POLL.lock().unwrap() = None;
+            *POLICY_GATE.lock().unwrap() = Gate::default();
         }
     }
     if !policy_reader(companion || crate::headless::ENABLED, &base, token.is_some()) {
@@ -1466,58 +1483,79 @@ pub async fn sync_device_policy() {
     let Some(token) = token else {
         return;
     };
-    {
-        let mut last = LAST_POLICY_POLL.lock().unwrap();
-        if last.map_or(false, |t| t.elapsed() < POLICY_POLL_INTERVAL) {
-            return;
-        }
-        *last = Some(Instant::now());
+    poll_device_policy(companion, &base, &device_id, token, &server).await;
+}
+
+/// Reads the policy of `server` when it is time to, and applies it.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn poll_device_policy(companion: bool, base: &str, device_id: &str, token: &str, server: &str) {
+    let enrolled = poll::enrolled(base, device_id, token);
+    let due = POLICY_GATE.lock().unwrap().due(&enrolled, Instant::now());
+    if due {
+        let outcome = read_device_policy(companion, base, device_id, token, server).await;
+        // The read itself can take a while
+        POLICY_GATE.lock().unwrap().read(outcome, Instant::now(), poll::random());
     }
+}
+
+/// Reads the policy and applies it. Any failure keeps the last one in force.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn read_device_policy(
+    companion: bool,
+    base: &str,
+    device_id: &str,
+    token: &str,
+    server: &str,
+) -> Result<(), Failed> {
     use super::signed_answer::{self, Kind};
     let (nonce, nonce_text) = signed_answer::nonce();
     let url = format!("{base}/api/nd/device-policy?nonce={nonce_text}");
     // Sealed when this server seals the rule reads (#1297), else signed over
     // https as before. A held read keeps the last policy in force.
-    let text = match super::sealed_rule::read(Kind::DevicePolicy, &url, "GET", None, token, Duration::from_secs(15)).await {
+    let (read, why) =
+        super::sealed_rule::read_or_why(Kind::DevicePolicy, &url, "GET", None, token, Duration::from_secs(15)).await;
+    let text = match read {
         super::sealed_rule::Read::Opened { status, body } => {
             if !(200..300).contains(&status) {
                 log::debug!("device policy HTTP {status}");
-                return;
+                return Err(poll::refusal(status, &body));
             }
             note_if_body_seals_rule_reads(body.as_bytes());
             body
         }
         // Held or unreachable: keep the last policy applied.
-        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => return,
+        super::sealed_rule::Read::Hold | super::sealed_rule::Read::Unreachable => {
+            return Err(super::sealed_rule::failed(why));
+        }
         super::sealed_rule::Read::Unsealed => {
             let client = create_http_client_async_with_url(&url).await;
             let request = client
                 .get(&url)
                 .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-                .header("X-Device-Id", &device_id);
+                .header("X-Device-Id", device_id);
             let resp = match request.send().await {
                 Ok(resp) => resp,
                 Err(err) => {
                     log::debug!("Companion policy skipped: {err}");
-                    return;
+                    return Err(Failed::NoConnection);
                 }
             };
-            if !resp.status().is_success() {
-                log::debug!("Companion policy HTTP {}", resp.status());
-                return;
-            }
             let status = resp.status().as_u16();
+            if !resp.status().is_success() {
+                log::debug!("Companion policy HTTP {status}");
+                return Err(poll::refusal(status, &resp.text().await.unwrap_or_default()));
+            }
             let (signature, signed_at) = signed_answer::read_signature(&resp);
             let Ok(text) = resp.text().await else {
                 log::debug!("Companion policy unreadable");
-                return;
+                return Err(Failed::NoConnection);
             };
             // A server that has shown a hybrid key must sign; an unsigned
             // answer from such a server is ignored (docs/signed-answers.md).
             // GET: no request body.
-            if !signed_answer::trusted(Kind::DevicePolicy, &device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()) {
+            if !signed_answer::trusted(Kind::DevicePolicy, device_id, &nonce, b"", status, &signature, &signed_at, text.as_bytes()) {
                 log::warn!("device policy not signed by the server; ignoring it");
-                return;
+                return Err(Failed::Refused);
             }
             note_if_body_seals_rule_reads(text.as_bytes());
             text
@@ -1537,15 +1575,19 @@ pub async fn sync_device_policy() {
                     .unwrap_or(false),
             );
             if crate::headless::ENABLED {
-                crate::headless::apply_policy(&answer, &server);
+                crate::headless::apply_policy(&answer, server);
                 crate::onboard::companion::apply_full_client_policy(&answer);
             } else if companion {
                 crate::onboard::companion::apply_policy(&answer);
             } else {
                 crate::onboard::companion::apply_full_client_policy(&answer);
             }
+            Ok(())
         }
-        Err(err) => log::debug!("Companion policy unreadable: {err}"),
+        Err(err) => {
+            log::debug!("Companion policy unreadable: {err}");
+            Err(Failed::Refused)
+        }
     }
 }
 
@@ -2452,6 +2494,50 @@ mod tests {
         let _min = crate::kx_minimum::test_minimum(2);
         assert!(!cached_key_usable(&api, &api, Duration::from_secs(60), false));
         assert!(cached_key_usable(&api, &api, Duration::from_secs(60), true));
+    }
+
+    /// A computer that joins the same server again within a day, with a new ID
+    /// and key, knows that the server seals the rule reads. Its first read can
+    /// be faster than the registration of the new key, and isn't the last one
+    /// for five minutes then.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[tokio::test]
+    async fn the_policy_is_read_soon_after_joining_again_with_a_new_id_and_key() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let server = super::super::sealed_rule::test_server::Server::start(serde_json::json!({ "seals_rule_reads": true }));
+        let tick = |id: &'static str| {
+            let api = server.api.clone();
+            async move { poll_device_policy(false, &api, id, &format!("token of {id}"), &api).await }
+        };
+        let read = |id: &str, answered| (id.to_owned(), answered);
+
+        server.takes_key("111111111");
+        server.join("111111111");
+        tick("111111111").await;
+        assert_eq!(server.reads(), [read("111111111", true)]);
+        assert!(server_seals_rule_reads());
+
+        let key = Config::get_key_pair();
+        server.join("222222222");
+        assert!(Config::get_key_pair() != key, "a new key");
+        tick("222222222").await;
+        assert_eq!(server.reads(), [read("222222222", false)]);
+
+        tick("222222222").await;
+        assert!(server.reads().is_empty(), "at once");
+
+        server.takes_key("222222222");
+        {
+            let mut gate = POLICY_GATE.lock().unwrap();
+            let wait = gate.poll.soon.unwrap().saturating_duration_since(Instant::now());
+            assert!(wait <= poll::RETRY_START, "{wait:?}");
+            gate.poll.soon = Some(Instant::now());
+        }
+        tick("222222222").await;
+        assert_eq!(server.reads(), [read("222222222", true)]);
+        assert!(!POLICY_GATE.lock().unwrap().poll.retries());
+        crate::onboard::companion::forget_full_client_policy();
     }
 
     #[test]
