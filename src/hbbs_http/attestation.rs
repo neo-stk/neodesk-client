@@ -43,9 +43,13 @@
 //!   1. POST the binding report      {api}/api/nd/attestation
 //!   2. POST the chip's answer        {api}/api/nd/attestation-challenge
 //!
-//! Any failure — including "can't say" — backs off, from five minutes up to
-//! an hour. Only a finished proof or a no-chip report advances the daily
-//! clock; a plain tick never does.
+//! What follows a failure depends on its reason ([`Failed`]). A chip that
+//! can't be used and a refusal wait five minutes, then longer, up to an hour.
+//! A server that can't be reached, or that has no key for this device yet, is
+//! tried again with the device's next registration, and without one after ten
+//! seconds, then longer, up to five minutes. While the server can't be reached
+//! it is asked first, so those tries leave the chip alone. Only a finished
+//! proof or a no-chip report advances the daily clock; a plain tick never does.
 //!
 //! The device key stays the identity and is never sealed to the chip; the
 //! chip only vouches for it, and the device key goes into every proof.
@@ -82,6 +86,14 @@ const PROVE_INTERVAL: Duration = Duration::from_secs(24 * 3600);
 const POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const BACKOFF_START: Duration = Duration::from_secs(5 * 60);
 const BACKOFF_MAX: Duration = Duration::from_secs(60 * 60);
+/// The same for a server that can't be reached or has no key for the device
+/// yet.
+const RETRY_START: Duration = Duration::from_secs(10);
+const RETRY_MAX: Duration = BACKOFF_START;
+/// The code of the server's refusal while it has no key for the device: an app
+/// that has just joined can be faster than its own registration. An older
+/// server sends none, which counts as any other refusal.
+const NO_KEY_CODE: &str = "no_device_key";
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// Within what time the poll after a new registration runs, and its least
 /// distance to the one before.
@@ -89,6 +101,17 @@ const SOON: Duration = Duration::from_secs(20);
 /// How often that poll is repeated while the server gives no answer: its API
 /// can take longer to be back than its ID server.
 const SOON_TRIES: u32 = 5;
+
+/// Why there is no proof.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Failed {
+    /// The server can't be reached.
+    NoConnection,
+    /// The server has no key for this device yet.
+    NoKey,
+    /// The server refused for another reason, or the chip can't be used.
+    Refused,
+}
 
 /// The gate that times the poll, the daily proof and the backoff. All its
 /// decisions take `now`, so the tests can drive a fake clock.
@@ -103,7 +126,12 @@ struct Gate {
     backoff_until: Option<Instant>,
     /// The current wait after a failure; grows to BACKOFF_MAX.
     backoff: Duration,
-    /// When the poll after a new registration runs.
+    /// The wait after the last failure that is tried again soon; zero when the
+    /// last try was none.
+    retry: Duration,
+    /// The server could not be reached: it is asked before the chip is.
+    unreachable: bool,
+    /// When the next poll runs that doesn't wait for POLL_INTERVAL.
     soon: Option<Instant>,
     /// How often that one may be repeated.
     soon_tries: u32,
@@ -130,9 +158,13 @@ impl Gate {
     }
 
     /// The device registered anew: the next poll runs after `delay`, which is
-    /// at most SOON, but not right after the last one.
+    /// at most SOON, but not right after the last one. A try that failed
+    /// without a connection or a key waited for just this.
     fn registered(&mut self, now: Instant, delay: Duration) {
-        let earliest = self.last_poll.map_or(now, |t| t + SOON);
+        let earliest = match self.last_poll {
+            Some(t) if self.retry.is_zero() => t + SOON,
+            _ => now,
+        };
         let at = (now + delay).max(earliest);
         self.soon = Some(self.soon.map_or(at, |t| t.min(at)));
         self.soon_tries = SOON_TRIES;
@@ -176,10 +208,36 @@ impl Gate {
         self.last_cycle = Some(now);
         self.backoff = Duration::ZERO;
         self.backoff_until = None;
+        self.end_retries();
     }
 
-    /// A failure (or "can't say"): wait longer next time, up to an hour.
+    fn end_retries(&mut self) {
+        self.retry = Duration::ZERO;
+        self.unreachable = false;
+    }
+
+    /// A failure: when to try again. `spread`, from 0 to 1, shortens a short
+    /// wait by up to a fifth, so that the devices of a server that was gone
+    /// don't all come back in the same second.
+    fn failed(&mut self, now: Instant, why: Failed, spread: f64) {
+        if why == Failed::Refused {
+            return self.fail(now);
+        }
+        self.retry = if self.retry.is_zero() {
+            RETRY_START
+        } else {
+            (self.retry * 2).min(RETRY_MAX)
+        };
+        self.unreachable = why == Failed::NoConnection;
+        let at = now + self.retry.mul_f64(1.0 - spread / 5.0);
+        // A registration that came during the try still counts
+        self.soon = Some(self.soon.map_or(at, |t| t.min(at)));
+    }
+
+    /// A refusal, or a chip that can't be used (or "can't say"): wait longer
+    /// next time, up to an hour.
     fn fail(&mut self, now: Instant) {
+        self.end_retries();
         let step = if self.backoff.is_zero() {
             BACKOFF_START
         } else {
@@ -267,7 +325,12 @@ pub(crate) fn forget_registration() {
 }
 
 fn random_delay() -> Duration {
-    SOON.mul_f64(hbb_common::rand::random::<f64>())
+    SOON.mul_f64(random())
+}
+
+/// From 0 to 1.
+fn random() -> f64 {
+    hbb_common::rand::random()
 }
 
 /// In the session host: whether a new registration waits to be passed on.
@@ -427,18 +490,23 @@ async fn poll(
     let key = Config::get_existing_key_pair().unwrap_or_default().1;
     let device = format!("{base} {device_id} {}", hex::encode(key));
     let recheck = RECHECK_WANTED.load(Ordering::Relaxed);
-    let due = {
+    let (due, unreachable) = {
         let mut gate = GATE.lock().unwrap();
         gate.is_about(device, now, random_delay());
         if !gate.poll_due(now) {
             return;
         }
-        gate.proof_due(now, recheck)
+        (gate.proof_due(now, recheck), gate.unreachable)
     };
-    if !due {
+    if !due || unreachable {
         let asked = recheck_asked(base, device_id, token).await;
-        GATE.lock().unwrap().answered(now, asked.is_some());
-        if asked != Some(true) {
+        let mut gate = GATE.lock().unwrap();
+        match asked {
+            Err(why) if unreachable => return gate.failed(Instant::now(), why, random()),
+            _ => gate.answered(now, asked.is_ok()),
+        }
+        if !due && asked != Ok(true) {
+            gate.end_retries();
             return;
         }
     }
@@ -450,25 +518,29 @@ async fn poll(
             if ed25519_pub.is_empty() {
                 return;
             }
-            if prove(base, device_id, token, chip.as_ref(), &ed25519_pub).await {
-                RECHECK_WANTED.store(false, Ordering::Relaxed);
-                GATE.lock().unwrap().mark_cycle(now);
-            } else {
-                GATE.lock().unwrap().fail(now);
-            }
+            finish(
+                now,
+                prove(base, device_id, token, chip.as_ref(), &ed25519_pub).await,
+            );
         }
-        ChipProbe::SurelyNone => {
-            if report_no_chip(base, device_id, token).await {
-                RECHECK_WANTED.store(false, Ordering::Relaxed);
-                GATE.lock().unwrap().mark_cycle(now);
-            } else {
-                GATE.lock().unwrap().fail(now);
-            }
-        }
+        ChipProbe::SurelyNone => finish(now, report_no_chip(base, device_id, token).await),
         ChipProbe::CantSay => {
             // Report nothing; a busy or broken TPM is not "no chip". Try later.
             GATE.lock().unwrap().fail(now);
         }
+    }
+}
+
+/// What a proof or a no-chip report means for the next one.
+fn finish(now: Instant, outcome: Result<(), Failed>) {
+    let mut gate = GATE.lock().unwrap();
+    match outcome {
+        Ok(()) => {
+            RECHECK_WANTED.store(false, Ordering::Relaxed);
+            gate.mark_cycle(now);
+        }
+        // The try itself can take a while
+        Err(why) => gate.failed(Instant::now(), why, random()),
     }
 }
 
@@ -483,67 +555,75 @@ fn api_base() -> String {
 
 /// A proof: the binding report first (so a first attestation binds before it
 /// is challenged), a fresh challenge, then the chip's answer.
-async fn prove(base: &str, device_id: &str, token: &str, chip: &dyn ChipKey, ed25519_pub: &[u8]) -> bool {
-    let Ok(att) = attestation::report_attestation(chip, device_id, ed25519_pub) else {
+async fn prove(
+    base: &str,
+    device_id: &str,
+    token: &str,
+    chip: &dyn ChipKey,
+    ed25519_pub: &[u8],
+) -> Result<(), Failed> {
+    let att = attestation::report_attestation(chip, device_id, ed25519_pub).map_err(|_| {
         log::debug!("the chip could not sign the binding");
-        return false;
-    };
+        Failed::Refused
+    })?;
     let report = json!({ "device_id": device_id, "platform_data": { "attestation": att } });
-    if post_json(base, "/api/nd/attestation", device_id, token, &report).await.is_none() {
-        return false;
-    }
-    let Some(nonce) = get_challenge(base, device_id, token).await else {
-        return false;
-    };
-    let Ok(signature) = attestation::answer_challenge(chip, device_id, ed25519_pub, &nonce) else {
-        return false;
-    };
+    post_json(base, "/api/nd/attestation", device_id, token, &report).await?;
+    let nonce = get_challenge(base, device_id, token).await?;
+    let signature = attestation::answer_challenge(chip, device_id, ed25519_pub, &nonce)
+        .map_err(|_| Failed::Refused)?;
     let answer = json!({ "nonce": nonce, "signature": signature });
-    post_json(base, "/api/nd/attestation-challenge", device_id, token, &answer).await.is_some()
+    post_json(
+        base,
+        "/api/nd/attestation-challenge",
+        device_id,
+        token,
+        &answer,
+    )
+    .await
 }
 
 /// Reports that this computer has no security chip.
-async fn report_no_chip(base: &str, device_id: &str, token: &str) -> bool {
+async fn report_no_chip(base: &str, device_id: &str, token: &str) -> Result<(), Failed> {
     let report = json!({ "device_id": device_id, "platform_data": {} });
-    post_json(base, "/api/nd/attestation", device_id, token, &report).await.is_some()
+    post_json(base, "/api/nd/attestation", device_id, token, &report).await
 }
 
 /// Whether the server wants a fresh proof, for an administrator or after a new
-/// registration. None when it doesn't answer. `check=1` asks for that alone:
-/// the server makes no challenge, so one that is being answered stays good.
-async fn recheck_asked(base: &str, device_id: &str, token: &str) -> Option<bool> {
+/// registration. `check=1` asks for that alone: the server makes no challenge,
+/// so one that is being answered stays good.
+async fn recheck_asked(base: &str, device_id: &str, token: &str) -> Result<bool, Failed> {
     let answer = get_signed(base, "check=1&", device_id, token).await?;
-    answer.get("recheck")?.as_bool()
+    answer
+        .get("recheck")
+        .and_then(Value::as_bool)
+        .ok_or(Failed::Refused)
 }
 
 /// GETs a fresh challenge and returns its nonce.
-async fn get_challenge(base: &str, device_id: &str, token: &str) -> Option<String> {
+async fn get_challenge(base: &str, device_id: &str, token: &str) -> Result<String, Failed> {
     let answer = get_signed(base, "", device_id, token).await?;
-    let nonce = answer.get("nonce")?.as_str()?;
-    (!nonce.is_empty()).then(|| nonce.to_owned())
+    match answer.get("nonce").and_then(Value::as_str) {
+        Some(nonce) if !nonce.is_empty() => Ok(nonce.to_owned()),
+        _ => Err(Failed::Refused),
+    }
 }
 
 /// GETs the challenge route, and returns the answer only when it is the
 /// server's (signed).
-async fn get_signed(base: &str, query: &str, device_id: &str, token: &str) -> Option<Value> {
+async fn get_signed(
+    base: &str,
+    query: &str,
+    device_id: &str,
+    token: &str,
+) -> Result<Value, Failed> {
     let (nonce_bytes, nonce_text) = signed_answer::nonce();
     let url = format!("{base}/api/nd/attestation-challenge?{query}nonce={nonce_text}");
-    let client = http_client(&url).await?;
-    let resp = client
-        .get(&url)
-        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-        .header("X-Device-Id", device_id)
-        .timeout(TIMEOUT)
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() || reqwest::Url::parse(&url).ok().as_ref() != Some(resp.url()) {
-        log::debug!("attestation challenge HTTP {}", resp.status());
-        return None;
-    }
+    let client = http_client(&url).await.ok_or(Failed::NoConnection)?;
+    let request = client.get(&url);
+    let resp = send(request, &url, device_id, token).await?;
     let status = resp.status().as_u16();
     let (signature, signed_at) = signed_answer::read_signature(&resp);
-    let text = resp.text().await.ok()?;
+    let text = resp.text().await.map_err(|_| Failed::NoConnection)?;
     if !signed_answer::trusted(
         signed_answer::Kind::AttestationChallenge,
         device_id,
@@ -555,41 +635,70 @@ async fn get_signed(base: &str, query: &str, device_id: &str, token: &str) -> Op
         text.as_bytes(),
     ) {
         log::warn!("attestation challenge not signed by the server; ignoring it");
-        return None;
+        return Err(Failed::Refused);
     }
-    let value: Value = serde_json::from_str(&text).ok()?;
-    if value.get("device_id").and_then(Value::as_str) != Some(device_id) {
-        return None;
-    }
-    Some(value)
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .filter(|value| value.get("device_id").and_then(Value::as_str) == Some(device_id))
+        .ok_or(Failed::Refused)
 }
 
-/// POSTs JSON with the device token, returning the status on a 2xx, else None.
-async fn post_json(base: &str, path: &str, device_id: &str, token: &str, body: &Value) -> Option<u16> {
+/// POSTs JSON with the device token.
+async fn post_json(
+    base: &str,
+    path: &str,
+    device_id: &str,
+    token: &str,
+    body: &Value,
+) -> Result<(), Failed> {
     let url = format!("{base}{path}");
-    let client = http_client(&url).await?;
-    match client
-        .post(&url)
+    let client = http_client(&url).await.ok_or(Failed::NoConnection)?;
+    send(client.post(&url).json(body), &url, device_id, token)
+        .await
+        .map(|_| ())
+}
+
+/// Sends a request with the device token and returns a 2xx answer, or why
+/// there is none.
+async fn send(
+    request: reqwest::RequestBuilder,
+    url: &str,
+    device_id: &str,
+    token: &str,
+) -> Result<reqwest::Response, Failed> {
+    let resp = request
         .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
         .header("X-Device-Id", device_id)
-        .json(body)
         .timeout(TIMEOUT)
         .send()
         .await
-    {
-        Ok(resp) if reqwest::Url::parse(&url).ok().as_ref() != Some(resp.url()) => {
-            log::debug!("attestation {path}: redirected");
-            None
-        }
-        Ok(resp) if resp.status().is_success() => Some(resp.status().as_u16()),
-        Ok(resp) => {
-            log::debug!("attestation {path} HTTP {}", resp.status());
-            None
-        }
-        Err(err) => {
-            log::debug!("attestation {path} skipped: {err}");
-            None
-        }
+        .map_err(|err| {
+            log::debug!("attestation skipped: {err}");
+            Failed::NoConnection
+        })?;
+    if reqwest::Url::parse(url).ok().as_ref() != Some(resp.url()) {
+        log::debug!("attestation: redirected");
+        return Err(Failed::Refused);
+    }
+    let status = resp.status().as_u16();
+    if resp.status().is_success() {
+        return Ok(resp);
+    }
+    let why = refusal(status, &resp.text().await.unwrap_or_default());
+    log::debug!("attestation HTTP {status}: {why:?}");
+    Err(why)
+}
+
+/// What an answer that is no 2xx means. 502, 503 and 504 come from a proxy
+/// whose server is away, or from a server that is still starting.
+fn refusal(status: u16, body: &str) -> Failed {
+    let code = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|body| body.get("code")?.as_str().map(str::to_owned));
+    match status {
+        502..=504 => Failed::NoConnection,
+        400 if code.as_deref() == Some(NO_KEY_CODE) => Failed::NoKey,
+        _ => Failed::Refused,
     }
 }
 
@@ -690,12 +799,14 @@ mod tests {
 
     /// A server on plain HTTP for the root service, with a device that joined
     /// it. It wants a fresh proof while `recheck` is set, and is not back yet
-    /// while `down` is. It keeps what every request asked for.
+    /// while `down` is. With `refusal` it answers a report with 400 and this
+    /// body. It keeps what every request asked for.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     struct Server {
         api: String,
         recheck: std::sync::Arc<AtomicBool>,
         down: std::sync::Arc<AtomicBool>,
+        refusal: std::sync::Arc<Mutex<Option<&'static str>>>,
         requests: std::sync::mpsc::Receiver<String>,
     }
 
@@ -708,7 +819,8 @@ mod tests {
             let recheck = std::sync::Arc::new(AtomicBool::new(false));
             let down = std::sync::Arc::new(AtomicBool::new(false));
             let (sent, requests) = std::sync::mpsc::channel();
-            let (asked, away) = (recheck.clone(), down.clone());
+            let refusal = std::sync::Arc::new(Mutex::new(None::<&'static str>));
+            let (asked, away, refused) = (recheck.clone(), down.clone(), refusal.clone());
             std::thread::spawn(move || {
                 for mut stream in listener.incoming().flatten() {
                     let mut buf = [0u8; 4096];
@@ -726,9 +838,14 @@ mod tests {
                     if !line.contains("check=1") {
                         body["nonce"] = json!("bm9uY2U=");
                     }
-                    let body = body.to_string();
+                    let mut body = body.to_string();
                     let status = if away.load(Ordering::Relaxed) {
                         "503 Service Unavailable"
+                    } else if let Some(why) =
+                        refused.lock().unwrap().filter(|_| line.starts_with("POST"))
+                    {
+                        body = why.to_owned();
+                        "400 Bad Request"
                     } else {
                         "200 OK"
                     };
@@ -751,6 +868,7 @@ mod tests {
                 api,
                 recheck,
                 down,
+                refusal,
                 requests,
             }
         }
@@ -774,6 +892,109 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn not_asked() -> ChipProbe {
         panic!("asked the chip")
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn a_chip() -> ChipProbe {
+        ChipProbe::Have(Box::new(crate::attestation::tests::SoftChip::new("tpm")))
+    }
+
+    /// The poll that doesn't wait for its five minutes is due, if there is one.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn time_passes() {
+        let mut gate = GATE.lock().unwrap();
+        gate.soon = gate.soon.map(|_| Instant::now());
+    }
+
+    /// The first proof after joining can be faster than the registration of
+    /// the device's key. A server that says so is tried again soon, one that
+    /// only refuses, as older ones do, after five minutes.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_proof_before_the_key_is_registered_is_repeated_soon() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _allowed = crate::server_rights::test_granted(true);
+        let server = Server::start();
+        enrollment::store_token("device-token", "123456789", &server.api);
+
+        *server.refusal.lock().unwrap() = Some(r#"{"error":"no key","code":"no_device_key"}"#);
+        service_turn(a_chip).await;
+        assert_eq!(server.requests(), [REPORT]);
+        {
+            let gate = GATE.lock().unwrap();
+            assert!(gate.backoff_until.is_none());
+            let wait = gate.soon.unwrap().saturating_duration_since(Instant::now());
+            assert!(wait <= RETRY_START && wait >= RETRY_START / 2, "{wait:?}");
+        }
+        service_turn(not_asked).await;
+        assert!(server.requests().is_empty(), "at once");
+
+        *server.refusal.lock().unwrap() = None;
+        time_passes();
+        service_turn(a_chip).await;
+        assert_eq!(server.requests(), [REPORT, CHALLENGE, ANSWER]);
+        assert!(GATE.lock().unwrap().retry.is_zero());
+
+        *GATE.lock().unwrap() = Gate::default();
+        *server.refusal.lock().unwrap() = Some(r#"{"error":"no key"}"#);
+        service_turn(a_chip).await;
+        assert_eq!(server.requests(), [REPORT]);
+        poll_soon();
+        time_passes();
+        service_turn(not_asked).await;
+        assert!(server.requests().is_empty(), "an older server");
+        assert_eq!(GATE.lock().unwrap().backoff, BACKOFF_START);
+        enrollment::clear_token();
+    }
+
+    /// While the server can't be reached it is asked again soon, and the chip
+    /// only once it answers. A chip that can't be used waits five minutes.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_server_out_of_reach_is_asked_before_the_chip() {
+        let _turn = crate::ipc::device_key_tests::lock();
+        let _files = crate::ipc::device_key_tests::ConfigFilesGuard::new();
+        let _allowed = crate::server_rights::test_granted(true);
+        let server = Server::start();
+        enrollment::store_token("device-token", "123456789", &server.api);
+
+        server.down.store(true, Ordering::Relaxed);
+        service_turn(a_chip).await;
+        assert_eq!(server.requests(), [REPORT]);
+        for wait in [RETRY_START, RETRY_START * 2] {
+            assert_eq!(GATE.lock().unwrap().retry, wait);
+            time_passes();
+            service_turn(not_asked).await;
+            assert_eq!(server.requests(), [CHECK]);
+        }
+        server.down.store(false, Ordering::Relaxed);
+        time_passes();
+        service_turn(a_chip).await;
+        assert_eq!(server.requests(), [CHECK, REPORT, CHALLENGE, ANSWER]);
+
+        *GATE.lock().unwrap() = Gate::default();
+        service_turn(|| ChipProbe::CantSay).await;
+        poll_soon();
+        time_passes();
+        service_turn(not_asked).await;
+        assert!(server.requests().is_empty());
+        assert_eq!(GATE.lock().unwrap().backoff, BACKOFF_START);
+        enrollment::clear_token();
+    }
+
+    /// Nobody listens at the server's address, as before the network is up.
+    #[tokio::test]
+    async fn a_refused_connection_is_none() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let base = format!("http://127.0.0.1:{port}");
+        let asked = recheck_asked(&base, "123456789", "device-token").await;
+        assert_eq!(asked, Err(Failed::NoConnection));
+        let reported = report_no_chip(&base, "123456789", "device-token").await;
+        assert_eq!(reported, Err(Failed::NoConnection));
     }
 
     /// The root service proves the chip by itself, not before it has the token
@@ -881,17 +1102,98 @@ mod tests {
     }
 
     #[test]
-    fn a_new_registration_leaves_the_backoff_alone() {
+    fn after_a_refusal_or_a_failed_chip_a_registration_changes_nothing() {
         let t0 = Instant::now();
         let mut g = Gate::default();
         assert!(g.poll_due(t0));
-        g.fail(t0);
+        g.failed(t0, Failed::Refused, 1.0);
         g.registered(at(t0, 10), Duration::ZERO);
         assert!(!g.poll_due(at(t0, BACKOFF_START.as_secs() - 1)));
         assert_eq!(g.backoff, BACKOFF_START);
         assert!(g.poll_due(at(t0, BACKOFF_START.as_secs())));
-        g.fail(at(t0, BACKOFF_START.as_secs()));
+        g.failed(at(t0, BACKOFF_START.as_secs()), Failed::Refused, 1.0);
         assert_eq!(g.backoff, BACKOFF_START * 2);
+    }
+
+    #[test]
+    fn without_a_connection_or_a_key_the_next_try_is_soon() {
+        let t0 = Instant::now();
+        for why in [Failed::NoConnection, Failed::NoKey] {
+            // The spread shortens each wait by up to a fifth
+            for (spread, waits) in [
+                (0.0, [10, 20, 40, 80, 160, 300, 300]),
+                (1.0, [8, 16, 32, 64, 128, 240, 240]),
+            ] {
+                let mut g = Gate::default();
+                assert!(g.poll_due(t0));
+                let mut now = 0;
+                for wait in waits {
+                    g.failed(at(t0, now), why, spread);
+                    assert!(!g.poll_due(at(t0, now + wait - 1)), "{why:?} {wait}");
+                    now += wait;
+                    assert!(g.poll_due(at(t0, now)), "{why:?} {wait}");
+                }
+                // A refusal is none of these
+                g.failed(at(t0, now), Failed::Refused, spread);
+                assert!(!g.poll_due(at(t0, now + 299)));
+                assert!(g.poll_due(at(t0, now + 300)));
+                // And after a proof the waits start over
+                g.failed(at(t0, now + 300), why, spread);
+                g.mark_cycle(at(t0, now + 300));
+                g.failed(at(t0, now + 300), why, 0.0);
+                assert_eq!(g.retry, RETRY_START);
+            }
+        }
+        // Not all devices of a server take the same wait
+        let spreads: Vec<f64> = (0..20).map(|_| random()).collect();
+        assert!(spreads.iter().all(|s| (0.0..=1.0).contains(s)));
+        assert!(spreads.iter().any(|s| *s != spreads[0]));
+    }
+
+    #[test]
+    fn without_a_connection_or_a_key_a_registration_brings_the_next_try() {
+        let t0 = Instant::now();
+        for why in [Failed::NoConnection, Failed::NoKey] {
+            let mut g = Gate::default();
+            assert!(g.poll_due(t0));
+            for _ in 0..6 {
+                g.failed(t0, why, 0.0);
+                g.soon = None;
+            }
+            g.failed(t0, why, 0.0);
+            assert_eq!(g.retry, RETRY_MAX);
+            // Also right after the last try
+            g.registered(at(t0, 1), Duration::from_secs(7));
+            assert!(!g.poll_due(at(t0, 7)));
+            assert!(g.poll_due(at(t0, 8)));
+            // One that comes during a try isn't lost when the try fails
+            g.registered(at(t0, 9), Duration::from_secs(7));
+            g.failed(at(t0, 12), why, 0.0);
+            assert!(!g.poll_due(at(t0, 15)));
+            assert!(g.poll_due(at(t0, 16)));
+        }
+    }
+
+    #[test]
+    fn the_server_says_with_a_code_that_it_has_no_key() {
+        let no_key = r#"{"error":"device has no registered identity key","code":"no_device_key"}"#;
+        assert_eq!(refusal(400, no_key), Failed::NoKey);
+        // An older server, and every other refusal
+        for (status, body) in [
+            (400, r#"{"error":"device has no registered identity key"}"#),
+            (400, r#"{"error":"invalid JSON","code":"another"}"#),
+            (400, r#"{"code":7}"#),
+            (400, "no_device_key"),
+            (401, no_key),
+            (403, ""),
+            (404, "{}"),
+            (500, r#"{"error":"Internal server error"}"#),
+        ] {
+            assert_eq!(refusal(status, body), Failed::Refused, "{status} {body}");
+        }
+        for status in [502, 503, 504] {
+            assert_eq!(refusal(status, "<html>"), Failed::NoConnection);
+        }
     }
 
     #[test]
@@ -945,10 +1247,6 @@ mod tests {
         enrollment::store_token("device-token", "123456789", &server.api);
         service_turn(|| ChipProbe::SurelyNone).await;
         assert_eq!(server.requests(), [REPORT]);
-        let time_passes = || {
-            let mut gate = GATE.lock().unwrap();
-            gate.soon = gate.soon.map(|_| Instant::now());
-        };
 
         server.recheck.store(true, Ordering::Relaxed);
         server.down.store(true, Ordering::Relaxed);
@@ -964,11 +1262,7 @@ mod tests {
 
         server.down.store(false, Ordering::Relaxed);
         time_passes();
-        service_turn(|| {
-            let chip = crate::attestation::tests::SoftChip::new("tpm");
-            ChipProbe::Have(Box::new(chip))
-        })
-        .await;
+        service_turn(a_chip).await;
         assert_eq!(server.requests(), [CHECK, REPORT, CHALLENGE, ANSWER]);
         time_passes();
         service_turn(not_asked).await;
@@ -1030,7 +1324,7 @@ mod tests {
     #[test]
     fn a_repeated_prove_now_neither_puts_the_poll_off_nor_ends_a_backoff() {
         let t0 = Instant::now();
-        let polls = |prove_now: bool, delay: u64, fails: bool| {
+        let polls = |prove_now: bool, delay: u64, fails: Option<Failed>| {
             let mut g = Gate::default();
             assert!(g.poll_due(t0));
             g.mark_cycle(t0);
@@ -1042,19 +1336,24 @@ mod tests {
                 }
                 if g.poll_due(now) {
                     polls.push(second);
-                    if fails {
-                        g.fail(now);
+                    if let Some(why) = fails {
+                        g.failed(now, why, 0.0);
                     }
                 }
             }
             polls
         };
         // Without it every five minutes
-        assert_eq!(polls(false, 0, false), [300, 600, 900]);
+        assert_eq!(polls(false, 0, None), [300, 600, 900]);
         // With it within 20 seconds, however often it is repeated
-        assert_eq!(polls(true, 0, false)[0], 100);
-        assert_eq!(polls(true, 20, false)[0], 120);
-        // After a failed proof the backoff counts, 5 and then 10 minutes
-        assert_eq!(polls(true, 0, true), [100, 400]);
+        assert_eq!(polls(true, 0, None)[0], 100);
+        assert_eq!(polls(true, 20, None)[0], 120);
+        // After a refusal the backoff counts, 5 and then 10 minutes
+        assert_eq!(polls(true, 0, Some(Failed::Refused)), [100, 400]);
+        // Without a key or a connection each one brings the next try
+        assert_eq!(
+            polls(true, 0, Some(Failed::NoKey))[..4],
+            [100, 110, 115, 130]
+        );
     }
 }
