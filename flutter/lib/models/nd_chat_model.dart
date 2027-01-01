@@ -14,6 +14,8 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../common/nd_json.dart';
+
 /// [NdChatSocket.closeStatus] when this computer holds no device token for
 /// its server: the server is no NeoDesk console or hasn't approved it yet.
 const kNdChatNoToken = 1;
@@ -109,7 +111,7 @@ class NdChatParty {
 
   static NdChatParty of(Object? v) {
     final m = v is Map ? v : const {};
-    return NdChatParty(_str(m['kind']), _str(m['id']), _str(m['name']));
+    return NdChatParty(jsonText(m['kind']), jsonText(m['id']), jsonText(m['name']));
   }
 }
 
@@ -163,7 +165,7 @@ class NdChatMessage {
 
   static NdChatMessage? of(Object? v) {
     if (v is! Map) return null;
-    final id = _str(v['id']);
+    final id = jsonText(v['id']);
     if (id.isEmpty) return null;
     final reply = v['reply_to'];
     final reactions = <String, List<NdChatParty>>{};
@@ -179,25 +181,25 @@ class NdChatMessage {
     final a = v['attachments'];
     if (a is List) {
       for (final f in a.whereType<Map>()) {
-        files.add(NdChatFile(_str(f['id']), _str(f['name']), _str(f['type']),
-            _int(f['size_bytes']) ?? 0, _int(f['width']), _int(f['height'])));
+        files.add(NdChatFile(jsonText(f['id']), jsonText(f['name']), jsonText(f['type']),
+            jsonInt(f['size_bytes']) ?? 0, jsonInt(f['width']), jsonInt(f['height'])));
       }
     }
     final deleted = v['deleted'] == true;
     return NdChatMessage(
       id: id,
       from: NdChatParty.of(v['from']),
-      text: deleted ? '' : _str(v['text']),
+      text: deleted ? '' : jsonText(v['text']),
       replyTo: reply is Map
-          ? NdChatReply(_str(reply['id']), _str(reply['from_name']),
-              _str(reply['preview']), reply['deleted'] == true)
+          ? NdChatReply(jsonText(reply['id']), jsonText(reply['from_name']),
+              jsonText(reply['preview']), reply['deleted'] == true)
           : null,
       files: deleted ? const [] : files,
       createdAt: _ms(v['created_at']) ?? 0,
       edited: v['edited_at'] != null,
       deleted: deleted,
       reactions: reactions,
-      clientId: _str(v['client_id']),
+      clientId: jsonText(v['client_id']),
     );
   }
 }
@@ -220,15 +222,6 @@ class NdChatPending {
 
   /// Sent on this socket (null: not sent on the socket that is open now).
   Object? sentOn;
-}
-
-String _str(Object? v) => v == null ? '' : '$v';
-
-int? _int(Object? v) {
-  if (v is int) return v;
-  if (v is double) return v.toInt();
-  if (v is String) return int.tryParse(v);
-  return null;
 }
 
 /// A time of the protocol, RFC 3339 in UTC ("2026-12-02T14:03:05.123Z"),
@@ -616,7 +609,7 @@ class NdChatModel extends ChangeNotifier {
     availability = NdChatAvailability.available;
     _attempt = 0;
     _startTries = 0;
-    final id = _str(v['device_id']);
+    final id = jsonText(v['device_id']);
     if (id.isNotEmpty) deviceId = id;
     final serverTime = _ms(v['server_time']);
     if (serverTime != null) {
@@ -630,7 +623,7 @@ class NdChatModel extends ChangeNotifier {
   }
 
   void _onHistory(Map v) {
-    final before = _str(v['before']);
+    final before = jsonText(v['before']);
     final more = v['more'] == true;
     final list = v['messages'];
     final got = <NdChatMessage>[];
@@ -760,7 +753,7 @@ class NdChatModel extends ChangeNotifier {
 
   void _noteRead(Object? reader, Object? upTo) {
     final who = NdChatParty.of(reader);
-    final to = _str(upTo);
+    final to = jsonText(upTo);
     if (who.kind.isEmpty || to.isEmpty || to == '0') return;
     final key = '${who.kind}:${who.id}';
     final had = _reads[key];
@@ -768,8 +761,8 @@ class NdChatModel extends ChangeNotifier {
   }
 
   void _onError(Map v) {
-    final code = _str(v['code']);
-    final clientId = _str(v['client_id']);
+    final code = jsonText(v['code']);
+    final clientId = jsonText(v['client_id']);
     if (clientId.isNotEmpty) {
       for (final p in pending) {
         if (p.clientId == clientId) {
@@ -780,7 +773,7 @@ class NdChatModel extends ChangeNotifier {
       }
       return;
     }
-    final messageId = _str(v['message_id']);
+    final messageId = jsonText(v['message_id']);
     if (messageId.isEmpty) return;
     if (code == 'too_late') _tooLate.add(messageId);
     if (code == 'not_yours') _notMine.add(messageId);

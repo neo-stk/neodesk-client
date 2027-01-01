@@ -42,7 +42,6 @@ const _base = OnboardingState(
   server: fernServer,
   company: fernCompany,
   supporterName: 'Mara Jensen',
-  companyPhone: '+49 30 5550 1420',
   fileName: 'NeoDesk-QuickSupport-help.fernhill.example-R8TW3NPA.exe',
   link: 'neodesk://support/help.fernhill.example/R8TW3NPA',
 );

@@ -1,8 +1,8 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/nd_json.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd_dialog_host.dart';
 import 'package:flutter_hbb/common/widgets/branding_logo.dart';
@@ -80,9 +80,6 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
         if (s.phase == OnboardingPhase.joining ||
             s.phase == OnboardingPhase.joinFailed) {
           _retry = false;
-        }
-        if (s.accentHex != null && s.accentHex!.isNotEmpty) {
-          BrandingModel.current.accentColor.value = s.accentHex!;
         }
       });
     });
@@ -170,7 +167,7 @@ void openServerSetup(
 /// The hand setup dialog with today's server settings, saved through
 /// setServerConfig (the same checks as the old ID/Relay Server dialog).
 Future<void> showSetupByHand() async {
-  final options = jsonDecodeOptions(await bind.mainGetOptions());
+  final options = jsonObject(await bind.mainGetOptions());
   final current = ServerConfig.fromOptions(options);
   final locked = isOptionFixed('custom-rendezvous-server') ||
       bind.mainGetBuildinOption(key: kOptionHideServerSetting) == 'Y';
@@ -313,7 +310,6 @@ class _JoinServerDialogState extends State<_JoinServerDialog> {
             title: tr('nd-join-leave-title'),
             width: 480,
             onClose: () => c2(false),
-            closeTooltip: translate('Close'),
             children: [
               Text(tr('nd-join-leave', [currentServer, newHost]),
                   style: Get.context!.ndText.body),
@@ -358,7 +354,6 @@ class _JoinServerDialogState extends State<_JoinServerDialog> {
       title: tr('nd-join-a-server'),
       width: 520,
       onClose: widget.close,
-      closeTooltip: translate('Close'),
       children: [
         NdField(
           label: tr('nd-invite-field'),
@@ -419,14 +414,6 @@ class _JoinServerDialogState extends State<_JoinServerDialog> {
   }
 }
 
-Map<String, dynamic> jsonDecodeOptions(String raw) {
-  try {
-    final v = jsonDecode(raw);
-    if (v is Map<String, dynamic>) return v;
-  } catch (_) {}
-  return {};
-}
-
 /// Join links whose question is open. A link that starts the app arrives
 /// twice, from uni_links and from the start arguments, and is asked once.
 final Set<String> _joinLinksAsked = {};
@@ -453,7 +440,7 @@ class JoinLinkFacts {
   static Future<JoinLinkFacts> read() async => JoinLinkFacts(
         installed: !isWeb && bind.mainIsInstalled(),
         currentServer: ServerConfig.fromOptions(
-                jsonDecodeOptions(await bind.mainGetOptions()))
+                jsonObject(await bind.mainGetOptions()))
             .idServer,
         byAdministrator: isWindows && ndCompanionMode,
       );
@@ -525,7 +512,6 @@ Future<void> _sayDocsExample() async {
         title: tr('nd-join-a-server'),
         width: 480,
         onClose: close,
-        closeTooltip: translate('Close'),
         children: [
           Text(tr(docsExampleServerKey),
               style: globalKey.currentContext!.ndText.body),
@@ -568,7 +554,6 @@ Future<bool> _joinQuestion(String host, JoinLinkFacts facts,
       title: tr('nd-join-link-title', [host]),
       width: 480,
       onClose: () => close(false),
-      closeTooltip: translate('Close'),
       children: [
         Text(
             locked

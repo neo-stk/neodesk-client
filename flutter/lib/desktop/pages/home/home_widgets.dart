@@ -2,12 +2,12 @@
 // app and the screenshot tests draw the same thing.
 
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart' show Obx;
 import 'package:flutter_hbb/common.dart' show translate;
+import 'package:flutter_hbb/common/nd_json.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/models/server_sign_out.dart';
 import 'package:flutter_hbb/onboarding/joining_view.dart' show formatNdId;
@@ -101,7 +101,6 @@ class ThisComputerColumn extends StatefulWidget {
     this.notices = const [],
     this.support,
     this.onNewPassword,
-    this.revealPassword = false,
     this.statusWidget,
     this.footer,
     this.unavailable = false,
@@ -130,9 +129,6 @@ class ThisComputerColumn extends StatefulWidget {
   final HomeSupportContact? support;
   final Future<void> Function()? onNewPassword;
 
-  /// Start with the password shown (screenshots).
-  final bool revealPassword;
-
   /// The service isn't running, so nobody can connect with the ID and
   /// password: they are greyed and can't be copied (the status line says
   /// why).
@@ -150,7 +146,7 @@ class ThisComputerColumn extends StatefulWidget {
 }
 
 class _ThisComputerColumnState extends State<ThisComputerColumn> {
-  late bool _shown = widget.revealPassword;
+  bool _shown = false;
   Timer? _hideTimer;
 
   @override
@@ -513,7 +509,6 @@ class NdPeerRow extends StatefulWidget {
     required this.online,
     this.favourite = false,
     this.note,
-    this.lastSeen,
     this.showStatus = true,
     this.selected = false,
     this.onConnect,
@@ -529,7 +524,6 @@ class NdPeerRow extends StatefulWidget {
   final bool online;
   final bool favourite;
   final String? note;
-  final String? lastSeen;
 
   /// False while the server is not reachable: the status column is empty
   /// and Connect is hidden.
@@ -574,7 +568,6 @@ class _NdPeerRowState extends State<NdPeerRow> {
       if ((widget.note ?? '').isNotEmpty) widget.note!,
       if (widget.platform.isNotEmpty) widget.platform,
       if (widget.showStatus) widget.online ? tr('nd-online') : tr('nd-offline'),
-      if (widget.lastSeen != null) widget.lastSeen!,
     ].join(', ');
     // Enter connects, Shift+F10 or the menu key opens the row menu.
     return Focus(
@@ -611,7 +604,6 @@ class _NdPeerRowState extends State<NdPeerRow> {
           ),
           child: LayoutBuilder(builder: (context, constraints) {
             final cols = NdPeerRowColumns.forWidth(constraints.maxWidth,
-                lastSeen: widget.lastSeen != null,
                 leading: widget.leading != null);
             return Row(children: [
             if (widget.leading != null) ...[
@@ -670,14 +662,6 @@ class _NdPeerRowState extends State<NdPeerRow> {
                 ],
               ]),
             ),
-            if (widget.lastSeen != null && cols.lastSeen)
-              SizedBox(
-                width: 98,
-                child: Text(widget.lastSeen!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: t.body.copyWith(color: c.textMuted)),
-              ),
             if (cols.status)
             SizedBox(
               width: NdPeerRowColumns.statusWidth,
@@ -729,39 +713,30 @@ class _NdPeerRowState extends State<NdPeerRow> {
 }
 
 /// Which columns of an [NdPeerRow] fit next to the name. The name and ID
-/// keep at least [nameMin]; on a narrower row the last seen time goes
-/// first, then the system's name (its mark stays), then the status.
+/// keep at least [nameMin]; on a narrower row the system's name goes first
+/// (its mark stays), then the status.
 class NdPeerRowColumns {
-  const NdPeerRowColumns(
-      {this.lastSeen = true, this.platformText = true, this.status = true});
+  const NdPeerRowColumns({this.platformText = true, this.status = true});
 
-  final bool lastSeen;
   final bool platformText;
   final bool status;
 
   static const double nameMin = 110;
   static const double platformWidth = 126;
   static const double markWidth = 28;
-  static const double lastSeenWidth = 98;
   static const double statusWidth = 76;
 
   /// The gap after the name, the Connect slot, the gap and the menu
   /// button. The width given is inside the row's padding.
   static const double _fixed = 8 + 76 + 6 + 30;
 
-  static NdPeerRowColumns forWidth(double width,
-      {required bool lastSeen, bool leading = false}) {
+  static NdPeerRowColumns forWidth(double width, {bool leading = false}) {
     final room = width - _fixed - (leading ? 34 : 0) - nameMin;
-    final full = platformWidth + statusWidth + (lastSeen ? lastSeenWidth : 0);
-    if (room >= full) return const NdPeerRowColumns();
-    if (room >= platformWidth + statusWidth) {
-      return const NdPeerRowColumns(lastSeen: false);
-    }
+    if (room >= platformWidth + statusWidth) return const NdPeerRowColumns();
     if (room >= markWidth + statusWidth) {
-      return const NdPeerRowColumns(lastSeen: false, platformText: false);
+      return const NdPeerRowColumns(platformText: false);
     }
-    return const NdPeerRowColumns(
-        lastSeen: false, platformText: false, status: false);
+    return const NdPeerRowColumns(platformText: false, status: false);
   }
 }
 
@@ -829,9 +804,6 @@ class PeerListEmpty extends StatelessWidget {
     );
   }
 }
-
-/// Puts [text] on the clipboard.
-void ndCopy(String text) => Clipboard.setData(ClipboardData(text: text));
 
 /// The ID to put into the pairing QR code, or '' while the ID field still
 /// shows [placeholder]. The placeholder is a translated text, so it differs
@@ -958,11 +930,7 @@ class SupportSetupCard extends StatelessWidget {
 /// the option, so the code to add it shows.
 bool serverHasComputer(String standing,
     {required String deviceId, required String apiServer}) {
-  Map<String, dynamic> said = const {};
-  try {
-    final value = jsonDecode(standing);
-    if (value is Map<String, dynamic>) said = value;
-  } catch (_) {}
+  final said = jsonObject(standing);
   final id = deviceId.replaceAll(RegExp(r'\s'), '');
   String text(String key) => (said[key] as String? ?? '').trim();
   return id.isNotEmpty &&

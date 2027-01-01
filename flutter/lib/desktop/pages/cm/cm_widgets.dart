@@ -291,7 +291,6 @@ class CmPermission {
     required this.label,
     required this.value,
     required this.onChanged,
-    this.reason,
   });
 
   final String label;
@@ -299,9 +298,6 @@ class CmPermission {
 
   /// Null when the person may not change it here.
   final ValueChanged<bool>? onChanged;
-
-  /// Why it cannot be changed ("Turned off in Settings").
-  final String? reason;
 }
 
 /// Avatar, name and the line under it (the ID while asking, the time once
@@ -386,36 +382,24 @@ class CmPermissionList extends StatelessWidget {
           const SizedBox(height: 6),
         ],
         for (var i = 0; i < items.length; i++)
-          Tooltip(
-            message: items[i].onChanged == null ? (items[i].reason ?? '') : '',
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 38),
-              decoration: BoxDecoration(
-                border: i == items.length - 1
-                    ? null
-                    : Border(bottom: BorderSide(color: c.rule)),
-              ),
-              child: Row(children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(items[i].label,
-                          style: t.body.copyWith(fontSize: 15, height: 22 / 15)),
-                      if (items[i].onChanged == null &&
-                          (items[i].reason ?? '').isNotEmpty)
-                        Text(items[i].reason!, style: t.small),
-                    ],
-                  ),
-                ),
-                NdSwitch(
-                  value: items[i].value,
-                  onChanged: items[i].onChanged,
-                  semanticLabel: items[i].label,
-                ),
-              ]),
+          Container(
+            constraints: const BoxConstraints(minHeight: 38),
+            decoration: BoxDecoration(
+              border: i == items.length - 1
+                  ? null
+                  : Border(bottom: BorderSide(color: c.rule)),
             ),
+            child: Row(children: [
+              Expanded(
+                child: Text(items[i].label,
+                    style: t.body.copyWith(fontSize: 15, height: 22 / 15)),
+              ),
+              NdSwitch(
+                value: items[i].value,
+                onChanged: items[i].onChanged,
+                semanticLabel: items[i].label,
+              ),
+            ]),
           ),
       ],
     );

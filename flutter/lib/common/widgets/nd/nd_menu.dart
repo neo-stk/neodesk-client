@@ -52,61 +52,30 @@ ButtonStyle ndMenuItemStyle(BuildContext context, {bool danger = false}) {
   );
 }
 
-enum NdMenuLead { none, check, radioOn, radioOff }
+enum NdMenuLead { none, check }
 
 class _Lead extends StatelessWidget {
-  const _Lead(this.lead, this.icon);
+  const _Lead(this.lead);
   final NdMenuLead lead;
-  final IconData? icon;
 
   @override
-  Widget build(BuildContext context) {
-    final c = context.nd;
-    Widget? child;
-    switch (lead) {
-      case NdMenuLead.check:
-        child = Icon(NdIcons.check, size: 18, color: c.accent);
-        break;
-      case NdMenuLead.radioOn:
-      case NdMenuLead.radioOff:
-        final on = lead == NdMenuLead.radioOn;
-        child = Container(
-          width: 14,
-          height: 14,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(color: on ? c.accent : c.border),
-          ),
-          child: on
-              ? Container(
-                  width: 6,
-                  height: 6,
-                  decoration:
-                      BoxDecoration(shape: BoxShape.circle, color: c.accent))
-              : null,
-        );
-        break;
-      case NdMenuLead.none:
-        if (icon != null) child = Icon(icon, size: 18, color: c.textMuted);
-        break;
-    }
-    return SizedBox(width: 18, height: 18, child: Center(child: child));
-  }
+  Widget build(BuildContext context) => SizedBox(
+      width: 18,
+      height: 18,
+      child: lead == NdMenuLead.check
+          ? Center(
+              child: Icon(NdIcons.check, size: 18, color: context.nd.accent))
+          : null);
 }
 
-/// One menu entry. [reason] is shown as a tooltip when it is disabled.
+/// One menu entry.
 class NdMenuItem extends StatelessWidget {
   const NdMenuItem({
     super.key,
     required this.label,
     required this.onPressed,
     this.leading = NdMenuLead.none,
-    this.icon,
-    this.trailing,
     this.danger = false,
-    this.reason,
-    this.closeOnActivate = true,
     this.prefix,
     this.focusNode,
   });
@@ -114,11 +83,7 @@ class NdMenuItem extends StatelessWidget {
   final String label;
   final VoidCallback? onPressed;
   final NdMenuLead leading;
-  final IconData? icon;
-  final String? trailing;
   final bool danger;
-  final String? reason;
-  final bool closeOnActivate;
 
   /// Shown between the lead column and the label, such as a language's flag.
   final Widget? prefix;
@@ -126,19 +91,11 @@ class NdMenuItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final t = context.ndText;
-    Widget item = MenuItemButton(
+    final item = MenuItemButton(
       focusNode: focusNode,
       onPressed: onPressed,
-      closeOnActivate: closeOnActivate,
       style: ndMenuItemStyle(context, danger: danger),
-      leadingIcon: _Lead(leading, icon),
-      trailingIcon: trailing == null
-          ? null
-          : Padding(
-              padding: const EdgeInsets.only(left: 24),
-              child: Text(trailing!, style: t.small),
-            ),
+      leadingIcon: _Lead(leading),
       child: prefix == null
           ? Text(label)
           : Row(mainAxisSize: MainAxisSize.min, children: [
@@ -147,23 +104,9 @@ class NdMenuItem extends StatelessWidget {
               Text(label),
             ]),
     );
-    if (onPressed == null && reason != null && reason!.isNotEmpty) {
-      item = Tooltip(message: reason!, child: item);
-    }
-    // The check and the radio mark are drawn; say them too.
-    final radio =
-        leading == NdMenuLead.radioOn || leading == NdMenuLead.radioOff;
-    if (leading != NdMenuLead.none) {
-      item = MergeSemantics(
-        child: Semantics(
-          checked:
-              leading == NdMenuLead.check || leading == NdMenuLead.radioOn,
-          inMutuallyExclusiveGroup: radio ? true : null,
-          child: item,
-        ),
-      );
-    }
-    return item;
+    if (leading != NdMenuLead.check) return item;
+    // The check is drawn; say it too.
+    return MergeSemantics(child: Semantics(checked: true, child: item));
   }
 }
 
@@ -206,12 +149,10 @@ class NdSubmenu extends StatelessWidget {
     super.key,
     required this.label,
     required this.children,
-    this.enabled = true,
   });
 
   final String label;
   final List<Widget> children;
-  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -219,26 +160,10 @@ class NdSubmenu extends StatelessWidget {
       child: SubmenuButton(
         style: ndSubmenuItemStyle(context),
         menuStyle: ndMenuStyle(context),
-        leadingIcon: const _Lead(NdMenuLead.none, null),
-        menuChildren: enabled ? children : const [],
+        leadingIcon: const _Lead(NdMenuLead.none),
+        menuChildren: children,
         child: Text(label),
       ),
-    );
-  }
-}
-
-/// A group heading inside a menu (caption 600, muted).
-class NdMenuHeading extends StatelessWidget {
-  const NdMenuHeading(this.label, {super.key});
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.ndText;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(38, 8, 12, 4),
-      child: Text(label,
-          style: t.caption.copyWith(fontWeight: FontWeight.w600)),
     );
   }
 }

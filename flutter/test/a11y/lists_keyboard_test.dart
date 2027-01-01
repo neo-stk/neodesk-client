@@ -104,7 +104,6 @@ void main() {
               id: '702118446',
               platform: 'Windows 11',
               online: true,
-              lastSeen: 'Today, 09:41',
               onConnect: () => connects++,
               onTap: () {},
               onMenu: (p) => menuAt = p,
@@ -115,7 +114,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pump();
     expect(focusedName(),
-        'Accounting laptop, 702\u00A0118\u00A0446, Windows 11, Online, Today, 09:41');
+        'Accounting laptop, 702\u00A0118\u00A0446, Windows 11, Online');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     expect(connects, 1);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);

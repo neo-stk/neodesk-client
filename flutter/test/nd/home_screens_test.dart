@@ -9,11 +9,11 @@ import 'fixtures.dart';
 import 'harness.dart';
 
 const _rows = [
-  ('Accounting laptop', '702118446', 'Windows 11', 'Today, 09:41', true, true),
-  ('Workshop PC', '315880902', 'Windows 10', 'Yesterday', true, false),
-  ("Mara's MacBook", '884120377', 'macOS 15', '18 Nov', false, true),
-  ('Build server', '120455908', 'Ubuntu 24.04', '12 Nov', true, false),
-  ('Home office', '557301264', 'Windows 11', '2 Nov', false, false),
+  ('Accounting laptop', '702118446', 'Windows 11', true, true),
+  ('Workshop PC', '315880902', 'Windows 10', true, false),
+  ("Mara's MacBook", '884120377', 'macOS 15', false, true),
+  ('Build server', '120455908', 'Ubuntu 24.04', true, false),
+  ('Home office', '557301264', 'Windows 11', false, false),
 ];
 
 void _noop() {}
@@ -49,9 +49,8 @@ Widget homeScreen({
           name: _rows[i].$1,
           id: _rows[i].$2,
           platform: _rows[i].$3,
-          lastSeen: _rows[i].$4,
-          online: _rows[i].$5,
-          favourite: _rows[i].$6,
+          online: _rows[i].$4,
+          favourite: _rows[i].$5,
           showStatus: true,
           forceHover: i == 0,
           onConnect: () {},

@@ -99,36 +99,18 @@ class NdFormat {
     });
   }
 
-  static String _timePattern(DateSymbols s, {required bool seconds}) {
-    if (current.alwaysUse24h) {
-      final l = current.locale;
-      return (seconds ? DateFormat.Hms(l) : DateFormat.Hm(l)).pattern!;
-    }
-    return s.TIMEFORMATS[seconds ? 2 : 3];
-  }
+  static String _timePattern(DateSymbols s) => current.alwaysUse24h
+      ? DateFormat.Hm(current.locale).pattern!
+      : s.TIMEFORMATS[3];
 
   /// "2 Dec 2026" (en_GB), "Dec 2, 2026" (en_US), "02.12.2026" (de),
   /// "2026/12/02" (ja).
   static String date(DateTime d) =>
       _spaces(_date('date', (s) => s.DATEFORMATS[2]).format(d));
 
-  /// "2 December 2026", "2. Dezember 2026", "2026年12月2日".
-  static String longDate(DateTime d) =>
-      _spaces(_date('long', (s) => s.DATEFORMATS[1]).format(d));
-
-  /// "December 2026", "Dezember 2026", "2026年12月".
-  static String month(DateTime d) {
-    _init();
-    return _spaces(DateFormat.yMMMM(current.locale).format(d));
-  }
-
   /// "14:03" or "2:03 PM", as the system's clock reads.
   static String time(DateTime d) =>
-      _spaces(_date('time', (s) => _timePattern(s, seconds: false)).format(d));
-
-  /// "14:03:05" or "2:03:05 PM", for logs and live views.
-  static String timeSeconds(DateTime d) =>
-      _spaces(_date('time-s', (s) => _timePattern(s, seconds: true)).format(d));
+      _spaces(_date('time', _timePattern).format(d));
 
   /// A wall clock value stored as 24-hour "HH:MM" text ("08:00", a
   /// schedule's start), as the system's clock reads it: "08:00" or

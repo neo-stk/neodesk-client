@@ -291,9 +291,6 @@ class NdChatService with WindowListener {
   }
 }
 
-/// neodesk://chat: the notification and the tray open the chat with it.
-Future<void> openChatLink() => NdChatService.instance.show();
-
 /// Home with the chat shown in its place while it is open.
 class NdChatHome extends StatelessWidget {
   const NdChatHome({super.key, required this.home});

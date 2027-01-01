@@ -618,9 +618,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   "get_value", "KEY_IS_SUPPORT_VOICE_CALL"),
                               hasData: (isSupportVoiceCall) => IconButton(
                                     color: context.nd.onAccent,
-                                    icon: isAndroid && isSupportVoiceCall
-                                        ? Icon(NdIcons.chat)
-                                        : Icon(NdIcons.chat),
+                                    icon: Icon(NdIcons.chat),
                                     onPressed: () =>
                                         isAndroid && isSupportVoiceCall
                                             ? showChatOptions(widget.id)

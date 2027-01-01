@@ -10,6 +10,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../common/nd_json.dart';
+
 /// The computer's ticket routes.
 const kNdTicketsPath = '/api/tickets/nd';
 
@@ -78,11 +80,7 @@ class NdTicket {
     required this.status,
     this.description = '',
     this.createdAt,
-    this.updatedAt,
-    this.lastReplyAt,
     this.unread = false,
-    this.replies = 0,
-    this.reporter,
   });
 
   final int id;
@@ -92,43 +90,31 @@ class NdTicket {
   final String status;
   final String description;
   final DateTime? createdAt;
-  final DateTime? updatedAt;
-  final DateTime? lastReplyAt;
 
   /// Staff wrote something the person hasn't read.
   final bool unread;
-  final int replies;
-  final String? reporter;
 
   static NdTicket? of(Object? v) {
     if (v is! Map) return null;
-    final id = _int(v['id']);
+    final id = jsonInt(v['id']);
     if (id == null) return null;
     return NdTicket(
       id: id,
-      title: _str(v['title']),
-      status: _str(v['status']).isEmpty ? 'open' : _str(v['status']),
-      description: _str(v['description']),
+      title: jsonText(v['title']),
+      status: jsonText(v['status']).isEmpty ? 'open' : jsonText(v['status']),
+      description: jsonText(v['description']),
       createdAt: ndTicketTime(v['created_at']),
-      updatedAt: ndTicketTime(v['updated_at']),
-      lastReplyAt: ndTicketTime(v['last_reply_at']),
       unread: v['unread'] == true,
-      replies: _int(v['replies']) ?? 0,
-      reporter: v['reporter'] is String ? v['reporter'] as String : null,
     );
   }
 
-  NdTicket copyWith({bool? unread, String? status}) => NdTicket(
+  NdTicket copyWith({bool? unread}) => NdTicket(
         id: id,
         title: title,
-        status: status ?? this.status,
+        status: status,
         description: description,
         createdAt: createdAt,
-        updatedAt: updatedAt,
-        lastReplyAt: lastReplyAt,
         unread: unread ?? this.unread,
-        replies: replies,
-        reporter: reporter,
       );
 }
 
@@ -151,13 +137,13 @@ class NdTicketComment {
 
   static NdTicketComment? of(Object? v) {
     if (v is! Map) return null;
-    final id = _int(v['id']);
+    final id = jsonInt(v['id']);
     if (id == null) return null;
     return NdTicketComment(
       id: id,
-      authorName: _str(v['author_name']),
+      authorName: jsonText(v['author_name']),
       fromStaff: v['from'] != 'device',
-      body: _str(v['body']),
+      body: jsonText(v['body']),
       createdAt: ndTicketTime(v['created_at']),
     );
   }
@@ -166,29 +152,20 @@ class NdTicketComment {
 /// A file of a ticket.
 @immutable
 class NdTicketFile {
-  const NdTicketFile(
-      {required this.id,
-      required this.name,
-      this.type = '',
-      this.size = 0,
-      this.commentId});
+  const NdTicketFile({required this.id, required this.name, this.size = 0});
 
   final int id;
   final String name;
-  final String type;
   final int size;
-  final int? commentId;
 
   static NdTicketFile? of(Object? v) {
     if (v is! Map) return null;
-    final id = _int(v['id']);
+    final id = jsonInt(v['id']);
     if (id == null) return null;
     return NdTicketFile(
       id: id,
-      name: _str(v['name']),
-      type: _str(v['type']),
-      size: _int(v['size_bytes']) ?? 0,
-      commentId: _int(v['comment_id']),
+      name: jsonText(v['name']),
+      size: jsonInt(v['size_bytes']) ?? 0,
     );
   }
 }
@@ -206,15 +183,6 @@ enum NdTicketsState { loading, ready, failed, unavailable }
 
 /// Why a new ticket or a reply can't go.
 enum NdTicketProblem { tooMany, tooBig, failed }
-
-String _str(Object? v) => v is String ? v : (v == null ? '' : '$v');
-
-int? _int(Object? v) {
-  if (v is int) return v;
-  if (v is num) return v.toInt();
-  if (v is String) return int.tryParse(v);
-  return null;
-}
 
 /// A time of the console: "2026-11-27 10:00:00" (UTC, as SQLite writes
 /// it) or ISO 8601.
@@ -415,7 +383,7 @@ class NdTicketsModel extends ChangeNotifier {
     final a = await backend.request('POST', kNdTicketsPath, body);
     if (!a.ok) return null;
     final v = a.json;
-    final id = _int(v?['ticket_id']) ?? NdTicket.of(v?['ticket'])?.id;
+    final id = jsonInt(v?['ticket_id']) ?? NdTicket.of(v?['ticket'])?.id;
     await load();
     return id;
   }
@@ -447,7 +415,7 @@ class NdTicketsModel extends ChangeNotifier {
   /// a tray tells of it or the person looks at it.
   Future<void> onFrame(Map<dynamic, dynamic> frame) async {
     if (frame['type'] != 'ticket.updated') return;
-    final id = _int(frame['ticket_id']);
+    final id = jsonInt(frame['ticket_id']);
     if (id == null) return;
     final looking = openId == id;
     if (frame['unread'] == true && !othersNotify && !looking) {

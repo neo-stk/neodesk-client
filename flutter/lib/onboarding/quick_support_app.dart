@@ -54,9 +54,6 @@ class _QuickSupportWindowState extends State<QuickSupportWindow>
   Future<void> _onState(OnboardingState s) async {
     if (!mounted) return;
     setState(() => _state = s);
-    if ((s.accentHex ?? '').isNotEmpty) {
-      BrandingModel.current.accentColor.value = s.accentHex!;
-    }
     // While the supporter is connected the connection window is the bar
     final hide = s.phase == OnboardingPhase.supportInSession;
     if (hide == _hidden) return;
@@ -88,7 +85,6 @@ class _QuickSupportWindowState extends State<QuickSupportWindow>
             title: tr('nd-qs-end-confirm', [name]),
             width: 400,
             onClose: () => close(false),
-            closeTooltip: translate('Close'),
             children: const [],
             actions: [
               NdButton(label: translate('Cancel'), onPressed: () => close(false)),

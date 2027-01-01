@@ -108,7 +108,6 @@ Widget settingsScreen(String group, {bool locked = false}) {
             relay: '$fernServer:21117',
             api: 'https://$fernServer',
             keyText: '0eVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=',
-            joinedLine: 'Joined on 22 Nov 2026 with an invite from Fernhill IT.',
             actions: [
               NdButton(label: tr('nd-join-a-server'), onPressed: () {}),
               NdButton(label: tr('nd-set-up-by-hand'), onPressed: () {}),
@@ -132,7 +131,6 @@ Widget settingsScreen(String group, {bool locked = false}) {
       ),
       Expanded(child: content),
     ]),
-    settingsOpen: true,
   );
 }
 
@@ -177,13 +175,6 @@ Widget remoteToolbarScreen() =>
       builder: (context) => NdWindowFrame(
         titleBar: NdTitleBar(
           brand: const NdLogoMark(size: 18),
-          tabs: [
-            NdWindowTab(
-                label: 'Reception PC',
-                leading: const NdOsMark(os: NdOs.windows),
-                selected: true,
-                onClose: () {}),
-          ],
           controls: NdWindowControls(
               onMinimize: () {}, onMaximize: () {}, onClose: () {}),
         ),

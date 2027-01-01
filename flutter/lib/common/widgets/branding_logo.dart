@@ -21,7 +21,6 @@ Widget? brandingSquareMark(BrandingModel b,
     path: path,
     cacheKey: '$cacheKeyPrefix-$path-${b.logoEpoch.value}',
     maxHeight: size,
-    fit: BoxFit.contain,
     alignment: Alignment.center,
   );
 }
@@ -35,7 +34,6 @@ class BrandingLogoImage extends StatefulWidget {
     required this.cacheKey,
     this.maxWidth = double.infinity,
     this.maxHeight = double.infinity,
-    this.fit = BoxFit.contain,
     this.alignment = Alignment.center,
   }) : super(key: key);
 
@@ -43,7 +41,6 @@ class BrandingLogoImage extends StatefulWidget {
   final String cacheKey;
   final double maxWidth;
   final double maxHeight;
-  final BoxFit fit;
   final Alignment alignment;
 
   @override
@@ -133,26 +130,7 @@ class _BrandingLogoImageState extends State<BrandingLogoImage> {
     if (pixels.width <= 0 || pixels.height <= 0 || maxW <= 0 || maxH <= 0) {
       return Size.zero;
     }
-    switch (widget.fit) {
-      case BoxFit.fitWidth:
-        final h = maxW * pixels.height / pixels.width;
-        return Size(maxW, math.min(h, maxH));
-      case BoxFit.fitHeight:
-        final w = maxH * pixels.width / pixels.height;
-        return Size(math.min(w, maxW), maxH);
-      case BoxFit.fill:
-        return Size(maxW, maxH);
-      case BoxFit.cover:
-        final scale = math.max(maxW / pixels.width, maxH / pixels.height);
-        return Size(pixels.width * scale, pixels.height * scale);
-      case BoxFit.none:
-        return Size(math.min(pixels.width, maxW), math.min(pixels.height, maxH));
-      case BoxFit.scaleDown:
-        if (pixels.width <= maxW && pixels.height <= maxH) return pixels;
-        return _contain(pixels, maxW, maxH);
-      case BoxFit.contain:
-        return _contain(pixels, maxW, maxH);
-    }
+    return _contain(pixels, maxW, maxH);
   }
 
   Size _contain(Size pixels, double maxW, double maxH) {
@@ -182,7 +160,7 @@ class _BrandingLogoImageState extends State<BrandingLogoImage> {
             key: ValueKey(widget.cacheKey),
             width: dest.width,
             height: dest.height,
-            fit: widget.fit,
+            fit: BoxFit.contain,
             alignment: widget.alignment,
             gaplessPlayback: false,
             errorBuilder: (ctx, error, stackTrace) => const SizedBox.shrink(),

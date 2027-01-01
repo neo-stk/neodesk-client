@@ -20,6 +20,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show listEquals;
 
+import '../common/nd_json.dart';
 import 'onboarding_service.dart';
 
 /// The calls into the client core. The app uses the one in
@@ -70,14 +71,6 @@ OnboardingPhase _phaseOf(Object? name) {
 
 String? _text(Object? value) =>
     value is String && value.isNotEmpty ? value : null;
-
-Map<String, dynamic> _decode(String json) {
-  try {
-    final value = jsonDecode(json);
-    if (value is Map<String, dynamic>) return value;
-  } catch (_) {}
-  return const {};
-}
 
 List<OnboardingChatMessage> _messagesOf(Object? value) {
   if (value is! List) return const [];
@@ -234,7 +227,7 @@ CompanionInstall companionInstallOf(Object? name) {
 
 /// Reads the core's state JSON. Anything it cannot read is notSetUp.
 OnboardingState parseOnboardingState(String json) {
-  final map = _decode(json);
+  final map = jsonObject(json);
   var phase = _phaseOf(map['phase']);
   if (phase == OnboardingPhase.notSetUp && map['hasServer'] == true) {
     phase = OnboardingPhase.joined;
@@ -263,11 +256,8 @@ OnboardingState parseOnboardingState(String json) {
     sessionEnded: _timeOf(map['sessionEnded']),
     feedback: _feedbackOf(map['feedback']),
     feedbackState: _feedbackStateOf(map['feedbackState']),
-    // A core from before the rename names them offerReceiver and
-    // receiverInstalling
-    offerCompanion: (map['offerCompanion'] ?? map['offerReceiver']) == true,
-    companionInstalling:
-        (map['companionInstalling'] ?? map['receiverInstalling']) == true,
+    offerCompanion: map['offerCompanion'] == true,
+    companionInstalling: map['companionInstalling'] == true,
     companionInstall: companionInstallOf(map['companionInstall']),
     companionNotInstalled: _text(map['companionNotInstalled']) ?? '',
     unattended: _unattendedOf(map['unattended']),

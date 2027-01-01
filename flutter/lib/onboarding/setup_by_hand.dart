@@ -232,7 +232,6 @@ class _SetupByHandDialogState extends State<SetupByHandDialog> {
       title: tr('nd-set-up-by-hand'),
       width: 520,
       onClose: widget.onCancel,
-      closeTooltip: translate('Close'),
       children: [
         Text(tr('nd-hand-text'), style: t.body.copyWith(
             fontSize: 15, height: 22 / 15, color: context.nd.textMuted)),

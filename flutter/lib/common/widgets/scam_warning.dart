@@ -108,7 +108,6 @@ class NdScamPasswordDialog extends StatelessWidget {
         title: tr('nd-scam-title'),
         width: 480,
         onClose: onCancel,
-        closeTooltip: translate('Close'),
         children: [Text(tr('nd-scam-text'), style: context.ndText.body)],
         actions: [
           NdButton(label: translate('Cancel'), onPressed: onCancel),

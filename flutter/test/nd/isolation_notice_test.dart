@@ -3,6 +3,7 @@
 // once the service clears the option (src/response/mod.rs).
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/nd_format.dart';
 import 'package:flutter_hbb/common.dart' show translate;
 import 'package:flutter_hbb/common/widgets/nd/isolation_notice.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -45,8 +46,10 @@ void main() {
     final text = isolationNoteText(
         '{"it_name":"","until":"2026-12-07T14:00:00.000Z"}', translate)!;
     expect(text, startsWith('Isolated by your IT:'));
-    expect(text, endsWith('The isolation ends on ${isolationEndText(until)}.'));
-    expect(isolationEndText(until), isNotEmpty);
+    expect(
+        text,
+        endsWith('The isolation ends on '
+            '${NdFormat.dateTime(until.toLocal())}.'));
   });
 
   testWidgets('the German note says du', (tester) async {

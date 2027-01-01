@@ -7,9 +7,7 @@ import 'package:flutter_hbb/consts.dart' show kCommConfKeyLang;
 import 'package:flutter_hbb/models/platform_model.dart' show bind, localeName;
 
 import '../../theme/nd_theme.dart';
-import 'nd_button.dart';
 import 'nd_pressable.dart';
-import 'nd_icons.dart';
 import 'nd_misc.dart';
 
 /// translate() with {} placeholders filled from [args] in order.
@@ -27,24 +25,6 @@ String ndDocsUrl(String path) {
   if (lang.isEmpty || lang == 'default') lang = localeName;
   final prefix = lang.toLowerCase().startsWith('de') ? '/de' : '';
   return 'https://docs.neode.sk$prefix/$path';
-}
-
-class NdWindowTab {
-  const NdWindowTab({
-    required this.label,
-    this.icon,
-    this.leading,
-    this.selected = false,
-    this.onTap,
-    this.onClose,
-  });
-
-  final String label;
-  final IconData? icon;
-  final Widget? leading;
-  final bool selected;
-  final VoidCallback? onTap;
-  final VoidCallback? onClose;
 }
 
 /// The window's three buttons (Windows layout, also used on Linux when the
@@ -232,23 +212,18 @@ class NdTitleDragArea extends StatelessWidget {
 /// and zoom buttons, as the main window's tab bar leaves it.
 const double kNdMacWindowButtonsWidth = 78;
 
-/// The 40 px title bar: brand at the start, tabs when more than one page is
-/// open, then [actions] and the window controls. On macOS the system draws
-/// its own window buttons at the start of the bar: the brand starts after
-/// them and [controls] stay out.
+/// The 40 px title bar: brand at the start, window controls at the end. On
+/// macOS the system draws its own window buttons at the start of the bar: the
+/// brand starts after them and [controls] stay out.
 class NdTitleBar extends StatelessWidget {
   const NdTitleBar({
     super.key,
     required this.brand,
-    this.tabs = const [],
-    this.actions = const [],
     this.controls,
     this.height = 40,
   });
 
   final Widget brand;
-  final List<NdWindowTab> tabs;
-  final List<Widget> actions;
   final Widget? controls;
   final double height;
 
@@ -270,101 +245,10 @@ class NdTitleBar extends StatelessWidget {
                 left: mac ? kNdMacWindowButtonsWidth : 14, right: 12),
             child: Center(child: brand),
           ),
-          for (var i = 0; i < tabs.length; i++)
-            _TitleTab(tab: tabs[i], first: i == 0),
           const Spacer(),
-          ...actions,
-          if (actions.isNotEmpty) const SizedBox(width: 8),
           if (controls != null && !mac) controls!,
         ],
       ),
-    );
-  }
-}
-
-class _TitleTab extends StatefulWidget {
-  const _TitleTab({required this.tab, required this.first});
-  final NdWindowTab tab;
-  final bool first;
-
-  @override
-  State<_TitleTab> createState() => _TitleTabState();
-}
-
-class _TitleTabState extends State<_TitleTab> {
-  bool _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.nd;
-    final t = context.ndText;
-    final tab = widget.tab;
-    final sel = tab.selected;
-    void move(TraversalDirection d) =>
-        FocusManager.instance.primaryFocus?.focusInDirection(d);
-    // A page tab: Tab or Left / Right to reach it, Enter to open it,
-    // Ctrl+W to close it.
-    return NdPressable(
-      label: tab.label,
-      keepChildSemantics: true,
-      selected: sel,
-      ringOutset: 0,
-      onHover: (v) => setState(() => _hover = v),
-      onPressed: tab.onTap,
-      keys: {
-        const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
-            move(TraversalDirection.right),
-        const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
-            move(TraversalDirection.left),
-        if (tab.onClose != null)
-          const SingleActivator(LogicalKeyboardKey.keyW, control: true):
-              tab.onClose!,
-      },
-      child: Transform.translate(
-          offset: Offset(0, sel ? 1 : 0),
-          child: Container(
-            constraints: const BoxConstraints(minWidth: 120),
-            padding: const EdgeInsets.only(left: 14, right: 10),
-            decoration: BoxDecoration(
-              color: sel ? c.bg : (_hover ? c.hover : Colors.transparent),
-              border: Border(
-                left: widget.first
-                    ? BorderSide(color: c.rule)
-                    : BorderSide.none,
-                right: BorderSide(color: c.rule),
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (tab.leading != null)
-                  tab.leading!
-                else if (tab.icon != null)
-                  Icon(tab.icon, size: 16, color: c.textMuted),
-                if (tab.leading != null || tab.icon != null)
-                  const SizedBox(width: 8),
-                ExcludeSemantics(
-                  child: Text(tab.label,
-                      style: t.label.copyWith(
-                          fontSize: 13,
-                          height: 18 / 13,
-                          color: sel ? c.text : c.textMuted)),
-                ),
-                if (tab.onClose != null) ...[
-                  const SizedBox(width: 6),
-                  NdIconButton(
-                    icon: NdIcons.close,
-                    tooltip: '${translate('Close')} ${tab.label}',
-                    size: 24,
-                    iconSize: 16,
-                    onPressed: tab.onClose,
-                  ),
-                ] else
-                  const SizedBox(width: 4),
-              ],
-            ),
-          ),
-        ),
     );
   }
 }
@@ -417,19 +301,16 @@ class _NdTitleBarTextState extends State<NdTitleBarText> {
 
 /// The brand at the start of the title bar: the server's logo and name
 /// when the branding has them (with the server's real host next to the
-/// name when [serverHost] is given), otherwise the NeoDesk mark (and
-/// wordmark when [wordmark]).
+/// name when [serverHost] is given), otherwise the NeoDesk wordmark.
 class NdTitleBrand extends StatelessWidget {
   const NdTitleBrand({
     super.key,
-    this.wordmark = true,
     this.serverLogo,
     this.serverName,
     this.serverHost,
     this.title,
   });
 
-  final bool wordmark;
   final Widget? serverLogo;
   final String? serverName;
 
@@ -473,7 +354,7 @@ class NdTitleBrand extends StatelessWidget {
         Text(title!, style: t.label.copyWith(fontWeight: FontWeight.w500)),
       ]);
     }
-    return wordmark ? const NdWordmark(height: 18) : const NdLogoMark(size: 18);
+    return const NdWordmark(height: 18);
   }
 }
 

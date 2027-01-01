@@ -838,7 +838,6 @@ class _NdLoginDialogState extends State<NdLoginDialog> {
       title: translate('nd-sign-in'),
       width: 420,
       onClose: widget.onCancel,
-      closeTooltip: translate('Close'),
       children: [
         if (widget.above != null) widget.above!,
         if (widget.showPassword) ...[

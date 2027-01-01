@@ -556,8 +556,6 @@ class NdSize {
   static const double controlSm = 30;
   static const double control = 36;
   static const double controlLg = 44;
-  static const double s1 = 4, s2 = 8, s3 = 12, s4 = 16, s5 = 24, s6 = 32;
-  static const double s7 = 48, s8 = 64;
   static const Duration motion = Duration(milliseconds: 120);
   static const Duration dialogMotion = Duration(milliseconds: 150);
   static const BorderRadius r = BorderRadius.all(Radius.circular(radius));
@@ -988,18 +986,6 @@ class NdTheme {
 class NdPalette {
   NdPalette._();
 
-  /// Tag colours offered when someone colours an address book tag.
-  static const tagColors = <Color>[
-    Color(0xFF1B62CF),
-    Color(0xFF1C7A3B),
-    Color(0xFF875B00),
-    Color(0xFFB3261E),
-    Color(0xFF6D3FB5),
-    Color(0xFF08655F),
-    Color(0xFF974614),
-    Color(0xFF566064),
-  ];
-
   /// Colours for tags named after a colour ("red", "teal", ...). Tags with
   /// other names get one of these, picked by a hash in this order. The values
   /// match what other RustDesk clients store in a shared address book.
@@ -1024,22 +1010,4 @@ class NdPalette {
   /// Text and marks drawn over a data colour: a selected tag chip on its
   /// tag colour, an initial on an avatar's name colour (str2color).
   static const onDataColor = Color(0xFFFFFFFF);
-
-  /// The xterm palette for the terminal: [0..15] ANSI colours, then
-  /// foreground, background, cursor, selection.
-  static const terminalDark = <Color>[
-    Color(0xFF141616), Color(0xFFFF8F80), Color(0xFF72C98C), Color(0xFFE3B85A),
-    Color(0xFF58A6FF), Color(0xFFC792EA), Color(0xFF3FD0C4), Color(0xFFE4E7E7),
-    Color(0xFF6A7474), Color(0xFFFFABA0), Color(0xFF9BE0AE), Color(0xFFF2D08A),
-    Color(0xFF79B8FF), Color(0xFFDDB6F2), Color(0xFF7FE3D8), Color(0xFFFFFFFF),
-    Color(0xFFE4E7E7), Color(0xFF141616), Color(0xFFE4E7E7), Color(0x6658A6FF),
-  ];
-
-  static const terminalLight = <Color>[
-    Color(0xFF1B1E1F), Color(0xFFB3261E), Color(0xFF1C7A3B), Color(0xFF875B00),
-    Color(0xFF1B62CF), Color(0xFF6D3FB5), Color(0xFF08655F), Color(0xFFDDE1E2),
-    Color(0xFF566064), Color(0xFF8C1D17), Color(0xFF15602E), Color(0xFF6B4800),
-    Color(0xFF1854B3), Color(0xFF55308F), Color(0xFF064E49), Color(0xFFFFFFFF),
-    Color(0xFF1B1E1F), Color(0xFFFFFFFF), Color(0xFF1B1E1F), Color(0x551B62CF),
-  ];
 }

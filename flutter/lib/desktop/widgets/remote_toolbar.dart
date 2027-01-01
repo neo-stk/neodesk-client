@@ -3167,11 +3167,6 @@ class _NdToolbarSubmenuState extends State<_NdToolbarSubmenu> {
   bool _open = false;
   bool _focused = false;
 
-  @override // discard @protected
-  void setState(VoidCallback fn) {
-    super.setState(fn);
-  }
-
   @override
   Widget build(BuildContext context) {
     final c = context.nd;

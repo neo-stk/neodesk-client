@@ -10,7 +10,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show translate;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
-import 'package:flutter_hbb/models/branding_model.dart';
 import 'package:flutter_hbb/onboarding/docs_server.dart';
 import 'package:flutter_hbb/onboarding/first_start_view.dart'
     show
@@ -20,7 +19,7 @@ import 'package:flutter_hbb/onboarding/first_start_view.dart'
         onboardingErrorText,
         retryFieldsFor;
 import 'package:flutter_hbb/onboarding/joining_view.dart'
-    show joinFailedNext, joinFailedNotice;
+    show joinFailedLead, joinFailedNext, joinFailedNotice, joinSteps;
 import 'package:flutter_hbb/onboarding/onboarding_flow.dart'
     show guardServerChange, onboardingShowsInPlaceOfHome;
 import 'package:flutter_hbb/onboarding/onboarding_service.dart';
@@ -107,9 +106,6 @@ class _CompanionSetupState extends State<CompanionSetup> {
         _retry = false;
       }
     });
-    if ((s.accentHex ?? '').isNotEmpty) {
-      BrandingModel.current.accentColor.value = s.accentHex!;
-    }
     if (s.phase == OnboardingPhase.joined &&
         before != OnboardingPhase.joined &&
         _open) {
@@ -526,15 +522,6 @@ class _SetupJoin extends StatelessWidget {
     return c.isNotEmpty ? c : (state.server ?? '');
   }
 
-  String _failedLead(OnboardingError kind) => switch (kind) {
-        OnboardingError.usedUp => tr('nd-join-failed-lead-used'),
-        OnboardingError.expired => tr('nd-join-failed-lead-expired'),
-        OnboardingError.unreachable => tr('nd-join-failed-lead-unreachable'),
-        OnboardingError.tooManyTries => tr('nd-invite-error-too-many'),
-        OnboardingError.refused => tr('nd-join-failed-lead-refused'),
-        _ => tr('nd-join-failed-lead-other'),
-      };
-
   @override
   Widget build(BuildContext context) {
     final t = context.ndText;
@@ -564,8 +551,6 @@ class _SetupJoin extends StatelessWidget {
         final facts = [
           if ((state.deviceName ?? '').isNotEmpty)
             NdFact(tr('nd-fact-name'), state.deviceName!),
-          if ((state.folder ?? '').isNotEmpty)
-            NdFact(tr('nd-fact-folder'), state.folder!),
           if ((state.server ?? '').isNotEmpty)
             NdFact(tr('nd-fact-server'), state.server!),
         ];
@@ -604,7 +589,7 @@ class _SetupJoin extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           if (!kind.onThisComputer) ...[
-            Text(_failedLead(kind), style: lead),
+            Text(joinFailedLead(kind), style: lead),
             const SizedBox(height: 20),
           ],
           NdNotice(tone: NdTone.danger, text: joinFailedNotice(state)),
@@ -638,25 +623,13 @@ class _SetupJoin extends StatelessWidget {
         ]);
         break;
       default:
-        final step = state.joinStep.clamp(0, 3);
-        NdStepState st(int i) => step > i
-            ? NdStepState.done
-            : (step == i ? NdStepState.running : NdStepState.todo);
         children.addAll([
           Semantics(
             header: true,
             child: Text(tr('nd-join-progress-title', [_company]), style: title),
           ),
           const SizedBox(height: 20),
-          NdStepRow(
-              state: st(0),
-              text: step > 0
-                  ? tr('nd-join-step-checked')
-                  : tr('nd-join-step-checking')),
-          NdStepRow(
-              state: st(1),
-              text: tr('nd-join-step-settings', [state.server ?? ''])),
-          NdStepRow(state: st(2), text: tr('nd-join-step-adding', [_company])),
+          ...joinSteps(state, _company),
           const SizedBox(height: 20),
           Text(tr('nd-join-progress-hint'), style: t.small),
         ]);

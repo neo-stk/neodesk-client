@@ -35,7 +35,7 @@ class ServerReading {
 bool connectedOf(Map<String, dynamic> status) => status['status_num'] == 1;
 
 /// The Server page's summary, built from [read] and read again every
-/// [interval] while it shows, so a join or a change of the server's answer
+/// second while it shows, so a join or a change of the server's answer
 /// shows without leaving Settings (L466). Home reads the same connect
 /// status every second.
 class LiveServerReading extends StatefulWidget {
@@ -43,12 +43,10 @@ class LiveServerReading extends StatefulWidget {
     super.key,
     required this.read,
     required this.builder,
-    this.interval = const Duration(seconds: 1),
   });
 
   final Future<ServerReading> Function() read;
   final Widget Function(BuildContext context, ServerReading reading) builder;
-  final Duration interval;
 
   @override
   State<LiveServerReading> createState() => _LiveServerReadingState();
@@ -63,7 +61,7 @@ class _LiveServerReadingState extends State<LiveServerReading> {
   void initState() {
     super.initState();
     _read();
-    _timer = Timer.periodic(widget.interval, (_) => _read());
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _read());
   }
 
   @override

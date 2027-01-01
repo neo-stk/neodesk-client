@@ -178,7 +178,6 @@ class _InstallPageBodyState extends State<_InstallPageBody>
   /// Updates the installed client to this version; the page follows the
   /// same steps as an install.
   void update() {
-    btnEnabled.value = false;
     error.value = null;
     step.value = InstallStep.permission;
     copyPercent.value = null;

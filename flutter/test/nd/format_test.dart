@@ -36,17 +36,13 @@ void main() {
       use('en_US');
       expect(NdFormat.date(at), 'Dec 2, 2026');
       expect(NdFormat.time(at), '2:03 PM');
-      expect(NdFormat.timeSeconds(at), '2:03:05 PM');
       expect(NdFormat.dateTime(at), 'Dec 2, 2026, 2:03 PM');
-      expect(NdFormat.longDate(at), 'December 2, 2026');
-      expect(NdFormat.month(at), 'December 2026');
       expect(NdFormat.wallClock('08:00'), '8:00 AM');
     });
 
     test('en_US with the system on 24-hour', () {
       use('en_US', always24h: true);
       expect(NdFormat.time(at), '14:03');
-      expect(NdFormat.timeSeconds(at), '14:03:05');
       expect(NdFormat.dateTime(at), 'Dec 2, 2026, 14:03');
       expect(NdFormat.wallClock('08:00'), '08:00');
     });
@@ -56,7 +52,6 @@ void main() {
       expect(NdFormat.date(at), '2 Dec 2026');
       expect(NdFormat.time(at), '14:03');
       expect(NdFormat.dateTime(at), '2 Dec 2026, 14:03');
-      expect(NdFormat.longDate(at), '2 December 2026');
       expect(NdFormat.wallClock('8:00'), '08:00');
     });
 
@@ -66,8 +61,6 @@ void main() {
         expect(NdFormat.date(at), '02.12.2026');
         expect(NdFormat.time(at), '14:03');
         expect(NdFormat.dateTime(at), '02.12.2026, 14:03');
-        expect(NdFormat.longDate(at), '2. Dezember 2026');
-        expect(NdFormat.month(at), 'Dezember 2026');
       }
     });
 
@@ -77,7 +70,6 @@ void main() {
         expect(NdFormat.date(at), '2026/12/02');
         expect(NdFormat.time(at), '14:03');
         expect(NdFormat.dateTime(at), '2026/12/02 14:03');
-        expect(NdFormat.longDate(at), '2026年12月2日');
       }
     });
 

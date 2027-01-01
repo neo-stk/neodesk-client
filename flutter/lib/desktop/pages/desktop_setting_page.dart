@@ -56,7 +56,6 @@ enum SettingsTabKey {
   display,
   account,
   printer,
-  branding,
   about,
 }
 
@@ -78,20 +77,6 @@ class DesktopSettingPage extends StatefulWidget {
     SettingsTabKey.about,
   ];
 
-  /// Where the old tabs live now: Account is in General, Printer and
-  /// Branding in Advanced.
-  static SettingsTabKey groupOf(SettingsTabKey key) {
-    switch (key) {
-      case SettingsTabKey.account:
-        return SettingsTabKey.general;
-      case SettingsTabKey.printer:
-      case SettingsTabKey.branding:
-        return SettingsTabKey.display;
-      default:
-        return key;
-    }
-  }
-
   DesktopSettingPage({Key? key, required this.initialTabkey}) : super(key: key);
 
   @override
@@ -99,7 +84,6 @@ class DesktopSettingPage extends StatefulWidget {
       _DesktopSettingPageState(initialTabkey);
 
   static void switch2page(SettingsTabKey page) {
-    page = groupOf(page);
     try {
       int index = tabKeys.indexOf(page);
       if (index == -1) {
@@ -139,8 +123,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   Timer? _videoConnTimer;
 
   _DesktopSettingPageState(SettingsTabKey initialTabkey) {
-    var initialIndex = DesktopSettingPage.tabKeys
-        .indexOf(DesktopSettingPage.groupOf(initialTabkey));
+    var initialIndex = DesktopSettingPage.tabKeys.indexOf(initialTabkey);
     if (initialIndex == -1) {
       initialIndex = 0;
     }
@@ -931,20 +914,6 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
 
   /// A row whose control opens a dialog: the allowed IPs and IDs, the
   /// unlock PIN, the permanent password.
-  Widget _buttonRow(String label, String button, VoidCallback? onPressed,
-          {String? description, Widget? leading}) =>
-      SettingsRow(
-        label: translate(label),
-        description: description ?? translateOrNull('nd-desc:$label'),
-        control: Row(mainAxisSize: MainAxisSize.min, children: [
-          if (leading != null) ...[leading, const SizedBox(width: 12)],
-          NdButton(
-              label: translate(button),
-              size: NdButtonSize.sm,
-              onPressed: onPressed),
-        ]),
-      );
-
   Widget tfa() {
     final enabled = !locked;
     final has2fa = bind.mainHasValid2FaSync();
@@ -1237,25 +1206,19 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           final endedPasswordLine = consolePasswordEndedLine(
               bind.mainGetOptionSync(key: kOptionNdConsolePassword),
               permanentSet: permanentSet);
+          Widget muted(Key key, String line) => Text(line,
+                  key: key,
+                  style:
+                      context.ndText.body.copyWith(color: context.nd.textMuted))
+              .marginOnly(bottom: 8);
           return _Card(title: 'Password', children: [
             if (unattendedLine != null)
-              Text(unattendedLine,
-                      key: const ValueKey('nd-unattended-off-line'),
-                      style: context.ndText.body
-                          .copyWith(color: context.nd.textMuted))
-                  .marginOnly(bottom: 8),
+              muted(const ValueKey('nd-unattended-off-line'), unattendedLine),
             if (endedPasswordLine != null)
-              Text(endedPasswordLine,
-                      key: const ValueKey('nd-console-password-ended-line'),
-                      style: context.ndText.body
-                          .copyWith(color: context.nd.textMuted))
-                  .marginOnly(bottom: 8),
+              muted(const ValueKey('nd-console-password-ended-line'),
+                  endedPasswordLine),
             if (orgLine != null)
-              Text(orgLine,
-                      key: const ValueKey('nd-org-approval-line'),
-                      style: context.ndText.body
-                          .copyWith(color: context.nd.textMuted))
-                  .marginOnly(bottom: 8),
+              muted(const ValueKey('nd-org-approval-line'), orgLine),
             SettingsRow(
               label: tr('nd-set-row-how-someone-gets-in'),
               description:
@@ -1417,17 +1380,23 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
       void Function({Function()? callback}) change) {
     return Tooltip(
       message: translate(tip),
-      child: _buttonRow(
-        label,
-        'Change',
-        !locked && !isOptionFixed(key)
-            ? () => change(callback: () async {
-                  if (mounted) setState(() {});
-                })
-            : null,
-        leading: set()
-            ? Icon(NdIcons.warning, size: 18, color: context.nd.warning)
-            : null,
+      child: SettingsRow(
+        label: translate(label),
+        description: translateOrNull('nd-desc:$label'),
+        control: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (set()) ...[
+            Icon(NdIcons.warning, size: 18, color: context.nd.warning),
+            const SizedBox(width: 12),
+          ],
+          NdButton(
+              label: translate('Change'),
+              size: NdButtonSize.sm,
+              onPressed: !locked && !isOptionFixed(key)
+                  ? () => change(callback: () async {
+                        if (mounted) setState(() {});
+                      })
+                  : null),
+        ]),
       ),
     );
   }
@@ -2243,7 +2212,6 @@ class _BrandingState extends State<_Branding> {
   late final TextEditingController _emailController;
   late final TextEditingController _websiteController;
   late final TextEditingController _accentController;
-  late final TextEditingController _backgroundController;
   String? _pendingLogoPath;
   bool _removeLogo = false;
 
@@ -2258,8 +2226,6 @@ class _BrandingState extends State<_Branding> {
     _emailController = TextEditingController(text: branding.email.value);
     _websiteController = TextEditingController(text: branding.website.value);
     _accentController = TextEditingController(text: branding.accentColor.value);
-    _backgroundController =
-        TextEditingController(text: branding.backgroundColor.value);
   }
 
   @override
@@ -2269,7 +2235,6 @@ class _BrandingState extends State<_Branding> {
     _emailController.dispose();
     _websiteController.dispose();
     _accentController.dispose();
-    _backgroundController.dispose();
     super.dispose();
   }
 
@@ -2301,7 +2266,7 @@ class _BrandingState extends State<_Branding> {
       TextEditingController controller, Color fallback) {
     final fixed =
         isOptionFixed(optionKey) || BrandingModel.current.isManagedByServer;
-    final parsed = BrandingModel.parseHexColor(controller.text);
+    final parsed = parseHexColor(controller.text);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -2348,7 +2313,7 @@ class _BrandingState extends State<_Branding> {
   String? _normalizeColor(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
-    if (BrandingModel.parseHexColor(trimmed) == null) return null;
+    if (parseHexColor(trimmed) == null) return null;
     var hex = trimmed;
     if (hex.startsWith('#')) hex = hex.substring(1);
     return '#${hex.toUpperCase()}';
@@ -2380,7 +2345,6 @@ class _BrandingState extends State<_Branding> {
                   'branding-preview-$previewPath-${branding.logoEpoch.value}',
               maxWidth: 200,
               maxHeight: 80,
-              fit: BoxFit.contain,
             ).marginOnly(left: _kContentHMargin, bottom: 8),
           Row(
             children: [
@@ -2432,8 +2396,7 @@ class _BrandingState extends State<_Branding> {
   Future<void> _onSave() async {
     final branding = BrandingModel.current;
     final accent = _normalizeColor(_accentController.text);
-    final background = _normalizeColor(_backgroundController.text);
-    if (accent == null || background == null) {
+    if (accent == null) {
       showToast(translate('Invalid color'));
       return;
     }
@@ -2447,14 +2410,12 @@ class _BrandingState extends State<_Branding> {
       }
     }
     _accentController.text = accent;
-    _backgroundController.text = background;
     await branding.save(
       company: _companyController.text,
       phoneValue: _phoneController.text,
       emailValue: _emailController.text,
       websiteValue: _websiteController.text,
       accentValue: accent,
-      backgroundValue: background,
     );
     setState(() {
       _pendingLogoPath = null;
@@ -2471,7 +2432,6 @@ class _BrandingState extends State<_Branding> {
       _emailController.clear();
       _websiteController.clear();
       _accentController.clear();
-      _backgroundController.clear();
       _pendingLogoPath = null;
       _removeLogo = false;
     });

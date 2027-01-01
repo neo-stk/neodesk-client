@@ -341,8 +341,6 @@ class _ViewCameraTabPageState extends State<ViewCameraTabPage> {
 
   Future<bool> handleWindowCloseButton() async {
     final connLength = tabController.length;
-    if (connLength == 1) {
-    }
     if (connLength <= 1) {
       tabController.clear();
       return true;

@@ -240,7 +240,6 @@ class SettingsRow extends StatelessWidget {
     this.control,
     this.enabled = true,
     this.below,
-    this.rule = true,
   });
 
   final String label;
@@ -250,7 +249,6 @@ class SettingsRow extends StatelessWidget {
 
   /// Extra content under the label (a field, a folder path).
   final Widget? below;
-  final bool rule;
 
   /// The row's control, named by the row's label when it has no name of
   /// its own: a switch, a choice or a select beside the label is otherwise
@@ -279,7 +277,7 @@ class SettingsRow extends StatelessWidget {
       constraints: const BoxConstraints(minHeight: 58),
       padding: const EdgeInsets.symmetric(vertical: 10),
       decoration: BoxDecoration(
-        border: rule ? Border(bottom: BorderSide(color: c.rule)) : null,
+        border: Border(bottom: BorderSide(color: c.rule)),
       ),
       child: Opacity(
         opacity: enabled ? 1 : 0.45,
@@ -477,8 +475,6 @@ class ServerSummary extends StatelessWidget {
     required this.relay,
     required this.api,
     required this.keyText,
-    this.joinedLine,
-    this.tokenLine,
     this.onAllow,
     this.allowCommand = '',
     this.staffAsk = false,
@@ -490,8 +486,6 @@ class ServerSummary extends StatelessWidget {
   final String relay;
   final String api;
   final String keyText;
-  final String? joinedLine;
-  final String? tokenLine;
 
   /// Set while an administrator still has to allow the server full rights.
   final VoidCallback? onAllow;
@@ -515,7 +509,6 @@ class ServerSummary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.ndText;
-    final c = context.nd;
     final none = tr('nd-set-not-set');
     return Padding(
       padding: const EdgeInsets.only(top: 28),
@@ -533,12 +526,6 @@ class ServerSummary extends StatelessWidget {
                     : tr('nd-set-not-connected', [server])),
             style: t.body.copyWith(fontSize: 15, height: 22 / 15),
           ),
-          if (joinedLine != null)
-            Padding(
-              padding: const EdgeInsets.only(left: 16, top: 2),
-              child: Text(joinedLine!,
-                  style: t.body.copyWith(color: c.textMuted)),
-            ),
           const SizedBox(height: 18),
           NdFacts(labelWidth: 118, facts: [
             NdFact(tr('nd-set-server-address'), server.isEmpty ? none : server),
@@ -553,7 +540,6 @@ class ServerSummary extends StatelessWidget {
                         child: Text(shortKey(keyText),
                             style: t.mono.copyWith(fontSize: 14, height: 20 / 14)),
                       )),
-            if (tokenLine != null) NdFact(tr('nd-set-device-token'), tokenLine!),
           ]),
           const SizedBox(height: 16),
           if (onAllow != null || allowCommand.isNotEmpty) ...[
