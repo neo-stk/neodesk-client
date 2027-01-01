@@ -186,6 +186,8 @@ def pkgbuild(version, repo, sums):
         '    "${pkgdir}/usr/lib/systemd/system/neodesk-isolation.service"',
         '  install -Dm644 "${pkgdir}/usr/lib/neodesk/LICENSE.libdrmtap" \\',
         '    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.libdrmtap"',
+        "  ln -s /usr/share/neodesk/THIRD-PARTY-LICENSES.txt \\",
+        '    "${pkgdir}/usr/share/licenses/${pkgname}/THIRD-PARTY-LICENSES.txt"',
         "  # The Flutter plugins carry a RUNPATH of the build machine; their",
         "  # libraries are next to them.",
         '  for f in "${pkgdir}"/usr/share/neodesk/lib/*.so; do',

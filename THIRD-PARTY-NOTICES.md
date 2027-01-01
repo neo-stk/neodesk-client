@@ -1,7 +1,8 @@
 # Third-party notices
 
 The packages carry `THIRD-PARTY-LICENSES.txt`: NeoDesk's licence and the texts of
-the Rust crates, native libraries, Flutter packages, fonts and drivers in them.
+the Rust crates, the Rust standard library, native libraries, Flutter packages,
+fonts, drivers and the MSI's libraries in them.
 Settings, About, View license opens it. The build makes it with
 `scripts/licences.py`, which fails on a part without a known licence.
 

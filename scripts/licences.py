@@ -3,10 +3,12 @@
 
   licences.py check [--kind desktop|headless|all] [--out DIR]
       the Rust crates every build we ship links, with cargo-about, and the C
-      libraries inside them. Compiles nothing and does all systems at once.
+      libraries inside them, the Rust standard library, and the names in
+      vcpkg.json and the MSI's projects. Compiles nothing and does all
+      systems at once.
       DIR gets <kind>-<target>.json for the next command.
   licences.py file --crates DIR/<kind>-<target>.json [--features F]
-                   [--vcpkg installed/<triplet>]
+                   [--vcpkg installed/<triplet>] [--pods flutter/macos/Pods]
                    [--notices NOTICES.Z] [--with NAME ...] --out FILE
       the file for a package: NeoDesk's own licence, then every part with
       its text.
@@ -17,8 +19,10 @@ licences we accept, res/licences/parts.json the parts no tool can answer for.
 import argparse
 import concurrent.futures
 import gzip
+import html
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -31,6 +35,8 @@ DATA = ROOT / 'res' / 'licences'
 PARTS = json.loads((DATA / 'parts.json').read_text(encoding='utf-8'))
 LICENCE_FILE = re.compile(r'(licen[cs]e|copying|notice)([-._].*)?$', re.I)
 NOT_A_TEXT = re.compile(r'\.(rs|h|c|cc|cpp|py|toml|json|html)$', re.I)
+NATIVE = re.compile(r'\.(c|cc|cpp|cxx|m|mm|s|asm|a|lib|o|so|dll|dylib)$', re.I)
+COPYRIGHT = re.compile(r'copyright\s*(\(c\)|©|\d{4})', re.I)
 # Folders of a crate that never end up in a build
 SKIP_DIRS = {'tests', 'test', 'testsuite', 'examples', 'benches', 'docs', 'doc', 'assets', '.git', 'target'}
 
@@ -48,6 +54,9 @@ SHIPPED = [
     ('headless', 'aarch64-unknown-linux-gnu', 'headless'),
     ('headless', 'x86_64-pc-windows-msvc', 'headless'),
 ]
+# The other programs in the Windows app's packages: the exe that unpacks the
+# app, and the DLL of the virtual display
+WINDOWS_PROGRAMS = ['libs/portable/Cargo.toml', 'libs/virtual_display/dylib/Cargo.toml']
 
 
 class Unknown(Exception):
@@ -60,6 +69,44 @@ def read(path):
 
 def part_text(part):
     return '\n\n'.join(read(DATA / t if (DATA / t).is_file() else ROOT / t) for t in part['texts'])
+
+
+def licence_files(folder):
+    return sorted(p for p in folder.iterdir()
+                  if p.is_file() and LICENCE_FILE.match(p.name) and not NOT_A_TEXT.search(p.name))
+
+
+def own_texts(package, licence):
+    """The licence files a crate brings that cargo-about didn't recognise, such
+    as license-mit: the ones named after the licence, or else all."""
+    folder = Path(package['manifest_path']).parent
+    files = licence_files(folder)
+    # A crate from git can have its licence at the top of the repository
+    while not files and (package.get('source') or '').startswith('git+') and not (folder / '.git').exists() \
+            and folder != folder.parent:
+        folder = folder.parent
+        files = licence_files(folder)
+    files = [p for p in files if p.suffix != '.spdx']
+    word = licence.split('-')[0].lower()
+    return [read(p) for p in [p for p in files if word in p.name.lower()] or files]
+
+
+def native_without_text(folder):
+    """{top folder or file: a C source or library in it} of a crate's native
+    code that has no licence file next to it or above it. The crate's own
+    licence doesn't say whose code that is."""
+    found = {}
+    for at, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        at = Path(at)
+        if at != folder and licence_files(at):
+            dirs[:] = []
+            continue
+        for name in sorted(files):
+            if NATIVE.search(name):
+                path = (at / name).relative_to(folder)
+                found.setdefault(path.parts[0], path.as_posix())
+    return found
 
 
 def inner_texts(folder):
@@ -103,9 +150,13 @@ def crates(target, features, manifest=ROOT / 'Cargo.toml'):
             text = licence['text'].replace('\r\n', '\n').strip()
             # No text of its own: cargo-about gives the licence's standard
             # text, which names nobody
-            if not licence.get('source_path') and package.get('authors'):
-                text = 'By ' + ', '.join(package['authors']) + '\n\n' + text
-            found.setdefault((package['name'], package['version']), []).append((licence['id'], text))
+            texts = [text]
+            if not licence.get('source_path'):
+                texts = own_texts(package, licence['id'])
+                if not texts:
+                    by = 'By ' + ', '.join(package['authors']) + '\n\n' if package.get('authors') else ''
+                    texts = [by + text]
+            found.setdefault((package['name'], package['version']), []).extend((licence['id'], t) for t in texts)
     parts, unknown = [], []
     for key, package in sorted(packages.items()):
         name, version = key
@@ -125,17 +176,127 @@ def crates(target, features, manifest=ROOT / 'Cargo.toml'):
             for path in inner_texts(folder):
                 parts.append(dict(name=f'{name}: {path.parent.relative_to(folder).as_posix()}', version=version,
                                   licence='', text=read(path)))
+            for place, example in native_without_text(folder).items():
+                part = PARTS['native'].get(name, {}).get(place)
+                if not part:
+                    unknown.append(f'{name} {version}: the native code in {place} ({example}) has no licence text')
+                elif isinstance(part, dict):
+                    parts.append(dict(name=f"{name}: {part['name']}", version=version, licence=part['licence'],
+                                      text=part_text(part)))
+        part = PARTS['own-crates'].get(name) if ours else None
+        if part and part['target'] in target:
+            parts.append(dict(name=part['name'], version='', licence=part['licence'], text=part_text(part)))
     # Built by a build script and linked, so cargo sees a build dependency
     metadata = json.loads(subprocess.run(
         ['cargo', 'metadata', '--locked', '--format-version', '1', '--manifest-path', str(manifest)],
         capture_output=True, text=True, encoding='utf-8', check=True).stdout)
-    if any(name == 'openssl-sys' for name, _ in packages) and 'linux' in target:
-        source = next(p for p in metadata['packages'] if p['name'] == 'openssl-src')
-        parts.append(dict(name='OpenSSL', version=source['version'].split('+')[-1], licence='Apache-2.0',
-                          text=read(Path(source['manifest_path']).parent / 'openssl' / 'LICENSE.txt')))
+    versions = {p['name']: p for p in metadata['packages']}
+    sources = {d['name'] for p in metadata['packages'] if (p['name'], p['version']) in packages
+               for d in p['dependencies'] if d['kind'] == 'build' and d['name'].endswith('-src')}
+    for name in sorted(sources & set(versions)):
+        part, source = PARTS['source-crates'].get(name), versions[name]
+        if not part:
+            unknown.append(f"{name} {source['version']}, the source of a library the build compiles")
+            continue
+        parts.append(dict(name=part['name'], version=source['version'].split('+')[-1], licence=part['licence'],
+                          text=read(Path(source['manifest_path']).parent / part['file'])))
     if unknown:
         raise Unknown(f'No licence known for these crates in the build for {target}. Look the licence up and add '
                       'it to res/licences/parts.json:\n  ' + '\n  '.join(unknown))
+    return parts
+
+
+def standard_library(page=None):
+    """The Rust standard library, which is in every program, from the page its
+    toolchain has about it: the library, then each crate it is built with."""
+    if page is None:
+        sysroot = subprocess.run(['rustc', '--print', 'sysroot'], capture_output=True, text=True, check=True, cwd=str(ROOT))
+        page = Path(sysroot.stdout.strip(), 'share', 'doc', 'rust', 'COPYRIGHT-library.html')
+    page = Path(page)
+    if not page.is_file():
+        raise Unknown(f'The Rust toolchain has no licence texts of its standard library at {page}')
+
+    def plain(part):
+        lines = [l.strip() for l in html.unescape(re.sub(r'<[^>]+>', '', part)).splitlines()]
+        return '\n'.join(l for l in lines if l)
+
+    def standard_texts(names):
+        return [read(p) for p in sorted((page.parent / 'licenses').glob('*.txt')) if p.stem in names]
+
+    library, *crates = re.split(r'<h3>', read(page))
+    library = plain(library[library.index('id="in-tree-files"'):].partition('>')[2])
+    parts = [dict(name='Rust standard library', version='', licence='Apache-2.0 OR MIT',
+                  text='\n\n'.join([library] + standard_texts(library)))]
+    unknown = []
+    for crate in crates:
+        name = plain(crate.partition('</h3>')[0]).split()[-1]
+        if name.rpartition('-')[0] in PARTS['standard-library-other-systems']:
+            continue
+        licence = re.search(r'<b>License:</b>(.*?)</p>', crate, re.S)
+        licence = plain(licence.group(1)) if licence else ''
+        texts = [html.unescape(t).strip() for t in re.findall(r'<pre>(.*?)</pre>', crate, re.S)]
+        texts = [t for t in texts if t] or standard_texts(licence)
+        if not texts:
+            unknown.append(name)
+        parts += [dict(name=f'Rust standard library: {name}', version='', licence=licence, text=t) for t in texts]
+    if unknown or not crates:
+        raise Unknown(f'{page} has no licence text for: ' + (', '.join(unknown) or 'any crate'))
+    return parts
+
+
+def named_parts():
+    """What the source tree names and a build would find out late: the vcpkg
+    ports, the NuGet packages of the MSI, and files of ours that carry
+    somebody else's copyright."""
+    unknown = []
+    for port in json.loads(read(ROOT / 'vcpkg.json'))['dependencies']:
+        if port.get('platform') != 'android' and port['name'] not in PARTS['vcpkg']:
+            unknown.append(f"vcpkg port {port['name']} (vcpkg.json)")
+    listed = PARTS['nuget'] + PARTS['nuget-build-only']
+    for path in sorted((ROOT / 'res' / 'msi').glob('*/*')):
+        if path.name == 'packages.config' or path.suffix == '.wixproj':
+            for name in re.findall(r'<(?:package id|PackageReference Include)="([^"]+)"', read(path)):
+                if name not in listed:
+                    unknown.append(f'NuGet package {name} ({path.relative_to(ROOT).as_posix()})')
+    known = {p.get('file') for p in PARTS['own-crates'].values()} | {
+        p.get('file') for parts in PARTS['with'].values() for p in parts}
+    for top in ('src', 'libs', 'res/msi', 'flutter/linux', 'flutter/macos', 'flutter/windows'):
+        for at, dirs, files in os.walk(ROOT / top):
+            dirs[:] = [d for d in dirs if d not in ('target', 'build', 'Pods', 'ephemeral', '.git')]
+            for name in files:
+                path = Path(at, name)
+                if not re.search(r'\.(c|cc|cpp|h|hpp|m|mm|swift|rs)$', name):
+                    continue
+                relative = path.relative_to(ROOT).as_posix()
+                if relative not in known and COPYRIGHT.search('\n'.join(read(path).split('\n')[:40])):
+                    unknown.append(f'{relative}, which names another copyright holder')
+    return unknown
+
+
+def pods(folder):
+    """The CocoaPods of the macOS app that come from outside, such as a library
+    a Flutter plugin asks for. The plugins are pods too and are in NOTICES.Z."""
+    lock = Path(folder, 'Manifest.lock')
+    if not lock.is_file():
+        raise Unknown(f'No {lock}: pod install writes it')
+    lock = read(lock) + '\n'
+    outside = re.search(r'^SPEC REPOS:\n((?: +.*\n)+)', lock, re.M)
+    names = re.findall(r'^    - "?([^"\n]+)"?$', outside.group(1), re.M) if outside else []
+    texts = {}
+    for path in Path(folder, 'Target Support Files').glob('Pods-*/*-acknowledgements.plist'):
+        with open(str(path), 'rb') as f:
+            for entry in plistlib.load(f)['PreferenceSpecifiers']:
+                texts[entry.get('Title')] = (entry.get('License', ''), entry.get('FooterText', '').strip())
+    parts, unknown = [], []
+    for name in sorted(names):
+        licence, text = texts.get(name, ('', ''))
+        if not text:
+            unknown.append(name)
+            continue
+        version = re.search(r'^  - "?' + re.escape(name) + r'(?:/[^ ]+)? \(([^)]+)\)', lock, re.M)
+        parts.append(dict(name=name, version=version.group(1) if version else '', licence=licence, text=text))
+    if unknown:
+        raise Unknown('These CocoaPods come without a licence text:\n  ' + '\n  '.join(unknown))
     return parts
 
 
@@ -255,25 +416,41 @@ def main():
     p.add_argument('--features', help='what this build is made with; an error when the crates are for another list')
     p.add_argument('--vcpkg')
     p.add_argument('--notices')
+    p.add_argument('--pods')
     p.add_argument('--with', dest='extra', nargs='*', default=[], choices=sorted(PARTS['with']))
     p.add_argument('--out', required=True)
     args = parser.parse_args()
     try:
         if args.command == 'check':
             errors = []
+            unknown = named_parts()
+            if unknown:
+                errors.append('No licence known for these parts of our packages. Look the licence up and add it to '
+                              'res/licences/parts.json:\n  ' + '\n  '.join(unknown))
+            std = standard_library()
+            print(f'Rust standard library: {len(std)} entries')
             with concurrent.futures.ThreadPoolExecutor(4) as pool:
-                jobs = [(k, t, f, pool.submit(crates, t, f)) for k, t, f in SHIPPED if args.kind in (k, 'all')]
-                for kind, target, features, job in jobs:
-                    try:
-                        parts = job.result()
-                    except Unknown as err:
-                        errors.append(str(err))
+                jobs = []
+                for kind, target, features in SHIPPED:
+                    if args.kind in (kind, 'all'):
+                        programs = [pool.submit(crates, target, features)]
+                        if kind == 'desktop' and 'windows' in target:
+                            programs += [pool.submit(crates, target, '', ROOT / m) for m in WINDOWS_PROGRAMS]
+                        jobs.append((kind, target, features, programs))
+                for kind, target, features, programs in jobs:
+                    parts, before = [], len(errors)
+                    for job in programs:
+                        try:
+                            parts += [p for p in job.result() if p not in parts]
+                        except Unknown as err:
+                            errors.append(str(err))
+                    if len(errors) > before:
                         continue
                     print(f'{kind} {target} ({features}): {len(parts)} entries')
                     if args.out:
                         Path(args.out).mkdir(parents=True, exist_ok=True)
                         Path(args.out, f'{kind}-{target}.json').write_text(
-                            json.dumps(dict(features=features, parts=parts)), encoding='utf-8')
+                            json.dumps(dict(features=features, parts=parts, std=std)), encoding='utf-8')
             if errors:
                 raise Unknown('\n\n'.join(dict.fromkeys(errors)))
         else:
@@ -282,7 +459,9 @@ def main():
                 raise Unknown(f"This build has the features {args.features}, and SHIPPED in scripts/licences.py "
                               f"has {made['features']}. Correct the list there.")
             write([('Rust crates and the libraries inside them', made['parts']),
+                   ('Rust standard library', made['std']),
                    ('Codecs and other native libraries', vcpkg(args.vcpkg) if args.vcpkg else []),
+                   ('Libraries of the macOS app', pods(args.pods) if args.pods else []),
                    ('Other files in the package', extra(args.extra)),
                    ('Flutter and its packages', flutter(args.notices) if args.notices else [])], args.out)
     except Unknown as err:

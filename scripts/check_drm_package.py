@@ -9,6 +9,9 @@ A package passes when it holds, under /usr/lib/neodesk:
 and its librustdesk.so is a drm build with the display wake: it names the absolute dlopen path
 /usr/lib/neodesk/libdrmtap.so.0 and the enable-drm-display-wake option.
 
+In a build that collects the licence texts (NEODESK_LICENCE_CRATES is set, as for build.py), the
+package must also hold THIRD-PARTY-LICENSES.txt with those of the crates and the C libraries.
+
 --so-sha256 also requires the packaged library to be byte for byte the one the build made.
 For an rpm, the package must not require a glibc newer than 2.27 (the build container's), which
 only libdrmtap's own requirements could add: the specs exclude /usr/lib/neodesk from them.
@@ -26,6 +29,8 @@ import tempfile
 
 LIB_DIR = os.path.join('usr', 'lib', 'neodesk')
 BINARY = os.path.join('usr', 'share', 'neodesk', 'lib', 'librustdesk.so')
+LICENCES = os.path.join('usr', 'share', 'neodesk', 'THIRD-PARTY-LICENSES.txt')
+LICENCE_GROUPS = (b'Rust crates and the libraries inside them', b'Codecs and other native libraries')
 DLOPEN_MARKER = b'/usr/lib/neodesk/libdrmtap.so.0'
 WAKE_MARKER = b'enable-drm-display-wake'
 REAL_SO = re.compile(r'^libdrmtap\.so\.0\.\d+\.\d+$')
@@ -90,6 +95,15 @@ def check_tree(root, so_sha256=None):
     return problems
 
 
+def licence_problems(root):
+    """Problems with the licence texts of the unpacked package at `root`."""
+    path = os.path.join(root, LICENCES)
+    if not os.path.isfile(path):
+        return ['no /%s' % LICENCES.replace(os.sep, '/')]
+    return ['THIRD-PARTY-LICENSES.txt has no part "%s"' % group.decode()
+            for group in LICENCE_GROUPS if not _file_contains(path, group)]
+
+
 def rpm_glibc_problems(requires):
     """Problems with an rpm's `rpm -qpR` output."""
     found = sorted(set(m.group(0) for m in NEW_GLIBC.finditer(requires)))
@@ -135,6 +149,8 @@ def main(argv):
     try:
         unpack(package, dest)
         problems = check_tree(dest, so_sha256)
+        if os.environ.get('NEODESK_LICENCE_CRATES'):
+            problems += licence_problems(dest)
         if package.endswith('.rpm') and glibc_check:
             problems += rpm_glibc_problems(
                 _run(['rpm', '-qpR', package]).decode('utf-8', 'replace'))

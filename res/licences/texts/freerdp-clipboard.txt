@@ -1,0 +1,10 @@
+FreeRDP: A Remote Desktop Protocol Implementation
+Windows Clipboard Redirection
+
+Copyright 2012 Jason Champion
+Copyright 2014 Marc-Andre Moreau <marcandre.moreau@gmail.com>
+Copyright 2015 Thincast Technologies GmbH
+Copyright 2015 DI (FH) Martin Haimberger <martin.haimberger@thincast.com>
+
+Changed by the RustDesk and NeoDesk contributors. Licensed under the Apache
+License, Version 2.0:
