@@ -1,20 +1,22 @@
-# The root channel: work for the background service of a Mac
+# The root channel: work for the background service of a Mac or a Linux desktop
 
 The same text is in the client repository at `docs/root-channel.md`; a
 change to one is a change to both.
 
 On Windows and on Linux Headless the process that sends the heartbeat has
-full rights, and fleet tasks run in it. On a Mac that process is the app of
-the signed-in person, who may be no administrator. Only the background
-service (a LaunchDaemon) runs as root. This page says how that service gets
-its work without trusting the person's app.
+full rights, and fleet tasks run in it. On a Mac and on a Linux desktop that
+process is the app of the signed-in person, who may be no administrator. Only
+the background service (a LaunchDaemon, or the systemd unit `neodesk`) runs as
+root. This page says how that service gets its work without trusting the
+person's app. Where it says Mac, a Linux desktop works the same unless
+[On a Linux desktop](#on-a-linux-desktop) says otherwise.
 
 ## What goes over it
 
 - Fleet tasks that need administrator rights: every `fleet.run` whose type
   isn't `script`. Scripts and compliance scans stay with the app and run as
-  the signed-in person, once an administrator allowed the server on that Mac.
-  Until then the app answers `not_elevated`.
+  the signed-in person, once an administrator allowed the server on that
+  computer. Until then the app answers `not_elevated`.
 - `fleet.resources` for a device that lists `root_resources_v1`: on a Mac and
   on Linux Desktop its DNS servers and proxy. The app then neither sets them up
   nor passes the list on. An app without the capability gets the list itself and
@@ -90,6 +92,20 @@ isolation in force ends with it, and also once no file has named a server for a
 minute, as an administrator's release does: only an administrator can move the
 Mac.
 
+### On a Linux desktop
+
+- The install-time file is `/etc/neodesk/neodesk-install.txt`, with a line
+  `product=desktop`. NeoDesk Headless uses the same path for a file of its own;
+  each app reads and removes only the one that is its own. Root owns it,
+  everybody may read it, and it holds no token.
+- `sudo neodesk --join <link>` writes it, for a link that names its console over
+  `https`. Any other link or code joins the computer without managing it.
+- `sudo neodesk --leave-server` ends it: the service takes the server's rights
+  back, and its key and the file go.
+- The service's key is `/etc/neodesk/service-key`. systemd starts the service
+  anew when it ends for another server.
+- Terminal and file sessions while nobody is signed in are for Macs only.
+
 ## The service's key
 
 The person's app seals the heartbeat, so it has the device's key. The service
@@ -116,7 +132,11 @@ the device has to be one the account may see.
   approval can take both. It names the service's fingerprint as well.
 - A refused key stays refused until somebody approves that key after all. The
   same goes for an approval that was taken back: the channel is off with the
-  next request, and waiting work goes on waiting.
+  next request, and waiting work goes on waiting. An isolation in force stays,
+  since the answers no longer say anything about it; it ends once the key is
+  approved again and the server releases it, at its set time, or through an
+  administrator of the computer. The same goes for a device deleted on the
+  server.
 - The approval holds as long as the device keeps the key that vouched for the
   service's. It moves along with a new ID and goes with the device.
 - Approving, refusing and taking back stand in the audit log, with the
@@ -210,7 +230,9 @@ every sealed answer:
 
 `service_key` is `approved`, `waiting` or `refused`. Only an approved one gets
 the last two members, and only then has the server taken the results. `commands`
-and `response_state` have the shape they have in a heartbeat's answer. The
+and `response_state` have the shape they have in a heartbeat's answer.
+`response_state` is in every answer to an approved service, whatever the app
+lists; an answer that can't have it fails with HTTP 503. The
 service answers `unsupported` to a command it doesn't know.
 
 ## What each side checks
