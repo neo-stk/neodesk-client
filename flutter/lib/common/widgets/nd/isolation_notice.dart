@@ -4,35 +4,27 @@
 // time; the windows show the note as long as it is set.
 
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/nd_format.dart';
+import 'package:flutter_hbb/common/nd_json.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 
 /// The option the service's process writes (response/mod.rs NOTE_OPTION).
 const kOptionNdIsolationNote = 'nd-isolation-note';
 
-/// The end time as the note says it: local date and time in the app's
-/// format.
-String isolationEndText(DateTime at) => NdFormat.dateTime(at.toLocal());
-
 /// The note's text for the option's value `raw`; null while nothing is
 /// isolated. `tr` translates a language key.
 String? isolationNoteText(String raw, String Function(String) tr) {
   if (raw.trim().isEmpty) return null;
-  var note = <String, dynamic>{};
-  try {
-    final decoded = jsonDecode(raw);
-    if (decoded is Map<String, dynamic>) note = decoded;
-  } catch (_) {}
+  final note = jsonObject(raw);
   final name = (note['it_name'] is String ? note['it_name'] as String : '').trim();
   var text = name.isEmpty
       ? tr('nd-response-isolated')
       : tr('nd-response-isolated-name').replaceFirst('{}', name);
   final until = DateTime.tryParse(note['until'] is String ? note['until'] as String : '');
   if (until != null) {
-    text += ' ${tr('nd-response-isolated-until').replaceFirst('{}', isolationEndText(until))}';
+    text += ' ${tr('nd-response-isolated-until').replaceFirst('{}', NdFormat.dateTime(until.toLocal()))}';
   }
   return text;
 }

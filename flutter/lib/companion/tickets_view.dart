@@ -445,27 +445,12 @@ class _TicketFormViewState extends State<TicketFormView> {
             if (_files.isNotEmpty) ...[
               const SizedBox(height: 8),
               for (final f in _files.toList())
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Row(children: [
-                    Icon(NdIcons.description, size: 18, color: c.textMuted),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text('${f.name}  ${NdFormat.bytes(f.size)}',
-                          overflow: TextOverflow.ellipsis, style: t.body),
-                    ),
-                    const SizedBox(width: 4),
-                    NdIconButton(
-                      icon: NdIcons.close,
-                      tooltip: tr('nd-chat-remove-file', [f.name]),
-                      size: NdSize.controlSm,
-                      iconSize: 18,
-                      onPressed: _sending
-                          ? null
-                          : () => setState(() => _files.remove(f)),
-                    ),
-                  ]),
-                ),
+                _FileRow(f.name, f.size,
+                    icon: NdIcons.close,
+                    tooltip: tr('nd-chat-remove-file', [f.name]),
+                    onPressed: _sending
+                        ? null
+                        : () => setState(() => _files.remove(f))),
             ],
             const SizedBox(height: 24),
             Text(tr('nd-rcv-form-sent-with'),
@@ -667,25 +652,10 @@ class _TicketDetailViewState extends State<TicketDetailView> {
               Text(tr('nd-rcv-ticket-files'), style: t.label),
               const SizedBox(height: 6),
               for (final f in files)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Row(children: [
-                    Icon(NdIcons.description, size: 18, color: c.textMuted),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text('${f.name}  ${NdFormat.bytes(f.size)}',
-                          overflow: TextOverflow.ellipsis, style: t.body),
-                    ),
-                    const SizedBox(width: 4),
-                    NdIconButton(
-                      icon: NdIcons.download,
-                      tooltip: tr('nd-chat-download', [f.name]),
-                      size: NdSize.controlSm,
-                      iconSize: 18,
-                      onPressed: () => _save(f),
-                    ),
-                  ]),
-                ),
+                _FileRow(f.name, f.size,
+                    icon: NdIcons.download,
+                    tooltip: tr('nd-chat-download', [f.name]),
+                    onPressed: () => _save(f)),
             ],
             if (_notice != null) ...[
               const SizedBox(height: 16),
@@ -755,4 +725,35 @@ class _Entry extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A file of a ticket with its size and one button.
+class _FileRow extends StatelessWidget {
+  const _FileRow(this.name, this.size,
+      {required this.icon, required this.tooltip, required this.onPressed});
+  final String name;
+  final int size;
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Row(children: [
+          Icon(NdIcons.description, size: 18, color: context.nd.textMuted),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text('$name  ${NdFormat.bytes(size)}',
+                overflow: TextOverflow.ellipsis, style: context.ndText.body),
+          ),
+          const SizedBox(width: 4),
+          NdIconButton(
+              icon: icon,
+              tooltip: tooltip,
+              size: NdSize.controlSm,
+              iconSize: 18,
+              onPressed: onPressed),
+        ]),
+      );
 }

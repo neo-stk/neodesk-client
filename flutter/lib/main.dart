@@ -211,9 +211,8 @@ void runMainApp(bool startService) async {
 }
 
 /// Picks the onboarding implementation: the one on the client core
-/// (onboarding_service_bind.dart); the pair-with-code fallback only applies
-/// when nothing registered. Debug and profile builds can
-/// walk through the screens with NEODESK_DEMO_ONBOARDING (onboarding_demo.dart).
+/// (onboarding_service_bind.dart). Debug and profile builds can walk through
+/// the screens with NEODESK_DEMO_ONBOARDING (onboarding_demo.dart).
 void _registerOnboarding() {
   registerOnboardingService();
   if (!kReleaseMode) {
@@ -224,16 +223,6 @@ void _registerOnboarding() {
       OnboardingService.registered = DemoOnboardingService.quickSupport();
     }
   }
-  OnboardingService.registered ??= PairingOnboardingService(
-    pair: (server, code) => bind.mainPairWithCode(server: server, code: code),
-    hasServer: () =>
-        bind.isIncomingOnly() ||
-        bind.isOutgoingOnly() ||
-        bind.isCustomClient() ||
-        bind.mainGetOptionSync(key: 'custom-rendezvous-server')
-            .trim()
-            .isNotEmpty,
-  );
 }
 
 /// The quick support app: one 480 x 720 window that is not resizable.
@@ -438,7 +427,7 @@ Future<void> openCmWindow() async {
     if (!cmWindowStarted.isCompleted) cmWindowStarted.complete();
     cmWindowShaper.forget();
     final (shape, wide) = cmShapeNow(model, gFFI.chatModel);
-    await applyCmShape(shape, wide: wide);
+    await cmWindowShaper.shape(shape, wide: wide);
     await windowManager.setOpacity(1);
     await windowManager.show();
     // A window manager may place a new window itself

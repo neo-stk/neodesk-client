@@ -264,7 +264,6 @@ class _NdChatPageState extends State<NdChatPage> {
           child: NdDialog(
         title: tr('nd-chat-delete-question'),
         width: 360,
-        closeTooltip: translate('Close'),
         onClose: () => Navigator.of(context).pop(false),
         children: [Text(tr('nd-chat-delete-text'), style: context.ndText.body)],
         actions: [
@@ -492,7 +491,7 @@ class _NdChatPageState extends State<NdChatPage> {
         child: _MessageRow(
           message: m,
           own: _m.isOwn(m),
-          time: _time(at),
+          time: NdFormat.time(at),
           seen: seen == m.id,
           model: _m,
           actions: widget.actions,
@@ -520,8 +519,6 @@ class _NdChatPageState extends State<NdChatPage> {
     }
     return NdFormat.date(d);
   }
-
-  String _time(DateTime at) => NdFormat.time(at);
 
   Widget _composer(BuildContext context, double side) {
     final c = context.nd;
@@ -1583,8 +1580,6 @@ class NdChatEntry extends StatelessWidget {
             icon: NdIcons.chat,
             block: true,
             onPressed: onOpen,
-            trailingIcon: null,
-            tooltip: null,
           ).withBadge(unread > 0
               ? Container(
                   key: const ValueKey('nd-chat-unread'),

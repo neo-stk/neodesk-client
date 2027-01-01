@@ -139,8 +139,6 @@ class _FileManagerTabPageState extends State<FileManagerTabPage> {
 
   Future<bool> handleWindowCloseButton() async {
     final connLength = tabController.state.value.tabs.length;
-    if (connLength == 1) {
-    }
     if (connLength <= 1) {
       tabController.clear();
       return true;

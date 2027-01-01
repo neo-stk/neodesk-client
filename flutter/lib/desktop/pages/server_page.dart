@@ -159,11 +159,6 @@ final cmWindowShaper = CmWindowShaper(_applyCmShape, started: cmWindowStarted.fu
 /// Whether the window has the bar's frame (none) now.
 bool _cmFramelessBar = false;
 
-/// Gives the connection window [shape] (through [cmWindowShaper]), with
-/// the wide bar when [wide].
-Future<void> applyCmShape(CmShape shape, {bool wide = false}) =>
-    cmWindowShaper.shape(shape, wide: wide);
-
 /// The bar is frameless, always on top, at the top centre of the screen
 /// and not in the taskbar; the card gets its frame back at the top right.
 /// Between the bar and the bar with a panel only the height changes, so a
@@ -456,7 +451,7 @@ class ConnectionManagerState extends State<ConnectionManager>
         barAllowed: barAllowed,
         panelOpen: barAllowed && tab != CmTab.access,
         news: serverModel.elevationFailures,
-        onShape: (shape) => applyCmShape(shape, wide: wide),
+        onShape: (shape) => cmWindowShaper.shape(shape, wide: wide),
         bar: (expand) => _bar(context, serverModel, primary!, tab, expand),
         card: (collapse) => _cardFrame(context, _card(serverModel, collapse)),
       );
@@ -1350,29 +1345,14 @@ class _FileTransferLogPage extends StatelessWidget {
 }
 
 /// The files a caller sent or took, newest first.
-class CmFileList extends StatefulWidget {
+class CmFileList extends StatelessWidget {
   const CmFileList({Key? key, required this.jobs}) : super(key: key);
   final List<CmFileLog> jobs;
 
   @override
-  State<CmFileList> createState() => _CmFileListState();
-}
-
-class _CmFileListState extends State<CmFileList> {
-  final _scroll = ScrollController();
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final jobs = widget.jobs;
     if (jobs.isEmpty) return _empty(context);
     return ListView.separated(
-      controller: _scroll,
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
       itemCount: jobs.length,
       separatorBuilder: (_, __) => const NdRule(),

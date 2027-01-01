@@ -263,21 +263,7 @@ class InstallView extends StatelessWidget {
             ),
           ),
         ),
-        Container(
-          margin: const EdgeInsets.symmetric(horizontal: 40),
-          padding: const EdgeInsets.symmetric(vertical: 18),
-          decoration: BoxDecoration(
-              border: Border(top: BorderSide(color: c.rule))),
-          child: Row(children: [
-            if (onRunWithout != null)
-              NdButton.link(
-                  label: tr('nd-install-run-without'), onPressed: onRunWithout),
-            const Spacer(),
-            Text(tr('nd-install-accept'), style: t.body.copyWith(color: c.textMuted)),
-            NdButton.link(label: tr('nd-install-licence'), onPressed: onLicence),
-            Text('.', style: t.body.copyWith(color: c.textMuted)),
-          ]),
-        ),
+        _foot(context, accept: tr('nd-install-accept')),
       ],
     );
   }
@@ -351,26 +337,31 @@ class InstallView extends StatelessWidget {
             ),
           ),
         ),
-        Container(
-          margin: const EdgeInsets.symmetric(horizontal: 40),
-          padding: const EdgeInsets.symmetric(vertical: 18),
-          decoration: BoxDecoration(
-              border: Border(top: BorderSide(color: c.rule))),
-          child: Row(children: [
-            if (onRunWithout != null)
-              NdButton.link(
-                  label: tr('nd-install-run-without'), onPressed: onRunWithout),
-            const Spacer(),
-            if (update) ...[
-              Text(tr('nd-update-accept'),
-                  style: t.body.copyWith(color: c.textMuted)),
-              NdButton.link(
-                  label: tr('nd-install-licence'), onPressed: onLicence),
-              Text('.', style: t.body.copyWith(color: c.textMuted)),
-            ],
-          ]),
-        ),
+        _foot(context, accept: update ? tr('nd-update-accept') : null),
       ],
+    );
+  }
+
+  /// Run without installing at the start, the licence at the end: what
+  /// [accept] says the click agrees to, or nothing without it.
+  Widget _foot(BuildContext context, {String? accept}) {
+    final muted = context.ndText.body.copyWith(color: context.nd.textMuted);
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 40),
+      padding: const EdgeInsets.symmetric(vertical: 18),
+      decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: context.nd.rule))),
+      child: Row(children: [
+        if (onRunWithout != null)
+          NdButton.link(
+              label: tr('nd-install-run-without'), onPressed: onRunWithout),
+        const Spacer(),
+        if (accept != null) ...[
+          Text(accept, style: muted),
+          NdButton.link(label: tr('nd-install-licence'), onPressed: onLicence),
+          Text('.', style: muted),
+        ],
+      ]),
     );
   }
 }

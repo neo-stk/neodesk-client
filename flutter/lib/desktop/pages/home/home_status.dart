@@ -1,9 +1,8 @@
 // The status line of Home: what the service and the server say about this
 // computer, in the order that tells the person what is true.
 
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/nd_json.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/desktop/pages/home/home_widgets.dart';
 import 'package:flutter_hbb/models/state_model.dart' show SvcStatus;
@@ -69,14 +68,6 @@ String homeServerName(
   return serverHostOf(apiServer.trim().isNotEmpty ? apiServer : idServer);
 }
 
-Map<String, dynamic> _standingOf(String raw) {
-  try {
-    final value = jsonDecode(raw);
-    if (value is Map<String, dynamic>) return value;
-  } catch (_) {}
-  return const {};
-}
-
 /// The status line for [facts]. A computer the signal server took is ready,
 /// even while an older answer of the enrollment API still says it waits.
 HomeStatus homeStatusOf(
@@ -96,7 +87,7 @@ HomeStatus homeStatusOf(
     return HomeStatus(NdStatusKind.bad, tr('nd-home-status-no-server'),
         linkLabel: tr('nd-set-up-by-hand'), onLink: onSetUp);
   }
-  final standing = _standingOf(facts.standing);
+  final standing = jsonObject(facts.standing);
   final said = standing['reason'] as String? ?? '';
   String withReason(String text) => said.isEmpty
       ? text

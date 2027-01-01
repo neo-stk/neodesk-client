@@ -43,11 +43,9 @@ class NdField extends StatefulWidget {
     this.readOnly = false,
     this.onChanged,
     this.onSubmitted,
-    this.keyboardType,
     this.inputFormatters,
     this.width,
     this.height,
-    this.textAlignVertical,
     this.semanticLabel,
     this.lines = 1,
     this.maxLength,
@@ -74,11 +72,9 @@ class NdField extends StatefulWidget {
   final bool readOnly;
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
-  final TextInputType? keyboardType;
   final List<TextInputFormatter>? inputFormatters;
   final double? width;
   final double? height;
-  final TextAlignVertical? textAlignVertical;
 
   /// More than 1: a field of that many lines that wraps (a comment).
   final int lines;
@@ -176,9 +172,8 @@ class _NdFieldState extends State<NdField> {
               readOnly: widget.readOnly,
               onChanged: widget.onChanged,
               onSubmitted: widget.onSubmitted,
-              keyboardType: widget.lines > 1
-                  ? TextInputType.multiline
-                  : widget.keyboardType,
+              keyboardType:
+                  widget.lines > 1 ? TextInputType.multiline : null,
               minLines: widget.lines > 1 ? widget.lines : null,
               maxLines: widget.lines > 1 ? widget.lines : 1,
               maxLength: widget.maxLength,
@@ -288,7 +283,6 @@ class NdSearchField extends StatelessWidget {
     this.onChanged,
     this.width,
     this.height = NdSize.control,
-    this.focusNode,
   });
 
   final String placeholder;
@@ -296,12 +290,10 @@ class NdSearchField extends StatelessWidget {
   final ValueChanged<String>? onChanged;
   final double? width;
   final double height;
-  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) => NdField(
         controller: controller,
-        focusNode: focusNode,
         placeholder: placeholder,
         prefixIcon: NdIcons.search,
         onChanged: onChanged,

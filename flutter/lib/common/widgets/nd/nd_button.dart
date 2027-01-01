@@ -22,9 +22,7 @@ class NdButton extends StatefulWidget {
     this.trailingIcon,
     this.block = false,
     this.tooltip,
-    this.focusNode,
     this.autofocus = false,
-    this.labelColor,
   });
 
   const NdButton.primary({
@@ -37,10 +35,8 @@ class NdButton extends StatefulWidget {
     this.trailingIcon,
     this.block = false,
     this.tooltip,
-    this.focusNode,
     this.autofocus = false,
-  })  : kind = NdButtonKind.primary,
-        labelColor = null;
+  }) : kind = NdButtonKind.primary;
 
   const NdButton.link({
     super.key,
@@ -48,14 +44,12 @@ class NdButton extends StatefulWidget {
     required this.onPressed,
     this.size = NdButtonSize.md,
     this.tooltip,
-    this.focusNode,
     this.autofocus = false,
   })  : kind = NdButtonKind.link,
         icon = null,
         leading = null,
         trailingIcon = null,
-        block = false,
-        labelColor = null;
+        block = false;
 
   final String label;
   final VoidCallback? onPressed;
@@ -69,11 +63,7 @@ class NdButton extends StatefulWidget {
   final IconData? trailingIcon;
   final bool block;
   final String? tooltip;
-  final FocusNode? focusNode;
   final bool autofocus;
-
-  /// Overrides the label colour of plain and ghost buttons (toolbar End).
-  final Color? labelColor;
 
   @override
   State<NdButton> createState() => _NdButtonState();
@@ -113,7 +103,7 @@ class _NdButtonState extends State<NdButton> {
 
     Color fill = Colors.transparent;
     Color borderColor = c.border;
-    Color fg = widget.labelColor ?? c.text;
+    Color fg = c.text;
     switch (widget.kind) {
       case NdButtonKind.primary:
         fill = _hover && _enabled ? c.accentHover : c.accent;
@@ -205,7 +195,6 @@ class _NdButtonState extends State<NdButton> {
 
     Widget result = FocusableActionDetector(
       enabled: _enabled,
-      focusNode: widget.focusNode,
       autofocus: widget.autofocus,
       mouseCursor:
           _enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
@@ -252,11 +241,9 @@ class _NdButtonState extends State<NdButton> {
 /// The 2 px accent ring, 2 px outside the control, drawn without changing
 /// the control's size.
 class NdFocusRing extends StatelessWidget {
-  const NdFocusRing(
-      {super.key, required this.child, this.color, this.outset = 4});
+  const NdFocusRing({super.key, required this.child, this.outset = 4});
 
   final Widget child;
-  final Color? color;
 
   /// How far outside the control the ring's outer edge sits; 0 draws it on
   /// the control's own edge, for controls whose parent clips.
@@ -278,7 +265,7 @@ class NdFocusRing extends StatelessWidget {
               decoration: BoxDecoration(
                 borderRadius:
                     BorderRadius.circular(NdSize.radius + outset - 1),
-                border: Border.all(color: color ?? context.nd.accent, width: 2),
+                border: Border.all(color: context.nd.accent, width: 2),
               ),
             ),
           ),

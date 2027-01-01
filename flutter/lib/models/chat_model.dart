@@ -106,14 +106,6 @@ class ChatModel with ChangeNotifier {
   /// The connection manager's tab of connection [connId].
   CmTab cmTabOf(int connId) => _cmTabs[connId] ?? CmTab.access;
 
-  /// Whether the connection manager shows [tab] of connection [connId]
-  /// now: its card is the selected one and [tab] is open.
-  bool cmShows(int connId, CmTab tab) {
-    final selected =
-        parent.target?.serverModel.tabController.state.value.selectedTabInfo;
-    return selected?.key == connId.toString() && cmTabOf(connId) == tab;
-  }
-
   void setOverlayState(BlockableOverlayState blockableOverlayState) {
     if (!identical(_blockableOverlayState, blockableOverlayState)) {
       // On a reconnect the remote page builds a fresh overlay host, so an

@@ -54,7 +54,7 @@ void main() {
     final page =
         File('lib/desktop/pages/connection_page.dart').readAsStringSync();
     final moreWays = page.substring(
-        page.indexOf('moreWays: ['), page.indexOf('Expanded(child: PeerTabPage'));
+        page.indexOf('> _ways('), page.indexOf('void onConnect('));
     for (final (method, way) in [
       ('MenuEntryBase<String> _transferFileAction', 'files'),
       ('MenuEntryBase<String> _viewCameraAction', 'camera'),

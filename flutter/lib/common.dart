@@ -44,7 +44,7 @@ import 'models/platform_model.dart';
 import 'onboarding/onboarding_flow.dart' show confirmOnboardingLink;
 import 'onboarding/onboarding_service_bind.dart';
 import 'desktop/pages/settings_link.dart' show openSettingsLink;
-import 'models/nd_chat_bridge.dart' show openChatLink;
+import 'models/nd_chat_bridge.dart' show NdChatService;
 import 'companion/companion_links.dart';
 
 import 'package:flutter_hbb/native/win32.dart'
@@ -169,9 +169,6 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
         divider: c.rule,
       );
 
-  static ColorThemeExtension get light => ColorThemeExtension.from(NdTheme.lightColors);
-  static ColorThemeExtension get dark => ColorThemeExtension.from(NdTheme.darkColors);
-
   @override
   ThemeExtension<ColorThemeExtension> copyWith({
     Color? border,
@@ -235,8 +232,6 @@ class MyTheme {
   static Color get border => ndColors.rule;
   static Color get idColor => ndColors.accent;
   static Color get darkGray => ndColors.textMuted;
-  static Color get cmIdColor => ndColors.success;
-  static Color get dark => ndColors.text;
   static Color get button => ndColors.accent;
   static Color get hoverBorder => ndColors.border;
 
@@ -2245,7 +2240,8 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     openSettingsLink(uri);
     return null;
   } else if (isDesktop && uri.authority == 'chat') {
-    openChatLink();
+    // The notification and the tray open the chat with it
+    NdChatService.instance.show();
     return null;
   } else if (uri.authority == "config") {
     if (isAndroid || isIOS) {

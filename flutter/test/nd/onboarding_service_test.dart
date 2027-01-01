@@ -78,29 +78,4 @@ void main() {
       expect(InviteInput.parse('  ').kind, InviteKind.empty);
     });
   });
-
-  test('pairing fallback joins through the pair call and maps its errors',
-      () async {
-    String? got;
-    final ok = PairingOnboardingService(
-      hasServer: () => false,
-      pair: (server, code) async {
-        got = '$server $code';
-        return '{"ok":true,"status":"approved","message":""}';
-      },
-    );
-    expect(ok.current.phase, OnboardingPhase.notSetUp);
-    await ok.redeemJoin('https://h.example/join/7KQ4-M2XD?http=1');
-    expect(got, 'http://h.example 7KQ4M2XD');
-    expect(ok.current.phase, OnboardingPhase.joined);
-
-    final used = PairingOnboardingService(
-      hasServer: () => false,
-      pair: (_, __) async =>
-          '{"ok":false,"status":"","message":"The code is wrong or has been used"}',
-    );
-    await used.redeemJoin('https://h.example/join/7KQ4-M2XD');
-    expect(used.current.phase, OnboardingPhase.joinFailed);
-    expect(used.current.errorKind, OnboardingError.usedUp);
-  });
 }

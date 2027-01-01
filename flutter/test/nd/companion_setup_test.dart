@@ -32,7 +32,6 @@ const _joined = OnboardingState(
     server: fernServer,
     company: fernCompany,
     deviceName: 'Reception PC',
-    folder: 'Front desk',
     deviceId: '418205739');
 
 /// The setup in the Companion's window, with the home behind it.

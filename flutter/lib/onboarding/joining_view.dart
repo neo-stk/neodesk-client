@@ -71,8 +71,6 @@ class JoiningView extends StatelessWidget {
             child: NdFacts(facts: [
               if ((state.deviceName ?? '').isNotEmpty)
                 NdFact(tr('nd-fact-name'), state.deviceName!),
-              if ((state.folder ?? '').isNotEmpty)
-                NdFact(tr('nd-fact-folder'), state.folder!),
               if (id.isNotEmpty) NdFact(tr('nd-fact-id'), formatNdId(id), mono: true),
               if ((state.server ?? '').isNotEmpty)
                 NdFact(tr('nd-fact-server'), state.server!),
@@ -90,7 +88,7 @@ class JoiningView extends StatelessWidget {
           _title(tr('nd-join-failed-title'), t.title),
           const SizedBox(height: 12),
           if (!kind.onThisComputer) ...[
-            Text(_failedLead(kind), style: t.lead),
+            Text(joinFailedLead(kind), style: t.lead),
             const SizedBox(height: 24),
           ],
           NdNotice(tone: NdTone.danger, text: joinFailedNotice(state)),
@@ -122,22 +120,10 @@ class JoiningView extends StatelessWidget {
         ]);
         break;
       default:
-        final step = state.joinStep.clamp(0, 3);
-        NdStepState st(int i) => step > i
-            ? NdStepState.done
-            : (step == i ? NdStepState.running : NdStepState.todo);
         children.addAll([
           _title(tr('nd-join-progress-title', [_company]), t.title),
           const SizedBox(height: 24),
-          NdStepRow(
-              state: st(0),
-              text: step > 0
-                  ? tr('nd-join-step-checked')
-                  : tr('nd-join-step-checking')),
-          NdStepRow(
-              state: st(1),
-              text: tr('nd-join-step-settings', [state.server ?? ''])),
-          NdStepRow(state: st(2), text: tr('nd-join-step-adding', [_company])),
+          ...joinSteps(state, _company),
           const SizedBox(height: 24),
           Text(tr('nd-join-progress-hint'), style: t.small),
         ]);
@@ -172,17 +158,35 @@ class JoiningView extends StatelessWidget {
   Widget _title(String text, TextStyle style) => ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 520),
       child: Text(text, style: style));
-
-  String _failedLead(OnboardingError kind) => switch (kind) {
-        OnboardingError.usedUp => tr('nd-join-failed-lead-used'),
-        OnboardingError.expired => tr('nd-join-failed-lead-expired'),
-        OnboardingError.unreachable => tr('nd-join-failed-lead-unreachable'),
-        OnboardingError.tooManyTries => tr('nd-invite-error-too-many'),
-        OnboardingError.refused => tr('nd-join-failed-lead-refused'),
-        _ => tr('nd-join-failed-lead-other'),
-      };
-
 }
+
+/// The steps of a running join to [company], as the core counts them.
+List<Widget> joinSteps(OnboardingState state, String company) {
+  final step = state.joinStep.clamp(0, 3);
+  NdStepState at(int i) => step > i
+      ? NdStepState.done
+      : (step == i ? NdStepState.running : NdStepState.todo);
+  return [
+    NdStepRow(
+        state: at(0),
+        text: step > 0
+            ? tr('nd-join-step-checked')
+            : tr('nd-join-step-checking')),
+    NdStepRow(
+        state: at(1), text: tr('nd-join-step-settings', [state.server ?? ''])),
+    NdStepRow(state: at(2), text: tr('nd-join-step-adding', [company])),
+  ];
+}
+
+/// The sentence under the title of a failed join.
+String joinFailedLead(OnboardingError kind) => switch (kind) {
+      OnboardingError.usedUp => tr('nd-join-failed-lead-used'),
+      OnboardingError.expired => tr('nd-join-failed-lead-expired'),
+      OnboardingError.unreachable => tr('nd-join-failed-lead-unreachable'),
+      OnboardingError.tooManyTries => tr('nd-invite-error-too-many'),
+      OnboardingError.refused => tr('nd-join-failed-lead-refused'),
+      _ => tr('nd-join-failed-lead-other'),
+    };
 
 /// The notice of a failed join, the same on Home and in Settings, Join a
 /// server: the server's own words for a refusal, for the rest the core's
@@ -190,7 +194,7 @@ class JoiningView extends StatelessWidget {
 String joinFailedNotice(OnboardingState state) {
   final kind = state.errorKind ?? OnboardingError.other;
   if (kind == OnboardingError.unreachable) {
-    return onboardingFailedReach(state.server);
+    return tr('nd-invite-error-unreachable', [state.server ?? '']);
   }
   if (kind.onThisComputer) {
     return state.error ?? onboardingErrorText(kind, state.server);
@@ -235,9 +239,6 @@ String _shortReason(OnboardingError kind) => switch (kind) {
       OnboardingError.tooManyTries => tr('nd-reason-too-many'),
       _ => tr('nd-reason-other'),
     };
-
-String onboardingFailedReach(String? server) =>
-    tr('nd-invite-error-unreachable', [server ?? '']);
 
 /// An ID grouped in threes: 418 205 739. The groups are joined with
 /// no-break spaces, which Unicode counts as number separators, so the ID

@@ -23,14 +23,16 @@ import 'harness.dart';
 List<ThemeExtension<dynamic>> _appExtensions(NdColors c) =>
     [ColorThemeExtension.from(c), TabbarTheme.from(c)];
 
-/// The title bar of a session or file transfer window with one tab.
+/// The title bar of a session or file transfer window.
 Widget _titleBar(String label, Widget lead) => NdTitleBar(
-      brand: const NdLogoMark(size: 18),
-      tabs: [
-        NdWindowTab(
-            label: label, leading: lead, selected: true, onClose: () {}),
-      ],
-      actions: const [AddButton()],
+      brand: Row(children: [
+        const NdLogoMark(size: 18),
+        const SizedBox(width: 8),
+        lead,
+        const SizedBox(width: 8),
+        Text(label),
+        const AddButton(),
+      ]),
       controls: NdWindowControls(
           onMinimize: () {}, onMaximize: () {}, onClose: () {}),
     );
@@ -276,9 +278,7 @@ void main() {
         tester.widgetList<Icon>(find.byIcon(icon)).map((i) => i.size!).toList()
           ..sort();
     expect(sizes(NdIcons.add), [20]);
-    // The tab's close stays at 16 next to its 13 px label; the chat
-    // window's is 20.
-    expect(sizes(NdIcons.close), [16, 20]);
+    expect(sizes(NdIcons.close), [20]);
   });
 
   for (final maximized in [false, true]) {

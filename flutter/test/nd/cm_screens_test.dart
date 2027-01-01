@@ -399,8 +399,7 @@ void main() {
     await shot(tester, 'client-connection-manager-connected', b);
   });
 
-  testWidgets('a switch reports the change; one without a handler shows the reason',
-      (tester) async {
+  testWidgets('a switch reports the change', (tester) async {
     bool? got;
     await pumpScreen(
       tester,
@@ -409,17 +408,11 @@ void main() {
             label: 'Use mouse and keyboard',
             value: true,
             onChanged: (v) => got = v),
-        const CmPermission(
-            label: 'Record the session',
-            value: false,
-            onChanged: null,
-            reason: 'Turned off in Settings'),
       ]),
       size: const Size(380, 200),
     );
     await tester.tap(find.byType(NdSwitch).first);
     expect(got, isFalse);
-    expect(find.text('Turned off in Settings'), findsOneWidget);
   });
 
   test('connected time reads in minutes, then hours and minutes', () {

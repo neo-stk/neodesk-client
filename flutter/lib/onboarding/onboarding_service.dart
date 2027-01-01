@@ -1,17 +1,6 @@
 // The contract between the onboarding screens (redesign) and the code that
 // joins servers and runs quick support (onboard-client, in
 // onboarding_service_ffi.dart).
-//
-// Additions to the contract of 22 Nov, made for the screens:
-// - OnboardingState: errorKind, joinStep, deviceName, folder, deviceId,
-//   companyPhone, accentHex, link, fileName, declined, messages.
-// - OnboardingService: sendChat() and dismissJoined(), with default bodies,
-//   so an implementation that `extends OnboardingService` compiles without
-//   them. An implementation that `implements` it must add both.
-// - InviteInput: parses what people paste (link, neodesk:// link, code).
-// - OnboardingService.registered: main.dart sets the real implementation
-//   here at start. Without one, PairingOnboardingService below joins through
-//   the existing pair-with-code call.
 
 import 'dart:async';
 import 'dart:convert';
@@ -41,8 +30,6 @@ enum OnboardingError {
   /// The server did not answer (no network, wrong address).
   unreachable,
 
-  /// The console uses plain HTTP; the person must confirm to go on.
-  insecureHttp,
   tooManyTries,
 
   /// The server keeps this computer out (a new key for a known ID, a
@@ -298,10 +285,7 @@ class OnboardingState {
     this.errorKind,
     this.joinStep = 0,
     this.deviceName,
-    this.folder,
     this.deviceId,
-    this.companyPhone,
-    this.accentHex,
     this.link,
     this.fileName,
     this.declined = false,
@@ -345,16 +329,9 @@ class OnboardingState {
 
   /// What the invite set (left out on screen when null).
   final String? deviceName;
-  final String? folder;
 
   /// This computer's ID after joining.
   final String? deviceId;
-
-  /// The branding's phone number (quick support waiting too long).
-  final String? companyPhone;
-
-  /// The branding's accent colour from the redeem, as hex.
-  final String? accentHex;
 
   /// The link or code that was redeemed (Try again).
   final String? link;
@@ -431,10 +408,7 @@ class OnboardingState {
     bool clearError = false,
     int? joinStep,
     String? deviceName,
-    String? folder,
     String? deviceId,
-    String? companyPhone,
-    String? accentHex,
     String? link,
     String? fileName,
     bool? declined,
@@ -464,10 +438,7 @@ class OnboardingState {
         errorKind: clearError ? null : (errorKind ?? this.errorKind),
         joinStep: joinStep ?? this.joinStep,
         deviceName: deviceName ?? this.deviceName,
-        folder: folder ?? this.folder,
         deviceId: deviceId ?? this.deviceId,
-        companyPhone: companyPhone ?? this.companyPhone,
-        accentHex: accentHex ?? this.accentHex,
         link: link ?? this.link,
         fileName: fileName ?? this.fileName,
         declined: declined ?? this.declined,
@@ -503,11 +474,8 @@ abstract class OnboardingService {
   /// The implementation main.dart chose at start.
   static OnboardingService? registered;
 
-  static OnboardingService? _fallback;
-
   /// The service the screens use.
-  static OnboardingService get instance =>
-      registered ?? (_fallback ??= PairingOnboardingService());
+  static OnboardingService get instance => registered!;
 
   Stream<OnboardingState> get states;
   OnboardingState get current;
@@ -780,93 +748,5 @@ class FakeOnboardingService extends OnboardingService {
   void installCompanion() {
     calls.add('installCompanion');
     emit(_state.copyWith(companionInstalling: true));
-  }
-}
-
-/// Joins through today's pair-with-code call (server address and code)
-/// until the real implementation is registered. Quick support needs the
-/// real implementation; here it reports the link as expired.
-class PairingOnboardingService extends OnboardingService {
-  PairingOnboardingService({this.pair, this.hasServer});
-
-  /// bind.mainPairWithCode, as JSON {"ok","status","message"}.
-  final Future<String> Function(String server, String code)? pair;
-
-  /// Whether this computer already has a server.
-  final bool Function()? hasServer;
-
-  final _ctrl = StreamController<OnboardingState>.broadcast();
-  OnboardingState? _state;
-
-  @override
-  Stream<OnboardingState> get states => _ctrl.stream;
-
-  @override
-  OnboardingState get current => _state ??= OnboardingState(
-      phase: (hasServer?.call() ?? true)
-          ? OnboardingPhase.joined
-          : OnboardingPhase.notSetUp);
-
-  void _emit(OnboardingState s) {
-    _state = s;
-    _ctrl.add(s);
-  }
-
-  @override
-  bool get isQuickSupportBuild => false;
-
-  @override
-  Future<void> redeemJoin(String linkOrCode) async {
-    final input = InviteInput.parse(linkOrCode);
-    if (input.host == null || input.code == null || pair == null) {
-      _emit(current.copyWith(
-          phase: OnboardingPhase.notSetUp,
-          errorKind: OnboardingError.notAnInvite));
-      return;
-    }
-    final scheme = input.isPlainHttp ? 'http' : 'https';
-    _emit(current.copyWith(
-        phase: OnboardingPhase.joining,
-        joinStep: 1,
-        server: input.host,
-        link: linkOrCode,
-        clearError: true));
-    Map<String, dynamic> res = {};
-    try {
-      res = jsonDecode(await pair!('$scheme://${input.host}', input.code!));
-    } catch (_) {}
-    if (res['ok'] == true) {
-      _emit(current.copyWith(phase: OnboardingPhase.joined, joinStep: 2));
-    } else {
-      final msg = (res['message'] ?? '').toString();
-      final lower = msg.toLowerCase();
-      _emit(current.copyWith(
-        phase: OnboardingPhase.joinFailed,
-        error: msg,
-        errorKind: lower.contains('expired')
-            ? OnboardingError.expired
-            : lower.contains('used')
-                ? OnboardingError.usedUp
-                : lower.contains('too many') || lower.contains('429')
-                    ? OnboardingError.tooManyTries
-                    : msg.isEmpty
-                        ? OnboardingError.unreachable
-                        : OnboardingError.other,
-      ));
-    }
-  }
-
-  @override
-  Future<void> redeemSupport(String linkOrCode) async {
-    _emit(current.copyWith(phase: OnboardingPhase.supportExpired));
-  }
-
-  @override
-  Future<void> consent(bool allow,
-      [QuickSupportGrants grants = const QuickSupportGrants()]) async {}
-
-  @override
-  Future<void> endSupport() async {
-    _emit(current.copyWith(phase: OnboardingPhase.supportEnded));
   }
 }

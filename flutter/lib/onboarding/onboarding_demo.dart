@@ -22,8 +22,6 @@ class DemoOnboardingService extends FakeOnboardingService {
             server: 'help.fernhill.example',
             company: 'Fernhill IT',
             supporterName: 'Mara Jensen',
-            companyPhone: '+49 30 5550 1420',
-            accentHex: '#3aa35c',
             fileName: 'NeoDesk-QuickSupport-help.fernhill.example-R8TW3NPA',
           ),
           true,
@@ -38,8 +36,6 @@ class DemoOnboardingService extends FakeOnboardingService {
     emit(current.copyWith(
       company: 'Fernhill IT',
       deviceName: 'Reception PC',
-      folder: 'Front desk',
-      accentHex: '#3aa35c',
     ));
     return super.redeemJoin(linkOrCode);
   }

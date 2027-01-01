@@ -41,7 +41,6 @@ Widget fernIconMark(double size) {
 
 /// The main window's title bar as the app draws it.
 Widget mainTitleBar({
-  bool settingsOpen = false,
   bool branded = false,
   Widget? serverLogo,
 }) {
@@ -49,32 +48,20 @@ Widget mainTitleBar({
     brand: branded
         ? NdTitleBrand(
             serverLogo: serverLogo ?? fernLogo(), serverName: fernCompany)
-        : NdTitleBrand(wordmark: !settingsOpen),
-    tabs: settingsOpen
-        ? [
-            NdWindowTab(label: translate('Home'), icon: NdIcons.home),
-            NdWindowTab(
-                label: translate('Settings'),
-                icon: NdIcons.settings,
-                selected: true,
-                onClose: () {}),
-          ]
-        : const [],
-    actions: settingsOpen
-        ? const []
-        : [NdTitleBarText(label: translate('Settings'), onTap: () {})],
-    controls: NdWindowControls(
-        onMinimize: () {}, onMaximize: () {}, onClose: () {}),
+        : const NdTitleBrand(),
+    controls: Row(children: [
+      NdTitleBarText(label: translate('Settings'), onTap: () {}),
+      const SizedBox(width: 8),
+      NdWindowControls(onMinimize: () {}, onMaximize: () {}, onClose: () {}),
+    ]),
   );
 }
 
 Widget mainWindow(Widget page,
-        {bool settingsOpen = false,
-        bool branded = false,
+        {bool branded = false,
         Widget? serverLogo}) =>
     NdWindowFrame(
-      titleBar: mainTitleBar(
-          settingsOpen: settingsOpen, branded: branded, serverLogo: serverLogo),
+      titleBar: mainTitleBar( branded: branded, serverLogo: serverLogo),
       child: page,
     );
 

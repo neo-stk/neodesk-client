@@ -7,13 +7,9 @@ class RequestApprovalMenu extends MenuEntryBase<String> {
   final String title;
   final List<MenuEntryButton<String>> entries;
   final EdgeInsets? padding;
-  final double arrowScale;
 
   RequestApprovalMenu(
-      {required this.title,
-      required this.entries,
-      this.padding,
-      this.arrowScale = 1.0});
+      {required this.title, required this.entries, this.padding});
 
   @override
   List<mod_menu.PopupMenuEntry<String>> build(
@@ -32,7 +28,7 @@ class RequestApprovalMenu extends MenuEntryBase<String> {
     return MenuEntrySubMenu<String>(
       text: title,
       dismissParentOnCanceled: true,
-      arrowScale: arrowScale,
+      arrowScale: 1.0,
       padding: (padding ?? EdgeInsets.zero)
           .copyWith(right: (padding?.right ?? 0) + arrowInset),
       entries: entries

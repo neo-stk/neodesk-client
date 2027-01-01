@@ -190,7 +190,6 @@ class BrandingModel {
   final logoPath = ''.obs;
   final logoEpoch = 0.obs;
   final accentColor = ''.obs;
-  final backgroundColor = ''.obs;
   final source = ''.obs;
   final revision = ''.obs;
   final mode = ''.obs;
@@ -226,8 +225,6 @@ class BrandingModel {
 
   bool get isManagedByServer =>
       _read(kOptionBrandingSource) == kBrandingSourceServer;
-
-  String get managedRevision => _read(kOptionBrandingRevision);
 
   AppliedBranding get applied => AppliedBranding(
         source: source.value,
@@ -268,7 +265,6 @@ class BrandingModel {
     email.value = _read(kOptionBrandingEmail);
     website.value = _read(kOptionBrandingWebsite);
     accentColor.value = _read(kOptionBrandingAccentColor);
-    backgroundColor.value = _read(kOptionBrandingBackgroundColor);
     source.value = _read(kOptionBrandingSource);
     revision.value = _read(kOptionBrandingRevision);
     mode.value = _read(kOptionBrandingMode);
@@ -416,27 +412,22 @@ class BrandingModel {
     required String emailValue,
     required String websiteValue,
     required String accentValue,
-    required String backgroundValue,
   }) async {
     final c = company.trim();
     final p = phoneValue.trim();
     final e = emailValue.trim();
     final w = websiteValue.trim();
     final accent = accentValue.trim();
-    final background = backgroundValue.trim();
     await bind.mainSetLocalOption(key: kOptionBrandingCompanyName, value: c);
     await bind.mainSetLocalOption(key: kOptionBrandingPhone, value: p);
     await bind.mainSetLocalOption(key: kOptionBrandingEmail, value: e);
     await bind.mainSetLocalOption(key: kOptionBrandingWebsite, value: w);
     await bind.mainSetLocalOption(key: kOptionBrandingAccentColor, value: accent);
-    await bind.mainSetLocalOption(
-        key: kOptionBrandingBackgroundColor, value: background);
     companyName.value = c;
     phone.value = p;
     email.value = e;
     website.value = w;
     accentColor.value = accent;
-    backgroundColor.value = background;
   }
 
   Future<void> clear() async {
@@ -453,27 +444,6 @@ class BrandingModel {
     email.value = '';
     website.value = '';
     accentColor.value = '';
-    backgroundColor.value = '';
-  }
-
-  /// Branding accent, or [fallback] when the stored value is empty or not hex.
-  Color accentOr(Color fallback) =>
-      parseHexColor(accentColor.value) ?? fallback;
-
-  /// Branding element background, or [fallback] when unset or invalid.
-  Color backgroundOr(Color fallback) =>
-      parseHexColor(backgroundColor.value) ?? fallback;
-
-  /// `#RRGGBB` or `#AARRGGBB` (leading `#` optional).
-  static Color? parseHexColor(String raw) {
-    var s = raw.trim();
-    if (s.isEmpty) return null;
-    if (s.startsWith('#')) s = s.substring(1);
-    if (s.length == 6) s = 'FF$s';
-    if (s.length != 8) return null;
-    final value = int.tryParse(s, radix: 16);
-    if (value == null) return null;
-    return Color(value);
   }
 
   static String normalizeWebsiteUrl(String raw) {

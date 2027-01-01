@@ -20,12 +20,11 @@ const _progress = OnboardingState(
     server: fernServer,
     company: fernCompany);
 
-/// The end of a join: the computer's name, folder and ID at Fernhill IT.
+/// The end of a join: the computer's name and ID at Fernhill IT.
 Widget joiningDoneScreen() => mainWindow(JoiningView(
     state: _progress.copyWith(
         phase: OnboardingPhase.joined,
         deviceName: 'Reception PC',
-        folder: 'Front desk',
         deviceId: '418205739'),
     logo: fernLogo(),
     onDone: () {},

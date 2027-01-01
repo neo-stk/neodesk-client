@@ -111,14 +111,11 @@ void main() {
       'joinStep': 2,
       'deviceId': '123456789',
       'deviceName': 'Reception PC',
-      'folderId': 7,
     }));
     expect(state.phase, OnboardingPhase.joined);
     expect(state.joinStep, 2);
     expect(state.deviceId, '123456789');
     expect(state.deviceName, 'Reception PC');
-    // The join answer names the folder only by id.
-    expect(state.folder, isNull);
   });
 
   test('a computer with a server is joined at rest, one without is not', () {
@@ -441,11 +438,6 @@ void main() {
     expect(offered.offerCompanion, isTrue);
     expect(offered.companionInstalling, isTrue);
     expect(offered.companionNotInstalled, 'No.');
-    // A core from before the rename sends the old names
-    final old = parseOnboardingState(jsonEncode(
-        {'phase': 'supportEnded', 'offerReceiver': true, 'receiverInstalling': true}));
-    expect(old.offerCompanion, isTrue);
-    expect(old.companionInstalling, isTrue);
     final plain = parseOnboardingState(jsonEncode({'phase': 'supportEnded'}));
     expect(plain.offerCompanion, isFalse);
     expect(plain.companionInstalling, isFalse);

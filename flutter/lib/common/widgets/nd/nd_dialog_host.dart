@@ -8,10 +8,8 @@ import '../../theme/nd_theme.dart';
 /// and a 150 ms fade. Escape closes it; focus returns to what opened it.
 Future<T?> showNdDialog<T>(
   Widget Function(void Function([T? result]) close, StateSetter setState)
-      builder, {
-  BuildContext? context,
-}) {
-  final ctx = context ?? globalKey.currentContext;
+      builder) {
+  final ctx = globalKey.currentContext;
   if (ctx == null) return Future.value(null);
   final reduce = MediaQuery.maybeOf(ctx)?.disableAnimations ?? false;
   return showGeneralDialog<T>(

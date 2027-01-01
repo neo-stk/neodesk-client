@@ -280,42 +280,10 @@ class _ConnectionPageState extends State<ConnectionPage>
           field: _buildRemoteIDTextField(context),
           onConnect: onConnect,
           error: _connectError,
-          moreWays: [
-            (
-              connectWayLabel(ConnectWay.files),
-              () => onConnect(isFileTransfer: true)
-            ),
-            (
-              connectWayLabel(ConnectWay.camera),
-              () => onConnect(isViewCamera: true)
-            ),
-            (
-              connectWayLabel(ConnectWay.terminal),
-              () => onConnect(isTerminal: true)
-            ),
-            (
-              connectWayLabel(ConnectWay.tunnel),
-              () => onConnect(isTcpTunneling: true)
-            ),
-          ],
+          moreWays: _ways(),
           approvalWays: [
             (translate('Connect'), () => onConnect(requestApproval: true)),
-            (
-              connectWayLabel(ConnectWay.files),
-              () => onConnect(requestApproval: true, isFileTransfer: true)
-            ),
-            (
-              connectWayLabel(ConnectWay.camera),
-              () => onConnect(requestApproval: true, isViewCamera: true)
-            ),
-            (
-              connectWayLabel(ConnectWay.terminal),
-              () => onConnect(requestApproval: true, isTerminal: true)
-            ),
-            (
-              connectWayLabel(ConnectWay.tunnel),
-              () => onConnect(requestApproval: true, isTcpTunneling: true)
-            ),
+            ..._ways(requestApproval: true),
           ],
         ),
         ConnectSignedOutNotice(
@@ -328,6 +296,29 @@ class _ConnectionPageState extends State<ConnectionPage>
       ],
     );
   }
+
+  /// The ways to connect besides the screen, asking for approval first with
+  /// [requestApproval].
+  List<(String, VoidCallback)> _ways({bool requestApproval = false}) => [
+        (
+          connectWayLabel(ConnectWay.files),
+          () =>
+              onConnect(requestApproval: requestApproval, isFileTransfer: true)
+        ),
+        (
+          connectWayLabel(ConnectWay.camera),
+          () => onConnect(requestApproval: requestApproval, isViewCamera: true)
+        ),
+        (
+          connectWayLabel(ConnectWay.terminal),
+          () => onConnect(requestApproval: requestApproval, isTerminal: true)
+        ),
+        (
+          connectWayLabel(ConnectWay.tunnel),
+          () =>
+              onConnect(requestApproval: requestApproval, isTcpTunneling: true)
+        ),
+      ];
 
   /// Callback for the connect button.
   /// Connects to the selected peer.

@@ -150,6 +150,22 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                     'true');
         final wazuhLine =
             wazuhNoticeLine(bind.mainGetOptionSync(key: kOptionNdWazuhNotice));
+        // A notice that stays until the person closes it, which empties the
+        // option it comes from
+        Widget optionNotice(
+                Key key, String text, String option, NdTone tone) =>
+            NdNotice(
+              key: key,
+              tone: tone,
+              text: text,
+              action: NdIconButton(
+                  icon: NdIcons.close,
+                  tooltip: translate('Close'),
+                  onPressed: () async {
+                    await bind.mainSetOption(key: option, value: '');
+                    setState(() {});
+                  }),
+            );
         final notices = <Widget>[
           if (unattendedLine != null)
             Text(unattendedLine,
@@ -157,32 +173,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                 style: context.ndText.body
                     .copyWith(color: context.nd.textMuted)),
           if (endedPasswordLine != null)
-            NdNotice(
-              key: const ValueKey('nd-home-console-password-ended'),
-              tone: NdTone.warning,
-              text: endedPasswordLine,
-              action: NdIconButton(
-                  icon: NdIcons.close,
-                  tooltip: translate('Close'),
-                  onPressed: () async {
-                    await bind.mainSetOption(
-                        key: kOptionNdConsolePassword, value: '');
-                    setState(() {});
-                  }),
-            ),
+            optionNotice(const ValueKey('nd-home-console-password-ended'),
+                endedPasswordLine, kOptionNdConsolePassword, NdTone.warning),
           if (wazuhLine != null)
-            NdNotice(
-              key: const ValueKey('nd-home-wazuh-notice'),
-              text: wazuhLine,
-              action: NdIconButton(
-                  icon: NdIcons.close,
-                  tooltip: translate('Close'),
-                  onPressed: () async {
-                    await bind.mainSetOption(
-                        key: kOptionNdWazuhNotice, value: '');
-                    setState(() {});
-                  }),
-            ),
+            optionNotice(const ValueKey('nd-home-wazuh-notice'), wazuhLine,
+                kOptionNdWazuhNotice, NdTone.info),
           if (signOut.ended.value)
             SignedOutNotice(onSignIn: loginDialog, onClose: signOut.clear),
           // One entry of the list: a hidden notice takes no space
@@ -496,7 +491,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     if (server.isEmpty || deviceId.isEmpty) return const SizedBox.shrink();
     final added =
         serverHasComputer(_standing.value, deviceId: deviceId, apiServer: server);
-    final card = buildGenericPairingQr(context);
+    final card = _pairingQr(server, deviceId);
     return PairingSection(
       added: added,
       shown: _pairingShown.value,
@@ -506,13 +501,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     );
   }
 
-  Widget buildGenericPairingQr(BuildContext context) {
-    final server = bind.mainGetOptionSync(key: 'api-server').trim();
-    final deviceId = pairingDeviceId(
-        gFFI.serverModel.serverId.text, gFFI.serverModel.emptyIdShow);
-    if (server.isEmpty || deviceId.isEmpty) {
-      return const SizedBox.shrink();
-    }
+  Widget _pairingQr(String server, String deviceId) {
     final payload = jsonEncode({
       'type': 'neodesk-agent-pairing',
       'version': 1,

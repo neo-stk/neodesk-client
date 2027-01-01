@@ -38,7 +38,6 @@ class QuickSupportView extends StatefulWidget {
     this.onInstallCompanion,
     this.logo,
     this.poweredBy,
-    this.waitedLong = false,
   });
 
   final OnboardingState state;
@@ -65,16 +64,13 @@ class QuickSupportView extends StatefulWidget {
   /// the buttons take the height a 48 px badge would need).
   final Widget? poweredBy;
 
-  /// Shows the "hasn't connected yet" line at once (screenshots).
-  final bool waitedLong;
-
   @override
   State<QuickSupportView> createState() => _QuickSupportViewState();
 }
 
 class _QuickSupportViewState extends State<QuickSupportView> {
   Timer? _waitTimer;
-  late bool _long = widget.waitedLong;
+  bool _long = false;
 
   /// The consent screen's choices; both start off.
   bool _clipboard = false;
@@ -183,6 +179,11 @@ class _QuickSupportViewState extends State<QuickSupportView> {
         s.phase == OnboardingPhase.supportConnecting &&
         s.errorKind != null;
 
+    final cancel = NdButton(
+        label: translate('Cancel'),
+        size: NdButtonSize.lg,
+        block: true,
+        onPressed: widget.onCancel);
     if (offline || failed) {
       if (offline) {
         body.addAll([
@@ -205,11 +206,7 @@ class _QuickSupportViewState extends State<QuickSupportView> {
           size: NdButtonSize.lg,
           block: true,
           onPressed: widget.onRetry);
-      secondary = NdButton(
-          label: translate('Cancel'),
-          size: NdButtonSize.lg,
-          block: true,
-          onPressed: widget.onCancel);
+      secondary = cancel;
     } else {
       switch (s.phase) {
         case OnboardingPhase.supportConsent:
@@ -266,11 +263,7 @@ class _QuickSupportViewState extends State<QuickSupportView> {
               const SizedBox(height: 16),
               Text(tr('nd-qs-asking-line'), style: lead),
             ]);
-            secondary = NdButton(
-                label: translate('Cancel'),
-                size: NdButtonSize.lg,
-                block: true,
-                onPressed: widget.onCancel);
+            secondary = cancel;
             break;
           }
           body.addAll([
@@ -283,20 +276,13 @@ class _QuickSupportViewState extends State<QuickSupportView> {
               Expanded(
                 child: Text(
                     _long
-                        ? ((s.companyPhone ?? '').isNotEmpty
-                            ? tr('nd-qs-waiting-long-phone',
-                                [short, companyOrServer, s.companyPhone])
-                            : tr('nd-qs-waiting-long', [short]))
+                        ? tr('nd-qs-waiting-long', [short])
                         : tr('nd-qs-waiting-line', [short]),
                     style: lead),
               ),
             ]),
           ]);
-          secondary = NdButton(
-              label: translate('Cancel'),
-              size: NdButtonSize.lg,
-              block: true,
-              onPressed: widget.onCancel);
+          secondary = cancel;
           break;
         case OnboardingPhase.supportEnded:
           if (s.errorKind == OnboardingError.refused &&
@@ -448,11 +434,7 @@ class _QuickSupportViewState extends State<QuickSupportView> {
                       style: lead)),
             ]),
           ]);
-          secondary = NdButton(
-              label: translate('Cancel'),
-              size: NdButtonSize.lg,
-              block: true,
-              onPressed: widget.onCancel);
+          secondary = cancel;
       }
     }
 

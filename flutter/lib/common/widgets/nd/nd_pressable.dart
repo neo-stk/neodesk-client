@@ -28,12 +28,9 @@ class NdPressable extends StatefulWidget {
     this.expanded,
     this.inMutuallyExclusiveGroup = false,
     this.focusNode,
-    this.autofocus = false,
     this.onHover,
-    this.onFocusChange,
     this.keys = const {},
     this.ring = true,
-    this.ringColor,
     this.ringOutset = 4,
     this.onSecondaryTapUp,
     this.onDoubleTap,
@@ -52,14 +49,11 @@ class NdPressable extends StatefulWidget {
   final bool? expanded;
   final bool inMutuallyExclusiveGroup;
   final FocusNode? focusNode;
-  final bool autofocus;
   final ValueChanged<bool>? onHover;
-  final ValueChanged<bool>? onFocusChange;
   final Map<ShortcutActivator, VoidCallback> keys;
 
   /// False when the child draws its own focused state.
   final bool ring;
-  final Color? ringColor;
   final double ringOutset;
   final GestureTapUpCallback? onSecondaryTapUp;
   final VoidCallback? onDoubleTap;
@@ -78,16 +72,12 @@ class NdPressableState extends State<NdPressable> {
   // Real focus, for assistive tech; [_focusShown] is only the visible ring.
   bool _hasFocus = false;
 
-  /// True while the control shows keyboard focus.
-  bool get focusShown => _focusShown;
-
   @override
   Widget build(BuildContext context) {
     final enabled = widget.onPressed != null;
     Widget content = widget.child;
     if (_focusShown && widget.ring) {
-      content = NdFocusRing(
-          color: widget.ringColor, outset: widget.ringOutset, child: content);
+      content = NdFocusRing(outset: widget.ringOutset, child: content);
     }
     final bindings = <ShortcutActivator, Intent>{
       const SingleActivator(LogicalKeyboardKey.enter): const ActivateIntent(),
@@ -123,16 +113,12 @@ class NdPressableState extends State<NdPressable> {
       child: FocusableActionDetector(
         enabled: enabled,
         focusNode: widget.focusNode,
-        autofocus: widget.autofocus,
         includeFocusSemantics: false,
         mouseCursor:
             enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
         onShowHoverHighlight: widget.onHover,
         onShowFocusHighlight: (v) => setState(() => _focusShown = v),
-        onFocusChange: (f) {
-          setState(() => _hasFocus = f);
-          widget.onFocusChange?.call(f);
-        },
+        onFocusChange: (f) => setState(() => _hasFocus = f),
         shortcuts: bindings,
         actions: {
           ActivateIntent: CallbackAction<ActivateIntent>(

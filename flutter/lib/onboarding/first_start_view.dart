@@ -22,8 +22,6 @@ String onboardingErrorText(OnboardingError kind, String? server) {
           [server ?? tr('nd-the-server')]);
     case OnboardingError.tooManyTries:
       return tr('nd-invite-error-too-many');
-    case OnboardingError.insecureHttp:
-      return tr('nd-invite-insecure', [server ?? '']);
     case OnboardingError.refused:
       return tr('nd-join-failed-lead-refused');
     case OnboardingError.noService:

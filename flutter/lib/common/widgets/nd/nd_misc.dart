@@ -28,13 +28,11 @@ class NdPanel extends StatelessWidget {
 }
 
 class NdRule extends StatelessWidget {
-  const NdRule({super.key, this.vertical = false});
-  final bool vertical;
+  const NdRule({super.key});
 
   @override
   Widget build(BuildContext context) => Container(
-        width: vertical ? 1 : null,
-        height: vertical ? null : 1,
+        height: 1,
         color: context.nd.rule,
       );
 }
@@ -46,14 +44,12 @@ class NdCopyButton extends StatefulWidget {
     required this.value,
     required this.label,
     required this.copiedLabel,
-    this.size = NdButtonSize.sm,
   });
 
   /// What goes on the clipboard (IDs without spaces).
   final String Function() value;
   final String label;
   final String copiedLabel;
-  final NdButtonSize size;
 
   @override
   State<NdCopyButton> createState() => _NdCopyButtonState();
@@ -82,48 +78,8 @@ class _NdCopyButtonState extends State<NdCopyButton> {
   Widget build(BuildContext context) => NdButton(
         label: _copied ? widget.copiedLabel : widget.label,
         onPressed: _copy,
-        size: widget.size,
+        size: NdButtonSize.sm,
       );
-}
-
-/// A value people copy, in mono on bgSubtle, with Copy at the end.
-class NdCopyField extends StatelessWidget {
-  const NdCopyField({
-    super.key,
-    required this.value,
-    required this.copyLabel,
-    required this.copiedLabel,
-  });
-
-  final String value;
-  final String copyLabel;
-  final String copiedLabel;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.nd;
-    final t = context.ndText;
-    return Container(
-      height: NdSize.controlLg,
-      padding: const EdgeInsets.only(left: 12, right: 4),
-      decoration: BoxDecoration(
-        color: c.bgSubtle,
-        borderRadius: NdSize.r,
-        border: Border.all(color: c.rule),
-      ),
-      child: Row(children: [
-        Expanded(
-          child: Text(value,
-              style: t.mono.copyWith(fontSize: 14, height: 20 / 14),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis),
-        ),
-        const SizedBox(width: 8),
-        NdCopyButton(
-            value: () => value, label: copyLabel, copiedLabel: copiedLabel),
-      ]),
-    );
-  }
 }
 
 class NdFact {
@@ -199,7 +155,6 @@ class NdNotice extends StatelessWidget {
     this.icon,
     this.title,
     this.action,
-    this.textWidget,
   });
 
   final String text;
@@ -207,7 +162,6 @@ class NdNotice extends StatelessWidget {
   final IconData? icon;
   final String? title;
   final Widget? action;
-  final Widget? textWidget;
 
   @override
   Widget build(BuildContext context) {
@@ -252,17 +206,16 @@ class NdNotice extends StatelessWidget {
                     Icon(ic, size: 18, color: color),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: textWidget ??
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              if (title != null)
-                                Text(title!,
-                                    style: t.body.copyWith(
-                                        fontWeight: FontWeight.w600)),
-                              Text(text, style: t.body),
-                            ],
-                          ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (title != null)
+                            Text(title!,
+                                style: t.body
+                                    .copyWith(fontWeight: FontWeight.w600)),
+                          Text(text, style: t.body),
+                        ],
+                      ),
                     ),
                     if (action != null) ...[
                       const SizedBox(width: 12),
@@ -283,11 +236,10 @@ enum NdStatusKind { good, wait, bad, offline }
 
 /// An 8 px mark and a word. Never a pill.
 class NdStatus extends StatelessWidget {
-  const NdStatus({super.key, required this.kind, required this.text,
-      this.textWidget, this.style});
+  const NdStatus(
+      {super.key, required this.kind, required this.text, this.style});
   final NdStatusKind kind;
   final String text;
-  final Widget? textWidget;
   final TextStyle? style;
 
   @override
@@ -298,7 +250,7 @@ class NdStatus extends StatelessWidget {
       children: [
         NdStatusMark(kind: kind),
         const SizedBox(width: 8),
-        Flexible(child: textWidget ?? Text(text, style: style ?? t.body)),
+        Flexible(child: Text(text, style: style ?? t.body)),
       ],
     );
   }
@@ -578,8 +530,6 @@ class NdDialog extends StatelessWidget {
     required this.actions,
     this.width = 520,
     this.onClose,
-    this.closeTooltip,
-    this.startAction,
   });
 
   final String title;
@@ -587,10 +537,6 @@ class NdDialog extends StatelessWidget {
   final List<Widget> actions;
   final double width;
   final VoidCallback? onClose;
-
-  /// The close button's tooltip, translate('Close') when null.
-  final String? closeTooltip;
-  final Widget? startAction;
 
   @override
   Widget build(BuildContext context) {
@@ -628,7 +574,7 @@ class NdDialog extends StatelessWidget {
                   if (onClose != null)
                     NdIconButton(
                         icon: NdIcons.close,
-                        tooltip: closeTooltip ?? translate('Close'),
+                        tooltip: translate('Close'),
                         onPressed: onClose,
                         iconSize: 20,
                         color: c.text),
@@ -653,7 +599,6 @@ class NdDialog extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(24, 20, 24, 22),
               child: Row(
                 children: [
-                  if (startAction != null) startAction!,
                   const Spacer(),
                   for (var i = 0; i < actions.length; i++) ...[
                     if (i > 0) const SizedBox(width: 8),
@@ -678,14 +623,12 @@ class NdDisclosure extends StatelessWidget {
     required this.open,
     required this.onToggle,
     required this.child,
-    this.indent = 28,
   });
 
   final String label;
   final bool open;
   final VoidCallback onToggle;
   final Widget child;
-  final double indent;
 
   @override
   Widget build(BuildContext context) {
@@ -711,7 +654,7 @@ class NdDisclosure extends StatelessWidget {
         ),
         if (open)
           Padding(
-            padding: EdgeInsets.only(left: indent, top: 12),
+            padding: const EdgeInsets.only(left: 28, top: 12),
             child: child,
           ),
       ],
