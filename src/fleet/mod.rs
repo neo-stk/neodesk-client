@@ -23,7 +23,7 @@ pub(crate) mod place;
 pub(crate) mod process;
 pub(crate) mod quote;
 mod resources;
-pub(crate) use resources::{leave_former_server, remove_all as remove_resources, retry_removals};
+pub(crate) use resources::{leave_former_server, remove_all as remove_resources, retry_removals, revision as resources_revision};
 mod run;
 pub mod wazuh;
 #[cfg(windows)]
@@ -212,6 +212,10 @@ pub fn accept(
             "unsupported",
             json!({"code": "command_not_supported"}),
         ));
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if command == RESOURCES && crate::root_channel::service_takes_resources() {
+        return Some(entry(id, "permission_denied", resources::not_elevated(args)));
     }
     {
         let state = state();

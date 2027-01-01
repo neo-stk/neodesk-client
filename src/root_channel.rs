@@ -61,6 +61,10 @@ use crate::{
 
 /// The capability of a device whose root service takes its work itself.
 pub const CAPABILITY: &str = "root_channel_v1";
+/// The capability of a device whose root service takes the resource lists
+/// (fleet.resources). Listed while its key waits for approval too, so the
+/// server keeps the list for it instead of sending it to the app.
+pub const RESOURCES_CAPABILITY: &str = "root_resources_v1";
 /// The field of the app's sealed answer that says the service has work.
 pub const CHECK_FIELD: &str = "root_check";
 
@@ -570,7 +574,8 @@ fn takes(command: &Value) -> bool {
             command.pointer("/args/type").and_then(Value::as_str),
             Some("restart" | "update" | "install" | "file_deploy" | "wazuh_agent")
         ),
-        Some(wire::LOCK_SCREEN) => true,
+        // Each entry is checked before it is set up (fleet/resources.rs)
+        Some(crate::fleet::RESOURCES | wire::LOCK_SCREEN) => true,
         _ => false,
     }
 }
@@ -702,6 +707,7 @@ async fn ask_server(
         "service_key": service_key,
         "device_proof": proof(&device_id, &service_key, &paired.key_text, &device_key),
         "computer": computer(),
+        "fleet_revision": crate::fleet::resources_revision(&crate::fleet::Server::of(&paired.key_text)),
     });
     if !snapshots.is_empty() {
         payload["snapshots"] = json!(snapshots);
@@ -1011,12 +1017,23 @@ pub(crate) fn status_for_app(asked: bool) -> Status {
     if asked {
         ASK.notify_one();
     }
+    let names_server = paired_now().is_some();
     Status {
         ready,
-        capabilities: if ready { capabilities_of_service() } else { Vec::new() },
+        capabilities: listed_capabilities(ready, names_server && unfit().is_none()),
         note: crate::response::note(),
-        names_server: paired_now().is_some(),
+        names_server,
     }
+}
+
+/// `managed`: a server may manage this computer over the service, which then
+/// takes the resource lists, now or once its key is approved.
+fn listed_capabilities(ready: bool, managed: bool) -> Vec<String> {
+    let mut out = if ready { capabilities_of_service() } else { Vec::new() };
+    if ready || managed {
+        out.push(RESOURCES_CAPABILITY.to_owned());
+    }
+    out
 }
 
 fn capabilities_of_service() -> Vec<String> {
@@ -1083,6 +1100,12 @@ async fn talk(work: bool) {
     }
     HEARD.lock().unwrap().hear(status, Instant::now());
     crate::response::note_from_service(&listed().note);
+}
+
+/// In the app: whether the resource lists are the service's, so the app sets
+/// none up, also where it runs as root on root's own desktop.
+pub(crate) fn service_takes_resources() -> bool {
+    listed().capabilities.iter().any(|capability| capability == RESOURCES_CAPABILITY)
 }
 
 /// What the app lists for the service: empty where none takes work.
@@ -1183,6 +1206,7 @@ mod tests {
                 {"id": 3, "command": "fleet.run", "args": {"run_id": 3, "type": "restart"}, "expires_at": "2026-12-23T19:59:59.000Z"},
                 {"id": 4, "command": "files.read", "args": {"path": "/etc/passwd"}, "expires_at": "2026-12-23T20:10:00.000Z"},
                 {"id": 5, "command": "fleet.run", "args": {"run_id": 5, "type": "update"}},
+                {"id": 6, "command": "fleet.resources", "args": {"revision": "r1", "resources": []}, "expires_at": "2026-12-23T20:10:00.000Z"},
             ],
         })
     }
@@ -1220,10 +1244,23 @@ mod tests {
         // Neither the script, the expired restart, the file nor the task
         // without an end
         let ids = |list: &[Value]| list.iter().map(|c| c["id"].as_i64().unwrap()).collect::<Vec<_>>();
-        assert_eq!(ids(&work.commands), [1]);
+        assert_eq!(ids(&work.commands), [1, 6]);
         // What it doesn't know it says so for, or the task waits for ever
         assert_eq!(ids(&work.refused), [2, 4]);
         assert!(work.refused.iter().all(|r| r["status"] == "unsupported"));
+    }
+
+    /// The server keeps a resource list for a service whose key still waits,
+    /// and sends it to the app of a computer that no server manages.
+    #[test]
+    fn a_managed_computer_says_that_its_service_takes_resources() {
+        let lists = |ready, managed| {
+            let listed = listed_capabilities(ready, managed);
+            [CAPABILITY, RESOURCES_CAPABILITY].map(|capability| listed.iter().any(|c| c == capability))
+        };
+        assert_eq!(lists(false, false), [false, false]);
+        assert_eq!(lists(false, true), [false, true]);
+        assert_eq!(lists(true, true), [true, true]);
     }
 
     #[test]

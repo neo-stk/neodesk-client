@@ -12,9 +12,13 @@ its work without trusting the person's app.
 ## What goes over it
 
 - Fleet tasks that need administrator rights: every `fleet.run` whose type
-  isn't `script`. Scripts, compliance scans and resources stay with the
-  app and run as the signed-in person, once an administrator allowed the
-  server on that Mac. Until then the app answers `not_elevated`.
+  isn't `script`. Scripts and compliance scans stay with the app and run as
+  the signed-in person, once an administrator allowed the server on that Mac.
+  Until then the app answers `not_elevated`.
+- `fleet.resources` for a device that lists `root_resources_v1`: on a Mac and
+  on Linux Desktop its DNS servers and proxy. The app then neither sets them up
+  nor passes the list on. An app without the capability gets the list itself and
+  answers `not_elevated`.
 - `response.lock_screen`, and `response_state` for a device that lists a
   lasting capability (docs/device-response.md).
 
@@ -139,7 +143,8 @@ than 24 hours ahead of the server's clock is refused. The response key is made
 for this one request.
 
 The payload is `{"id", "version", "service_key", "device_proof", "computer",
-"results", "snapshots", "response_report", "app_missing", "shell"}`: the key once more;
+"results", "snapshots", "response_report", "app_missing", "shell",
+"fleet_revision"}`: the key once more;
 `device_proof`, the signature of the device's key under
 `neodesk root service key|<id>|<service_key>|<the server's public key>`;
 `computer` with `name`, `model`, `serial` and `system`; the results of earlier commands as in the telemetry of
@@ -169,6 +174,13 @@ there, the heartbeat leaves the mark to the service.
 install-time file says about terminal and file sessions while nobody is signed
 in. A service that can't open them leaves it out. The server keeps it from an
 approved service only, and it goes with the approval.
+
+`fleet_revision` is the `revision` of the last `fleet.resources` list the
+service took, as it has it on record, and empty when it has none. A service that
+takes these lists always sends it. When it is another one than the server sent
+last, the record of one side is gone, as after a reinstall that kept the
+settings. The server then sends the current list again, unless one is on its
+way, and at most once an hour for each revision.
 
 The server refuses with 401 when the envelope doesn't open, its payload
 names another id or service key, or it has no response key, and when it brings

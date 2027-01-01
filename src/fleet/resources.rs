@@ -720,16 +720,29 @@ fn restore_pending_dns(saved: &mut Saved, backend: &mut dyn Backend) -> Result<b
     Ok(true)
 }
 
+/// The answer of a process that may not set up the list `args`.
+pub(super) fn not_elevated(args: &Value) -> Value {
+    let revision = args.get("revision").cloned().unwrap_or(Value::Null);
+    json!({"revision": revision, "items": [], "code": "not_elevated"})
+}
+
+/// The revision of the list of `server` this computer has on record, empty
+/// without one, as after an uninstall that kept the settings. Doesn't wait for
+/// a list that is being set up: the server knows that one is on its way.
+pub fn revision(server: &Server) -> String {
+    revision_of(load_saved(), server)
+}
+
+fn revision_of(saved: Saved, server: &Server) -> String {
+    if server.may_be(&Server(saved.server)) { saved.revision } else { String::new() }
+}
+
 /// fleet.resources of `server` on this computer. `seq` is the list's arrival
 /// number from [`super::accept`].
 pub fn apply(seq: u64, server: &Server, args: &Value) -> (String, Value) {
     let _lock = APPLY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     if !host::is_elevated() {
-        let revision = args.get("revision").cloned().unwrap_or(Value::Null);
-        return (
-            "permission_denied".to_owned(),
-            json!({"revision": revision, "items": [], "code": "not_elevated"}),
-        );
+        return ("permission_denied".to_owned(), not_elevated(args));
     }
     let began = *UNINSTALL_BEGAN
         .lock()
@@ -1408,6 +1421,20 @@ mod tests {
         let mut last = 0;
         assert!(!superseded(&mut last, first));
         assert!(!superseded(&mut last, later));
+    }
+
+    /// The server sends the list again when this isn't the one it sent, so a
+    /// record that is gone, or another server's, counts as none.
+    #[test]
+    fn the_revision_on_record_is_of_this_server() {
+        let (here, other) = (Server::of("here"), Server::of("other"));
+        let mut saved = Saved { revision: "r1".to_owned(), server: here.0.clone(), ..Default::default() };
+        assert_eq!(revision_of(saved.clone(), &here), "r1");
+        assert_eq!(revision_of(saved.clone(), &other), "");
+        // Noted before the record named the server
+        saved.server.clear();
+        assert_eq!(revision_of(saved, &here), "r1");
+        assert_eq!(revision_of(Saved::default(), &here), "");
     }
 
     #[derive(Default)]
