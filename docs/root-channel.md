@@ -190,9 +190,15 @@ while the real app is gone, so a heartbeat clears the mark only from a device
 that no longer lists the `root_channel_v1` capability. While that capability is
 there, the heartbeat leaves the mark to the service.
 
-`shell` is `{"user": "<account or empty>", "root": <bool>}`, what the
-install-time file says about terminal and file sessions while nobody is signed
-in. A service that can't open them leaves it out. The server keeps it from an
+`shell` is `{"user": "<account or empty>", "root": <bool>, "signed_in":
+<bool>}`. The first two are what the install-time file says about terminal and
+file sessions while nobody is signed in. `signed_in` says whether anybody has a
+session at the Mac, at the screen or behind it; what the service can't tell
+counts as a session. It goes along with every request, and the service asks at
+once when it changes: after a sign-in at the screen within about ten seconds,
+after the last person left within about twenty. The server goes by it only
+before a session, and only for seven minutes. The Mac looks itself when one
+opens, as [below](#while-nobody-is-signed-in). A service that can't open them leaves it out. The server keeps it from an
 approved service only, and it goes with the approval.
 
 `fleet_revision` is the `revision` of the last `fleet.resources` list the
