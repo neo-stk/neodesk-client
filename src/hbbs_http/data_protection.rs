@@ -11,7 +11,11 @@
 //! separate process) can read it. "No policy fetched since the join" leaves the
 //! kept copy absent, and transfers behave as today.
 
-use super::{create_http_client_async_with_url, enrollment};
+use super::{
+    create_http_client_async_with_url, enrollment,
+    poll::{self, Failed, Poll},
+    sealed_rule::{self, Why},
+};
 use crate::dataprotection;
 use hbb_common::config::Config;
 use hbb_common::tokio;
@@ -19,25 +23,56 @@ use serde_json::{json, Value};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const POLL_INTERVAL: Duration = Duration::from_secs(300);
 const TIMEOUT: Duration = Duration::from_secs(15);
 
-static LAST_POLL: Mutex<Option<Instant>> = Mutex::new(None);
+lazy_static::lazy_static! {
+    static ref GATE: Mutex<Gate> = Mutex::new(Gate::default());
+}
 /// Events raised while offline, sent on the next reach of the server. No file
 /// names by default — type, action and a count only.
 static QUEUE: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 
-fn due(last: Option<Instant>) -> bool {
-    last.map_or(true, |t| t.elapsed() >= POLL_INTERVAL)
+/// When the rules are read: every five minutes, and right after joining as soon
+/// as the server takes the read, because nothing is blocked until then.
+#[derive(Default)]
+struct Gate {
+    poll: Poll,
+    /// The server, the ID and the token the poll is about.
+    enrolled: Option<String>,
 }
 
-fn poll_due() -> bool {
-    let mut last = LAST_POLL.lock().unwrap();
-    if !due(*last) {
-        return false;
+impl Gate {
+    /// Whether the rules are read now. At once when the computer has joined, or
+    /// has joined another server.
+    fn due(&mut self, enrolled: &str, now: Instant) -> bool {
+        if self.enrolled.as_deref() != Some(enrolled) {
+            *self = Self { enrolled: Some(enrolled.to_owned()), ..Default::default() };
+        }
+        self.poll.due(now)
     }
-    *last = Some(Instant::now());
-    true
+
+    /// What a read means for the next one.
+    fn read(&mut self, outcome: Result<(), Failed>, now: Instant, spread: f64) {
+        match outcome {
+            Err(Failed::NoConnection | Failed::NoKey) => self.poll.try_again(now, spread),
+            Ok(()) | Err(Failed::Refused) => self.poll.settled(),
+        }
+    }
+
+    /// The device registered: only a read that failed without a connection or a
+    /// key waits for that.
+    fn registered(&mut self, now: Instant, delay: Duration) {
+        if self.poll.retries() {
+            self.poll.registered(now, delay);
+        }
+    }
+}
+
+/// In the process that reads the rules: the ID server took a new registration
+/// of this device.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) fn registered() {
+    GATE.lock().unwrap().registered(Instant::now(), poll::random_delay());
 }
 
 fn api_base() -> String {
@@ -738,8 +773,12 @@ async fn run_tick(applies: Applies, lift_when_unenrolled: bool) {
         }
         return;
     };
-    if poll_due() {
-        fetch_and_apply(&base, &device_id, &token, applies).await;
+    let enrolled = format!("{base} {device_id} {token}");
+    let due = GATE.lock().unwrap().due(&enrolled, Instant::now());
+    if due {
+        let outcome = fetch_and_apply(&base, &device_id, &token, applies).await;
+        // The read itself can take a while
+        GATE.lock().unwrap().read(outcome, Instant::now(), poll::random());
     }
     // Send anything queued while offline, even between polls.
     flush_events(&base, &device_id, &token).await;
@@ -805,16 +844,17 @@ fn service_should_lift(withheld: bool, undecided: bool) -> bool {
     withheld && !undecided
 }
 
-async fn fetch_and_apply(base: &str, device_id: &str, token: &str, applies: Applies) {
-    let Some(text) = read_policies(base, token).await else {
-        // Unsigned, badly signed, replayed, foreign or unreachable: keep the
-        // last rules in force, never switch enforcement off on an unsigned
-        // answer.
-        return;
-    };
+async fn fetch_and_apply(base: &str, device_id: &str, token: &str, applies: Applies) -> Result<(), Failed> {
+    // Unsigned, badly signed, replayed, foreign or unreachable: keep the last
+    // rules in force, never switch enforcement off on an unsigned answer.
+    let text = read_policies(base, token).await.map_err(|why| {
+        note_unread(Some(&why.text));
+        why.failed
+    })?;
+    note_unread(None);
     let Ok(answer) = serde_json::from_str::<Value>(&text) else {
         hbb_common::log::warn!("[dataprotection] the signed answer is not JSON; keeping the last rules");
-        return;
+        return Err(Failed::Refused);
     };
     let Some(parsed) = dataprotection::parse(&answer) else {
         // Signed, but not a policy list (valid JSON, not an array): damaged.
@@ -822,7 +862,7 @@ async fn fetch_and_apply(base: &str, device_id: &str, token: &str, applies: Appl
         hbb_common::log::warn!(
             "[dataprotection] the signed answer is not a policy list; keeping the last rules"
         );
-        return;
+        return Err(Failed::Refused);
     };
     dataprotection::set_file_policies(parsed.file_policies.clone());
     // Keep the raw answer, root-owned and world-readable, for offline + restart
@@ -832,55 +872,55 @@ async fn fetch_and_apply(base: &str, device_id: &str, token: &str, applies: Appl
     }
     dataprotection::log_support(&parsed.support);
     report_support(base, device_id, token, &parsed.support, applies).await;
+    Ok(())
 }
 
 /// Reads the policies sealed and signed the same way `resource_policy` reads
 /// its rules (#1297): the answer is authenticated by the server's seal before
 /// it is acted on. Only a signed answer is taken; there is no unsigned
 /// fallback, since no released app reads these rules yet.
-async fn read_policies(base: &str, token: &str) -> Option<String> {
+async fn read_policies(base: &str, token: &str) -> Result<String, Why> {
     use super::signed_answer::{self, Kind};
     let (_, nonce_text) = signed_answer::nonce();
     let url = format!("{base}/api/nd/dlp-policies?nonce={nonce_text}");
     policy_read_outcome(
-        super::sealed_rule::read(Kind::DlpPolicies, &url, "GET", None, token, TIMEOUT).await,
+        sealed_rule::read_or_why(Kind::DlpPolicies, &url, "GET", None, token, TIMEOUT).await,
     )
 }
 
 /// What to do with a sealed DLP read. Only a signed `2xx` answer is acted on;
-/// everything else keeps the rules already in force. The four ways an answer
-/// can fail all land here as "no answer": the server doesn't seal these
-/// (`Unsealed`), a badly signed, replayed or foreign answer (the seal won't
-/// open, so the read holds), and an unreachable server. An empty list counts
-/// only on a signed answer.
-fn policy_read_outcome(read: super::sealed_rule::Read) -> Option<String> {
-    use super::sealed_rule::Read;
+/// everything else keeps the rules already in force, and says why: the server
+/// doesn't seal these or refused the read (`Unsealed`), a badly signed, replayed
+/// or foreign answer (the seal won't open, so the read holds), and an
+/// unreachable server. An empty list counts only on a signed answer.
+fn policy_read_outcome((read, why): (sealed_rule::Read, Option<Why>)) -> Result<String, Why> {
     match read {
-        Read::Opened { status, body } if (200..300).contains(&status) => {
-            *UNSEALED_REPORTED.lock().unwrap() = false;
-            Some(body)
-        }
-        Read::Opened { status, .. } => {
-            hbb_common::log::debug!("[dataprotection] policies HTTP {status}");
-            None
-        }
-        // The server doesn't seal these rules: keep the last copy, never read
-        // them unsigned, and say so once (a held bad/replayed/foreign answer is
-        // already logged by sealed_rule; an unreachable server is normal).
-        Read::Unsealed => {
-            if !std::mem::replace(&mut *UNSEALED_REPORTED.lock().unwrap(), true) {
-                hbb_common::log::warn!(
-                    "[dataprotection] the server doesn't sign the data protection rules; keeping the last copy"
-                );
-            }
-            None
-        }
-        Read::Hold | Read::Unreachable => None,
+        sealed_rule::Read::Opened { status, body } if (200..300).contains(&status) => Ok(body),
+        sealed_rule::Read::Opened { status, body } => Err(Why {
+            failed: poll::refusal(status, &body),
+            text: format!("the server answered HTTP {status}"),
+        }),
+        _ => Err(why.unwrap_or(Why {
+            failed: Failed::Refused,
+            text: "the server gave no sealed answer".to_owned(),
+        })),
     }
 }
 
-/// Reports once that the server left the rules unsigned, until a signed read.
-static UNSEALED_REPORTED: Mutex<bool> = Mutex::new(false);
+/// Says why the rules could not be read, once per reason until they are read
+/// again. Without the rules nothing new applies: the last ones stay, and right
+/// after joining there are none yet.
+fn note_unread(why: Option<&str>) {
+    static SAID: Mutex<Option<String>> = Mutex::new(None);
+    let mut said = SAID.lock().unwrap();
+    if said.as_deref() == why {
+        return;
+    }
+    if let Some(why) = why {
+        hbb_common::log::warn!("[dataprotection] the rules could not be read: {why}; what was there stays");
+    }
+    *said = why.map(str::to_owned);
+}
 
 /// The report last accepted by the server, as (server + token identity, body),
 /// so it is sent when it changes and again on a new join or server change (when
@@ -1186,11 +1226,53 @@ mod tests {
         assert!(!service_should_lift(false, true));
     }
 
+    fn at(base: Instant, secs: u64) -> Instant {
+        base + Duration::from_secs(secs)
+    }
+
     #[test]
     fn the_policies_are_read_at_start_and_every_five_minutes() {
-        assert!(due(None));
-        assert!(!due(Some(Instant::now())));
-        assert!(due(Instant::now().checked_sub(POLL_INTERVAL)));
+        let t0 = Instant::now();
+        let mut gate = Gate::default();
+        assert!(gate.due("server", t0));
+        gate.read(Ok(()), t0, 0.0);
+        // Another registration doesn't matter then
+        gate.registered(at(t0, 30), Duration::ZERO);
+        assert!(!gate.due("server", at(t0, 299)));
+        assert!(gate.due("server", at(t0, 300)));
+        // Nor after a refusal, which the next seconds don't change
+        gate.read(Err(Failed::Refused), at(t0, 300), 0.0);
+        gate.registered(at(t0, 301), Duration::ZERO);
+        assert!(!gate.due("server", at(t0, 599)));
+        assert!(gate.due("server", at(t0, 600)));
+        // Another server has other rules
+        gate.read(Ok(()), at(t0, 600), 0.0);
+        assert!(gate.due("another", at(t0, 603)));
+    }
+
+    /// The first read after joining can be faster than the registration of the
+    /// device's key, and the network can come late (#662).
+    #[test]
+    fn a_read_before_the_key_or_the_network_is_there_is_repeated_soon() {
+        let t0 = Instant::now();
+        for why in [Failed::NoKey, Failed::NoConnection] {
+            let mut gate = Gate::default();
+            assert!(gate.due("server", t0));
+            let mut now = 0;
+            for wait in [10, 20, 40, 80, 160, 300, 300] {
+                gate.read(Err(why), at(t0, now), 0.0);
+                assert!(!gate.due("server", at(t0, now + wait - 1)), "{why:?} {wait}");
+                now += wait;
+                assert!(gate.due("server", at(t0, now)), "{why:?} {wait}");
+            }
+            // The registration it waits for brings the next one
+            gate.read(Err(why), at(t0, now), 0.0);
+            gate.registered(at(t0, now + 1), Duration::from_secs(2));
+            assert!(!gate.due("server", at(t0, now + 2)));
+            assert!(gate.due("server", at(t0, now + 3)), "{why:?}");
+            gate.read(Ok(()), at(t0, now + 3), 0.0);
+            assert!(!gate.due("server", at(t0, now + 302)));
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1311,20 +1393,30 @@ mod tests {
     #[test]
     fn only_a_signed_answer_is_acted_on() {
         use super::super::sealed_rule::Read;
-        let opened = |status, body: &str| Read::Opened { status, body: body.to_owned() };
+        let opened = |status, body: &str| (Read::Opened { status, body: body.to_owned() }, None);
+        let failed = |read, failed, text: &str| {
+            let why = Why { failed, text: text.to_owned() };
+            policy_read_outcome((read, Some(why))).unwrap_err()
+        };
         // A signed 2xx answer is acted on, an empty list included.
-        assert_eq!(policy_read_outcome(opened(200, "[{\"policy_type\":\"file_transfer\"}]")).as_deref(),
-            Some("[{\"policy_type\":\"file_transfer\"}]"));
-        assert_eq!(policy_read_outcome(opened(200, "[]")).as_deref(), Some("[]"));
+        for list in ["[{\"policy_type\":\"file_transfer\"}]", "[]"] {
+            assert_eq!(policy_read_outcome(opened(200, list)).unwrap(), list);
+        }
         // A signed non-2xx answer (e.g. the device was removed) keeps the rules.
-        assert_eq!(policy_read_outcome(opened(403, "")), None);
-        // unsigned (the server doesn't seal these) -> keep.
-        assert_eq!(policy_read_outcome(Read::Unsealed), None);
-        // badly signed, replayed or foreign: the seal won't open, so the read
-        // holds -> keep.
-        assert_eq!(policy_read_outcome(Read::Hold), None);
-        // an unreachable server -> keep.
-        assert_eq!(policy_read_outcome(Read::Unreachable), None);
+        for (status, why) in [(403, Failed::Refused), (503, Failed::NoConnection)] {
+            assert_eq!(policy_read_outcome(opened(status, "")).unwrap_err().failed, why);
+        }
+        // Unsigned (the server doesn't seal these), badly signed, replayed or
+        // foreign (the seal won't open, so the read holds), refused, or an
+        // unreachable server -> keep, and the reason is the one of the read.
+        for (read, why, text) in [
+            (Read::Unsealed, Failed::Refused, "the server doesn't seal them"),
+            (Read::Unsealed, Failed::NoKey, "the server has no key for this device yet"),
+            (Read::Hold, Failed::Refused, "the server refused the sealed request"),
+            (Read::Unreachable, Failed::NoConnection, "the server can't be reached"),
+        ] {
+            assert_eq!(failed(read, why, text), Why { failed: why, text: text.to_owned() });
+        }
     }
 
     /// The kept copy: a good one loads (an empty list is a real "no rules"); a

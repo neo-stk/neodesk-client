@@ -27,7 +27,7 @@ use hbb_common::{
 };
 use serde_json::{json, Value};
 
-use super::{neodesk, sealed_calls::NoKey, signed_answer::Kind};
+use super::{neodesk, poll, sealed_calls::NoKey, signed_answer::Kind};
 use crate::telemetry_hybrid::{Call, Channel};
 
 lazy_static::lazy_static! {
@@ -54,6 +54,19 @@ pub enum Read {
     /// (no mark and no first-read hint), or a first sealed read was refused
     /// and the app falls back once so a forged hint can't cut it off.
     Unsealed,
+}
+
+/// Why a read opened no answer: when to ask again, and the words for the log.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Why {
+    pub failed: poll::Failed,
+    pub text: String,
+}
+
+impl Why {
+    fn new(failed: poll::Failed, text: impl ToString) -> Self {
+        Self { failed, text: text.to_string() }
+    }
 }
 
 /// Whether a telemetry-key fetch reached the server. A key or a 404 is an
@@ -99,13 +112,26 @@ pub async fn read(
     token: &str,
     limit: Duration,
 ) -> Read {
+    read_or_why(kind, url, method, body, token, limit).await.0
+}
+
+/// [`read`], and why it opened no answer, None when it did.
+pub(crate) async fn read_or_why(
+    kind: Kind,
+    url: &str,
+    method: &str,
+    body: Option<String>,
+    token: &str,
+    limit: Duration,
+) -> (Read, Option<Why>) {
     match tokio::time::timeout(limit, read_inner(kind, url, method, body, token, limit)).await {
-        Ok(read) => read,
+        Ok((read, why)) => (read, why),
         Err(_) => {
             // No answer within the caller's limit: an unreachable server, as
             // today — not a hold.
             log::debug!("the sealed {} read did not finish in time", kind.label());
-            Read::Unreachable
+            let why = Why::new(poll::Failed::NoConnection, "the server didn't answer in time");
+            (Read::Unreachable, Some(why))
         }
     }
 }
@@ -117,7 +143,7 @@ async fn read_inner(
     body: Option<String>,
     token: &str,
     limit: Duration,
-) -> Read {
+) -> (Read, Option<Why>) {
     let mark = neodesk::server_seals_rule_reads();
     let key_result = neodesk::telemetry_server_key().await;
     // Whether the key fetch reached the server. It did when it answered at all:
@@ -129,30 +155,36 @@ async fn read_inner(
     let key = key_result.ok().flatten();
     let can_seal = key.as_ref().map_or(false, |k| k.hybrid.is_some());
     let hint = key.as_ref().map_or(false, |k| k.seals_rule_reads_hint);
+    let out_of_reach = || Some(Why::new(poll::Failed::NoConnection, "the server can't be reached"));
     match decide(mark, can_seal, hint) {
-        Decision::Unsealed => Read::Unsealed,
-        Decision::Hold if !reached => Read::Unreachable,
+        Decision::Unsealed if !reached => (Read::Unsealed, out_of_reach()),
+        Decision::Unsealed => {
+            let why = Why::new(poll::Failed::Refused, "the server doesn't seal them");
+            (Read::Unsealed, Some(why))
+        }
+        Decision::Hold if !reached => (Read::Unreachable, out_of_reach()),
         Decision::Hold => {
             // Reached but there's no key to seal with: keep the last rules.
-            hold(kind, "no accepted server key to seal the rule read with");
-            Read::Hold
+            let why = "no accepted server key to seal the rule read with";
+            hold(kind, why);
+            (Read::Hold, Some(Why::new(poll::Failed::Refused, why)))
         }
         Decision::Seal => {
             match send(url, method, body, token, &key.expect("a key to seal with"), limit).await {
                 Ok((status, body)) => {
                     cleared(kind);
-                    Read::Opened { status, body }
+                    (Read::Opened { status, body }, None)
                 }
                 // No answer from the server: as today, whatever the mark says.
                 Err(SendFail::Unreachable(err)) => {
                     log::debug!("the sealed {} read got no answer: {err}", kind.label());
-                    Read::Unreachable
+                    (Read::Unreachable, out_of_reach())
                 }
-                Err(SendFail::Reached(err)) if mark => {
+                Err(SendFail::Reached(failed, err)) if mark => {
                     hold(kind, &format!("the server wouldn't seal the rule read ({err})"));
-                    Read::Hold
+                    (Read::Hold, Some(Why::new(failed, err)))
                 }
-                Err(SendFail::Reached(err)) => {
+                Err(SendFail::Reached(failed, err)) => {
                     // No mark: a refused first sealed read falls back to signed
                     // over https once, so a stripped-in or forged hint can't
                     // cut the computer off from its rules.
@@ -160,7 +192,7 @@ async fn read_inner(
                         "the first sealed {} read was refused, reading it signed over https once: {err}",
                         kind.label()
                     );
-                    Read::Unsealed
+                    (Read::Unsealed, Some(Why::new(failed, err)))
                 }
             }
         }
@@ -198,8 +230,9 @@ fn decide(mark: bool, can_seal: bool, hint: bool) -> Decision {
 /// behaves as today (its fifteen-minute window).
 enum SendFail {
     /// Reached: it answered, but not with a sealed answer (a refused number it
-    /// would keep refusing, an unsealed answer, another 4xx).
-    Reached(hbb_common::anyhow::Error),
+    /// would keep refusing, an unsealed answer, another 4xx), and whether that
+    /// soon passes.
+    Reached(poll::Failed, hbb_common::anyhow::Error),
     /// No answer: a connection or DNS failure, a timeout, a redirect, a 5xx.
     Unreachable(hbb_common::anyhow::Error),
 }
@@ -209,6 +242,9 @@ enum SendError {
     /// The server refused the number (401 secure_envelope_rejected): it did
     /// not run the request, so a fresh number is safe.
     NumberRefused,
+    /// The server has no key for this device yet, so a fresh number is refused
+    /// as well.
+    NoDeviceKey,
     /// The server renewed the key the request was sealed to: it could not open
     /// the request, so the key is fetched anew and the request sent once more.
     KeyGone,
@@ -231,10 +267,18 @@ async fn send(
     limit: Duration,
 ) -> Result<(u16, String), SendFail> {
     let settle = |err: SendError| match err {
-        SendError::Reached(err) => SendFail::Reached(err),
+        SendError::Reached(err) => SendFail::Reached(poll::Failed::Refused, err),
         SendError::Unreachable(err) => SendFail::Unreachable(err),
-        SendError::NumberRefused => SendFail::Reached(anyhow!("the server refused the number")),
-        SendError::KeyGone => SendFail::Reached(anyhow!("the server's telemetry key is gone")),
+        // Servers up to 4.3.7 say the same without a key for the device
+        SendError::NumberRefused => {
+            SendFail::Reached(poll::Failed::Refused, anyhow!("the server refused the sealed request"))
+        }
+        SendError::NoDeviceKey => {
+            SendFail::Reached(poll::Failed::NoKey, anyhow!("the server has no key for this device yet"))
+        }
+        SendError::KeyGone => {
+            SendFail::Reached(poll::Failed::Refused, anyhow!("the server's telemetry key is gone"))
+        }
     };
     match send_once(url, method, body.clone(), token, key, limit).await {
         Ok(answer) => Ok(answer),
@@ -298,6 +342,7 @@ async fn send_once(
     match classify(status, &text) {
         StatusVerdict::Ok => open(&text, &reply).map_err(SendError::Reached),
         StatusVerdict::NumberRefused => Err(SendError::NumberRefused),
+        StatusVerdict::NoDeviceKey => Err(SendError::NoDeviceKey),
         StatusVerdict::Unreachable => Err(SendError::Unreachable(anyhow!("HTTP {status}"))),
         StatusVerdict::Reached => Err(SendError::Reached(anyhow!("HTTP {status}"))),
     }
@@ -318,13 +363,18 @@ enum Sent {
 enum StatusVerdict {
     Ok,
     NumberRefused,
+    NoDeviceKey,
     Unreachable,
     Reached,
 }
 
 fn classify(status: u16, body: &str) -> StatusVerdict {
     if status == 401 && is_envelope_rejected(body) {
-        StatusVerdict::NumberRefused
+        if poll::says_no_key(body) {
+            StatusVerdict::NoDeviceKey
+        } else {
+            StatusVerdict::NumberRefused
+        }
     } else if (200..300).contains(&status) {
         StatusVerdict::Ok
     } else if (500..600).contains(&status) {
@@ -458,6 +508,11 @@ mod tests {
         assert_eq!(
             classify(401, r#"{"error":"secure_envelope_rejected"}"#),
             StatusVerdict::NumberRefused
+        );
+        // Without a key for the device a fresh number is refused as well
+        assert_eq!(
+            classify(401, r#"{"error":"secure_envelope_rejected","code":"no_device_key"}"#),
+            StatusVerdict::NoDeviceKey
         );
         for down in [500, 502, 503, 504] {
             assert_eq!(classify(down, ""), StatusVerdict::Unreachable, "{down}");

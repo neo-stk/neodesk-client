@@ -68,7 +68,11 @@ use hbb_common::tokio;
 use hbb_common::{config::Config, lazy_static, log};
 use serde_json::{json, Value};
 
-use super::{create_http_client_async_with_url, enrollment, signed_answer};
+use super::{
+    create_http_client_async_with_url, enrollment,
+    poll::{self, random, random_delay, Failed, Poll},
+    signed_answer,
+};
 use crate::attestation::{self, ChipKey};
 
 lazy_static::lazy_static! {
@@ -82,36 +86,12 @@ static RECHECK_WANTED: AtomicBool = AtomicBool::new(false);
 /// Prove at the service's start, then once a day; a "Check now" brings the
 /// next proof forward to the next poll.
 const PROVE_INTERVAL: Duration = Duration::from_secs(24 * 3600);
-/// The attestation poll, inside the shared loop that ticks far more often.
-const POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const BACKOFF_START: Duration = Duration::from_secs(5 * 60);
 const BACKOFF_MAX: Duration = Duration::from_secs(60 * 60);
-/// The same for a server that can't be reached or has no key for the device
-/// yet.
-const RETRY_START: Duration = Duration::from_secs(10);
-const RETRY_MAX: Duration = BACKOFF_START;
-/// The code of the server's refusal while it has no key for the device: an app
-/// that has just joined can be faster than its own registration. An older
-/// server sends none, which counts as any other refusal.
-const NO_KEY_CODE: &str = "no_device_key";
 const TIMEOUT: Duration = Duration::from_secs(15);
-/// Within what time the poll after a new registration runs, and its least
-/// distance to the one before.
-const SOON: Duration = Duration::from_secs(20);
-/// How often that poll is repeated while the server gives no answer: its API
+/// How often the poll after a new registration is repeated while the server gives no answer: its API
 /// can take longer to be back than its ID server.
 const SOON_TRIES: u32 = 5;
-
-/// Why there is no proof.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Failed {
-    /// The server can't be reached.
-    NoConnection,
-    /// The server has no key for this device yet.
-    NoKey,
-    /// The server refused for another reason, or the chip can't be used.
-    Refused,
-}
 
 /// The gate that times the poll, the daily proof and the backoff. All its
 /// decisions take `now`, so the tests can drive a fake clock.
@@ -120,53 +100,29 @@ struct Gate {
     /// When the service last finished a cycle (a proof or a no-chip report);
     /// None until the first in this process. Only a finished cycle sets it.
     last_cycle: Option<Instant>,
-    /// When the attestation poll last ran — the five-minute gate.
-    last_poll: Option<Instant>,
+    /// When the attestation poll runs (poll.rs).
+    poll: Poll,
     /// Don't poll again before this, after a failure.
     backoff_until: Option<Instant>,
     /// The current wait after a failure; grows to BACKOFF_MAX.
     backoff: Duration,
-    /// The wait after the last failure that is tried again soon; zero when the
-    /// last try was none.
-    retry: Duration,
     /// The server could not be reached: it is asked before the chip is.
     unreachable: bool,
-    /// When the next poll runs that doesn't wait for POLL_INTERVAL.
-    soon: Option<Instant>,
-    /// How often that one may be repeated.
+    /// How often the one after a registration may be repeated.
     soon_tries: u32,
     /// The server, ID and key all of this is about.
     device: Option<String>,
 }
 
 impl Gate {
-    /// Whether the attestation poll runs now: not inside a backoff, and every
-    /// POLL_INTERVAL, or earlier after a new registration. Records the poll
-    /// time when it says yes.
+    /// Whether the attestation poll runs now: not inside a backoff.
     fn poll_due(&mut self, now: Instant) -> bool {
-        if self.backoff_until.map_or(false, |t| now < t) {
-            return false;
-        }
-        let soon = self.soon.map_or(false, |t| now >= t);
-        let waits = |t| now.saturating_duration_since(t) < POLL_INTERVAL;
-        if !soon && self.last_poll.map_or(false, waits) {
-            return false;
-        }
-        self.last_poll = Some(now);
-        self.soon = None;
-        true
+        !self.backoff_until.map_or(false, |t| now < t) && self.poll.due(now)
     }
 
-    /// The device registered anew: the next poll runs after `delay`, which is
-    /// at most SOON, but not right after the last one. A try that failed
-    /// without a connection or a key waited for just this.
+    /// The device registered anew.
     fn registered(&mut self, now: Instant, delay: Duration) {
-        let earliest = match self.last_poll {
-            Some(t) if self.retry.is_zero() => t + SOON,
-            _ => now,
-        };
-        let at = (now + delay).max(earliest);
-        self.soon = Some(self.soon.map_or(at, |t| t.min(at)));
+        self.poll.registered(now, delay);
         self.soon_tries = SOON_TRIES;
     }
 
@@ -177,7 +133,7 @@ impl Gate {
             self.soon_tries = 0;
         } else if self.soon_tries > 0 {
             self.soon_tries -= 1;
-            self.soon = Some(now + SOON);
+            self.poll.soon = Some(now + poll::SOON);
         }
     }
 
@@ -188,8 +144,11 @@ impl Gate {
         }
         if self.device.is_some() {
             *self = Self {
-                last_poll: Some(now),
-                soon: Some(now + delay),
+                poll: Poll {
+                    last: Some(now),
+                    soon: Some(now + delay),
+                    ..Default::default()
+                },
                 ..Default::default()
             };
         }
@@ -212,26 +171,17 @@ impl Gate {
     }
 
     fn end_retries(&mut self) {
-        self.retry = Duration::ZERO;
+        self.poll.settled();
         self.unreachable = false;
     }
 
-    /// A failure: when to try again. `spread`, from 0 to 1, shortens a short
-    /// wait by up to a fifth, so that the devices of a server that was gone
-    /// don't all come back in the same second.
+    /// A failure: when to try again. `spread` as in [`Poll::try_again`].
     fn failed(&mut self, now: Instant, why: Failed, spread: f64) {
         if why == Failed::Refused {
             return self.fail(now);
         }
-        self.retry = if self.retry.is_zero() {
-            RETRY_START
-        } else {
-            (self.retry * 2).min(RETRY_MAX)
-        };
         self.unreachable = why == Failed::NoConnection;
-        let at = now + self.retry.mul_f64(1.0 - spread / 5.0);
-        // A registration that came during the try still counts
-        self.soon = Some(self.soon.map_or(at, |t| t.min(at)));
+        self.poll.try_again(now, spread);
     }
 
     /// A refusal, or a chip that can't be used (or "can't say"): wait longer
@@ -306,31 +256,22 @@ pub(crate) fn note_heartbeat_answer(fields: &HashMap<String, Value>) {
 
 /// In the service: brings the next poll forward.
 pub(crate) fn poll_soon() {
-    let mut gate = GATE.lock().unwrap();
-    gate.registered(Instant::now(), random_delay());
+    GATE.lock().unwrap().registered(Instant::now(), random_delay());
+    super::data_protection::registered();
 }
 
 /// For tests: whether the service heard of a new registration.
 #[cfg(test)]
 pub(crate) fn polls_soon() -> bool {
-    GATE.lock().unwrap().soon.is_some()
+    GATE.lock().unwrap().poll.soon.is_some()
 }
 
 /// For tests: no registration waits, neither here nor in the service.
 #[cfg(test)]
 pub(crate) fn forget_registration() {
-    GATE.lock().unwrap().soon = None;
+    GATE.lock().unwrap().poll.soon = None;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     REGISTERED.store(false, Ordering::Relaxed);
-}
-
-fn random_delay() -> Duration {
-    SOON.mul_f64(random())
-}
-
-/// From 0 to 1.
-fn random() -> f64 {
-    hbb_common::rand::random()
 }
 
 /// In the session host: whether a new registration waits to be passed on.
@@ -684,22 +625,9 @@ async fn send(
     if resp.status().is_success() {
         return Ok(resp);
     }
-    let why = refusal(status, &resp.text().await.unwrap_or_default());
+    let why = poll::refusal(status, &resp.text().await.unwrap_or_default());
     log::debug!("attestation HTTP {status}: {why:?}");
     Err(why)
-}
-
-/// What an answer that is no 2xx means. 502, 503 and 504 come from a proxy
-/// whose server is away, or from a server that is still starting.
-fn refusal(status: u16, body: &str) -> Failed {
-    let code = serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|body| body.get("code")?.as_str().map(str::to_owned));
-    match status {
-        502..=504 => Failed::NoConnection,
-        400 if code.as_deref() == Some(NO_KEY_CODE) => Failed::NoKey,
-        _ => Failed::Refused,
-    }
 }
 
 /// A client that insists on TLS for an https server, as the policy reads do.
@@ -717,6 +645,7 @@ async fn http_client(url: &str) -> Option<reqwest::Client> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hbbs_http::poll::{refusal, RETRY_MAX, RETRY_START, SOON};
     #[cfg(windows)]
     use hbb_common::tokio;
 
@@ -905,7 +834,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn time_passes() {
         let mut gate = GATE.lock().unwrap();
-        gate.soon = gate.soon.map(|_| Instant::now());
+        gate.poll.soon = gate.poll.soon.map(|_| Instant::now());
     }
 
     /// The first proof after joining can be faster than the registration of
@@ -926,7 +855,7 @@ mod tests {
         {
             let gate = GATE.lock().unwrap();
             assert!(gate.backoff_until.is_none());
-            let wait = gate.soon.unwrap().saturating_duration_since(Instant::now());
+            let wait = gate.poll.soon.unwrap().saturating_duration_since(Instant::now());
             assert!(wait <= RETRY_START && wait >= RETRY_START / 2, "{wait:?}");
         }
         service_turn(not_asked).await;
@@ -936,7 +865,7 @@ mod tests {
         time_passes();
         service_turn(a_chip).await;
         assert_eq!(server.requests(), [REPORT, CHALLENGE, ANSWER]);
-        assert!(GATE.lock().unwrap().retry.is_zero());
+        assert!(GATE.lock().unwrap().poll.retry.is_zero());
 
         *GATE.lock().unwrap() = Gate::default();
         *server.refusal.lock().unwrap() = Some(r#"{"error":"no key"}"#);
@@ -965,7 +894,7 @@ mod tests {
         service_turn(a_chip).await;
         assert_eq!(server.requests(), [REPORT]);
         for wait in [RETRY_START, RETRY_START * 2] {
-            assert_eq!(GATE.lock().unwrap().retry, wait);
+            assert_eq!(GATE.lock().unwrap().poll.retry, wait);
             time_passes();
             service_turn(not_asked).await;
             assert_eq!(server.requests(), [CHECK]);
@@ -1045,7 +974,7 @@ mod tests {
             true
         ));
         enrollment::store_token("device-token", "123456789", &server.api);
-        let next_poll = || GATE.lock().unwrap().last_poll = None;
+        let next_poll = || GATE.lock().unwrap().poll.last = None;
         GATE.lock().unwrap().mark_cycle(Instant::now());
 
         service_turn(not_asked).await;
@@ -1143,7 +1072,7 @@ mod tests {
                 g.failed(at(t0, now + 300), why, spread);
                 g.mark_cycle(at(t0, now + 300));
                 g.failed(at(t0, now + 300), why, 0.0);
-                assert_eq!(g.retry, RETRY_START);
+                assert_eq!(g.poll.retry, RETRY_START);
             }
         }
         // Not all devices of a server take the same wait
@@ -1160,10 +1089,10 @@ mod tests {
             assert!(g.poll_due(t0));
             for _ in 0..6 {
                 g.failed(t0, why, 0.0);
-                g.soon = None;
+                g.poll.soon = None;
             }
             g.failed(t0, why, 0.0);
-            assert_eq!(g.retry, RETRY_MAX);
+            assert_eq!(g.poll.retry, RETRY_MAX);
             // Also right after the last try
             g.registered(at(t0, 1), Duration::from_secs(7));
             assert!(!g.poll_due(at(t0, 7)));
@@ -1179,15 +1108,17 @@ mod tests {
     #[test]
     fn the_server_says_with_a_code_that_it_has_no_key() {
         let no_key = r#"{"error":"device has no registered identity key","code":"no_device_key"}"#;
+        // The chip's routes say it with 400, a refused envelope with 401
         assert_eq!(refusal(400, no_key), Failed::NoKey);
+        assert_eq!(refusal(401, no_key), Failed::NoKey);
         // An older server, and every other refusal
         for (status, body) in [
             (400, r#"{"error":"device has no registered identity key"}"#),
             (400, r#"{"error":"invalid JSON","code":"another"}"#),
             (400, r#"{"code":7}"#),
             (400, "no_device_key"),
-            (401, no_key),
-            (403, ""),
+            (401, r#"{"error":"secure_envelope_rejected"}"#),
+            (403, no_key),
             (404, "{}"),
             (500, r#"{"error":"Internal server error"}"#),
         ] {
@@ -1288,7 +1219,7 @@ mod tests {
         assert_eq!(server.requests(), [REPORT]);
         let registers = || {
             poll_soon();
-            GATE.lock().unwrap().soon = Some(Instant::now());
+            GATE.lock().unwrap().poll.soon = Some(Instant::now());
         };
 
         for _ in 0..5 {
