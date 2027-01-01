@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_hbb/common.dart' show translateForTest;
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -53,6 +54,20 @@ class _SentRead {
 }
 
 void main() {
+  test('a job names the files a policy kept back, in the person\'s language',
+      () {
+    const blocked =
+        "This file is blocked by your organization's data protection policy.";
+    translateForTest = (text) => text == blocked ? 'Gesperrt.' : text;
+    addTearDown(() => translateForTest = null);
+    final job = JobProgress()..err = blocked;
+    expect(job.errorReasons, 'Gesperrt.');
+    job.err = 'a.exe, b.exe, c\na.exe: $blocked\nb.exe: $blocked\nc: in use';
+    expect(job.errorText,
+        'a.exe, b.exe, c\na.exe: Gesperrt.\nb.exe: Gesperrt.\nc: in use');
+    expect(job.errorReasons, 'a.exe, b.exe: Gesperrt.\nc: in use');
+  });
+
   test('Windows drives remain visible in every sort order', () {
     for (final sort in SortBy.values) {
       for (final ascending in [true, false]) {

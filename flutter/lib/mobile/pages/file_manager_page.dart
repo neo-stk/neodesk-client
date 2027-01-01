@@ -618,7 +618,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
           return BottomSheetBody(
             leading: Icon(NdIcons.error),
             title: "${translate("Error")}!",
-            text: activeJob.err,
+            text: activeJob.errorText,
             onCanceled: () => jobTable.clear(),
           );
         case JobState.none:

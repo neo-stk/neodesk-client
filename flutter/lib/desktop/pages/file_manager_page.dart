@@ -274,13 +274,25 @@ class _FileManagerPageState extends State<FileManagerPage>
                                 waitDuration: Duration(milliseconds: 500),
                                 message: item.state == JobState.error &&
                                         item.err.isNotEmpty
-                                    ? '$status\n${item.err}'
+                                    ? '$status\n${item.errorText}'
                                     : status,
-                                child: Text(status,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: MyTheme.darkGray,
-                                    )).marginOnly(top: 6),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(status,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: MyTheme.darkGray,
+                                        )),
+                                    if (item.state == JobState.error &&
+                                        item.err.isNotEmpty)
+                                      Text(item.errorReasons,
+                                              maxLines: 4,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(fontSize: 12))
+                                          .marginOnly(top: 4),
+                                  ],
+                                ).marginOnly(top: 6),
                               ),
                               Offstage(
                                 offstage: item.type != JobType.transfer ||
@@ -328,7 +340,7 @@ class _FileManagerPageState extends State<FileManagerPage>
                                 ).paddingSymmetric(vertical: 8),
                               ),
                             ],
-                          ),
+                          ).paddingSymmetric(vertical: 10),
                         ),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.end,

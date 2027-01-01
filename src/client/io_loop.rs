@@ -728,6 +728,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                             ) =>
                                         {
                                             dlp_blocked += 1;
+                                            self.skipped_files.keep_back(id, &f.name);
                                             tally.add(hit, &judged);
                                         }
                                         Some(hit) => {
@@ -750,6 +751,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     dlp_allowed.len() + dlp_blocked,
                                     dlp_blocked,
                                 ) {
+                                    self.skipped_files.forget(id);
                                     self.handle_job_status(
                                         id,
                                         -1,
@@ -1966,11 +1968,13 @@ impl<T: InvokeUiSession> Remote<T> {
                                     fs::DataSource::FilePath(p) => Some(get_string(p)),
                                     _ => None,
                                 });
+                            let mut all_kept_back = false;
                             if let Some(local_base) = dlp_local_base {
                                 // Read the kept rules first, as the upload does, so a
                                 // just-started session process doesn't judge with none.
                                 crate::hbbs_http::data_protection::load_kept();
                                 self.dlp_blocked_write.retain(|(jid, _)| *jid != fd.id);
+                                self.skipped_files.forget(fd.id);
                                 let mut tally =
                                     crate::hbbs_http::data_protection::Tally::default();
                                 for (i, e) in entries.iter().enumerate() {
@@ -1988,12 +1992,17 @@ impl<T: InvokeUiSession> Remote<T> {
                                             ) =>
                                         {
                                             self.dlp_blocked_write.insert((fd.id, i as i32));
+                                            self.skipped_files.keep_back(fd.id, &e.name);
                                             tally.add(hit, &judged);
                                         }
                                         Some(hit) => tally.add(hit, &judged),
                                         None => {}
                                     }
                                 }
+                                all_kept_back = crate::dataprotection::blocks_the_whole_job(
+                                    entries.len(),
+                                    self.dlp_blocked_write.iter().filter(|(jid, _)| *jid == fd.id).count(),
+                                );
                                 // One event for the whole download (#1464).
                                 tally.report("incoming");
                                 if !tally.is_empty() {
@@ -2006,7 +2015,10 @@ impl<T: InvokeUiSession> Remote<T> {
                             let mut set_files_err = None;
                             if let Some(job) = fs::get_job(fd.id, &mut self.write_jobs) {
                                 log::info!("job set_files: {:?}", entries);
-                                if !self.resumes.accepts(fd.id, &entries) {
+                                if all_kept_back {
+                                    // Nothing is left to receive, as with an upload
+                                    set_files_err = Some(crate::dataprotection::BLOCKED_MESSAGE.to_owned());
+                                } else if !self.resumes.accepts(fd.id, &entries) {
                                     set_files_err = Some(transfer_resume::changed_folder());
                                 } else if let Err(err) = job.set_files(entries) {
                                     set_files_err = Some(err.to_string());
