@@ -28,7 +28,7 @@
 //! server the build fixes is allowed: the person allows each session, or sets
 //! a password of their own.
 
-use crate::server_rights_audit::{reported, set_in, By, Way};
+use crate::server_rights_audit::{reported, set_in, withdrawn, By, Way};
 use hbb_common::{
     config::{
         self,
@@ -542,9 +542,10 @@ pub fn allow_installed(key: &str) {
 /// where the settings are kept (the root service over its channel, or the
 /// file when nothing runs), never in the command's own process, so it writes
 /// the service's settings and no running copy writes the old word back over it
-/// (ipc/command.rs).
+/// (ipc/command.rs). `--leave-server` removes Desktop's install-time file once
+/// this is taken, so the server loses what that file gave it too.
 pub fn withdraw() {
-    withdraw_by(Way::CommandLine);
+    withdrawn(|| Config::set_option(OPTION.to_owned(), OPEN.to_owned()));
 }
 
 /// [`withdraw`], also for an install.
