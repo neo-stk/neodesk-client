@@ -468,6 +468,54 @@ fn app_is_there() -> Option<bool> {
     None
 }
 
+/// How often the service looks for a session that isn't at the screen: that
+/// asks other programs.
+const LOOK_ELSEWHERE: Duration = Duration::from_secs(10);
+
+/// Whether anybody has a session at this Mac, for the server: it offers the
+/// files of a signed-out Mac by it. The Mac looks again itself before it opens
+/// them (signed_out.rs).
+#[derive(Default)]
+struct SignInWatch {
+    signed_in: Option<bool>,
+    looked_elsewhere: Option<Instant>,
+    /// What the server has taken
+    told: Option<bool>,
+}
+
+impl SignInWatch {
+    /// `at_screen`: None on a system that doesn't say.
+    fn look(&mut self, at_screen: Option<bool>, elsewhere: impl FnOnce() -> bool, now: Instant) {
+        match at_screen {
+            None => {}
+            Some(true) => (self.signed_in, self.looked_elsewhere) = (Some(true), None),
+            Some(false) => {
+                if self.looked_elsewhere.map_or(true, |at| now.duration_since(at) >= LOOK_ELSEWHERE) {
+                    (self.signed_in, self.looked_elsewhere) = (Some(elsewhere()), Some(now));
+                }
+            }
+        }
+    }
+
+    fn is_news(&self) -> bool {
+        self.signed_in.is_some() && self.signed_in != self.told
+    }
+}
+
+fn somebody_at_screen() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    return Some(crate::platform::macos::somebody_is_signed_in());
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+fn anybody_has_a_session() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::platform::macos::anybody_has_a_session();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
 /// The service's own signing key. The device's key is in the app's memory
 /// too, which belongs to the person.
 struct ServiceKey {
@@ -671,6 +719,7 @@ async fn ask_server(
     results: &[Value],
     snapshots: &[Value],
     app_missing: Option<bool>,
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] signed_in: Option<bool>,
 ) -> ResultType<Work> {
     let nonce = randombytes(32);
     let url = format!("{}/api/telemetry/key?nonce={}", paired.api, URL_SAFE_NO_PAD.encode(&nonce));
@@ -721,7 +770,7 @@ async fn ask_server(
     #[cfg(target_os = "macos")]
     {
         let (user, root) = crate::signed_out::own_word();
-        payload["shell"] = json!({"user": user, "root": root});
+        payload["shell"] = json!({"user": user, "root": root, "signed_in": signed_in.unwrap_or(true)});
     }
     let (mut envelope, reply) = seal(&payload, &server_key, &device_id, key, next_sequence()?)
         .map_err(|err| hbb_common::anyhow::anyhow!(err))?;
@@ -921,6 +970,7 @@ async fn service_loop(paired: Paired, key: ServiceKey) {
     // What only root can read of the computer goes along every hour
     let mut inventory: Option<Instant> = None;
     let mut app = AppWatch::default();
+    let mut sign_ins = SignInWatch::default();
     loop {
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(3)) => {}
@@ -933,8 +983,9 @@ async fn service_loop(paired: Paired, key: ServiceKey) {
         keep(&mut waiting, crate::fleet::take_results(&server));
         keep(&mut waiting, crate::response::take_results());
         app.look(app_is_there(), Instant::now());
+        sign_ins.look(somebody_at_screen(), anybody_has_a_session, Instant::now());
         let since = last.map_or(POLL, |at| at.elapsed());
-        let now = asked || ((!waiting.is_empty() || app.is_news()) && failed.is_empty());
+        let now = asked || ((!waiting.is_empty() || app.is_news() || sign_ins.is_news()) && failed.is_empty());
         if since < GAP {
             continue;
         }
@@ -951,10 +1002,11 @@ async fn service_loop(paired: Paired, key: ServiceKey) {
             Vec::new()
         };
         let extras = !snapshots.is_empty();
-        let missing = app.missing;
-        match ask_server(&paired, &key, &results, &snapshots, missing).await {
+        let (missing, signed_in) = (app.missing, sign_ins.signed_in);
+        match ask_server(&paired, &key, &results, &snapshots, missing, signed_in).await {
             Ok(work) => {
                 app.told = missing;
+                sign_ins.told = signed_in;
                 if extras {
                     inventory = Some(Instant::now());
                 }
@@ -1233,6 +1285,35 @@ mod tests {
         app.told = app.missing;
         app.look(Some(true), at(136));
         assert_eq!((app.missing, app.is_news()), (Some(false), true));
+    }
+
+    #[test]
+    fn the_server_hears_when_somebody_signs_in_and_when_the_last_one_left() {
+        let begin = Instant::now();
+        let at = |seconds: u64| begin + Duration::from_secs(seconds);
+        let never = || -> bool { panic!("looked elsewhere") };
+        let mut watch = SignInWatch::default();
+        watch.look(None, never, at(0));
+        assert!(!watch.is_news());
+        watch.look(Some(true), never, at(3));
+        assert_eq!((watch.signed_in, watch.is_news()), (Some(true), true));
+        watch.told = watch.signed_in;
+        // The screen is free, but somebody is still in the background
+        watch.look(Some(false), || true, at(6));
+        assert!(!watch.is_news());
+        watch.look(Some(false), never, at(9));
+        watch.look(Some(false), || false, at(16));
+        assert_eq!((watch.signed_in, watch.is_news()), (Some(false), true));
+        // Still news until the server took it
+        watch.look(Some(false), never, at(19));
+        assert!(watch.is_news());
+        watch.told = watch.signed_in;
+        assert!(!watch.is_news());
+        // Somebody signs in right after a look elsewhere, and leaves again
+        watch.look(Some(true), never, at(20));
+        assert_eq!((watch.signed_in, watch.is_news()), (Some(true), true));
+        watch.look(Some(false), || false, at(21));
+        assert!(!watch.is_news());
     }
 
     #[test]
