@@ -42,6 +42,7 @@ fi
 pacman -U --noconfirm "${pkg}"
 test "$(readlink -f /usr/bin/neodesk)" = /usr/share/neodesk/neodesk
 test -f /usr/lib/systemd/system/neodesk.service
+grep -q "Rust crates and the libraries inside them" /usr/share/licenses/neodesk-bin/THIRD-PARTY-LICENSES.txt
 missing="$(for f in /usr/share/neodesk/neodesk /usr/share/neodesk/lib/*.so; do
   ldd "$f" | grep 'not found' || true
 done | sort -u)"

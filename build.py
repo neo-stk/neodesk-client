@@ -829,7 +829,7 @@ def add_licence_file(app_dir, features):
     arch = 'aarch64' if arm else 'x86_64'
     vcpkg_arch = 'arm64' if arm else 'x64'
     if windows:
-        target, triplet, extra = f'{arch}-pc-windows-msvc', f'{vcpkg_arch}-windows-static', 'windows'
+        target, triplet, extra = f'{arch}-pc-windows-msvc', f'{vcpkg_arch}-windows-static', 'windows msi'
         assets = 'data/flutter_assets'
     elif osx:
         target, triplet, extra = f'{arch}-apple-darwin', f'{vcpkg_arch}-osx', ''
@@ -843,6 +843,8 @@ def add_licence_file(app_dir, features):
                '--vcpkg', os.path.join(os.environ['VCPKG_ROOT'], 'installed', triplet),
                '--notices', os.path.join(app_dir, assets, 'NOTICES.Z'),
                '--with', 'app'] + extra.split()
+    if osx:
+        command += ['--pods', os.path.join(REPO_ROOT, 'flutter', 'macos', 'Pods')]
     subprocess.run(command + ['--out', os.path.join(app_dir, 'THIRD-PARTY-LICENSES.txt')], check=True)
 
 
@@ -1165,6 +1167,7 @@ def build_flutter_arch_manjaro(version, features):
     # PKGBUILD installs the library from third_party/libdrmtap/build-pkg.
     if 'drm' in features.split(','):
         build_libdrmtap_so()
+    add_licence_file(flutter_build_dir, features)
     os.chdir('../res')
     system2('HBB=`pwd`/.. FLUTTER=1 makepkg -f')
 

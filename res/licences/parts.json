@@ -19,6 +19,96 @@
       ]
     }
   },
+  "own-crates": {
+    "clipboard": {
+      "target": "windows",
+      "file": "libs/clipboard/src/windows/wf_cliprdr.c",
+      "name": "Windows clipboard code of FreeRDP",
+      "licence": "Apache-2.0",
+      "texts": [
+        "texts/freerdp-clipboard.txt",
+        "flutter/assets/fonts/MaterialSymbols-LICENSE.txt"
+      ]
+    }
+  },
+  "source-crates": {
+    "openssl-src": {
+      "name": "OpenSSL",
+      "licence": "Apache-2.0",
+      "file": "openssl/LICENSE.txt"
+    }
+  },
+  "standard-library-other-systems": [
+    "fortanix-sgx-abi"
+  ],
+  "native-comment": "C code in a crate without a licence file next to it, by the crate's top folder or file: why the texts already there cover it, or the library it is and its texts.",
+  "native": {
+    "aws-lc-sys": {
+      "builder": "the crate's own"
+    },
+    "cidre": {
+      "pomace": "the crate's own"
+    },
+    "cpal": {
+      "asio-sys": "the crate's own"
+    },
+    "flutter_rust_bridge": {
+      "src": {
+        "name": "the C interface of Dart",
+        "licence": "BSD-3-Clause",
+        "texts": [
+          "texts/dart.txt"
+        ]
+      }
+    },
+    "libsodium-sys": {
+      "mingw": "libsodium, its licence is in the folder libsodium",
+      "msvc": "libsodium, its licence is in the folder libsodium"
+    },
+    "mozjpeg-sys": {
+      "vendor": {
+        "name": "mozjpeg",
+        "licence": "IJG AND BSD-3-Clause AND Zlib",
+        "texts": [
+          "texts/mozjpeg.txt",
+          "texts/mozjpeg-ijg.txt"
+        ]
+      }
+    },
+    "objc-sys": {
+      "extern": "the crate's own"
+    },
+    "objc_exception": {
+      "extern": "the crate's own"
+    },
+    "openssl-sys": {
+      "build": "the crate's own"
+    },
+    "qoi": {
+      "ext": "only for its tests"
+    },
+    "rustix": {
+      "src": "the crate's own"
+    },
+    "ttf-parser": {
+      "testing-tools": "only for its tests"
+    },
+    "wayland-backend": {
+      "src": "the crate's own"
+    },
+    "webm": {
+      "src": "the crate's own"
+    },
+    "webm-sys": {
+      "ffi.cpp": "the crate's own"
+    },
+    "windows_aarch64_msvc": {
+      "lib": "the crate's own"
+    },
+    "windows_x86_64_msvc": {
+      "lib": "the crate's own"
+    }
+  },
   "vcpkg": {
     "aom": "BSD-2-Clause",
     "libjpeg-turbo": "BSD-3-Clause AND IJG",
@@ -46,6 +136,17 @@
     "vcpkg-msbuild",
     "vcpkg-pkgconfig-get-modules",
     "vcpkg-tool-meson"
+  ],
+  "nuget": [
+    "WixToolset.DUtil",
+    "WixToolset.WcaUtil",
+    "WixToolset.Firewall.wixext",
+    "WixToolset.Netfx.wixext",
+    "WixToolset.UI.wixext",
+    "WixToolset.Util.wixext"
+  ],
+  "nuget-build-only": [
+    "WixToolset.Heat"
   ],
   "flutter-without-notice": [
     "flutter_localizations",
@@ -115,6 +216,23 @@
         "licence": "its own terms",
         "texts": [
           "texts/usbmmidd.txt"
+        ]
+      }
+    ],
+    "msi": [
+      {
+        "name": "WiX Toolset (in the MSI installer)",
+        "licence": "MS-RL",
+        "texts": [
+          "texts/wix.txt"
+        ]
+      },
+      {
+        "name": "Firewall sample by Microsoft (in the MSI installer)",
+        "licence": "MIT",
+        "file": "res/msi/CustomActions/FirewallRules.cpp",
+        "texts": [
+          "texts/microsoft-samples.txt"
         ]
       }
     ]
