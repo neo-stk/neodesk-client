@@ -1,6 +1,7 @@
-//! Files of a folder that can't be opened, such as ones a program on Windows
-//! keeps to itself: they are left out, the rest is copied, and the transfer
-//! ends with an error that names them.
+//! Files of a folder that are left out: ones that can't be opened, such as
+//! those a program on Windows keeps to itself, and ones a data protection
+//! policy keeps back. The rest is copied, and the transfer ends with an error
+//! that names them.
 
 use hbb_common::message_proto::{file_action, message, Message, PeerInfo};
 use std::collections::{BTreeSet, HashMap};
@@ -39,17 +40,28 @@ struct Skipped {
 
 impl SkippedFiles {
     pub fn note(&mut self, job: i32, file_num: i32, name: String, reason: String) {
+        self.add(job, name, reason).nums.insert(file_num);
+    }
+
+    fn add(&mut self, job: i32, name: String, reason: String) -> &mut Skipped {
         const SHOWN: usize = 10;
         let files = self.0.entry(job).or_insert_with(|| Skipped {
             nums: BTreeSet::new(),
             count: 0,
             shown: Vec::new(),
         });
-        files.nums.insert(file_num);
         files.count += 1;
         if files.shown.len() < SHOWN {
             files.shown.push((name, reason.chars().take(200).collect()));
         }
+        files
+    }
+
+    /// A file this computer's data protection policy keeps back. It isn't
+    /// among the numbers: an upload's list no longer has it, and a resumed
+    /// download judges its files again.
+    pub fn keep_back(&mut self, job: i32, name: &str) {
+        self.add(job, name.to_owned(), crate::dataprotection::BLOCKED_MESSAGE.to_owned());
     }
 
     pub fn nums(&self, job: i32) -> Option<&BTreeSet<i32>> {
@@ -93,6 +105,17 @@ mod tests {
         assert!(!device(r#"{"nd_skip_unreadable":false}"#));
         assert!(!device(r#"{"logon_state":"desktop"}"#));
         assert!(!device(""));
+    }
+
+    #[test]
+    fn a_file_kept_back_is_named_and_has_no_number() {
+        let mut skipped = SkippedFiles::default();
+        skipped.keep_back(1, "tool.exe");
+        assert_eq!(skipped.nums(1).map(|nums| nums.len()), Some(0));
+        assert_eq!(
+            skipped.take_error(1).unwrap(),
+            format!("tool.exe\ntool.exe: {}", crate::dataprotection::BLOCKED_MESSAGE)
+        );
     }
 
     #[test]

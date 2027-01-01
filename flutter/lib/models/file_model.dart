@@ -1871,6 +1871,23 @@ class JobProgress {
     return state.display();
   }
 
+  /// Why the job failed, in the person's language. A job that left files out
+  /// has their names in the first line, then "name: reason" for each.
+  String get errorText => err.split('\n').map((line) {
+        final whole = translate(line);
+        if (whole != line) return whole;
+        final at = line.indexOf(': ');
+        return at < 0
+            ? line
+            : '${line.substring(0, at)}: ${translate(line.substring(at + 2))}';
+      }).join('\n');
+
+  /// [errorText] without the line of names, for a place that shows it all
+  String get errorReasons {
+    final lines = errorText.split('\n');
+    return (lines.length > 1 ? lines.skip(1) : lines).join('\n');
+  }
+
   String getStatus() {
     int handledFileCount = recvJobRes ? fileNum + 1 : fileNum;
     if (handledFileCount >= fileCount) {
