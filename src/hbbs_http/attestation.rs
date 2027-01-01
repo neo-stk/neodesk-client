@@ -717,6 +717,8 @@ async fn http_client(url: &str) -> Option<reqwest::Client> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    use hbb_common::tokio;
 
     // A fake clock: a base instant we add offsets to, so the daily and poll
     // gates can be driven without sleeping.
