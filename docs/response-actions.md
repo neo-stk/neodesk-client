@@ -235,9 +235,12 @@ exactly those:
   interfaces got their leases from are allowed on UDP 67.
   Answers to the device's own connections pass as Windows Firewall tracks
   them. The rules are in the group "NeoDesk isolation"; one PowerShell
-  process adds a set through the firewall's COM interface (fast enough
-  for the whole set in a second or two), and a new set goes in before the
-  old one goes out. The same process first reads every profile of the
+  process adds a set through the firewall's COM interface, and a new set goes
+  in before the old one goes out. The rules for TCP, UDP and ICMP go in first:
+  other connections, new and open ones, are cut within a few seconds. The rules
+  for the other IP protocols follow, and the device reports the isolation once
+  every rule is in and counted. That takes from several seconds to over half a
+  minute on a slow computer. The same process first reads every profile of the
   active policy store (`Get-NetFirewallProfile -PolicyStore ActiveStore`,
   where Group Policy, MDM and the local settings meet) and adds nothing
   when a profile is off or keeps local rules out of force ("Apply local
