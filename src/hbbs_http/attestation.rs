@@ -236,6 +236,7 @@ static REGISTERED: AtomicBool = AtomicBool::new(false);
 /// proof. Called by the process that registers, which is the service itself on
 /// Windows and with NeoDesk Headless.
 pub(crate) fn note_registered() {
+    super::neodesk::registered();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if !crate::headless::ENABLED {
         REGISTERED.store(true, Ordering::Relaxed);
@@ -258,6 +259,7 @@ pub(crate) fn note_heartbeat_answer(fields: &HashMap<String, Value>) {
 pub(crate) fn poll_soon() {
     GATE.lock().unwrap().registered(Instant::now(), random_delay());
     super::data_protection::registered();
+    super::resource_policy::registered();
 }
 
 /// For tests: whether the service heard of a new registration.

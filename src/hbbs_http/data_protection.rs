@@ -13,7 +13,7 @@
 
 use super::{
     create_http_client_async_with_url, enrollment,
-    poll::{self, Failed, Poll},
+    poll::{self, Failed, Gate},
     sealed_rule::{self, Why},
 };
 use crate::dataprotection;
@@ -31,42 +31,6 @@ lazy_static::lazy_static! {
 /// Events raised while offline, sent on the next reach of the server. No file
 /// names by default — type, action and a count only.
 static QUEUE: Mutex<Vec<Value>> = Mutex::new(Vec::new());
-
-/// When the rules are read: every five minutes, and right after joining as soon
-/// as the server takes the read, because nothing is blocked until then.
-#[derive(Default)]
-struct Gate {
-    poll: Poll,
-    /// The server, the ID and the token the poll is about.
-    enrolled: Option<String>,
-}
-
-impl Gate {
-    /// Whether the rules are read now. At once when the computer has joined, or
-    /// has joined another server.
-    fn due(&mut self, enrolled: &str, now: Instant) -> bool {
-        if self.enrolled.as_deref() != Some(enrolled) {
-            *self = Self { enrolled: Some(enrolled.to_owned()), ..Default::default() };
-        }
-        self.poll.due(now)
-    }
-
-    /// What a read means for the next one.
-    fn read(&mut self, outcome: Result<(), Failed>, now: Instant, spread: f64) {
-        match outcome {
-            Err(Failed::NoConnection | Failed::NoKey) => self.poll.try_again(now, spread),
-            Ok(()) | Err(Failed::Refused) => self.poll.settled(),
-        }
-    }
-
-    /// The device registered: only a read that failed without a connection or a
-    /// key waits for that.
-    fn registered(&mut self, now: Instant, delay: Duration) {
-        if self.poll.retries() {
-            self.poll.registered(now, delay);
-        }
-    }
-}
 
 /// In the process that reads the rules: the ID server took a new registration
 /// of this device.
@@ -773,7 +737,7 @@ async fn run_tick(applies: Applies, lift_when_unenrolled: bool) {
         }
         return;
     };
-    let enrolled = format!("{base} {device_id} {token}");
+    let enrolled = poll::enrolled(&base, &device_id, &token);
     let due = GATE.lock().unwrap().due(&enrolled, Instant::now());
     if due {
         let outcome = fetch_and_apply(&base, &device_id, &token, applies).await;

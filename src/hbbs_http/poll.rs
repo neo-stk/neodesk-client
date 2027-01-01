@@ -1,5 +1,6 @@
 //! When the app asks the server again for something it has for this device
-//! (attestation.rs, data_protection.rs): every five minutes, and sooner after a
+//! (attestation.rs, data_protection.rs, resource_policy.rs, the device policy
+//! in neodesk.rs): every five minutes, and sooner after a
 //! try that failed for a reason that soon passes.
 //!
 //! A server that can't be reached, or that has no key for this device yet, as
@@ -117,6 +118,47 @@ impl Poll {
     pub(crate) fn settled(&mut self) {
         self.retry = Duration::ZERO;
     }
+}
+
+/// When the server's rules for this device are read: every INTERVAL, and right
+/// after joining as soon as the server takes the read.
+#[derive(Default)]
+pub(crate) struct Gate {
+    pub(super) poll: Poll,
+    /// The server, the ID and the token the poll is about.
+    enrolled: Option<String>,
+}
+
+impl Gate {
+    /// Whether the rules are read now. At once when the computer has joined, or
+    /// has joined another server.
+    pub(crate) fn due(&mut self, enrolled: &str, now: Instant) -> bool {
+        if self.enrolled.as_deref() != Some(enrolled) {
+            *self = Self { enrolled: Some(enrolled.to_owned()), ..Default::default() };
+        }
+        self.poll.due(now)
+    }
+
+    /// What a read means for the next one.
+    pub(crate) fn read(&mut self, outcome: Result<(), Failed>, now: Instant, spread: f64) {
+        match outcome {
+            Err(Failed::NoConnection | Failed::NoKey) => self.poll.try_again(now, spread),
+            Ok(()) | Err(Failed::Refused) => self.poll.settled(),
+        }
+    }
+
+    /// The device registered: only a read that failed without a connection or a
+    /// key waits for that.
+    pub(crate) fn registered(&mut self, now: Instant, delay: Duration) {
+        if self.poll.retries() {
+            self.poll.registered(now, delay);
+        }
+    }
+}
+
+/// What a [`Gate`] is about.
+pub(crate) fn enrolled(api: &str, device_id: &str, token: &str) -> String {
+    format!("{api} {device_id} {token}")
 }
 
 /// How long the poll after a new registration waits, at random, so that the
