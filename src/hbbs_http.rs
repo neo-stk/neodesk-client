@@ -16,6 +16,7 @@ mod http_client;
 pub(crate) use http_client::tests::ran_in_own_process;
 pub mod pairing;
 pub mod pairing_proof;
+pub(crate) mod poll;
 pub mod record_age;
 pub mod record_upload;
 pub mod recording_rule;
