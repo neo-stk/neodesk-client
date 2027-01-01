@@ -184,6 +184,9 @@ if ($Uninstall) {
     # What the server's resource rules changed (policies, quotas, job
     # limits) goes back as it was, as the MSI's uninstall does
     if (Test-Path $exe) { & $exe --lift-resource-rules | Out-Null }
+    # The Data protection rules go with -KeepData too, a service that joins
+    # again fetches them
+    if (Test-Path $exe) { & $exe --purge-data-protection | Out-Null }
     if (Get-Service -Name $service -ErrorAction SilentlyContinue) {
         & sc.exe delete $service | Out-Null
     }

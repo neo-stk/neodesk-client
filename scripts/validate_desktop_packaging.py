@@ -322,6 +322,8 @@ for relative, section in (
 # install over the app keep it, so the command stays apart from
 # --lift-resource-rules, which they run too.
 REMOVE_RESOURCES = "--remove-fleet-resources"
+# And the Data protection rules the service kept (neo-stk/neodesk-client#660)
+PURGE_RULES = "--purge-data-protection"
 for relative, count in (
     ("res/DEBIAN/prerm", 1),
     ("res/rpm-flutter.spec", 1),
@@ -337,11 +339,20 @@ for relative, count in (
     )
     if len(pairs) != count or read(relative).count(REMOVE_RESOURCES) != count:
         failures.append(f"{relative}: run {REMOVE_RESOURCES} on an uninstall, after --lift-resource-rules")
+    pairs = re.findall(
+        rf"{REMOVE_RESOURCES} \|\| :\n(?:\s*#[^\n]*\n)*\s*/usr/bin/neodesk {PURGE_RULES} \|\| :\n", read(relative)
+    )
+    if len(pairs) != count or read(relative).count(PURGE_RULES) != count:
+        failures.append(f"{relative}: run {PURGE_RULES} on an uninstall, after {REMOVE_RESOURCES}")
 if not re.search(r'if \[ "\$1" = remove \]; then\n[^\n]*lift[^\n]*\n[^\n]*' + REMOVE_RESOURCES, read("res/DEBIAN/prerm")):
     failures.append(f"res/DEBIAN/prerm: {REMOVE_RESOURCES} runs on an upgrade too")
 # The MSI's own commands work as SYSTEM without the service, which
 # TerminateProcesses ends before any deferred action runs
-for action, after in (("LiftResourceRules", "TryStopDeleteService"), ("RemoveFleetResources", "LiftResourceRules")):
+for action, after in (
+    ("LiftResourceRules", "TryStopDeleteService"),
+    ("RemoveFleetResources", "LiftResourceRules"),
+    ("PurgeDataProtection", "RemoveFleetResources"),
+):
     require(
         "res/msi/Package/Components/RustDesk.wxs",
         read("res/msi/Package/Components/RustDesk.wxs"),
@@ -356,6 +367,14 @@ for relative, first, then in (
     text = read(relative)
     if not 0 <= text.find(first) < text.find(then):
         failures.append(f"{relative}: ask the service to remove the resources before it is stopped")
+# The rules only once it is stopped, or it fetches them again
+for relative, first, then in (
+    ("src/platform/windows.rs", "    {before_uninstall}\n", "    {purge_data_protection_cmd}\n"),
+    ("packaging/headless/windows/install.ps1", "    Stop-NeoDesk\n    Remove-Updater\n", PURGE_RULES),
+):
+    text = read(relative)
+    if not 0 <= text.find(first) < text.find(then):
+        failures.append(f"{relative}: remove the Data protection rules after the service is stopped")
 for relative in ("src/platform/linux.rs", "src/platform/macos.rs", "src/platform/privileges_scripts/uninstall.scpt"):
     if REMOVE_RESOURCES in read(relative):
         failures.append(f"{relative}: switching the service off keeps the resources")
