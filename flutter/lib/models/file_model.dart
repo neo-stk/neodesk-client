@@ -1882,10 +1882,25 @@ class JobProgress {
             : '${line.substring(0, at)}: ${translate(line.substring(at + 2))}';
       }).join('\n');
 
-  /// [errorText] without the line of names, for a place that shows it all
+  /// The same for the entry in the list: each reason once, after the files it
+  /// is about.
   String get errorReasons {
     final lines = errorText.split('\n');
-    return (lines.length > 1 ? lines.skip(1) : lines).join('\n');
+    if (lines.length == 1) return lines.first;
+    final files = <String, List<String>>{};
+    for (final line in lines.skip(1)) {
+      final at = line.indexOf(': ');
+      if (at < 0) {
+        files.putIfAbsent(line, () => []);
+      } else {
+        files
+            .putIfAbsent(line.substring(at + 2), () => [])
+            .add(line.substring(0, at));
+      }
+    }
+    return files.entries
+        .map((e) => e.value.isEmpty ? e.key : '${e.value.join(', ')}: ${e.key}')
+        .join('\n');
   }
 
   String getStatus() {

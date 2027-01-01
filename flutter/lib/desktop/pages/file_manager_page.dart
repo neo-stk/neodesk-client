@@ -340,7 +340,7 @@ class _FileManagerPageState extends State<FileManagerPage>
                                 ).paddingSymmetric(vertical: 8),
                               ),
                             ],
-                          ),
+                          ).paddingSymmetric(vertical: 10),
                         ),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.end,

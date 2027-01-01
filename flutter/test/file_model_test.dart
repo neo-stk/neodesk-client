@@ -62,9 +62,10 @@ void main() {
     addTearDown(() => translateForTest = null);
     final job = JobProgress()..err = blocked;
     expect(job.errorReasons, 'Gesperrt.');
-    job.err = 'a.exe, b.exe\na.exe: $blocked\nb.exe: in use';
-    expect(job.errorText, 'a.exe, b.exe\na.exe: Gesperrt.\nb.exe: in use');
-    expect(job.errorReasons, 'a.exe: Gesperrt.\nb.exe: in use');
+    job.err = 'a.exe, b.exe, c\na.exe: $blocked\nb.exe: $blocked\nc: in use';
+    expect(job.errorText,
+        'a.exe, b.exe, c\na.exe: Gesperrt.\nb.exe: Gesperrt.\nc: in use');
+    expect(job.errorReasons, 'a.exe, b.exe: Gesperrt.\nc: in use');
   });
 
   test('Windows drives remain visible in every sort order', () {
