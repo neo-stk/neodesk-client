@@ -11,6 +11,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/nd_local_file.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart' show ndAnnounce, tr;
 import 'package:flutter_hbb/desktop/pages/nd_chat_page.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -220,14 +221,14 @@ class NdChatService with WindowListener {
   /// picture of the screen ([screenshot]).
   Widget page(
           {bool showClose = true,
-          Future<NdChatLocalFile?> Function()? screenshot}) =>
+          Future<NdLocalFile?> Function()? screenshot}) =>
       NdChatPage(
         model: model,
         onClose: close,
         windowFocused: focused,
         showClose: showClose,
         actions: NdChatPageActions(
-          pickFiles: _pickFiles,
+          pickFiles: ndPickFiles,
           saveFile: _saveFile,
           picture: _picture,
           helperPicture: _helperPicture,
@@ -236,15 +237,6 @@ class NdChatService with WindowListener {
               launchUrl(uri, mode: LaunchMode.externalApplication),
         ),
       );
-
-  Future<List<NdChatLocalFile>> _pickFiles() async {
-    final result = await FilePicker.platform.pickFiles(allowMultiple: true);
-    if (result == null) return const [];
-    return [
-      for (final f in result.files)
-        if (f.path != null) NdChatLocalFile(f.path!, f.size)
-    ];
-  }
 
   Future<String?> _saveFile(NdChatFile file) async {
     final path = await FilePicker.platform

@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show translate;
 import 'package:flutter_hbb/common/nd_format.dart';
+import 'package:flutter_hbb/common/nd_local_file.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/models/nd_chat_model.dart';
 
@@ -35,10 +36,10 @@ class NdChatPageActions {
   /// The Companion: a picture of the screen, taken with the window hidden,
   /// to send; null when none could be taken. Without it the composer has no
   /// button for it.
-  final Future<NdChatLocalFile?> Function()? screenshot;
+  final Future<NdLocalFile?> Function()? screenshot;
 
   /// The files the person chose; empty when they cancelled.
-  final Future<List<NdChatLocalFile>> Function() pickFiles;
+  final Future<List<NdLocalFile>> Function() pickFiles;
 
   /// Saves a file of a message and answers where, null when it didn't.
   final Future<String?> Function(NdChatFile file) saveFile;
@@ -82,7 +83,7 @@ class _NdChatPageState extends State<NdChatPage> {
   final _text = TextEditingController();
   late final FocusNode _field = FocusNode(onKeyEvent: _onFieldKey);
   final _scroll = ScrollController();
-  final _files = <NdChatLocalFile>[];
+  final _files = <NdLocalFile>[];
   final _keys = <String, GlobalKey>{};
   NdChatMessage? _replyTo;
   NdChatMessage? _editing;
@@ -221,7 +222,7 @@ class _NdChatPageState extends State<NdChatPage> {
     _add([picture]);
   }
 
-  void _add(List<NdChatLocalFile> picked) {
+  void _add(List<NdLocalFile> picked) {
     final all = [..._files, ...picked];
     switch (_m.checkFiles(all)) {
       case NdChatFileProblem.tooMany:
@@ -570,7 +571,7 @@ class _NdChatPageState extends State<NdChatPage> {
               child: Wrap(spacing: 6, runSpacing: 6, children: [
                 for (final f in _files.toList())
                   _FileChip(
-                    name: _baseName(f.path),
+                    name: f.name,
                     size: f.size,
                     onRemove: () => setState(() => _files.remove(f)),
                   ),
@@ -654,11 +655,6 @@ class _NdChatPageState extends State<NdChatPage> {
       ),
     );
   }
-}
-
-String _baseName(String path) {
-  final parts = path.split(RegExp(r'[\\/]'));
-  return parts.isEmpty ? path : parts.last;
 }
 
 /// What the chat says when a file is over the limit: "A file can be up to
@@ -1335,7 +1331,7 @@ class _PendingRow extends StatelessWidget {
                                 textDirection: ndTextDirection(p.text),
                                 style: t.body),
                           for (final path in p.paths)
-                            Text(_baseName(path),
+                            Text(ndFileName(path),
                                 style: t.small.copyWith(color: c.textMuted)),
                         ],
                       ),

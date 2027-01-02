@@ -15,6 +15,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import '../common/nd_json.dart';
+import '../common/nd_local_file.dart';
 
 /// [NdChatSocket.closeStatus] when this computer holds no device token for
 /// its server: the server is no NeoDesk console or hasn't approved it yet.
@@ -66,12 +67,6 @@ abstract class NdChatFiles {
   /// Saves the file to [toPath] and answers the HTTP status.
   Future<int> download(String id,
       {required bool inline, required String toPath});
-}
-
-class NdChatLocalFile {
-  const NdChatLocalFile(this.path, this.size);
-  final String path;
-  final int size;
 }
 
 enum NdChatAvailability {
@@ -829,7 +824,7 @@ class NdChatModel extends ChangeNotifier {
     return String.fromCharCodes(text.runes.take(kNdChatMaxText));
   }
 
-  NdChatFileProblem? checkFiles(List<NdChatLocalFile> chosen) {
+  NdChatFileProblem? checkFiles(List<NdLocalFile> chosen) {
     if (chosen.length > kNdChatMaxFiles) return NdChatFileProblem.tooMany;
     if (chosen.any((f) => f.size > kNdChatMaxFileBytes)) {
       return NdChatFileProblem.tooBig;

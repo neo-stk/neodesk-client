@@ -18,19 +18,10 @@
 //! `rustc --edition 2021 --test src/onboard/companion_policy.rs`. The time
 //! zone database comes in as a function ([`OffsetOf`]).
 
-/// The policy as the Companion applies it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Resolved {
-    /// The person may remove the app.
-    pub allow_uninstall: bool,
-}
-
-/// The policy for `allow_uninstall` (None when the server does not say:
-/// allowed).
-pub fn resolve(allow_uninstall: Option<bool>) -> Resolved {
-    Resolved {
-        allow_uninstall: allow_uninstall.unwrap_or(true),
-    }
+/// Whether the person may remove the app, from the policy's `allow_uninstall`
+/// (None when the server does not say: allowed).
+pub fn removal_allowed(allow_uninstall: Option<bool>) -> bool {
+    allow_uninstall.unwrap_or(true)
 }
 
 /// The client options for the session approval outside a Get help session:
@@ -703,9 +694,9 @@ mod tests {
 
     #[test]
     fn allow_uninstall_false_hides_and_blocks_the_entry() {
-        assert!(!resolve(Some(false)).allow_uninstall);
-        assert!(resolve(Some(true)).allow_uninstall);
-        assert!(resolve(None).allow_uninstall, "not set allows it");
+        assert!(!removal_allowed(Some(false)));
+        assert!(removal_allowed(Some(true)));
+        assert!(removal_allowed(None), "not set allows it");
         assert_eq!(
             uninstall_entry_values(false),
             [("SystemComponent", Some(1)), ("NoRemove", Some(1))]

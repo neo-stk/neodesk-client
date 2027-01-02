@@ -566,13 +566,17 @@ const SERVICE_PIPE_RETRY: Duration = Duration::from_secs(10);
 
 /// Whether Windows confirms that this client's service is missing.
 pub fn is_self_service_missing() -> bool {
+    is_service_missing(&crate::get_app_name())
+}
+
+fn is_service_missing(name: &str) -> bool {
     use windows_service::{
         service::ServiceAccess,
         service_manager::{ServiceManager, ServiceManagerAccess},
     };
     let registration = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .and_then(|manager| {
-            manager.open_service(crate::get_app_name(), ServiceAccess::QUERY_STATUS)
+            manager.open_service(name, ServiceAccess::QUERY_STATUS)
         })
         .map(|_| ());
     service_registration_is_missing(registration)
@@ -2911,18 +2915,6 @@ fn log_unwritten_version() {
     }
 }
 
-/// Starts this app's service through Windows, without a script.
-fn start_own_service() -> ResultType<()> {
-    use windows_service::{
-        service::ServiceAccess,
-        service_manager::{ServiceManager, ServiceManagerAccess},
-    };
-    ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?
-        .open_service(crate::get_app_name(), ServiceAccess::START)?
-        .start::<&str>(&[])?;
-    Ok(())
-}
-
 /// Writes the installed app's version to its fixed key
 /// (install_commands::version_subkey, #1018) when the key holds another one
 /// or none: the MSI and NeoDesk Headless have only the service to write
@@ -5181,7 +5173,7 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
     if let Err(err) = updated {
         // The script starts it again itself, unless it was stopped or hangs
         if is_service_running && !is_self_service_running() {
-            match start_own_service() {
+            match start_self_service() {
                 Ok(()) => log::warn!("The update failed, the service runs again"),
                 Err(err) => log::error!("The update failed and the service doesn't start: {err}"),
             }
@@ -5832,18 +5824,7 @@ pub fn is_self_service_running() -> bool {
 /// Whether the service is set up, running or not. True when Windows doesn't
 /// say: then the caller acts as if there is one.
 fn service_exists(name: &str) -> bool {
-    use windows_service::{
-        service::ServiceAccess,
-        service_manager::{ServiceManager, ServiceManagerAccess},
-    };
-    let service = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-        .and_then(|manager| manager.open_service(name, ServiceAccess::QUERY_STATUS));
-    match service {
-        Err(windows_service::Error::Winapi(err)) => {
-            err.raw_os_error() != Some(winapi::shared::winerror::ERROR_SERVICE_DOES_NOT_EXIST as i32)
-        }
-        _ => true,
-    }
+    !is_service_missing(name)
 }
 
 pub fn is_service_running(service_name: &str) -> bool {

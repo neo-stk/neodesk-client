@@ -195,28 +195,7 @@ fn dup_cloexec(fd: std::os::unix::io::RawFd) -> std::os::unix::io::RawFd {
 
 /// Removes every name in `dir` (files and links, not followed).
 fn empty(dir: &Dir) -> io::Result<()> {
-    let fd = dup_cloexec(dir.fd.as_raw_fd());
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let stream = unsafe { libc::fdopendir(fd) };
-    if stream.is_null() {
-        unsafe { libc::close(fd) };
-        return Err(io::Error::last_os_error());
-    }
-    let mut names = Vec::new();
-    loop {
-        let entry = unsafe { libc::readdir(stream) };
-        if entry.is_null() {
-            break;
-        }
-        let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
-        if name.to_bytes() != b"." && name.to_bytes() != b".." {
-            names.push(name.to_owned());
-        }
-    }
-    unsafe { libc::closedir(stream) };
-    for name in names {
+    for name in names_in(dir)? {
         if unsafe { libc::unlinkat(dir.fd.as_raw_fd(), name.as_ptr(), 0) } != 0 {
             unsafe { libc::unlinkat(dir.fd.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
         }
@@ -563,7 +542,7 @@ fn unlink(dir: &Dir, name: &CString, flags: libc::c_int) -> io::Result<()> {
 
 /// The names in a folder, without `.` and `..`.
 fn names_in(dir: &Dir) -> io::Result<Vec<CString>> {
-    let fd = unsafe { libc::fcntl(dir.fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    let fd = dup_cloexec(dir.fd.as_raw_fd());
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }

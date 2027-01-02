@@ -10,6 +10,7 @@ import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/nd_local_file.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart'
     show
         NdButton,
@@ -173,10 +174,10 @@ class Files {
   late final File picture;
   late final File log;
 
-  NdTicketLocalFile get pictureFile =>
-      NdTicketLocalFile(picture.path, picture.lengthSync());
-  NdTicketLocalFile get logFile =>
-      NdTicketLocalFile(log.path, log.lengthSync());
+  NdLocalFile get pictureFile =>
+      NdLocalFile(picture.path, picture.lengthSync());
+  NdLocalFile get logFile =>
+      NdLocalFile(log.path, log.lengthSync());
 
   /// A 2 x 2 PNG.
   static const _tinyPng =
@@ -240,7 +241,7 @@ class Home {
   late final NdTicketsModel model;
   final onboarding = FakeOnboardingService();
   final files = Files();
-  final picked = <List<NdTicketLocalFile>>[];
+  final picked = <List<NdLocalFile>>[];
   var screenshots = 0;
   bool screenshotFails = false;
 
@@ -269,7 +270,7 @@ class Home {
             picture: (_) async => null,
             openLink: (_) {},
             screenshot: () async =>
-                NdChatLocalFile(files.picture.path, files.picture.lengthSync()),
+                NdLocalFile(files.picture.path, files.picture.lengthSync()),
           ),
         ),
         tickets: model,

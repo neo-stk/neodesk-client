@@ -55,6 +55,7 @@ const OPTION_BRANDING_LOGO_PATH: &str = "branding-logo-path";
 /// when the server sent none.
 pub const OPTION_BRANDING_ICON_PATH: &str = "branding-icon-path";
 const BRANDING_ICON_FILE_PREFIX: &str = "neodesk_branding_icon_server";
+const BRANDING_LOGO_FILE_PREFIX: &str = "neodesk_branding_logo_server";
 const OPTION_BRANDING_SYNCED_API: &str = "branding-synced-api";
 /// The server's branding mode and its badge decision from the last answer
 /// (branding_answer.rs); the windows read them for the badge.
@@ -1609,44 +1610,45 @@ fn notify_branding_updated() {
     }
 }
 
-fn clear_server_logo_files() {
-    let path = LocalConfig::get_option(OPTION_BRANDING_LOGO_PATH);
+/// Removes the picture `option` names, and the ones before it: every file of
+/// the config folder that starts with `prefix`.
+fn remove_pictures(option: &str, prefix: &str) {
+    let path = LocalConfig::get_option(option);
     if !path.is_empty() {
         let _ = fs::remove_file(&path);
     }
-    // Best-effort cleanup of previous server logo variants in config dir.
-    let probe = Config::path("neodesk_branding_logo_server_probe");
-    if let Some(dir) = probe.parent() {
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with("neodesk_branding_logo_server") {
-                    let _ = fs::remove_file(entry.path());
-                }
+    let probe = Config::path(format!("{prefix}_probe"));
+    if let Some(entries) = probe.parent().and_then(|dir| fs::read_dir(dir).ok()) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(prefix) {
+                let _ = fs::remove_file(entry.path());
             }
         }
     }
 }
 
-fn clear_server_icon() {
-    let path = LocalConfig::get_option(OPTION_BRANDING_ICON_PATH);
-    if !path.is_empty() {
-        let _ = fs::remove_file(&path);
-        LocalConfig::set_option(OPTION_BRANDING_ICON_PATH.to_owned(), "".to_owned());
+/// Writes a picture to the config folder, under a name of its own each time.
+fn write_picture(raw: &[u8], prefix: &str, ext: &str) -> ResultType<PathBuf> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = Config::path(format!("{prefix}_{stamp}.{ext}"));
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
     }
-    let probe = Config::path(format!("{BRANDING_ICON_FILE_PREFIX}_probe"));
-    if let Some(dir) = probe.parent() {
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                if entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(BRANDING_ICON_FILE_PREFIX)
-                {
-                    let _ = fs::remove_file(entry.path());
-                }
-            }
-        }
+    fs::write(&path, raw)?;
+    Ok(path)
+}
+
+fn clear_server_logo_files() {
+    remove_pictures(OPTION_BRANDING_LOGO_PATH, BRANDING_LOGO_FILE_PREFIX);
+}
+
+fn clear_server_icon() {
+    remove_pictures(OPTION_BRANDING_ICON_PATH, BRANDING_ICON_FILE_PREFIX);
+    if !LocalConfig::get_option(OPTION_BRANDING_ICON_PATH).is_empty() {
+        LocalConfig::set_option(OPTION_BRANDING_ICON_PATH.to_owned(), "".to_owned());
     }
 }
 
@@ -1687,16 +1689,7 @@ fn write_icon_file(raw: &[u8]) -> ResultType<PathBuf> {
         }
     }
     clear_server_icon();
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let path = Config::path(format!("{BRANDING_ICON_FILE_PREFIX}_{stamp}.png"));
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    fs::write(&path, raw)?;
-    Ok(path)
+    write_picture(raw, BRANDING_ICON_FILE_PREFIX, "png")
 }
 
 /// The stored icon, decoded, for the tray: only while custom branding from
@@ -1749,42 +1742,23 @@ pub fn clear_server_branding() {
     log::info!("cleared server-managed NeoDesk branding");
 }
 
-fn logo_ext_from_mime(mime: &str) -> &'static str {
-    match mime.to_ascii_lowercase().as_str() {
-        "image/jpeg" | "image/jpg" => "jpg",
-        "image/webp" => "webp",
-        _ => "png",
-    }
-}
-
 fn write_logo_payload(logo: &BrandingLogoPayload) -> ResultType<PathBuf> {
     if logo.data_base64.is_empty() {
         bail!("logo payload empty");
     }
-    let mime = logo.mime.to_ascii_lowercase();
-    if !matches!(
-        mime.as_str(),
-        "image/png" | "image/jpeg" | "image/jpg" | "image/webp"
-    ) {
-        bail!("unsupported logo mime");
-    }
+    let ext = match logo.mime.to_ascii_lowercase().as_str() {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        _ => bail!("unsupported logo mime"),
+    };
     let raw = crate::decode64(logo.data_base64.trim())
         .map_err(|_| hbb_common::anyhow::anyhow!("invalid logo base64"))?;
     if raw.is_empty() || raw.len() > BRANDING_LOGO_MAX_BYTES {
         bail!("logo size out of range");
     }
     clear_server_logo_files();
-    let ext = logo_ext_from_mime(&mime);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let path = Config::path(format!("neodesk_branding_logo_server_{stamp}.{ext}"));
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    fs::write(&path, raw)?;
-    Ok(path)
+    write_picture(&raw, BRANDING_LOGO_FILE_PREFIX, ext)
 }
 
 async fn download_logo_url(url: &str) -> ResultType<BrandingLogoPayload> {

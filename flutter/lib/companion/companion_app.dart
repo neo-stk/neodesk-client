@@ -12,6 +12,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/app_activity.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/nd_local_file.dart';
 import 'package:flutter_hbb/common/widgets/branding_logo.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 import 'package:flutter_hbb/common/widgets/nd/isolation_notice.dart';
@@ -21,7 +22,6 @@ import 'package:flutter_hbb/common/widgets/powered_by_badge.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart'
     show MacPermission, macPermissionToAsk;
 import 'package:flutter_hbb/models/nd_chat_bridge.dart';
-import 'package:flutter_hbb/models/nd_chat_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/onboarding/onboarding_service.dart';
 import 'package:get/get.dart';
@@ -97,7 +97,7 @@ class BridgeCompanionBackend implements CompanionBackend {
 /// A picture of the screen without this window on it: the window hides,
 /// the core reads the main screen, the window comes back. Null when no
 /// picture could be taken.
-Future<({String path, int size})?> takeScreenshotHidden() async {
+Future<NdLocalFile?> takeScreenshotHidden() async {
   try {
     await windowManager.hide();
     // Windows fades a window out; wait until it is gone from the screen
@@ -107,7 +107,7 @@ Future<({String path, int size})?> takeScreenshotHidden() async {
     final path = v['path'];
     final size = v['size'];
     if (path is String && path.isNotEmpty && size is int) {
-      return (path: path, size: size);
+      return NdLocalFile(path, size);
     }
     return null;
   } catch (e) {
@@ -194,15 +194,6 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
     await windowManager.setPreventClose(false);
     await windowManager.destroy();
     exit(0);
-  }
-
-  Future<List<NdTicketLocalFile>> _pickFiles() async {
-    final result = await FilePicker.platform.pickFiles(allowMultiple: true);
-    if (result == null) return const [];
-    return [
-      for (final f in result.files)
-        if (f.path != null) NdTicketLocalFile(f.path!, f.size)
-    ];
   }
 
   Future<String?> _saveFile(NdTicketFile file) async {
@@ -349,19 +340,13 @@ class _CompanionWindowState extends State<CompanionWindow> with WindowListener {
           ),
           messages: (_) => _chat.page(
             showClose: false,
-            screenshot: () async {
-              final p = await takeScreenshotHidden();
-              return p == null ? null : NdChatLocalFile(p.path, p.size);
-            },
+            screenshot: takeScreenshotHidden,
           ),
           tickets: tickets,
           ticketActions: NdTicketActions(
-            pickFiles: _pickFiles,
+            pickFiles: ndPickFiles,
             saveFile: _saveFile,
-            screenshot: () async {
-              final p = await takeScreenshotHidden();
-              return p == null ? null : NdTicketLocalFile(p.path, p.size);
-            },
+            screenshot: takeScreenshotHidden,
           ),
           ),
           ),

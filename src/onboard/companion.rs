@@ -44,7 +44,7 @@ static POLICY: Mutex<unattended::Policy> = Mutex::new(unattended::Policy {
     access: None,
 });
 /// The policy applied last.
-static APPLIED: Mutex<Option<companion_policy::Resolved>> = Mutex::new(None);
+static APPLIED: Mutex<Option<bool>> = Mutex::new(None);
 /// The session rules of the organization's policy (the features it
 /// switched off, the allowed IP ranges) as applied last; None before this
 /// process applied a policy, when the saved copy counts ([`session_rules`]).
@@ -860,20 +860,20 @@ pub fn unattended_policy() -> unattended::Policy {
 /// be removed.
 pub fn apply_policy(answer: &Value) {
     let org = unattended::OrgPolicy::of(answer);
-    let resolved = companion_policy::resolve(
+    let allow_uninstall = companion_policy::removal_allowed(
         answer
             .pointer("/policies/security/allow_uninstall")
             .and_then(Value::as_bool),
     );
     let before = POLICY.lock().unwrap().org.replace(org.clone());
-    let applied_before = APPLIED.lock().unwrap().replace(resolved);
+    let applied_before = APPLIED.lock().unwrap().replace(allow_uninstall);
     note_session_rules(answer);
-    if before.as_ref() != Some(&org) || applied_before != Some(resolved) {
+    if before.as_ref() != Some(&org) || applied_before != Some(allow_uninstall) {
         log::info!(
             "Companion policy: session approval {}, {} allowed operators, removing allowed {}",
             org.mode.as_deref().unwrap_or("not set"),
             org.operators.len(),
-            resolved.allow_uninstall
+            allow_uninstall
         );
     }
     apply_connection_options();
@@ -902,7 +902,7 @@ pub fn apply_connection_options() {
 /// blocks it for nobody: whoever installed the app from its invite can take it
 /// off again.
 fn follow_uninstall() {
-    let policy = APPLIED.lock().unwrap().map(|policy| policy.allow_uninstall);
+    let policy = *APPLIED.lock().unwrap();
     let allowed = if super::waits_for_administrator() { Some(true) } else { policy };
     let Some(allowed) = allowed else {
         return;
@@ -923,12 +923,6 @@ fn follow_uninstall() {
 #[cfg(test)]
 pub(super) fn removing_allowed() -> Option<bool> {
     *UNINSTALL_APPLIED.lock().unwrap()
-}
-
-/// The policy applied last, for tests.
-#[cfg(test)]
-pub fn applied() -> Option<companion_policy::Resolved> {
-    *APPLIED.lock().unwrap()
 }
 
 /// The pipe a quick support file started in this Windows session hands its
@@ -1361,7 +1355,7 @@ admission=3f9c"));
             .unwrap_or_else(|e| e.into_inner());
         note_access_policy(None);
         apply_policy(&json!({"policies": {"connection": {"mode": "ask_always"}, "security": {"allow_uninstall": false}}}));
-        assert_eq!(applied(), Some(companion_policy::Resolved { allow_uninstall: false }));
+        assert_eq!(*APPLIED.lock().unwrap(), Some(false));
         assert_eq!(removing_allowed(), Some(false), "a Companion no invite made follows at once");
         assert_eq!(Config::get_option("approve-mode"), "click");
         // Unattended for the organization: still the click, and no password;
@@ -1371,7 +1365,7 @@ admission=3f9c"));
             "schedule_timezone": "Europe/Berlin", "allowed_operators": ["anna"]})));
         apply_policy(&json!({"policies": {"connection": {"mode": "unattended"},
             "security": {"allow_uninstall": true, "allowed_operators": ["anna", "bert"]}}}));
-        assert_eq!(applied(), Some(companion_policy::Resolved { allow_uninstall: true }));
+        assert_eq!(*APPLIED.lock().unwrap(), Some(true));
         assert_eq!(Config::get_option("approve-mode"), "click");
         assert_eq!(Config::get_option("verification-method"), "use-temporary-password");
         // The rule gets the whole policy

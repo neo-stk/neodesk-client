@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show translate;
 import 'package:flutter_hbb/common/nd_format.dart';
+import 'package:flutter_hbb/common/nd_local_file.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
 
 import 'companion_home.dart' show companionIsWide, companionPagePadding;
@@ -21,11 +22,11 @@ class NdTicketActions {
   });
 
   /// The files the person chose; empty when they cancelled.
-  final Future<List<NdTicketLocalFile>> Function() pickFiles;
+  final Future<List<NdLocalFile>> Function() pickFiles;
 
   /// A picture of the screen taken with the window hidden; null when none
   /// could be taken.
-  final Future<NdTicketLocalFile?> Function() screenshot;
+  final Future<NdLocalFile?> Function() screenshot;
 
   /// Asks where to save a file of the open ticket and saves it there:
   /// where, '' when the person cancelled, null when it failed.
@@ -279,8 +280,8 @@ class TicketFormView extends StatefulWidget {
 
 class _TicketFormViewState extends State<TicketFormView> {
   final _text = TextEditingController();
-  NdTicketLocalFile? _picture;
-  final _files = <NdTicketLocalFile>[];
+  NdLocalFile? _picture;
+  final _files = <NdLocalFile>[];
   bool _sending = false;
   bool _taking = false;
   String? _problem;

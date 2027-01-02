@@ -11,6 +11,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../common/nd_json.dart';
+import '../common/nd_local_file.dart';
 
 /// The computer's ticket routes.
 const kNdTicketsPath = '/api/tickets/nd';
@@ -41,15 +42,6 @@ class NdTicketAnswer {
       return null;
     }
   }
-}
-
-/// A file on this computer the person adds.
-class NdTicketLocalFile {
-  const NdTicketLocalFile(this.path, this.size);
-  final String path;
-  final int size;
-
-  String get name => path.split(RegExp(r'[\\/]')).last;
 }
 
 /// What the Companion's window needs from the process with the device token
@@ -336,15 +328,15 @@ class NdTicketsModel extends ChangeNotifier {
   }
 
   /// Whether [files] (and the picture) fit a ticket.
-  NdTicketProblem? check(List<NdTicketLocalFile> files,
-      [NdTicketLocalFile? picture]) {
+  NdTicketProblem? check(List<NdLocalFile> files,
+      [NdLocalFile? picture]) {
     if (files.length > kNdTicketMaxFiles) return NdTicketProblem.tooMany;
     final total = files.fold<int>(picture?.size ?? 0, (sum, f) => sum + f.size);
     if (total > kNdTicketMaxBytes) return NdTicketProblem.tooBig;
     return null;
   }
 
-  Future<Map<String, Object?>> _file(NdTicketLocalFile f) async => {
+  Future<Map<String, Object?>> _file(NdLocalFile f) async => {
         'name': f.name,
         'type': ndTicketFileType(f.name),
         'data_b64': base64Encode(await _readFile(f.path)),
@@ -355,8 +347,8 @@ class NdTicketsModel extends ChangeNotifier {
   /// POST /api/tickets/nd takes them. The computer's ID goes with the
   /// device token; its system details the server attaches itself.
   Future<Map<String, Object?>> createBody(String description,
-      {NdTicketLocalFile? picture,
-      List<NdTicketLocalFile> files = const []}) async {
+      {NdLocalFile? picture,
+      List<NdLocalFile> files = const []}) async {
     final about = await backend.about();
     // The server takes the title from the first line
     return {
@@ -370,8 +362,8 @@ class NdTicketsModel extends ChangeNotifier {
 
   /// Sends a new ticket; answers its id, null when it didn't go.
   Future<int?> create(String description,
-      {NdTicketLocalFile? picture,
-      List<NdTicketLocalFile> files = const []}) async {
+      {NdLocalFile? picture,
+      List<NdLocalFile> files = const []}) async {
     if (description.trim().isEmpty) return null;
     if (check(files, picture) != null) return null;
     Map<String, Object?> body;

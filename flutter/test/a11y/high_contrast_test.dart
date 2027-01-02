@@ -2,25 +2,10 @@
 // high contrast (Windows contrast themes, GNOME high contrast), muted text
 // and every control border are drawn in the text colour. (findings.md F41)
 
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show MyTheme;
 import 'package:flutter_hbb/common/theme/nd_theme.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-double _lum(Color c) {
-  double ch(double v) =>
-      v <= 0.03928 ? v / 12.92 : math.pow((v + 0.055) / 1.055, 2.4).toDouble();
-  return 0.2126 * ch(c.red / 255) +
-      0.7152 * ch(c.green / 255) +
-      0.0722 * ch(c.blue / 255);
-}
-
-double _ratio(Color a, Color b) {
-  final x = _lum(a), y = _lum(b);
-  return (math.max(x, y) + 0.05) / (math.min(x, y) + 0.05);
-}
 
 Future<NdColors> _colors(WidgetTester tester,
     {required bool highContrast, required ThemeMode mode}) async {
@@ -57,9 +42,9 @@ void main() {
       expect(hc.textMuted, hc.text);
       expect(hc.border, hc.text);
       for (final surface in [hc.bg, hc.bgSubtle, hc.bgFloat, hc.titlebar]) {
-        expect(_ratio(hc.border, surface), greaterThanOrEqualTo(7),
+        expect(contrastRatio(hc.border, surface), greaterThanOrEqualTo(7),
             reason: 'borders on $surface');
-        expect(_ratio(hc.textMuted, surface), greaterThanOrEqualTo(7));
+        expect(contrastRatio(hc.textMuted, surface), greaterThanOrEqualTo(7));
       }
       expect(ndColors.border, hc.border,
           reason: 'code without a context follows it too');

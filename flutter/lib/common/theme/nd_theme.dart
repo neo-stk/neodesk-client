@@ -222,16 +222,20 @@ class NdColors extends ThemeExtension<NdColors> {
   /// border and rule is drawn in the text colour, and panels, the title bar
   /// and hover take the page colour or the old border, so nothing relies
   /// on a faint tone.
-  NdColors highContrast() => _with(
+  NdColors highContrast() => copyWith(
         textMuted: text,
         border: text,
         rule: border,
         bgSubtle: bg,
         titlebar: bg,
         hover: rule,
-      );
+      ) as NdColors;
 
-  NdColors _with({
+  @override
+  ThemeExtension<NdColors> copyWith({
+    Color? accent,
+    Color? accentHover,
+    Color? onAccent,
     Color? textMuted,
     Color? border,
     Color? rule,
@@ -239,65 +243,17 @@ class NdColors extends ThemeExtension<NdColors> {
     Color? titlebar,
     Color? hover,
   }) {
-    final c = copyWith() as NdColors;
-    return NdColors(
-      brightness: c.brightness,
-      bg: c.bg,
-      bgSubtle: bgSubtle ?? c.bgSubtle,
-      hover: hover ?? c.hover,
-      bgFloat: c.bgFloat,
-      titlebar: titlebar ?? c.titlebar,
-      text: c.text,
-      textMuted: textMuted ?? c.textMuted,
-      border: border ?? c.border,
-      rule: rule ?? c.rule,
-      accent: c.accent,
-      accentHover: c.accentHover,
-      onAccent: c.onAccent,
-      success: c.success,
-      warning: c.warning,
-      danger: c.danger,
-      dangerHover: c.dangerHover,
-      onDanger: c.onDanger,
-      info: c.info,
-      canvas: c.canvas,
-      onCanvas: c.onCanvas,
-      scrim: c.scrim,
-      shadowFar: c.shadowFar,
-      shadowNear: c.shadowNear,
-      logoSquare: c.logoSquare,
-      logoCircle: c.logoCircle,
-      logoOverlap: c.logoOverlap,
-      osWindows: c.osWindows,
-      osLinux: c.osLinux,
-      osApple: c.osApple,
-      avatar1: c.avatar1,
-      avatar2: c.avatar2,
-      avatar3: c.avatar3,
-      windowCloseHover: c.windowCloseHover,
-      onWindowCloseHover: c.onWindowCloseHover,
-      white: c.white,
-      black: c.black,
-    );
-  }
-
-  @override
-  ThemeExtension<NdColors> copyWith({
-    Color? accent,
-    Color? accentHover,
-    Color? onAccent,
-  }) {
     return NdColors(
       brightness: brightness,
       bg: bg,
-      bgSubtle: bgSubtle,
-      hover: hover,
+      bgSubtle: bgSubtle ?? this.bgSubtle,
+      hover: hover ?? this.hover,
       bgFloat: bgFloat,
-      titlebar: titlebar,
+      titlebar: titlebar ?? this.titlebar,
       text: text,
-      textMuted: textMuted,
-      border: border,
-      rule: rule,
+      textMuted: textMuted ?? this.textMuted,
+      border: border ?? this.border,
+      rule: rule ?? this.rule,
       accent: accent ?? this.accent,
       accentHover: accentHover ?? this.accentHover,
       onAccent: onAccent ?? this.onAccent,

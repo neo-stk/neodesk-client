@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter_hbb/common/nd_local_file.dart';
 import 'package:flutter_hbb/models/nd_chat_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -1048,11 +1049,11 @@ void main() {
         final m = NdChatModel(connect: server.connect, files: files, random: Random(1), now: () => t0);
         m.start();
         open(async, server);
-        expect(m.checkFiles([for (var i = 0; i < 11; i++) NdChatLocalFile('/f$i', 1)]),
+        expect(m.checkFiles([for (var i = 0; i < 11; i++) NdLocalFile('/f$i', 1)]),
             NdChatFileProblem.tooMany);
-        expect(m.checkFiles([NdChatLocalFile('/big', 50000000 + 1)]),
+        expect(m.checkFiles([NdLocalFile('/big', 50000000 + 1)]),
             NdChatFileProblem.tooBig);
-        expect(m.checkFiles([NdChatLocalFile('/ok', 50000000)]), isNull);
+        expect(m.checkFiles([NdLocalFile('/ok', 50000000)]), isNull);
       });
     });
 
