@@ -12,10 +12,7 @@
 //!   without input in the session.
 
 use std::{
-    mem,
-    os::windows::process::CommandExt,
-    process::Command,
-    ptr,
+    mem, ptr,
     time::{Duration, Instant},
 };
 
@@ -45,6 +42,7 @@ use super::{
     plan::{Light, Plan, Screen, Size},
     Part, Screens, State,
 };
+use crate::fleet::win::ps;
 
 #[link(name = "user32")]
 extern "system" {
@@ -68,7 +66,6 @@ extern "system" {
 }
 
 const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// How long a reading of the brightness is good for: WMI goes through
 /// PowerShell, which is too slow for every check
 const LIGHTS_FOR: Duration = Duration::from_secs(60);
@@ -180,18 +177,6 @@ fn modes(gdi: &[u16]) -> Vec<Size> {
         }
     }
     out
-}
-
-fn powershell(script: &str) -> Result<String, String> {
-    let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|err| format!("PowerShell: {err}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Brightness readings of `Get-CimInstance WmiMonitorBrightness`: one line
@@ -362,7 +347,7 @@ impl Screens for Windows {
             _ => {
                 // Screens without WMI brightness (most external ones, and
                 // virtual machines) answer with an error: none to set
-                let lights = powershell(
+                let lights = ps(
                     "Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -ErrorAction Stop | \
                      ForEach-Object { $_.InstanceName + [char]9 + $_.CurrentBrightness }",
                 )
@@ -382,7 +367,7 @@ impl Screens for Windows {
 
     fn set_light(&mut self, id: &str, percent: u8) -> Result<(), String> {
         let quoted = crate::fleet::quote::ps_quote(id);
-        powershell(&format!(
+        ps(&format!(
             "$m = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | \
              Where-Object {{ $_.InstanceName -eq {quoted} }}; \
              if (-not $m) {{ throw 'no such screen' }}; \
