@@ -29,7 +29,7 @@ const _link = 'https://help.fernhill.example/join/7KQ4M2XD';
 
 const _joined = OnboardingState(
     phase: OnboardingPhase.joined,
-    server: fernServer,
+    server: joinServer,
     company: fernCompany,
     deviceName: 'Reception PC',
     deviceId: '418205739');
@@ -118,15 +118,15 @@ void main() {
     await tester.pump();
     expect(service.calls, ['redeemJoin:$_link']);
     expect(find.byKey(_home), findsNothing);
-    expect(find.text(tr('nd-join-progress-title', [fernServer])),
+    expect(find.text(tr('nd-join-progress-title', [joinServer])),
         findsOneWidget);
 
     await _join(tester);
     expect(joined, 1);
     expect(find.byKey(_home), findsNothing,
         reason: 'the end of the join shows before the home');
-    expect(find.text(tr('nd-join-done-title', [fernServer])), findsOneWidget);
-    expect(find.text(tr('nd-rcv-setup-done-lead', [fernServer])),
+    expect(find.text(tr('nd-join-done-title', [joinServer])), findsOneWidget);
+    expect(find.text(tr('nd-rcv-setup-done-lead', [joinServer])),
         findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('rcv-setup-done')));
@@ -197,7 +197,7 @@ void main() {
     await _type(tester, _invite, _link);
     await tester.tap(find.byKey(_continue));
     await _join(tester);
-    expect(find.text(tr('nd-join-done-title', [fernServer])), findsOneWidget);
+    expect(find.text(tr('nd-join-done-title', [joinServer])), findsOneWidget);
   });
 
   testWidgets('an unreachable server can be tried again with the same invite',
@@ -251,7 +251,7 @@ void main() {
     Future<void> show(bool waits) async {
       service.emit(OnboardingState(
           phase: OnboardingPhase.joined,
-          server: fernServer,
+          server: joinServer,
           waitsForAdministrator: waits));
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)));
@@ -275,7 +275,7 @@ void main() {
     await tester.pump();
     expect(find.text(tr('nd-join-done-title', [fernCompany])), findsOneWidget);
     expect(find.text('Reception PC'), findsOneWidget);
-    expect(find.text(fernServer), findsOneWidget);
+    expect(find.text(joinServer), findsOneWidget);
     expect(find.text(tr('nd-fact-id')), findsNothing);
     expect(find.textContaining('418'), findsNothing);
   });

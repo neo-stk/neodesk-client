@@ -113,10 +113,10 @@ void main() {
   });
 
   test('the Companion names its server by its console, else its ID server', () {
-    expect(companionServerHost('https://help.fernhill.example:3375', 'x'),
-        'help.fernhill.example');
-    expect(companionServerHost('', 'rs.fernhill.example:21116'),
-        'rs.fernhill.example');
+    expect(companionServerHost('https://desk.fernhill-it.de:3375', 'x'),
+        'desk.fernhill-it.de');
+    expect(companionServerHost('', 'rs.fernhill-it.de:21116'),
+        'rs.fernhill-it.de');
   });
 
   testWidgets('the Companion\'s title bar shows the host by the company',

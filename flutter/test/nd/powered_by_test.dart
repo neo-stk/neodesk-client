@@ -102,8 +102,8 @@ void main() {
       for (final b in [
         _older(companyName: 'NeoDesk', logo: true),
         _older(companyName: 'NeoDesk', phone: '+49 30 5550 1420'),
-        _older(companyName: 'NeoDesk', email: 'help@fernhill.example'),
-        _older(companyName: 'NeoDesk', website: 'fernhill.example'),
+        _older(companyName: 'NeoDesk', email: 'help@fernhill-it.de'),
+        _older(companyName: 'NeoDesk', website: 'fernhill-it.de'),
         _older(companyName: 'NeoDesk', accentColor: fernAccent),
       ]) {
         expect(poweredByBadgeShown(b), isTrue);

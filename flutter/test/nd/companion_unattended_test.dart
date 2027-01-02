@@ -22,7 +22,7 @@ Future<FakeOnboardingService> _pump(WidgetTester tester, UnattendedAccess? acces
   await pumpScreen(
       tester,
       GetHelpView(
-          service: service, onMessages: () {}, company: 'Fernhill Dental'),
+          service: service, onMessages: () {}, company: 'Fernhill IT'),
       size: const Size(720, 560),
       lang: lang);
   return service;
@@ -55,7 +55,7 @@ void main() {
       (tester) async {
     await _pump(tester, _office);
     final lead = tester.widget<Text>(find.byKey(const ValueKey('rcv-help-lead'))).data!;
-    expect(lead, 'Did someone from Fernhill Dental give you a code or a link? Enter it here.');
+    expect(lead, 'Did someone from Fernhill IT give you a code or a link? Enter it here.');
     expect(lead, isNot(contains('allow')));
   });
 

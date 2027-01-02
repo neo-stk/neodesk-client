@@ -14,7 +14,11 @@ import 'package:get/get.dart';
 import 'harness.dart';
 
 const fernAccent = '#3aa35c';
-const fernServer = 'help.fernhill.example';
+const fernServer = 'desk.fernhill-it.de';
+
+/// The server the tests join. The app doesn't connect to the docs' address
+/// (docs_server.dart), so [fernServer] is only for what a screen shows.
+const joinServer = 'help.fernhill.example';
 const fernCompany = 'Fernhill IT';
 
 const _fernSvg =

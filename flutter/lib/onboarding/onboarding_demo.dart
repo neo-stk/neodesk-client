@@ -19,10 +19,10 @@ class DemoOnboardingService extends FakeOnboardingService {
       : super(
           const OnboardingState(
             phase: OnboardingPhase.supportConsent,
-            server: 'help.fernhill.example',
+            server: 'desk.fernhill-it.de',
             company: 'Fernhill IT',
             supporterName: 'Mara Jensen',
-            fileName: 'NeoDesk-QuickSupport-help.fernhill.example-R8TW3NPA',
+            fileName: 'NeoDesk-QuickSupport-desk.fernhill-it.de-R8TW3NPA',
           ),
           true,
         );

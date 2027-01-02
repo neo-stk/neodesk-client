@@ -510,8 +510,8 @@ void main() {
         support: const HomeSupportContact(
             company: fernCompany,
             phone: '+49 30 5550 1420',
-            email: 'help@fernhill.example',
-            website: 'https://fernhill.example'),
+            email: 'help@fernhill-it.de',
+            website: 'https://fernhill-it.de'),
         poweredBy: NdPoweredBy(onOpen: () {}),
       );
       await pumpScreen(
@@ -527,9 +527,9 @@ void main() {
       expect(tester.getRect(badge).top, greaterThan(0));
       await shot(tester, 'client-home-branded-first-size', b);
       // The contact details are still there, above it
-      await tester.scrollUntilVisible(find.text('help@fernhill.example'), 50,
+      await tester.scrollUntilVisible(find.text('help@fernhill-it.de'), 50,
           scrollable: find.byType(Scrollable).first);
-      expect(tester.getRect(find.text('help@fernhill.example')).bottom,
+      expect(tester.getRect(find.text('help@fernhill-it.de')).bottom,
           lessThan(tester.getRect(badge).top));
     });
   }
