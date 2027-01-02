@@ -28,7 +28,7 @@ class _JoiningService extends FakeOnboardingService {
     emit(current.copyWith(phase: OnboardingPhase.joining, link: linkOrCode));
     Future.delayed(const Duration(milliseconds: 100), () {
       onJoined();
-      emit(current.copyWith(phase: OnboardingPhase.joined, server: fernServer));
+      emit(current.copyWith(phase: OnboardingPhase.joined, server: joinServer));
     });
   }
 }
@@ -68,7 +68,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     var console = '';
-    final svc = _JoiningService(() => console = 'https://$fernServer');
+    final svc = _JoiningService(() => console = 'https://$joinServer');
     await tester.pumpWidget(GetMaterialApp(
       navigatorKey: globalKey,
       theme: NdTheme.theme(Brightness.light, desktop: true),
@@ -88,7 +88,7 @@ void main() {
     await tester.enterText(
         find.descendant(
             of: find.byType(NdDialog), matching: find.byType(EditableText)),
-        'https://$fernServer/join/K7Q4-M2XD');
+        'https://$joinServer/join/K7Q4-M2XD');
     await tester.pump();
     await tester.tap(find.text('Continue'));
     await tester.pump(const Duration(milliseconds: 200));

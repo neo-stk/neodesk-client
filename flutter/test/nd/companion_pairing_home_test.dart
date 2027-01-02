@@ -22,7 +22,7 @@ import 'harness.dart';
 
 const _id = '418205739';
 const _api = 'https://$fernServer';
-const _relay = 'relay.fernhill.example';
+const _relay = 'relay.fernhill-it.de';
 
 String _standing(Map<String, Object> fields) => jsonEncode(fields);
 

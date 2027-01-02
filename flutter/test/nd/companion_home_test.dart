@@ -254,7 +254,7 @@ class Home {
         onAllow: () async {},
         notice: notice,
         chat: chatModel,
-        company: 'Fernhill Dental',
+        company: 'Fernhill IT',
         poweredBy: NdPoweredBy(onOpen: () {}),
         poweredByCompact:
             NdPoweredBy(form: NdPoweredByForm.compact, onOpen: () {}),
@@ -315,7 +315,7 @@ Future<Home> pumpHome(WidgetTester tester,
       ? NdWindowFrame(
           titleBar: NdTitleBar(
             height: 36,
-            brand: const NdTitleBrand(serverName: 'Fernhill Dental'),
+            brand: const NdTitleBrand(serverName: 'Fernhill IT'),
             controls: NdWindowControls(
                 height: 36,
                 onMinimize: () {},

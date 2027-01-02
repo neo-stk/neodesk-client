@@ -55,14 +55,14 @@ void main() {
     await pumpScreen(
         tester,
         mainWindow(JoiningView(
-            state: _failed('https://$fernServer/join/7KQ4-M2XD'),
+            state: _failed('https://$joinServer/join/7KQ4-M2XD'),
             onDone: () {},
             onTryAnother: () {},
             onSetUpByHand: () {})),
         size: mainSize);
     expect(find.textContaining('for a new one'), findsOneWidget);
     expect(
-        joinFailedNext(_failed('https://$fernServer/join/7KQ4-M2XD')), isNull);
+        joinFailedNext(_failed('https://$joinServer/join/7KQ4-M2XD')), isNull);
     // Without the core's sentence the screen still says what to do.
     expect(
         joinFailedNext(const OnboardingState(
@@ -72,7 +72,7 @@ void main() {
   });
 
   for (final (link, server) in [
-    ('https://$fernServer/join/7KQ4-M2XD', fernServer),
+    ('https://$joinServer/join/7KQ4-M2XD', joinServer),
     ('http://10.10.10.74:5000/join/7KQ4-M2XD', 'http://10.10.10.74:5000'),
   ]) {
     testWidgets('Try another code keeps the code and $server', (tester) async {
@@ -100,7 +100,7 @@ void main() {
   testWidgets('Try another code in the Companion keeps code and server',
       (tester) async {
     final svc =
-        FakeOnboardingService(_failed('https://$fernServer/join/7KQ4-M2XD'));
+        FakeOnboardingService(_failed('https://$joinServer/join/7KQ4-M2XD'));
     await pumpScreen(
         tester, CompanionSetup(service: svc, child: const SizedBox()),
         size: const Size(440, 640));
@@ -111,7 +111,7 @@ void main() {
     await tester.pump();
     expect(
         _field(tester, key: const ValueKey('rcv-setup-invite')), '7KQ4-M2XD');
-    expect(_field(tester, key: const ValueKey('rcv-setup-server')), fernServer);
+    expect(_field(tester, key: const ValueKey('rcv-setup-server')), joinServer);
   });
 
   // The server answers the same for a code it doesn't know, a used and an
@@ -136,7 +136,7 @@ void main() {
     testWidgets('a wrong, used or expired code is named as all three ($lang)',
         (tester) async {
       final core = langTable(lang)['nd-join-error-expired']!;
-      final state = _failed('https://$fernServer/join/7KQ4-M2XD')
+      final state = _failed('https://$joinServer/join/7KQ4-M2XD')
           .copyWith(error: core);
       await pumpScreen(
           tester,
@@ -158,11 +158,11 @@ void main() {
       namesAllThree(_texts(tester));
 
       namesAllThree([
-        onboardingErrorText(OnboardingError.expired, fernServer),
+        onboardingErrorText(OnboardingError.expired, joinServer),
         // Without the core's sentence the notice names the reason itself.
         joinFailedNotice(const OnboardingState(
             phase: OnboardingPhase.joinFailed,
-            server: fernServer,
+            server: joinServer,
             errorKind: OnboardingError.expired)),
       ]);
     });

@@ -42,8 +42,8 @@ const _base = OnboardingState(
   server: fernServer,
   company: fernCompany,
   supporterName: 'Mara Jensen',
-  fileName: 'NeoDesk-QuickSupport-help.fernhill.example-R8TW3NPA.exe',
-  link: 'neodesk://support/help.fernhill.example/R8TW3NPA',
+  fileName: 'NeoDesk-QuickSupport-desk.fernhill-it.de-R8TW3NPA.exe',
+  link: 'neodesk://support/desk.fernhill-it.de/R8TW3NPA',
 );
 
 Widget _window(Widget child) => NdWindowFrame(
@@ -206,9 +206,9 @@ void main() {
   // core's sentence and offers Try again, instead of the spinner for ever
   for (final failure in {
     OnboardingError.tooManyTries: 'Too many tries. Wait a minute and try again.',
-    OnboardingError.refused: "help.fernhill.example didn't accept this computer.",
+    OnboardingError.refused: "desk.fernhill-it.de didn't accept this computer.",
     OnboardingError.other:
-        "The certificate of help.fernhill.example isn't valid, so the connection isn't safe. Ask your admin.",
+        "The certificate of desk.fernhill-it.de isn't valid, so the connection isn't safe. Ask your admin.",
   }.entries) {
     testWidgets('a start that failed says why and offers Try again (${failure.key.name})',
         (tester) async {
@@ -405,7 +405,7 @@ void main() {
     await pumpScreen(
         tester,
         _qs(_base.copyWith(
-            link: 'https://help.fernhill.example/s/R8TW3NPA')),
+            link: 'https://desk.fernhill-it.de/s/R8TW3NPA')),
         size: qsSize);
     expect(lock(), findsOneWidget);
   });

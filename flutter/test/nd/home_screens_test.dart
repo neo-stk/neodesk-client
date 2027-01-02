@@ -36,8 +36,8 @@ Widget homeScreen({
           ? HomeSupportContact(
               company: fernCompany,
               phone: '+49 30 5550 1420',
-              email: 'help@fernhill.example',
-              website: 'fernhill.example',
+              email: 'help@fernhill-it.de',
+              website: 'fernhill-it.de',
               onEmail: _noop,
               onWebsite: _noop)
           : null,
