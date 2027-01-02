@@ -10,6 +10,7 @@ import 'package:flutter_hbb/desktop/pages/settings/pair_errors.dart';
 import 'package:flutter_hbb/desktop/pages/settings/server_status.dart';
 import 'package:flutter_hbb/desktop/pages/settings/settings_index.dart';
 import 'package:flutter_hbb/desktop/pages/settings/settings_widgets.dart';
+import 'package:flutter_hbb/onboarding/joining_view.dart' show formatNdId;
 import 'package:flutter_hbb/onboarding/onboarding_flow.dart';
 import 'package:flutter_hbb/onboarding/onboarding_service.dart';
 import 'package:flutter_hbb/onboarding/setup_by_hand.dart'
@@ -983,7 +984,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
         value: gFFI.serverModel,
         child: Consumer<ServerModel>(builder: ((context, model, child) {
           return SettingsRow(
-            label: formatGroupedId(model.serverId.text),
+            label: formatNdId(model.serverId.text),
             control: NdButton(
                 label: translate('Change ID'),
                 size: NdButtonSize.sm,

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show ServerConfig, translate;
 import 'package:flutter_hbb/common/widgets/nd/nd.dart';
+import 'package:flutter_hbb/onboarding/joining_view.dart' show formatNdId;
 
 class SettingsNavItem<T> {
   const SettingsNavItem(this.value, this.label, {this.dividerBefore = false});
@@ -695,7 +696,7 @@ class AboutView extends StatelessWidget {
               NdFacts(labelWidth: 102, facts: [
                 NdFact(tr('nd-about-version'), facts.version),
                 NdFact(tr('nd-about-build'), facts.buildDate),
-                NdFact(tr('nd-fact-id'), formatGroupedId(facts.id), mono: true),
+                NdFact(tr('nd-fact-id'), formatNdId(facts.id), mono: true),
                 // The core has a fingerprint only once a server confirmed
                 // this computer's key; before that the row stays out.
                 if (facts.fingerprint.isNotEmpty)
@@ -759,18 +760,6 @@ class AboutView extends StatelessWidget {
       ),
     );
   }
-}
-
-/// An ID in groups of three; leaves other text as it is.
-String formatGroupedId(String id) {
-  final digits = id.replaceAll(' ', '');
-  if (!RegExp(r'^\d+$').hasMatch(digits)) return id;
-  final b = StringBuffer();
-  for (var i = 0; i < digits.length; i++) {
-    if (i > 0 && (digits.length - i) % 3 == 0) b.write(' ');
-    b.write(digits[i]);
-  }
-  return b.toString();
 }
 
 /// One search hit: the setting, where it lives, and its description.
