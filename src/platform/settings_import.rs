@@ -252,6 +252,8 @@ fn take_over(
     to: [&Path; 2],
     administrator: &dyn Fn(u32) -> bool,
 ) -> ResultType<()> {
+    // Root's files are looked for and written in one step
+    let _turn = config::SettingsTurn::take(to[0]);
     let new = to[0].symlink_metadata().is_err();
     let find = |i: usize| match to[i].symlink_metadata() {
         Ok(_) => Ok(None),

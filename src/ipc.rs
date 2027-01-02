@@ -3019,6 +3019,7 @@ fn note_held(now: &[(&str, bool)]) -> Vec<String> {
 /// window doesn't bring it later either.
 pub(crate) fn leave_imported_pin() -> ResultType<()> {
     let file = Config2::file();
+    let _turn = config::SettingsTurn::take(&file);
     let mut settings = serde_json::to_value(config::load_path::<Config2>(file.clone()))?;
     if settings["unlock_pin"] == "" {
         return Ok(());
