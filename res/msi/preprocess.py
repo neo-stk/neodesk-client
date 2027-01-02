@@ -59,14 +59,12 @@ def is_companion_app(app_name):
     return app_name in COMPANION_APP_NAMES
 
 
-def legacy_app_name(app_name, given=None):
-    if given:
-        return given
+def legacy_app_name(app_name):
     return LEGACY_APP_NAMES.get(app_name, app_name)
 
 
-def upgrade_code_of(app_name, given_legacy=None):
-    return uuid.uuid5(uuid.NAMESPACE_OID, legacy_app_name(app_name, given_legacy) + ".exe")
+def upgrade_code_of(app_name):
+    return uuid.uuid5(uuid.NAMESPACE_OID, legacy_app_name(app_name) + ".exe")
 
 
 def default_revision_version():
@@ -112,15 +110,6 @@ def make_parser():
     )
     parser.add_argument(
         "--app-name", type=str, default="NeoDesk Desktop", help="The app name."
-    )
-    parser.add_argument(
-        "--legacy-app-name",
-        type=str,
-        default=None,
-        help="The name of the app whose MSI this one replaces. It gives the "
-        "upgrade code and the registry keys an update reads the old settings "
-        "from. Default: the old name of NeoDesk Desktop or NeoDesk Companion "
-        "(LEGACY_APP_NAMES), else the app name.",
     )
     parser.add_argument(
         "--exe-name", type=str, default="", help="The executable file name."
@@ -285,8 +274,8 @@ def put_app_exe_on_media2():
 
 def gen_pre_vars(args, dist_dir):
     def func(lines, index_start):
-        upgrade_code = upgrade_code_of(args.app_name, args.legacy_app_name)
-        legacy = legacy_app_name(args.app_name, args.legacy_app_name)
+        upgrade_code = upgrade_code_of(args.app_name)
+        legacy = legacy_app_name(args.app_name)
 
         indent = g_indent_unit * 1
         to_insert_lines = [

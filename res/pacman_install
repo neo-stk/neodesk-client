@@ -28,6 +28,11 @@ neodesk_restore_system_folders() {
 post_install() {
 	neodesk_restore_system_folders
 	/usr/bin/neodesk --new-install || { failed="neodesk: the new install was not noted, it counts as an update"; echo "$failed" >&2; logger -t neodesk "$failed" >/dev/null 2>&1 || :; }
+	neodesk_start_service
+}
+
+# Puts the units and the launcher entries in place and starts the service.
+neodesk_start_service() {
 	# Where packages keep their units. The copy older packages left in /etc
 	# would override it, and its enable link would point at nothing.
 	if [ -f /etc/systemd/system/neodesk.service ]; then
@@ -59,22 +64,7 @@ pre_upgrade() {
 # arg 2:  the old package version
 post_upgrade() {
 	neodesk_restore_system_folders
-	# Where packages keep their units. The copy older packages left in /etc
-	# would override it, and its enable link would point at nothing.
-	if [ -f /etc/systemd/system/neodesk.service ]; then
-		systemctl disable neodesk >/dev/null 2>&1 || :
-		rm -f /etc/systemd/system/neodesk.service
-	fi
-	mkdir -p /usr/lib/systemd/system
-	cp /usr/share/neodesk/files/neodesk.service /usr/lib/systemd/system/neodesk.service
-	cp /usr/share/neodesk/files/neodesk-isolation.service /usr/lib/systemd/system/neodesk-isolation.service
-	cp /usr/share/neodesk/files/neodesk.desktop /usr/share/applications/
-	cp /usr/share/neodesk/files/neodesk-link.desktop /usr/share/applications/
-	systemctl daemon-reload >/dev/null 2>&1 || :
-	systemctl enable neodesk >/dev/null 2>&1 || :
-	systemctl start neodesk >/dev/null 2>&1 || :
-	update-desktop-database >/dev/null 2>&1 || :
-	fc-cache >/dev/null 2>&1 || :
+	neodesk_start_service
 }
 
 # arg 1:  the old package version

@@ -579,11 +579,12 @@ jobs:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
           doNotCache: ${{ inputs.release-build }}
 
+      # The macOS and Linux jobs run the same text (*vcpkg-install)
       - name: Install vcpkg dependencies
         id: vcpkg-install
         env:
           VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.job.vcpkg-triplet }}
-        run: |
+        run: &vcpkg-install |
           bincache="${VCPKG_BINCACHE}"
           if command -v cygpath >/dev/null; then bincache="$(cygpath -u "${bincache}")"; fi
           cached_before="$({ find "${bincache}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
@@ -1066,50 +1067,7 @@ jobs:
 
       - name: Install vcpkg dependencies
         id: vcpkg-install
-        run: |
-          bincache="${VCPKG_BINCACHE}"
-          if command -v cygpath >/dev/null; then bincache="$(cygpath -u "${bincache}")"; fi
-          cached_before="$({ find "${bincache}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
-          status=0
-          ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} "$VCPKG_ROOT/vcpkg" \
-            install \
-            --x-install-root="$VCPKG_ROOT/installed" || status=$?
-          cached_after="$({ find "${bincache}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
-          echo "vcpkg binary cache: ${cached_before} -> ${cached_after} packages"
-          # A new compiler on the runner gives every port a new ABI, and the
-          # folder would carry the old packages along for ever. Packages this
-          # install didn't use go after two weeks, which keeps both sets
-          # while two runner images take turns. The files are named after
-          # the ABI hash the status file lists.
-          if [ "${status}" -eq 0 ] && [ -d "${bincache}" ] && [ -f "${VCPKG_ROOT}/installed/vcpkg/status" ]; then
-            sed -n 's/^Abi: //p' "${VCPKG_ROOT}/installed/vcpkg/status" | tr -d '\r' | sort -u > "${RUNNER_TEMP}/vcpkg-used.txt"
-            find "${bincache}" -name '*.zip' | while read -r zip; do
-              basename "${zip}" .zip
-            done | sort -u > "${RUNNER_TEMP}/vcpkg-have.txt"
-            echo "vcpkg packages: $(wc -l < "${RUNNER_TEMP}/vcpkg-used.txt") installed, $(wc -l < "${RUNNER_TEMP}/vcpkg-have.txt") in the cache folder"
-            if [ -n "$(comm -12 "${RUNNER_TEMP}/vcpkg-used.txt" "${RUNNER_TEMP}/vcpkg-have.txt")" ]; then
-              find "${bincache}" -name '*.zip' -mtime +14 | while read -r zip; do
-                if ! grep -qxF "$(basename "${zip}" .zip)" "${RUNNER_TEMP}/vcpkg-used.txt"; then
-                  echo "dropping unused ${zip}"
-                  rm -f "${zip}"
-                fi
-              done
-            fi
-          fi
-          if [ "${cached_after}" -gt "${cached_before}" ]; then
-            echo "built=true" >> "${GITHUB_OUTPUT}"
-          fi
-          if [ "${status}" -ne 0 ]; then
-            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
-              echo "$_1:"
-              echo "======"
-              cat "$_1"
-              echo "======"
-              echo ""
-            done
-            exit 1
-          fi
-          head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.job.vcpkg-triplet }}-rel-out.log" || true
+        run: *vcpkg-install
 
       # Saved right away whenever vcpkg built something, also when a port
       # failed, so the next run starts from the ports that did build.
@@ -1446,55 +1404,16 @@ jobs:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
           doNotCache: ${{ inputs.release-build }}
 
+      # A failed install of it does not stop the job here
+      - name: Install libva
+        if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true'
+        run: sudo apt -o Acquire::Retries=3 install -y libva-dev && apt show libva-dev || true
+        shell: bash
+
       - name: Install vcpkg dependencies
         id: vcpkg-install
         if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true' || env.SAVE_BUILD_CACHES == 'true'
-        run: |
-          sudo apt -o Acquire::Retries=3 install -y libva-dev && apt show libva-dev
-          bincache="${VCPKG_BINCACHE}"
-          if command -v cygpath >/dev/null; then bincache="$(cygpath -u "${bincache}")"; fi
-          cached_before="$({ find "${bincache}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
-          status=0
-          ${{ inputs.release-build && 'bash .github/scripts/retry-fetch.sh' || '' }} "$VCPKG_ROOT/vcpkg" \
-            install \
-            --triplet ${{ matrix.job.vcpkg-triplet }} \
-            --x-install-root="$VCPKG_ROOT/installed" || status=$?
-          cached_after="$({ find "${bincache}" -name '*.zip' 2>/dev/null || true; } | wc -l)"
-          echo "vcpkg binary cache: ${cached_before} -> ${cached_after} packages"
-          # A new compiler on the runner gives every port a new ABI, and the
-          # folder would carry the old packages along for ever. Packages this
-          # install didn't use go after two weeks, which keeps both sets
-          # while two runner images take turns. The files are named after
-          # the ABI hash the status file lists.
-          if [ "${status}" -eq 0 ] && [ -d "${bincache}" ] && [ -f "${VCPKG_ROOT}/installed/vcpkg/status" ]; then
-            sed -n 's/^Abi: //p' "${VCPKG_ROOT}/installed/vcpkg/status" | tr -d '\r' | sort -u > "${RUNNER_TEMP}/vcpkg-used.txt"
-            find "${bincache}" -name '*.zip' | while read -r zip; do
-              basename "${zip}" .zip
-            done | sort -u > "${RUNNER_TEMP}/vcpkg-have.txt"
-            echo "vcpkg packages: $(wc -l < "${RUNNER_TEMP}/vcpkg-used.txt") installed, $(wc -l < "${RUNNER_TEMP}/vcpkg-have.txt") in the cache folder"
-            if [ -n "$(comm -12 "${RUNNER_TEMP}/vcpkg-used.txt" "${RUNNER_TEMP}/vcpkg-have.txt")" ]; then
-              find "${bincache}" -name '*.zip' -mtime +14 | while read -r zip; do
-                if ! grep -qxF "$(basename "${zip}" .zip)" "${RUNNER_TEMP}/vcpkg-used.txt"; then
-                  echo "dropping unused ${zip}"
-                  rm -f "${zip}"
-                fi
-              done
-            fi
-          fi
-          if [ "${cached_after}" -gt "${cached_before}" ]; then
-            echo "built=true" >> "${GITHUB_OUTPUT}"
-          fi
-          if [ "${status}" -ne 0 ]; then
-            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
-              echo "$_1:"
-              echo "======"
-              cat "$_1"
-              echo "======"
-              echo ""
-            done
-            exit 1
-          fi
-          head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.job.vcpkg-triplet }}-rel-out.log" || true
+        run: *vcpkg-install
         shell: bash
 
       # Saved right away whenever vcpkg built something, also when a port
