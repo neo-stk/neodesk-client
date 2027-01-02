@@ -499,16 +499,9 @@ fn forbids_usb(rule: &UsbRule, path: &std::path::Path) -> bool {
 
 #[cfg(target_os = "linux")]
 fn neodesk_blocked(path: &std::path::Path) -> bool {
-    std::process::Command::new("/usr/bin/udevadm")
-        .args(["info", "--query=property", "--path"])
-        .arg(path)
-        .output()
-        .map_or(false, |info| {
-            info.status.success()
-                && String::from_utf8_lossy(&info.stdout)
-                    .lines()
-                    .any(|line| line == "NEODESK_USB_BLOCKED=1")
-        })
+    sys::udev_properties(&path.to_string_lossy())
+        .iter()
+        .any(|(name, value)| name == "NEODESK_USB_BLOCKED" && value == "1")
 }
 
 #[cfg(target_os = "linux")]
@@ -550,31 +543,17 @@ impl System for Local {
                 self.blocked.insert(entry.file_name());
             }
         }
-        let udev = |args: &[&str], path: Option<&std::path::Path>| {
-            let status = std::process::Command::new("/usr/bin/udevadm")
-                .args(args)
-                .args(path)
-                .status()
-                .map_err(|err| format!("udevadm: {err}"))?;
-            if !status.success() {
-                return Err(format!("udevadm {} ended with {status}", args.join(" ")));
-            }
-            Ok(())
-        };
-        udev(&["control", "--reload"], None)?;
-        udev(
-            &[
-                "trigger",
-                "--settle",
-                "--action=change",
-                "--subsystem-match=usb",
-            ],
-            None,
-        )?;
+        sys::udevadm(&["control", "--reload"])?;
+        sys::udevadm(&[
+            "trigger",
+            "--settle",
+            "--action=change",
+            "--subsystem-match=usb",
+        ])?;
         for (path, _) in optical_devices()? {
             // An add event reapplies the driver's default mode when our
             // MODE rule goes. Change events can leave the node at mode 0000.
-            udev(&["trigger", "--settle", "--action=add"], Some(&path))?;
+            sys::udevadm(&["trigger", "--settle", "--action=add", &path.to_string_lossy()])?;
         }
         Ok(())
     }
