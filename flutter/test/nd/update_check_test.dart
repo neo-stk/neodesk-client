@@ -10,7 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'harness.dart';
 
 const _url =
-    'https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.5.0-rc.9';
+    'https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.5.0-rc.9';
 
 Widget _about({
   String? result,
@@ -68,7 +68,7 @@ void main() {
       // On Beta the notice offered rc.9; back on Stable the check finds
       // nothing, and Update must not install the release candidate.
       const rc10 =
-          'https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.5.0-rc.10';
+          'https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.5.0-rc.10';
       expect(UpdateCheckResult.parse('').noticeUrl(_url), '');
       expect(
           UpdateCheckResult.parse('{"version":"1.5.0-rc.10","url":"$rc10"}')

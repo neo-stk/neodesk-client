@@ -673,7 +673,7 @@ pub enum Data {
     /// it reads the rules with that token. The sender waits for it, so the
     /// connection is still open while the service checks who sent it: macOS
     /// names the process of a closed connection's peer no more
-    /// (neodeskapp/neodesk#837).
+    /// (neo-stk/neodesk#837).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     ResourcePolicyTokenTaken(bool),
     /// The session host asks the root service how its channel to the server
@@ -1157,7 +1157,7 @@ pub(crate) fn ipc_path(postfix: &str) -> String {
 /// `path` as this build names it. The Companion's pipes on Windows are
 /// `neodesk-companion` instead of `neodesk`, so NeoDesk Desktop and the
 /// Companion installed on one computer each reach their own service
-/// (neodeskapp/neodesk#616). The crate's tests use names of their own
+/// (neo-stk/neodesk#616). The crate's tests use names of their own
 /// (`neodesk-test` instead of `neodesk`), so a NeoDesk that is installed and
 /// running on the computer that runs them never answers their IPC calls.
 #[inline]
@@ -2924,7 +2924,7 @@ fn takes_a_profile() -> bool {
 /// never started, or one whose config was removed. Its server process takes
 /// the root service's whole config, so without this it would take an empty
 /// one over its own and the computer would lose its server
-/// (neodeskapp/neodesk#642). What this service has set itself stays: its
+/// (neo-stk/neodesk#642). What this service has set itself stays: its
 /// options, proxy, unlock PIN and stored password. No secret comes this
 /// way; the key pair, the stored password and the secret options are
 /// handed over as [`HandOver::Secrets`]. Unless the profile comes `whole`
@@ -3081,7 +3081,7 @@ fn take_handed_over_secrets(mut secrets: config::ProfileSecrets) -> Option<Strin
             log::info!("Took the {key} setting that a profile of an older version held");
         }
     }
-    // A Mac from 1.5.0 kept the PIN only there (neodeskapp/neodesk#680)
+    // A Mac from 1.5.0 kept the PIN only there (neo-stk/neodesk#680)
     if let Some(pin) = secrets.unlock_pin {
         if Config::adopt_unlock_pin_if_none(&pin) {
             log::info!("Took the unlock PIN that a profile of an older version held");
@@ -3986,7 +3986,7 @@ mod test {
         );
     }
 
-    /// neodeskapp/neodesk#1017: a session's config sync, the window's
+    /// neo-stk/neodesk#1017: a session's config sync, the window's
     /// options and the whole config of an unlocked process can neither
     /// change, drop nor add the server's unattended access decision.
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -4026,7 +4026,7 @@ mod test {
 
     /// A NeoDesk installed and running on the computer that runs the tests
     /// listens on the real names; the tests' IPC calls don't reach it
-    /// (neodeskapp/neodesk#440).
+    /// (neo-stk/neodesk#440).
     #[tokio::test]
     async fn the_tests_do_not_reach_a_running_neodesk() {
         let postfix = format!("_nd_test_{}", std::process::id());
@@ -4523,7 +4523,7 @@ pub(crate) mod device_key_tests {
     /// for the answer, so the connection is still open while the service
     /// checks who sent it. A Mac names the process of a closed connection's
     /// peer no more, and the service turned every token away
-    /// (neodeskapp/neodesk#837).
+    /// (neo-stk/neodesk#837).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_root_service_answers_the_device_token_it_takes() {
@@ -5295,7 +5295,7 @@ pub(crate) mod device_key_tests {
         Config::set_option(key.to_owned(), String::new());
     }
 
-    /// neodeskapp/neodesk#1017: none of the three ways another process
+    /// neo-stk/neodesk#1017: none of the three ways another process
     /// hands the service options or a whole config writes the server's
     /// unattended access decision: the window's options, the whole config
     /// of a process that may change the locked settings, and a session's
@@ -5431,7 +5431,7 @@ pub(crate) mod device_key_tests {
 
     /// The service on Windows took a change to a locked setting from any
     /// process of the person's, which only the window kept locked
-    /// (neodeskapp/neodesk#439). The test's listener holds the lock as that
+    /// (neo-stk/neodesk#439). The test's listener holds the lock as that
     /// service does; this process is neither LocalSystem nor elevated.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
@@ -5943,7 +5943,7 @@ pub(crate) mod device_key_tests {
 
     /// A root service without a config of its own: on a Mac that comes from
     /// 1.5.0 its server process took that empty config over its own, and
-    /// the computer lost its server (neodeskapp/neodesk#642). The requests
+    /// the computer lost its server (neo-stk/neodesk#642). The requests
     /// are the ones the server process sends at its start (server.rs,
     /// sync_and_watch_config_dir) from a profile that still holds the key.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -5985,7 +5985,7 @@ pub(crate) mod device_key_tests {
             )))))
         };
         // 1.5.0 kept the unlock PIN in the person's settings only
-        // (neodeskapp/neodesk#680)
+        // (neo-stk/neodesk#680)
         let secrets = config::ProfileSecrets {
             key_pair: Some(profile_key.clone()),
             permanent_password: None,
@@ -6038,7 +6038,7 @@ pub(crate) mod device_key_tests {
 
     /// The root service on Linux took the whole config of any
     /// process of the person's at `_service`, locked settings included
-    /// (neodeskapp/neodesk#542). The test's listener holds the lock as that
+    /// (neo-stk/neodesk#542). The test's listener holds the lock as that
     /// root service does; this process is not root to it.
     #[cfg(target_os = "linux")]
     #[test]
@@ -6176,7 +6176,7 @@ mod companion_socket_tests {
 
     /// A quick support process is quick support from the Companion's file too
     /// (onboard::is_companion_package), and its helper, which isn't one, looks
-    /// for the same pipe (neodeskapp/neodesk-client#518).
+    /// for the same pipe (neo-stk/neodesk-client#518).
     #[test]
     fn the_helper_finds_quick_support_from_every_package() {
         let of_helper = |generic: bool| {

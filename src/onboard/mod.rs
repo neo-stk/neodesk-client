@@ -702,7 +702,7 @@ fn use_own_id() {
 pub const OPTION_COMPANION_MOVED_FROM: &str = "neodesk-companion-id-moved-from";
 
 /// Gives the Companion an ID of its own next to NeoDesk Desktop
-/// (neodeskapp/neodesk#616, [`companion_id`]). Runs in the process that
+/// (neo-stk/neodesk#616, [`companion_id`]). Runs in the process that
 /// keeps the device's config, before anything registers it.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn settle_companion_id() {
@@ -812,7 +812,7 @@ pub fn pending_join_deep_link() -> Option<String> {
 }
 
 /// The install-time file the installer of a setup file with a join invite
-/// writes. Desktop's (neodeskapp/neodesk#437) has the invite's server, as its
+/// writes. Desktop's (neo-stk/neodesk#437) has the invite's server, as its
 /// MSI writes SERVER=: the installer runs as administrator, so the computer
 /// moves to that server with the install, and the join that follows asks for
 /// no Unlock. The Companion's says that an invite made it

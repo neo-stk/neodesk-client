@@ -2,7 +2,7 @@
 // LaunchDaemon and LaunchAgent): a notice above the home window's page with
 // Install, which asks for an administrator's password. With the service
 // support can connect when nobody is signed in, and the Companion updates
-// itself from its server (neodeskapp/neodesk#280).
+// itself from its server (neo-stk/neodesk#280).
 
 import 'dart:async';
 

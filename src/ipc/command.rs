@@ -1,7 +1,7 @@
 //! How a settings command of an administrator (`--option`, `--config`,
 //! `--password`, `--set-id`, `--set-unlock-pin`, `--deploy`,
 //! `--clear-unattended-access`, `--allow-server`) reaches what runs, so it reports success only
-//! for a change the running service has (neodeskapp/neodesk#1251).
+//! for a change the running service has (neo-stk/neodesk#1251).
 //!
 //! On Linux and macOS the root service keeps the settings, and the server
 //! process of the signed-in person works with a copy it got from there. The

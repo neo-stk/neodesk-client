@@ -1377,7 +1377,7 @@ impl<T: InvokeUiSession> Session<T> {
             "trust-this-device".to_string(),
             if trust_this_device { "Y" } else { "" }.to_string(),
         );
-        // Trusted devices v2 (neodeskapp/neodesk#1298): on "Trust this device"
+        // Trusted devices v2 (neo-stk/neodesk#1298): on "Trust this device"
         // the app makes a fresh key, stashes the secret as pending (kept in the
         // device's own config only once the login succeeds) and sends the
         // public key. Nothing over an unencrypted session. For a tunnel the
@@ -2128,7 +2128,7 @@ async fn start_one_port_forward<T: InvokeUiSession>(
 mod session_notes {
     /// A NeoDesk server keeps no session notes: no route answers the
     /// active-connection query, PUT /api/audit or a note posted to
-    /// /api/audit/conn by the controlling side (neodeskapp/neodesk#553).
+    /// /api/audit/conn by the controlling side (neo-stk/neodesk#553).
     /// Nothing in the app may send one.
     #[test]
     fn no_session_note_is_sent() {

@@ -292,7 +292,7 @@ static bool IsUnderProgramFiles(LPCWSTR folder)
 
 // Whether [process] runs from the folder of another app installed under
 // Program Files than the one in [installFolder]: NeoDesk Desktop next to
-// the Companion, or the other way round (neodeskapp/neodesk#616). Its
+// the Companion, or the other way round (neo-stk/neodesk#616). Its
 // processes keep running while this app installs, updates or uninstalls.
 static bool IsOtherInstalledAppProcess(HANDLE process, LPCWSTR installFolder)
 {

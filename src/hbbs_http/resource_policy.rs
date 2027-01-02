@@ -1,5 +1,5 @@
 //! The server's resource control rules for this computer
-//! (neodeskapp/neodesk#481): `GET {api}/api/nd/resource-policy` with the
+//! (neo-stk/neodesk#481): `GET {api}/api/nd/resource-policy` with the
 //! device token, right after joining and then every five minutes in the sync loop,
 //! applied by crate::resource_control, and the outcome per kind sent back
 //! with `POST {api}/api/nd/resource-policy/report` whenever it differs
@@ -209,7 +209,7 @@ async fn send_service_token(api: String, device_id: String, token: String) {
     }
     // Waits for the service's answer: it checks who sent the token, and on
     // macOS it can't see that process once the connection is closed
-    // (neodeskapp/neodesk#837)
+    // (neo-stk/neodesk#837)
     static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     match conn.next_timeout(3000).await {
         Ok(Some(Data::ResourcePolicyTokenTaken(taken))) => {

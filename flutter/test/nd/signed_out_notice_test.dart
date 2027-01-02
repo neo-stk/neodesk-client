@@ -1,8 +1,8 @@
 // When the server ended the app's sign-in (a 401 for the account's token),
 // the app signed out without a word; the person found out only when the
-// address book stopped working (neodeskapp/neodesk#428). Now Home shows a
+// address book stopped working (neo-stk/neodesk#428). Now Home shows a
 // notice with Sign in. An outgoing-only app has no left column, so there
-// the notice sits above the computer lists (neodeskapp/neodesk#457).
+// the notice sits above the computer lists (neo-stk/neodesk#457).
 
 import 'dart:io';
 

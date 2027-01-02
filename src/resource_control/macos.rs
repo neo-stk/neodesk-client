@@ -2,7 +2,7 @@
 use super::{OpticalRule, Outcome, Policy, UsbRule, COMPLIANT, NONCOMPLIANT, PARTIAL};
 use hbb_common::{config::Config, log};
 
-// The disk and usage rules of neodeskapp/neodesk#708 and #709, one file each
+// The disk and usage rules of neo-stk/neodesk#708 and #709, one file each
 mod health;
 mod programs;
 mod volumes;
@@ -28,7 +28,7 @@ fn system_disk_on_usb() -> Result<bool, String> {
 
 /// The rules the root service keeps for its next start, in root's
 /// preferences whatever HOME says: the uninstall's --lift-resource-rules
-/// runs as root with the person's HOME (neodeskapp/neodesk#837).
+/// runs as root with the person's HOME (neo-stk/neodesk#837).
 fn state_path() -> std::path::PathBuf {
     let file = Config::file();
     let folder = file.parent().and_then(|dir| dir.file_name()).map(|name| name.to_owned());

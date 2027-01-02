@@ -432,7 +432,7 @@ Suites: stable has releases, testing has release candidates and releases
 (apt: "testing" instead of "stable"; dnf and zypper: enable neodesk-testing).
 Each suite keeps the newest {keep} versions.
 
-Releases: https://github.com/neodeskapp/neodesk-client/releases
+Releases: https://github.com/neo-stk/neodesk-client/releases
 """
 
 
@@ -470,7 +470,7 @@ def upload_tar(out, manifest, live, path):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "neodeskapp/neodesk-client"))
+    p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "neo-stk/neodesk-client"))
     p.add_argument("--out", required=True)
     p.add_argument("--work", required=True)
     p.add_argument("--keep", type=int, default=3)

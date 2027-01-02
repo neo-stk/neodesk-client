@@ -76,7 +76,7 @@
 			<!-- neodesk:// is no component: the app settles it with
 			     its settle-links step (RustDesk.wxs), so NeoDesk Desktop keeps it next
 			     to the Companion and neither removal takes it from the other
-			     (neodeskapp/neodesk#812). -->
+			     (neo-stk/neodesk#812). -->
 
 			<Component Id="Product.Registry.InstallState" Guid="E310003A-C292-4851-AE20-7A9B186060CE">
 				<RegistryKey Root="HKLM" Key="Software\$(var.Product)\InstallState\$(var.Product)" ForceDeleteOnUninstall="yes">
@@ -104,7 +104,7 @@
 			<!-- The installed version (HKLM\SOFTWARE\NeoDesk\<app>, value
 			     Version): the service writes it at each start, with the
 			     version the app reports; the uninstall removes the key
-			     (neodeskapp/neodesk#1018). The component's key path is a value
+			     (neo-stk/neodesk#1018). The component's key path is a value
 			     under that key, so its GUID is made from the path and differs
 			     between NeoDesk Desktop and the Companion. -->
 			<Component Id="Product.Registry.InstalledVersion" Guid="*" Bitness="always64">

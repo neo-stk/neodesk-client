@@ -246,7 +246,7 @@ pub fn kill_processes(exe_name: &str, filter: &str) -> String {
 /// Whether the commands that end the processes of the app in the folders
 /// `own` leave the process of the client's executable at `exe` running: a
 /// process of another NeoDesk app installed under Program Files, such as
-/// NeoDesk Desktop next to the Companion (neodeskapp/neodesk#616). The
+/// NeoDesk Desktop next to the Companion (neo-stk/neodesk#616). The
 /// app's own processes and ones started from anywhere else end as before.
 pub fn spares_process(exe: &str, own: &[&str], program_files: &[&str]) -> bool {
     let norm = |path: &str| path.replace('/', "\\").trim_end_matches('\\').to_lowercase();
@@ -562,7 +562,7 @@ if exist \"{installed}\" del /f /q \"{installed}\" >nul 2>&1
 /// The key under HKEY_LOCAL_MACHINE that holds the installed app's version
 /// in its value [`VERSION_VALUE`], one place for every install: the exe
 /// installer, the MSI, an update and NeoDesk Headless
-/// (neodeskapp/neodesk#1018). The exe installer and an update write it,
+/// (neo-stk/neodesk#1018). The exe installer and an update write it,
 /// the service writes it again at each start (it is the only writer of an
 /// MSI or a Headless install), and an uninstall removes it.
 pub fn version_subkey(app_name: &str) -> String {
@@ -1069,7 +1069,7 @@ if exist "C:\Program Files\NeoDesk Desktop\drivers" rd "C:\Program Files\NeoDesk
         assert!(deletes[1].ends_with(&format!(r#"name="neodesk Service" program="{exe}""#)));
     }
 
-    /// neodeskapp/neodesk#1018: one fixed key per app, written and removed
+    /// neo-stk/neodesk#1018: one fixed key per app, written and removed
     /// in the 64-bit view, which the Wazuh agent's configuration check reads.
     #[test]
     fn the_version_goes_to_one_key_per_app() {

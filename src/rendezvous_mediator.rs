@@ -62,7 +62,7 @@ fn reconnect_wait(elapsed: Duration, timeout_ms: u64) -> Duration {
 
 /// Asks the servers once to move the device they know by Desktop's ID to
 /// the Companion's own ID, after the Companion took it
-/// ([`crate::onboard::settle_companion_id`], neodeskapp/neodesk#616). The
+/// ([`crate::onboard::settle_companion_id`], neo-stk/neodesk#616). The
 /// request carries the Companion's key, and a server moves a device only
 /// when it holds that key for the old ID: the device keeps its name,
 /// folder, policies and token, and Desktop's device under that ID stays

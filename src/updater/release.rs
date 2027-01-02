@@ -1,7 +1,7 @@
 //! NeoDesk Desktop releases on GitHub: which one is newer than the running
 //! build on the chosen channel, and which package of it to install.
 //!
-//! A desktop release is tagged `desktop-v<version>` on neodeskapp/neodesk-client
+//! A desktop release is tagged `desktop-v<version>` on neo-stk/neodesk-client
 //! and carries `SHA256SUMS`, its ed25519 signature `SHA256SUMS.sig` (the
 //! release key, the same the console checks) and `neodesk-desktop-manifest.json`
 //! with each package's size. A package is installed only when the signature
@@ -23,7 +23,7 @@ use hbb_common::{
 use serde_derive::Deserialize;
 use std::{cmp::Ordering, collections::HashMap};
 
-pub(crate) const RELEASE_REPO: &str = "neodeskapp/neodesk-client";
+pub(crate) const RELEASE_REPO: &str = "neo-stk/neodesk-client";
 pub(crate) const RELEASE_TAG_PREFIX: &str = "desktop-v";
 /// Releases on one page of the GitHub API's release list.
 pub(crate) const RELEASES_PER_PAGE: usize = 30;
@@ -38,7 +38,7 @@ pub(crate) const HEADLESS_MANIFEST_FILE: &str = "neodesk-headless-manifest.json"
 /// The newest Stable and the newest Beta desktop release, in the form of the
 /// GitHub API's release list. The release workflow puts it on the latest
 /// release, where a check reads it without the API's limit of 60 requests
-/// an hour per address (neodeskapp/neodesk#442).
+/// an hour per address (neo-stk/neodesk#442).
 pub(crate) const RELEASE_LIST_FILE: &str = "neodesk-desktop-releases.json";
 
 /// Config option with the update channel: "beta", "stable", or empty for the
@@ -672,7 +672,7 @@ mod tests {
     fn the_release_list_file_is_on_the_latest_release() {
         assert_eq!(
             release_list_file_url(),
-            "https://github.com/neodeskapp/neodesk-client/releases/latest/download/neodesk-desktop-releases.json"
+            "https://github.com/neo-stk/neodesk-client/releases/latest/download/neodesk-desktop-releases.json"
         );
     }
 
@@ -694,7 +694,7 @@ mod tests {
         assert_eq!(newest.version, "1.5.0-rc.10");
         assert_eq!(
             newest.page_url(),
-            "https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.5.0-rc.10"
+            "https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.5.0-rc.10"
         );
     }
 
@@ -770,7 +770,7 @@ mod tests {
         assert!(!search.page(&list(&[release("companion-v0.1.1", false, false)])).unwrap());
         assert_eq!(
             releases_page_url(2),
-            "https://api.github.com/repos/neodeskapp/neodesk-client/releases?per_page=30&page=2"
+            "https://api.github.com/repos/neo-stk/neodesk-client/releases?per_page=30&page=2"
         );
     }
 
@@ -831,7 +831,7 @@ mod tests {
         assert_eq!(package.version, "1.5.0-rc.9");
         assert_eq!(
             package.url,
-            "https://github.com/neodeskapp/neodesk-client/releases/download/desktop-v1.5.0-rc.9/neodesk-1.5.0-rc.9-windows-x86_64.exe"
+            "https://github.com/neo-stk/neodesk-client/releases/download/desktop-v1.5.0-rc.9/neodesk-1.5.0-rc.9-windows-x86_64.exe"
         );
         assert_eq!(package.sha256, EXE_HASH);
         assert_eq!(package.size, 25586064);
@@ -1058,7 +1058,7 @@ mod tests {
             assert_eq!(package.version, "1.7.2");
             assert_eq!(
                 package.url,
-                format!("https://github.com/neodeskapp/neodesk-client/releases/download/desktop-v1.7.2/{name}")
+                format!("https://github.com/neo-stk/neodesk-client/releases/download/desktop-v1.7.2/{name}")
             );
             assert_eq!(package.sha256, hash_of(name));
             assert_eq!(package.size, name.len() as u64);

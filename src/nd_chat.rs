@@ -894,7 +894,7 @@ pub(crate) async fn hold(
 /// Shows an OS notification; `on_click` runs when the person clicks it
 /// (Windows and macOS). An empty `body` shows the title alone. Linux shows
 /// it without a click action. macOS asks the person for the permission the
-/// first time (neodeskapp/neodesk#770).
+/// first time (neo-stk/neodesk#770).
 pub(crate) fn show_notification(
     title: &str,
     body: &str,
@@ -1263,7 +1263,7 @@ mod tests {
 
     // The click actions of macOS notifications: each runs once, and
     // notifications nobody clicks leave only the newest few behind
-    // (neodeskapp/neodesk#770)
+    // (neo-stk/neodesk#770)
     #[test]
     fn a_notifications_click_action_runs_once_and_old_ones_are_dropped() {
         use std::sync::{

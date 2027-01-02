@@ -6,7 +6,7 @@
 //! that doesn't gets the class `user` like a person's desktop, so the
 //! account decides there ([`Account::is_login_screen`]): display managers
 //! draw the login screen as a system account of their own, one that signs
-//! nobody in (neodeskapp/neodesk#1154).
+//! nobody in (neo-stk/neodesk#1154).
 //!
 //! The rules use nothing but std, so their tests also run on their own:
 //! `rustc --edition 2021 --test src/platform/linux/account.rs`.

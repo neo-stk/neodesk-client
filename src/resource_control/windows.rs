@@ -448,7 +448,7 @@ impl<S: System> Backend for RegistryBackend<S> {
 pub const NO_BANDWIDTH: &str =
     "Windows can't limit each user's bandwidth: its QoS policies limit only what the whole computer sends";
 
-// The disk and usage rules of neodeskapp/neodesk#708 and #709, one file each
+// The disk and usage rules of neo-stk/neodesk#708 and #709, one file each
 mod hidden;
 mod readonly;
 #[cfg(windows)]

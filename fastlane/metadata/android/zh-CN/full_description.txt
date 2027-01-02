@@ -6,4 +6,4 @@ NeoDesk Desktop 通过你自己的 NeoDesk 服务器，让你连接到其他电�
 
 NeoDesk 没有公共服务器：你通过自己运行的 NeoDesk 服务器进行连接。设置方法见文档：https://docs.neode.sk
 
-NeoDesk Desktop 基于 RustDesk。源代码：https://github.com/neodeskapp/neodesk-client
+NeoDesk Desktop 基于 RustDesk。源代码：https://github.com/neo-stk/neodesk-client

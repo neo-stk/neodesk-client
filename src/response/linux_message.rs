@@ -1,4 +1,4 @@
-//! The message window on a Linux desktop (neodeskapp/neodesk#977): finds
+//! The message window on a Linux desktop (neo-stk/neodesk#977): finds
 //! the person at the screen and their display (desktop_message.rs has the
 //! rules), then runs zenity or kdialog there as that person.
 //!

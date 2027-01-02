@@ -762,7 +762,7 @@ const kCheckSoftwareUpdateFinish = 'check_software_update_finish';
 /// AGPL attribution — NeoDesk is a fork of RustDesk.
 const kUpstreamRepoUrl = 'https://github.com/rustdesk/rustdesk';
 const kNeoDeskClientRepoUrl =
-    'https://github.com/neodeskapp/neodesk-client';
+    'https://github.com/neo-stk/neodesk-client';
 const kNeoDeskDiscordUrl = 'https://discord.gg/nwERSawufr';
 
 /// The website's page for reporting misuse of NeoDesk, such as a scam call.

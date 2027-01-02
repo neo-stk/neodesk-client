@@ -1,5 +1,5 @@
 //! Whether a Linux desktop is locked, asked of its screen locker
-//! (neodeskapp/neodesk-client#589). logind's `LockedHint` is only what a
+//! (neo-stk/neodesk-client#589). logind's `LockedHint` is only what a
 //! locker tells it, and Xfce's and light-locker never do, so the lockers
 //! are asked over the session bus.
 //!

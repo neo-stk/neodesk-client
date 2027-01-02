@@ -1,6 +1,6 @@
 // The Language select's first entry names the language the app speaks for
 // the system, "System (English)" as the design has it, instead of
-// "Default" (neodeskapp/neodesk#421).
+// "Default" (neo-stk/neodesk#421).
 
 import 'package:flutter_hbb/desktop/pages/settings/settings_widgets.dart'
     show systemLanguageCode, systemLanguageLabel;

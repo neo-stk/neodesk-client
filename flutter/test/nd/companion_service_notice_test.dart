@@ -1,6 +1,6 @@
 // The installed Companion on macOS offers its background service until it
 // is installed: Install starts the install, and the notice goes once the
-// service is there (neodeskapp/neodesk#280).
+// service is there (neo-stk/neodesk#280).
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show translate;

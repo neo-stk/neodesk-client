@@ -3,7 +3,7 @@
 
 build.py checks the build kind inside the run-on-arch container, where cargo and
 build.py read the same environment. When the job's variables never reach that
-container (neodeskapp/neodesk#559), build.py asks for a Desktop, the library is a
+container (neo-stk/neodesk#559), build.py asks for a Desktop, the library is a
 Desktop, and the container check passes. This runs on the runner afterwards,
 where the job's own inputs are, and reads the marker common.rs compiles into the
 shipped library, so it catches exactly that failure.

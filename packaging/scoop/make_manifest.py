@@ -46,7 +46,7 @@ def manifest(version, tag, repo, sums):
         "notes": [
             "This NeoDesk runs from the Scoop folder without the NeoDesk service, so the computer",
             "can be reached only while NeoDesk is open. For unattended access install the MSI",
-            "from https://github.com/neodeskapp/neodesk-client/releases instead.",
+            "from https://github.com/neo-stk/neodesk-client/releases instead.",
         ],
         "architecture": arch,
         "shortcuts": [["neodesk.exe", "NeoDesk"]],

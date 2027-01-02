@@ -1,4 +1,4 @@
-//! The Data protection fetch loop (neodeskapp/neodesk#1464): pulls the console's
+//! The Data protection fetch loop (neo-stk/neodesk#1464): pulls the console's
 //! Data protection policies over the device token, like `resource_policy` pulls
 //! the resource rules, keeps a copy so they hold offline and after a restart,
 //! and reports which types the apps can apply (POST /api/nd/dlp-events). The

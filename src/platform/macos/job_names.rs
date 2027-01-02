@@ -1,5 +1,5 @@
 //! The launchd jobs and IPC sockets of NeoDesk Desktop and of the NeoDesk
-//! Companion on one Mac (neodeskapp/neodesk#812). Desktop's are named after
+//! Companion on one Mac (neo-stk/neodesk#812). Desktop's are named after
 //! the executable: `sk.neode.neodesk_service` (the root daemon),
 //! `sk.neode.neodesk_server` (the agent of each person), sockets in
 //! `/tmp/neodesk-service` and `/tmp/neodesk-<uid>`. The Companion's are

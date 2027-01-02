@@ -1,4 +1,4 @@
-// "Share app activity with the server" starts off (neodeskapp/neodesk#420):
+// "Share app activity with the server" starts off (neo-stk/neodesk#420):
 // the switch shows what the app does, which shares activity only while the
 // option is Y (src/telemetry.rs).
 

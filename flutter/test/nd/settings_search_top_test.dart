@@ -1,6 +1,6 @@
 // A search with few results drew them in the middle of the settings page:
 // the results shrank to their height and the page's Row centred them
-// (neodeskapp/neodesk#462). They start at the top now, as a page does.
+// (neo-stk/neodesk#462). They start at the top now, as a page does.
 
 import 'dart:io';
 

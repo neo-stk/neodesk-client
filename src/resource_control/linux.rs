@@ -8,7 +8,7 @@ use super::{
     UNSUPPORTED,
 };
 
-// The disk and usage rules of neodeskapp/neodesk#708 and #709, one file each
+// The disk and usage rules of neo-stk/neodesk#708 and #709, one file each
 #[cfg(target_os = "linux")]
 mod bandwidth;
 #[cfg(target_os = "linux")]

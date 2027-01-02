@@ -1,5 +1,5 @@
 //! Reading `xrandr --query` and `xset q` for the monitor rule on Linux
-//! (neodeskapp/neodesk#707), and the arguments that change an output.
+//! (neo-stk/neodesk#707), and the arguments that change an output.
 //!
 use super::plan::{Screen, Size};
 

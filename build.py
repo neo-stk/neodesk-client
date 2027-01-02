@@ -47,7 +47,7 @@ skip_cargo = False
 RELEASE_BUILD = os.environ.get('NEODESK_RELEASE_BUILD') == 'true'
 
 # The files and directories a NeoDesk desktop install places on Linux: the
-# single source of truth for `neodesk --uninstall` (neodeskapp/neodesk-client
+# single source of truth for `neodesk --uninstall` (neo-stk/neodesk-client
 # #1478). build_flutter_deb writes them into the package as
 # /usr/share/neodesk/files.list, so an install that unpacked the archive under
 # / with no package record can still be removed. src/uninstall_linux.rs carries

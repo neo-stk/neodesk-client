@@ -1,5 +1,5 @@
 //! Puts back what an antivirus program kept from an installer: the app's entry
-//! under Apps and its shortcuts (neodeskapp/neodesk#1276).
+//! under Apps and its shortcuts (neo-stk/neodesk#1276).
 //!
 //! An antivirus program that ends an installer can take these away and refuse
 //! everybody the same names until the computer restarts. A version installed

@@ -961,7 +961,7 @@ pub async fn serve_handoffs(
 /// [`serve_handoffs`] so a caller can bind the listener first and know it is
 /// accepting before anything connects (the hand-off test relied on racing the
 /// listener's start-up against a retry budget, which failed on a busy runner,
-/// neodeskapp/neodesk-client#600).
+/// neo-stk/neodesk-client#600).
 async fn serve_handoff_connections(
     mut incoming: crate::ipc::Incoming,
     take: std::sync::Arc<dyn Fn(String) -> bool + Send + Sync>,
@@ -1211,7 +1211,7 @@ api=https://desk-test.example.com
 
     #[test]
     fn desktops_install_file_presets_the_server_without_fixing_it() {
-        // Desktop's MSI with SERVER= (neodeskapp/neodesk#423)
+        // Desktop's MSI with SERVER= (neo-stk/neodesk#423)
         let file = InstallFile::parse(
             "server=desk.example.com:21116
 key=a2V5
@@ -1391,7 +1391,7 @@ admission=3f9c"));
         // Serialize with the tests that flip this process to the installed
         // Companion: that switch rewrites the hand-off socket name (to the
         // Companion's), so a hand-off connect landing in that window reaches a
-        // socket that does not exist and the link is lost (neodeskapp/neodesk-client#600).
+        // socket that does not exist and the link is lost (neo-stk/neodesk-client#600).
         let _turn = crate::ipc::device_key_tests::lock();
         let postfix = format!("_qs_handoff_test_{}", std::process::id());
         let seen: std::sync::Arc<Mutex<Vec<String>>> = Default::default();

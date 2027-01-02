@@ -1,8 +1,8 @@
 // A computer's row menu and More ways to connect named the same actions
 // differently: "Transfer file" and "Transfer files only", "TCP tunneling"
-// and "Open a TCP tunnel" (neodeskapp/neodesk#416). Both take the names
+// and "Open a TCP tunnel" (neo-stk/neodesk#416). Both take the names
 // from connectWayLabel now, and the row menu's terminal as administrator is
-// worded like them (neodeskapp/neodesk#456). The row menu needs the client core to build,
+// worded like them (neo-stk/neodesk#456). The row menu needs the client core to build,
 // so this reads its code, as settings_search_test.dart does.
 
 import 'dart:io';

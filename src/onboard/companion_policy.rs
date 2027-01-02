@@ -112,7 +112,7 @@ pub fn lacks_only_the_secret(secured: bool, password_given: bool, secret: &str, 
 /// app always. Someone on the way could otherwise strip the encryption, by
 /// changing one byte of the signed identity, and read and steer the whole
 /// session, the caller secret and the password among it
-/// (neodeskapp/neodesk#786). No policy switch lets an installed app take
+/// (neo-stk/neodesk#786). No policy switch lets an installed app take
 /// one: the device policy has none, so direct IP access, which RustDesk
 /// never encrypts, ends here too. A program that runs without being
 /// installed keeps RustDesk's way, as before.
@@ -655,7 +655,7 @@ mod tests {
         );
     }
 
-    /// neodeskapp/neodesk#786: an installed NeoDesk Desktop took a session
+    /// neo-stk/neodesk#786: an installed NeoDesk Desktop took a session
     /// whose controller had dropped the encryption after a changed signed
     /// identity, and every direct IP session.
     #[test]

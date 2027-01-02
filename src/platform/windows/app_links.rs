@@ -1,5 +1,5 @@
 //! NeoDesk Desktop and the NeoDesk Companion on one Windows computer
-//! (neodeskapp/neodesk#812): who opens neodesk:// links, how Desktop hands
+//! (neo-stk/neodesk#812): who opens neodesk:// links, how Desktop hands
 //! the Companion's links on, and the marker font both apps put there. The
 //! rules are in link_schemes.rs; this file reads and writes the registry.
 //!

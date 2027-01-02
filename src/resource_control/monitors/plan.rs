@@ -1,4 +1,4 @@
-//! What the monitor rule (neodeskapp/neodesk#707) asks of the screens,
+//! What the monitor rule (neo-stk/neodesk#707) asks of the screens,
 //! worked out without touching them: which screens go off or on again,
 //! which change their size, where the brightness goes and when the
 //! screens switch off. Each system's part only reads and changes screens.

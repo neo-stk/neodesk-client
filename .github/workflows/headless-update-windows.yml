@@ -158,7 +158,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SERVER: ${{ inputs.server || 'v4.3.4' }}
-        run: gh release download "$SERVER" -R neodeskapp/neodesk -p neodesk-server-${{ matrix.wsl && 'linux-amd64' || 'windows-amd64.exe' }} -D "$(cygpath -u "$RUNNER_TEMP")"
+        run: gh release download "$SERVER" -R neo-stk/neodesk -p neodesk-server-${{ matrix.wsl && 'linux-amd64' || 'windows-amd64.exe' }} -D "$(cygpath -u "$RUNNER_TEMP")"
 
       # Windows' firewall leaves traffic within the computer alone, so the
       # server gets a Linux with an address of its own

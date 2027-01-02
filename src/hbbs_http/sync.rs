@@ -268,7 +268,7 @@ async fn start_hbbs_sync_async() {
                 if config::option2bool("stop-service", &Config::get_option("stop-service")) {
                     // Paused: a server that takes it hears that, and shows
                     // the computer as paused instead of offline
-                    // (neodeskapp/neodesk#433). The usual heartbeat goes
+                    // (neo-stk/neodesk#433). The usual heartbeat goes
                     // right after Accept connections.
                     last_sent = None;
                     if takes_paused_heartbeats(&config::Status::get(STATUS_PAUSE_REPORT), &url)
@@ -447,7 +447,7 @@ async fn start_hbbs_sync_async() {
                 // How long the computer has been running. A NeoDesk server
                 // counts a start after a restart it sent as the computer
                 // being back, also when it restarted faster than the signal
-                // server's offline timeout (neodeskapp/neodesk#769); it
+                // server's offline timeout (neo-stk/neodesk#769); it
                 // reads the field only from the sealed heartbeat
                 v["uptime_seconds"] = json!(hbb_common::sysinfo::System::new().uptime());
                 // The newest key exchange version this app speaks, for the
@@ -1844,7 +1844,7 @@ mod tests {
     }
 }
 
-/// Paused heartbeats (neodeskapp/neodesk#433).
+/// Paused heartbeats (neo-stk/neodesk#433).
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod pause_tests {
     use serde_json::json;
@@ -1882,7 +1882,7 @@ mod pause_tests {
 
     /// A paused computer tells only a server that said, inside its sealed
     /// answer, that it takes paused heartbeats; a plain pause_report or one
-    /// of another server does not count (neodeskapp/neodesk#433).
+    /// of another server does not count (neo-stk/neodesk#433).
     #[test]
     fn paused_heartbeats_go_only_to_a_server_that_said_it_takes_them() {
         let url = "https://desk.example/api/heartbeat";
@@ -1964,7 +1964,7 @@ mod host_option_tests {
 mod switch_sides {
     /// Switch sides needs no grant on a NeoDesk server: its signal server
     /// doesn't read the switch code, and no route takes a grant
-    /// (neodeskapp/neodesk#555). Nothing in the app may post one.
+    /// (neo-stk/neodesk#555). Nothing in the app may post one.
     #[test]
     fn no_switch_grant_is_posted() {
         let route = ["/api/", "switch-grant"].concat();

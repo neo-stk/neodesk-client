@@ -64,7 +64,7 @@ def msi_properties(path):
 def manifest_files(version, tag, repo, published_at, installers):
     """The manifests of one release, by file name. installers are the
     entries of the installer manifest's Installers list, as text."""
-    head = "# Written by packaging/winget/make_manifests.py in neodeskapp/neodesk-client\n"
+    head = "# Written by packaging/winget/make_manifests.py in neo-stk/neodesk-client\n"
     schema = "# yaml-language-server: $schema=https://aka.ms/winget-manifest.{}.%s.schema.json\n\n" % MANIFEST_VERSION
     common = f"PackageIdentifier: {IDENTIFIER}\nPackageVersion: {version}\n"
     files = {
@@ -81,13 +81,13 @@ def manifest_files(version, tag, repo, published_at, installers):
         + "PackageLocale: en-US\n"
         + "Publisher: NeoDesk\n"
         + "PublisherUrl: https://neode.sk\n"
-        + "PublisherSupportUrl: https://github.com/neodeskapp/neodesk-client/issues\n"
+        + "PublisherSupportUrl: https://github.com/neo-stk/neodesk-client/issues\n"
         + "PrivacyUrl: https://docs.neode.sk/project/privacy/\n"
         + "Author: NeoDesk contributors\n"
         + "PackageName: NeoDesk Desktop\n"
         + "PackageUrl: https://neode.sk\n"
         + "License: AGPL-3.0-only\n"
-        + "LicenseUrl: https://github.com/neodeskapp/neodesk-client/blob/main/LICENCE\n"
+        + "LicenseUrl: https://github.com/neo-stk/neodesk-client/blob/main/LICENCE\n"
         + "ShortDescription: Remote desktop app for your own NeoDesk server.\n"
         + "Description: |-\n"
         + "  NeoDesk Desktop lets you connect to other computers and lets people you allow\n"

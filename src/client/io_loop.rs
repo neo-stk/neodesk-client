@@ -215,7 +215,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.handler
                     .set_connection_type(is_secured, direct, stream_type); // flutter -> connection_ready
                 // Also for direct IP access, which is never encrypted: the operator decides
-                // knowing it (neodeskapp/neodesk#786)
+                // knowing it (neo-stk/neodesk#786)
                 if !is_secured
                     && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await
                 {

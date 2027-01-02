@@ -1,4 +1,4 @@
-//! Trusted devices, version 2 (neodeskapp/neodesk#1298): a caller that was
+//! Trusted devices, version 2 (neo-stk/neodesk#1298): a caller that was
 //! trusted once skips the second factor by proving it holds a key only it
 //! has, bound to the device it is for and to the live session, so a recorded
 //! login is worth nothing later and a proof can't be carried from one

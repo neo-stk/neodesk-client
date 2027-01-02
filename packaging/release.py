@@ -1,6 +1,6 @@
 """Shared helpers of the package generators under packaging/.
 
-They read a published desktop-v<version> release of neodeskapp/neodesk-client
+They read a published desktop-v<version> release of neo-stk/neodesk-client
 with gh, check its SHA256SUMS against SHA256SUMS.sig and the release key, and
 hand the checksums to the generator. The release key is the one in
 scripts/collect_desktop_dist.sh, which signs every release.
@@ -16,7 +16,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
-DEFAULT_REPO = os.environ.get("GITHUB_REPOSITORY", "neodeskapp/neodesk-client")
+DEFAULT_REPO = os.environ.get("GITHUB_REPOSITORY", "neo-stk/neodesk-client")
 
 
 def run(*cmd):

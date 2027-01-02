@@ -136,7 +136,7 @@ void main() {
   });
 }
 
-// neodeskapp/neodesk#434: Privacy mode method sat on Advanced under "New
+// neo-stk/neodesk#434: Privacy mode method sat on Advanced under "New
 // sessions you start", as if it set how the other computer blacks out. It
 // is this computer's own setting and sits under "Black out your screen".
 void privacyModeMethodTests() {

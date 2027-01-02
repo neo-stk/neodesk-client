@@ -927,7 +927,7 @@ extern "C" bool MacSetPrivacyMode(bool on) {
     }
 }
 
-// OS notifications (neodeskapp/neodesk#770). A notification carries the
+// OS notifications (neo-stk/neodesk#770). A notification carries the
 // number of its click action, which the app's callback runs when the
 // person clicks it.
 

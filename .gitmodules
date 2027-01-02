@@ -1,4 +1,4 @@
 [submodule "libs/hbb_common"]
 	path = libs/hbb_common
-	url = https://github.com/neodeskapp/hbb_common
+	url = https://github.com/neo-stk/hbb_common
 	branch = main

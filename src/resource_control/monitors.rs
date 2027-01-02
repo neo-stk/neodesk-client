@@ -1,4 +1,4 @@
-//! The monitor rule (neodeskapp/neodesk#707): the most screens on at once,
+//! The monitor rule (neo-stk/neodesk#707): the most screens on at once,
 //! the highest resolution, the highest brightness and when the screens
 //! switch off. plan.rs works out what to change; each system's part reads
 //! and changes the screens of the signed-in session:

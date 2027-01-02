@@ -1,5 +1,5 @@
 //! The Windows session of the person signed in to this computer, as the
-//! server process and the service see it (neodeskapp/neodesk#821).
+//! server process and the service see it (neo-stk/neodesk#821).
 //!
 //! The service runs the server process in the console session while that
 //! session is active (platform/windows.cc get_current_session), also when

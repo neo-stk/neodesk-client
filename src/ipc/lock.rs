@@ -1,5 +1,5 @@
 //! The IPC side of the settings lock (settings_lock.rs,
-//! neodeskapp/neodesk#439, #542): who sent a message, whether that process
+//! neo-stk/neodesk#439, #542): who sent a message, whether that process
 //! may change the locked settings, and the [`SettingsLock`] messages that
 //! unlock it. The server process of the installed service holds the lock at
 //! the main IPC: on Windows it runs as LocalSystem, on Linux and macOS as

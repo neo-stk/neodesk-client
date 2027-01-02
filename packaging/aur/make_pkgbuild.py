@@ -147,7 +147,7 @@ def pkgbuild(version, repo, sums):
     url_base = f"https://github.com/{repo}/releases/download/desktop-v${{pkgver}}"
     lines = [
         f"# Maintainer: {MAINTAINER}",
-        "# Written by packaging/aur/make_pkgbuild.py in neodeskapp/neodesk-client",
+        "# Written by packaging/aur/make_pkgbuild.py in neo-stk/neodesk-client",
         "",
         f"pkgname={PKGNAME}",
         f"pkgver={version}",
