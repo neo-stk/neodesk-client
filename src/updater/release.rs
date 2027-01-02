@@ -92,27 +92,11 @@ pub fn update_channel() -> UpdateChannel {
     UpdateChannel::from_option(&value)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// In the order of semver: a number comes before a text.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum PreIdent {
     Number(u64),
     Text(String),
-}
-
-impl Ord for PreIdent {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (PreIdent::Number(a), PreIdent::Number(b)) => a.cmp(b),
-            (PreIdent::Number(_), PreIdent::Text(_)) => Ordering::Less,
-            (PreIdent::Text(_), PreIdent::Number(_)) => Ordering::Greater,
-            (PreIdent::Text(a), PreIdent::Text(b)) => a.cmp(b),
-        }
-    }
-}
-
-impl PartialOrd for PreIdent {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
 }
 
 /// A version as NeoDesk tags them, ordered by semver precedence:
