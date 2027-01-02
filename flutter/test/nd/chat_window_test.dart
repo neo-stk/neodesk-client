@@ -11,6 +11,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/nd_local_file.dart';
 import 'package:flutter_hbb/common/nd_format.dart';
 import 'package:flutter_hbb/common/widgets/nd/nd.dart'
     show NdIcons, NdMenuItem, ndTextDirection;
@@ -22,7 +23,7 @@ import 'chat_fakes.dart';
 import 'harness.dart';
 
 class Actions {
-  final picked = <List<NdChatLocalFile>>[];
+  final picked = <List<NdLocalFile>>[];
   final saved = <String>[];
   final opened = <Uri>[];
   final helperAsked = <String>[];
@@ -778,7 +779,7 @@ void main() {
     await withChat(tester, before: (chat) => chat.files.failWith = 503, (chat) async {
       chat.open();
       await tester.pump();
-      chat.actions.picked.add([NdChatLocalFile('/tmp/shot.png', 2048)]);
+      chat.actions.picked.add([NdLocalFile('/tmp/shot.png', 2048)]);
       await tester.tap(find.bySemanticsLabel('Attach files'));
       await tester.pump();
       await tester.tap(find.byType(TextField));
@@ -793,11 +794,11 @@ void main() {
     await withChat(tester, (chat) async {
       chat.open();
       await tester.pump();
-      chat.actions.picked.add([for (var i = 0; i < 11; i++) NdChatLocalFile('/f$i.txt', 10)]);
+      chat.actions.picked.add([for (var i = 0; i < 11; i++) NdLocalFile('/f$i.txt', 10)]);
       await tester.tap(find.bySemanticsLabel('Attach files'));
       await tester.pump();
       expect(find.text('You can send up to 10 files at once.'), findsOneWidget);
-      chat.actions.picked.add([NdChatLocalFile('/tmp/shot.png', 2048)]);
+      chat.actions.picked.add([NdLocalFile('/tmp/shot.png', 2048)]);
       await tester.tap(find.bySemanticsLabel('Attach files'));
       await tester.pump();
       expect(find.text('shot.png (2 kB)'), findsOneWidget);
@@ -812,7 +813,7 @@ void main() {
     await withChat(tester, (chat) async {
       chat.open(messages: [msg(1, from: me, text: 'Helo')]);
       await tester.pump();
-      chat.actions.picked.add([NdChatLocalFile('/tmp/shot.png', 2048)]);
+      chat.actions.picked.add([NdLocalFile('/tmp/shot.png', 2048)]);
       await tester.tap(find.bySemanticsLabel('Attach files'));
       await tester.pump();
       await tester.tap(find.bySemanticsLabel('Message options'));
