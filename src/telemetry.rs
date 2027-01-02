@@ -290,6 +290,29 @@ pub fn report_hardware_again() {
     }
 }
 
+/// Whether `every` has passed since `last`, which then starts anew.
+fn due(last: &Mutex<Option<Instant>>, every: Duration) -> bool {
+    let Ok(mut last) = last.lock() else {
+        return false;
+    };
+    let due = last.map_or(true, |at| at.elapsed() >= every);
+    if due {
+        *last = Some(Instant::now());
+    }
+    due
+}
+
+/// One reading of `kind` as the server takes it.
+fn snapshot(kind: &str, status: impl Into<Value>, data: Value) -> Value {
+    json!({
+        "kind": kind,
+        "sample_id": uuid::Uuid::new_v4().to_string(),
+        "status": status.into(),
+        "collected_at": now_rfc3339(),
+        "data": data,
+    })
+}
+
 pub fn heartbeat() -> Value {
     let mut system = hbb_common::sysinfo::System::new();
     system.refresh_memory();
@@ -369,28 +392,8 @@ pub fn heartbeat() -> Value {
     });
 
     let mut snapshots = Vec::new();
-    let should_collect_hardware = match LAST_HARDWARE_COLLECTION.lock() {
-        Ok(mut last) => {
-            if last
-                .map(|value| value.elapsed() >= HARDWARE_COLLECTION_INTERVAL)
-                .unwrap_or(true)
-            {
-                *last = Some(Instant::now());
-                true
-            } else {
-                false
-            }
-        }
-        Err(_) => false,
-    };
-    if should_collect_hardware {
-        snapshots.push(json!({
-            "kind": "hardware",
-            "sample_id": uuid::Uuid::new_v4().to_string(),
-            "status": "ok",
-            "collected_at": now_rfc3339(),
-            "data": crate::common::get_sysinfo(),
-        }));
+    if due(&LAST_HARDWARE_COLLECTION, HARDWARE_COLLECTION_INTERVAL) {
+        snapshots.push(snapshot("hardware", "ok", crate::common::get_sysinfo()));
         // The Wazuh agent's report goes with the hourly inventory
         // (docs/wazuh-agent-job.md)
         // The background service of a Mac, which can read it, sends it
@@ -405,24 +408,10 @@ pub fn heartbeat() -> Value {
         }
     }
 
-    if Config::get_option("telemetry-activity-enabled") == "Y" {
-        let should_collect = match LAST_ACTIVITY_COLLECTION.lock() {
-            Ok(mut last) => {
-                if last
-                    .map(|value| value.elapsed() >= Duration::from_secs(300))
-                    .unwrap_or(true)
-                {
-                    *last = Some(Instant::now());
-                    true
-                } else {
-                    false
-                }
-            }
-            Err(_) => false,
-        };
-        if should_collect {
-            snapshots.push(collect_activity());
-        }
+    if Config::get_option("telemetry-activity-enabled") == "Y"
+        && due(&LAST_ACTIVITY_COLLECTION, Duration::from_secs(300))
+    {
+        snapshots.push(collect_activity());
     }
     if !snapshots.is_empty() {
         payload["snapshots"] = Value::Array(snapshots);
@@ -1035,13 +1024,7 @@ fn collect_processes() -> Value {
             })
         })
         .collect::<Vec<_>>();
-    json!({
-        "kind": "processes",
-        "sample_id": uuid::Uuid::new_v4().to_string(),
-        "status": "ok",
-        "collected_at": now_rfc3339(),
-        "data": {"processes": processes},
-    })
+    snapshot("processes", "ok", json!({"processes": processes}))
 }
 
 fn command_output(program: &str, args: &[&str]) -> Result<String, &'static str> {
@@ -1085,20 +1068,8 @@ fn collect_services() -> Value {
     let result: Result<Vec<Value>, &'static str> = Err("unsupported");
 
     match result {
-        Ok(services) => json!({
-            "kind": "services",
-            "sample_id": uuid::Uuid::new_v4().to_string(),
-            "status": "ok",
-            "collected_at": now_rfc3339(),
-            "data": {"services": services},
-        }),
-        Err(status) => json!({
-            "kind": "services",
-            "sample_id": uuid::Uuid::new_v4().to_string(),
-            "status": status,
-            "collected_at": now_rfc3339(),
-            "data": {},
-        }),
+        Ok(services) => snapshot("services", "ok", json!({"services": services})),
+        Err(status) => snapshot("services", status, json!({})),
     }
 }
 
@@ -1233,24 +1204,20 @@ fn collect_events() -> Value {
     let result: Result<Vec<String>, &'static str> = Err("unsupported");
 
     match result {
-        Ok(events) => json!({
-            "kind": "events",
-            "sample_id": uuid::Uuid::new_v4().to_string(),
-            "status": "ok",
-            "collected_at": now_rfc3339(),
-            "data": {"events": events.iter().map(|event| json!({
-                "level": "info",
-                "source": "",
-                "message": event.chars().take(MAX_EVENT_CHARS).collect::<String>(),
-            })).collect::<Vec<_>>()},
-        }),
-        Err(status) => json!({
-            "kind": "events",
-            "sample_id": uuid::Uuid::new_v4().to_string(),
-            "status": status,
-            "collected_at": now_rfc3339(),
-            "data": {},
-        }),
+        Ok(events) => {
+            let events = events
+                .iter()
+                .map(|event| {
+                    json!({
+                        "level": "info",
+                        "source": "",
+                        "message": event.chars().take(MAX_EVENT_CHARS).collect::<String>(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            snapshot("events", "ok", json!({"events": events}))
+        }
+        Err(status) => snapshot("events", status, json!({})),
     }
 }
 
@@ -1258,15 +1225,7 @@ fn activity_snapshot(app_name: String) -> Value {
     let now = Instant::now();
     let mut window = match ACTIVITY_WINDOW.lock() {
         Ok(window) => window,
-        Err(_) => {
-            return json!({
-                "kind": "activity",
-                "sample_id": uuid::Uuid::new_v4().to_string(),
-                "status": "unavailable",
-                "collected_at": now_rfc3339(),
-                "data": {},
-            });
-        }
+        Err(_) => return snapshot("activity", "unavailable", json!({})),
     };
     let last_app = window.last_app.clone();
     if let (Some(last_sample), Some(last_app)) = (window.last_sample, last_app) {
@@ -1285,13 +1244,7 @@ fn activity_snapshot(app_name: String) -> Value {
         .map(|(name, seconds)| json!({"name": name, "seconds": seconds}))
         .collect::<Vec<_>>();
     window.seconds.clear();
-    json!({
-        "kind": "activity",
-        "sample_id": uuid::Uuid::new_v4().to_string(),
-        "status": "ok",
-        "collected_at": now_rfc3339(),
-        "data": {"apps": apps},
-    })
+    snapshot("activity", "ok", json!({"apps": apps}))
 }
 
 /// The program of the window in front, asked of xdotool: the window's class,
@@ -1354,20 +1307,8 @@ fn collect_activity() -> Value {
         Ok(app_name) if !app_name.trim().is_empty() => {
             activity_snapshot(app_name.trim().to_owned())
         }
-        Ok(_) => json!({
-            "kind": "activity",
-            "sample_id": uuid::Uuid::new_v4().to_string(),
-            "status": "unavailable",
-            "collected_at": now_rfc3339(),
-            "data": {},
-        }),
-        Err(status) => json!({
-            "kind": "activity",
-            "sample_id": uuid::Uuid::new_v4().to_string(),
-            "status": status,
-            "collected_at": now_rfc3339(),
-            "data": {},
-        }),
+        Ok(_) => snapshot("activity", "unavailable", json!({})),
+        Err(status) => snapshot("activity", status, json!({})),
     }
 }
 
@@ -1537,15 +1478,9 @@ fn terminate_process(args: &Value) -> Value {
 
 fn execute_command(command: &str, args: &Value) -> Value {
     match command {
-        "collect.hardware" => json!({
-            "snapshot": {
-                "kind": "hardware",
-                "sample_id": uuid::Uuid::new_v4().to_string(),
-                "status": "ok",
-                "collected_at": now_rfc3339(),
-                "data": crate::common::get_sysinfo(),
-            }
-        }),
+        "collect.hardware" => {
+            json!({"snapshot": snapshot("hardware", "ok", crate::common::get_sysinfo())})
+        }
         "collect.metrics" => {
             let envelope = heartbeat();
             json!({
@@ -1570,16 +1505,9 @@ fn execute_command(command: &str, args: &Value) -> Value {
             }
         }
         "files.browse" => {
-            let listing = browse_files(args);
-            json!({
-                "snapshot": {
-                    "kind": "files",
-                    "sample_id": uuid::Uuid::new_v4().to_string(),
-                    "status": listing["status"],
-                    "collected_at": now_rfc3339(),
-                    "data": listing["data"],
-                }
-            })
+            let mut listing = browse_files(args);
+            let (status, data) = (listing["status"].take(), listing["data"].take());
+            json!({"snapshot": snapshot("files", status, data)})
         }
         "files.read" => read_file(args),
         "service.control" => service_control(args),
