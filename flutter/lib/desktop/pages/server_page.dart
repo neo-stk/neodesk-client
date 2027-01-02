@@ -297,6 +297,19 @@ CmBarText cmBarVoiceCallText(List<String> callers) {
   return who.isEmpty ? CmBarText(label) : CmBarText('$who: $label', name: who);
 }
 
+/// Who the connection [c] is from, as the window names them.
+CmCaller _callerOf(Client c,
+        {required bool quickSupport, bool offersAllow = false}) =>
+    cmCaller(
+        name: c.name,
+        peerId: c.peerId,
+        vouched: c.vouched,
+        vouchedVia: c.vouchedVia,
+        namedVia: c.namedVia,
+        company: c.company,
+        quickSupport: quickSupport,
+        offersAllow: offersAllow);
+
 /// The people on this computer now, each named as the window names a
 /// caller (cmCaller, A271): a name the server confirmed, otherwise the
 /// caller's own only where the rules allow it. Several connections of one
@@ -307,15 +320,7 @@ List<String> cmBarPeople(Iterable<Client> clients,
   final names = <String>[];
   for (final c in clients.where(cmActive)) {
     if (!seen.add(c.peerId)) continue;
-    names.add(cmCaller(
-            name: c.name,
-            peerId: c.peerId,
-            vouched: c.vouched,
-            vouchedVia: c.vouchedVia,
-            namedVia: c.namedVia,
-            quickSupport: quickSupport,
-            offersAllow: false)
-        .name);
+    names.add(_callerOf(c, quickSupport: quickSupport).name);
   }
   return names;
 }
@@ -327,17 +332,7 @@ String cmBarOrganization(Iterable<Client> clients,
     {required bool quickSupport}) {
   final active = clients.where(cmActive).toList();
   if (active.map((c) => c.peerId).toSet().length != 1) return '';
-  final c = active.first;
-  return cmCaller(
-          name: c.name,
-          peerId: c.peerId,
-          vouched: c.vouched,
-          vouchedVia: c.vouchedVia,
-          namedVia: c.namedVia,
-          company: c.company,
-          quickSupport: quickSupport,
-          offersAllow: false)
-      .organization;
+  return _callerOf(active.first, quickSupport: quickSupport).organization;
 }
 
 /// What the one person on this computer does, for the bar's sentence: the
@@ -364,15 +359,8 @@ CmBarActivity cmBarActivity(Iterable<Client> clients) {
 /// The name on a connection's tab: the window's name for the caller
 /// (cmCaller, A271), never a name nobody confirmed where the window calls
 /// the caller unknown.
-String cmTabLabel(Client c, {required bool quickSupport}) => cmCaller(
-        name: c.name,
-        peerId: c.peerId,
-        vouched: c.vouched,
-        vouchedVia: c.vouchedVia,
-        namedVia: c.namedVia,
-        quickSupport: quickSupport,
-        offersAllow: false)
-    .name;
+String cmTabLabel(Client c, {required bool quickSupport}) =>
+    _callerOf(c, quickSupport: quickSupport).name;
 
 class ConnectionManager extends StatefulWidget {
   @override
@@ -858,13 +846,7 @@ class _CmCardState extends State<_CmCard> with AutomaticKeepAliveClientMixin {
 
   /// Who asks, as the window names them: the helper the server vouched
   /// for, or a caller nobody confirmed (A271).
-  CmCaller _caller(BuildContext context) => cmCaller(
-      name: client.name,
-      peerId: client.peerId,
-      vouched: client.vouched,
-      vouchedVia: client.vouchedVia,
-      namedVia: client.namedVia,
-      company: client.company,
+  CmCaller _caller(BuildContext context) => _callerOf(client,
       quickSupport: bind.mainOnboardIsQuickSupport(),
       offersAllow: cmOffersAllow(Provider.of<ServerModel>(context).approveMode,
           vouched: client.vouched, askAlways: client.askAlways));
