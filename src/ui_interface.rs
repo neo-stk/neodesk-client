@@ -1896,7 +1896,7 @@ pub fn check_hwcodec() {
 /// Unlock with administrator rights: an elevated process of the client (UAC
 /// on Windows, sudo on Linux, the administrator prompt on macOS) tells the
 /// service that this window may change the locked settings
-/// (neodeskapp/neodesk#439, #542). True once it did.
+/// (neo-stk/neodesk#439, #542). True once it did.
 pub fn unlock_settings_as_admin() -> bool {
     #[cfg(windows)]
     return crate::platform::check_super_user_permission().unwrap_or(false);
@@ -1922,7 +1922,7 @@ pub fn unlock_settings_as_admin() -> bool {
 
 /// Whether an unlock PIN is set. The process that holds the device's
 /// secrets keeps the PIN and checks it; no other process learns it
-/// (neodeskapp/neodesk#439).
+/// (neo-stk/neodesk#439).
 #[cfg(feature = "flutter")]
 pub fn is_unlock_pin_set() -> bool {
     #[cfg(any(target_os = "android", target_os = "ios"))]

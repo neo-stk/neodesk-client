@@ -12,7 +12,7 @@ from make_manifests import IDENTIFIER, MANIFEST_VERSION, manifest_files  # noqa:
 
 INSTALLER = (
     "- Architecture: x64\n"
-    "  InstallerUrl: https://github.com/neodeskapp/neodesk-client/releases/download/desktop-v1.6.0/neodesk-1.6.0-windows-x86_64.msi\n"
+    "  InstallerUrl: https://github.com/neo-stk/neodesk-client/releases/download/desktop-v1.6.0/neodesk-1.6.0-windows-x86_64.msi\n"
     "  InstallerSha256: " + "A" * 64 + "\n"
     "  ProductCode: '{00000000-0000-0000-0000-000000000000}'\n"
 )
@@ -24,7 +24,7 @@ def expect(condition, message):
 
 
 def main():
-    files = manifest_files("1.6.0", "desktop-v1.6.0", "neodeskapp/neodesk-client", "2026-12-16T10:00:00Z", [INSTALLER])
+    files = manifest_files("1.6.0", "desktop-v1.6.0", "neo-stk/neodesk-client", "2026-12-16T10:00:00Z", [INSTALLER])
     expect(set(files) == {f"{IDENTIFIER}.yaml", f"{IDENTIFIER}.installer.yaml",
                           f"{IDENTIFIER}.locale.en-US.yaml", f"{IDENTIFIER}.locale.de-DE.yaml"},
            f"the manifests are {sorted(files)}")
@@ -40,7 +40,7 @@ def main():
     expect("ReleaseDate: 2026-12-16" in lines, "the release date is not the release's")
     expect(INSTALLER in installer, "the installer entry is missing")
     locale = files[f"{IDENTIFIER}.locale.en-US.yaml"]
-    expect("ReleaseNotesUrl: https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.6.0" in locale,
+    expect("ReleaseNotesUrl: https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.6.0" in locale,
            "the release notes link is not the release's")
     print("winget manifests: OK")
 

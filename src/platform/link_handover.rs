@@ -1,5 +1,5 @@
 //! NeoDesk Desktop and the NeoDesk Companion on one computer
-//! (neodeskapp/neodesk#812, the owner's call of 4 Dec 2026): Desktop opens
+//! (neo-stk/neodesk#812, the owner's call of 4 Dec 2026): Desktop opens
 //! neodesk:// links and hands the Companion's on to it, starting only the
 //! installed Companion with that one link. Which links are the
 //! Companion's, which ones may go on, and on a Mac which bundles are the

@@ -56,7 +56,7 @@ pub mod core_main;
 mod cli_assign;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod onboard;
-/// The lock of the settings under Unlock (neodeskapp/neodesk#439).
+/// The lock of the settings under Unlock (neo-stk/neodesk#439).
 pub(crate) mod settings_lock;
 mod custom_server;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -141,7 +141,7 @@ mod dataprotection;
 /// The monitor rule's screen helper on macOS (`--resource-screens`): Some
 /// exit code when `args`, without the program, ask for it. The root service
 /// is the bundle's `service` binary and starts that as the signed-in person
-/// (neodeskapp/neodesk#837).
+/// (neo-stk/neodesk#837).
 #[cfg(target_os = "macos")]
 pub fn resource_screens(args: &[String]) -> Option<i32> {
     (args.first().map(String::as_str) == Some(resource_control::monitors::macos::ARG))

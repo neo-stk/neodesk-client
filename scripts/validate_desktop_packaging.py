@@ -230,7 +230,7 @@ for relative in ("res/rpm-flutter.spec", "res/rpm-flutter-suse.spec"):
 # Desktop and Headless share /etc/neodesk/neodesk-install.txt and can follow
 # one another, so removing one package must delete that file only when it is
 # its own, by the product=desktop line, or it wipes the other product's server
-# (neodeskapp/neodesk-client#977). This guards the removal scripts of both:
+# (neo-stk/neodesk-client#977). This guards the removal scripts of both:
 # whenever one deletes the file, it also reads that line to decide.
 for relative in (
     "res/DEBIAN/postrm",
@@ -249,7 +249,7 @@ for relative in (
 
 # The deb takes the managed file and the service key off on an uninstall, not
 # only a purge, so it matches the rpm; otherwise an apt remove and reinstall
-# would bring the old server back as manager (neodeskapp/neodesk-client#977).
+# would bring the old server back as manager (neo-stk/neodesk-client#977).
 postrm = read("res/DEBIAN/postrm")
 if re.search(r"rm\b[^\n]*service-key", postrm) and not re.search(r"remove\s*\|\s*purge|remove\s*\)", postrm):
     failures.append("res/DEBIAN/postrm: takes the managed files off only on purge, not on an uninstall (remove)")
@@ -257,14 +257,14 @@ if re.search(r"rm\b[^\n]*service-key", postrm) and not re.search(r"remove\s*\|\s
 # Removing the deb takes the server's rights back by writing nd-allowed-server
 # to 'none' in root's settings, so a later install over the kept settings is
 # joined but not allowed. A deleted note would read as the first run of a
-# version and allow the server that is set (neodeskapp/neodesk-client#977).
+# version and allow the server that is set (neo-stk/neodesk-client#977).
 if "nd-allowed-server = 'none'" not in postrm:
     failures.append("res/DEBIAN/postrm: doesn't write nd-allowed-server to 'none' on an uninstall")
 
 # A new install clears a leftover managed server in the program (--new-install
 # calls server_rights::withdraw in root's home), never by editing a settings
 # file in the script: a deleted note reads as the first run and re-allows the
-# server that is set (neodeskapp/neodesk-client#977).
+# server that is set (neo-stk/neodesk-client#977).
 for relative in (
     "res/DEBIAN/postinst",
     "res/rpm.spec",
@@ -318,7 +318,7 @@ for relative, section in (
         failures.append(f"{relative}: run systemctl reset-failed neodesk after removing the unit")
 
 # An uninstall takes away what the console's resources set up
-# (neodeskapp/neodesk-client#514). A service that is only switched off and an
+# (neo-stk/neodesk-client#514). A service that is only switched off and an
 # install over the app keep it, so the command stays apart from
 # --lift-resource-rules, which they run too.
 REMOVE_RESOURCES = "--remove-fleet-resources"
@@ -481,7 +481,7 @@ licence = subprocess.run(
 if licence.returncode != 0:
     failures.append(f"res/msi/Package/License.rtf: {(licence.stdout + licence.stderr).strip()}")
 licence_rtf = read("res/msi/Package/License.rtf")
-for needle in ("GNU AFFERO GENERAL PUBLIC LICENSE", "https://github.com/neodeskapp/neodesk-client"):
+for needle in ("GNU AFFERO GENERAL PUBLIC LICENSE", "https://github.com/neo-stk/neodesk-client"):
     require("res/msi/Package/License.rtf", licence_rtf, needle)
 if "Privacy" in licence_rtf or "rustdesk.com" in licence_rtf:
     failures.append("res/msi/Package/License.rtf: still RustDesk's privacy policy")
@@ -731,7 +731,7 @@ for match in re.finditer(r'<Custom Action="([^"]+)" Before="RemoveExistingProduc
     failures.append(f"res/msi/Package/Components/RustDesk.wxs: {match.group(1)} runs before RemoveExistingProducts (error 2613)")
 install_config = read("res/msi/CustomActions/InstallConfig.cpp")
 require("res/msi/CustomActions/InstallConfig.cpp", install_config, 'L"companion=Y\\n"')
-# Only the Companion's MSI makes the Companion (neodeskapp/neodesk#423):
+# Only the Companion's MSI makes the Companion (neo-stk/neodesk#423):
 # Desktop's MSI with SERVER= presets the server and stays Desktop.
 require("res/msi/CustomActions/InstallConfig.cpp", install_config, 'if (!PropertyLine(L"NdCompanionMsi").empty()) {')
 if 'folder + L"\\n" + L"companion=Y' in install_config:
@@ -797,7 +797,7 @@ except Exception as err:
 finally:
     sys.path.pop(0)
 
-# `neodesk --uninstall` (neodeskapp/neodesk-client#1478) removes an install no
+# `neodesk --uninstall` (neo-stk/neodesk-client#1478) removes an install no
 # package manager owns. It reads the install's own manifest from
 # /usr/share/neodesk/files.list, which build.py writes from UNINSTALL_FILES and
 # UNINSTALL_DIRS; src/uninstall_linux.rs carries the same two lists as a

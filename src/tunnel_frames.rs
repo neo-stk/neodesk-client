@@ -5,7 +5,7 @@
 //!   ends just drops.
 //! - Frames: both sides keep the message channel. Each message is a piece
 //!   of the tunnel's data or the device's last word, why it ends the tunnel
-//!   (neodeskapp/neodesk#1141).
+//!   (neo-stk/neodesk#1141).
 //!
 //! The controller asks for frames with `PortForward.nd_frames` in its
 //! login, and the device says it does them with `Features.nd_tunnel_frames`

@@ -1,6 +1,6 @@
 //! The lock of the settings that the Security and Server pages keep under
 //! Unlock and the settings commands change only with administrator rights
-//! (neodeskapp/neodesk#439). The window, the tray and the command line
+//! (neo-stk/neodesk#439). The window, the tray and the command line
 //! keep them locked for the person, and the installed service on Windows
 //! holds the lock as well: it takes a change to a locked setting only from
 //! LocalSystem, an elevated administrator, or a process of the client that

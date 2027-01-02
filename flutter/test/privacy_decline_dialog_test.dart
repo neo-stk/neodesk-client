@@ -15,7 +15,7 @@ void main() {
     await initGlobalFFI();
   });
 
-  // neodeskapp/neodesk#1168: the decline of a privacy mode click must not
+  // neo-stk/neodesk#1168: the decline of a privacy mode click must not
   // close before the person reads it.
   testWidgets(
       'a privacy mode decline shows at once and stays through the session page refresh',

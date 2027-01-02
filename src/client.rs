@@ -797,7 +797,7 @@ impl Client {
     /// Establish secure connection with the server.
     ///
     /// With a server key in the settings every gap ends the connection, as in NeoDesk Viewer
-    /// (neodeskapp/neodesk#786): the server must send the device's identity key signed for
+    /// (neo-stk/neodesk#786): the server must send the device's identity key signed for
     /// this ID, and the device must sign its session key with that identity. RustDesk instead
     /// goes on unencrypted when the device's signature doesn't match ("pk mismatch, fall back
     /// to non-secure") and asks the operator first, so someone on the way who changes one byte
@@ -3166,7 +3166,7 @@ impl LoginConfigHandler {
         #[cfg(target_os = "android")]
         let my_platform = "Android".into();
         // A trusted device proves itself by signing this session with its own
-        // key (neodeskapp/neodesk#1298).
+        // key (neo-stk/neodesk#1298).
         let (nd_trusted_key, nd_trusted_proof) = self.nd_trusted_login();
         let os_login: MessageField<OSLogin> = if self.conn_type == ConnType::TERMINAL {
             Some(OSLogin {
@@ -3879,7 +3879,7 @@ pub fn handle_login_error(
         // The caller forgets a stale trusted-device key only when the device's
         // answer says trusted devices is on (so it did check and refuse it).
         // That gating sits with the login handler, which reads the answer, not
-        // here (neodeskapp/neodesk#1298).
+        // here (neo-stk/neodesk#1298).
         let enabled = lc.read().unwrap().get_option("trust-this-device") == "Y";
         if enabled {
             lc.write()
@@ -4684,7 +4684,7 @@ pub fn punch_hole_refusal(other_failure: &str, signed_in: bool) -> &str {
 /// web console, ended it on purpose: the box says the session ended. Every
 /// other reason is a connection error.
 /// Why the controller ended a connection whose device it couldn't check
-/// (neodeskapp/neodesk#786). The texts are NeoDesk Viewer's.
+/// (neo-stk/neodesk#786). The texts are NeoDesk Viewer's.
 const HANDSHAKE_NO_SERVER_KEY: &str =
     "Handshake failed: the server key in the settings can't be read, so the device cannot be checked";
 const HANDSHAKE_NO_SIGNED_KEY: &str =
@@ -4717,7 +4717,7 @@ fn peer_identity_key(
 
 /// The close reason of a session the controlled side ended because its
 /// server switched unattended access off and the permanent password had let
-/// the session in (neodeskapp/neodesk#1040; onboard/unattended_off.rs has
+/// the session in (neo-stk/neodesk#1040; onboard/unattended_off.rs has
 /// the same text).
 pub const UNATTENDED_OFF_ENDED: &str = "Session ended: unattended access to this computer is not allowed any more.";
 
@@ -4786,7 +4786,7 @@ mod retry_tests {
 
     /// A computer whose person paused connections is named as paused, in
     /// the app's words, and the box offers no automatic reconnect (#512 of
-    /// neodeskapp/neodesk). An unknown refusal keeps the server's text.
+    /// neo-stk/neodesk). An unknown refusal keeps the server's text.
     #[test]
     fn a_paused_computer_is_named_as_paused() {
         let text = punch_hole_refusal("The computer doesn't accept connections right now", false);
@@ -4812,7 +4812,7 @@ mod retry_tests {
 
     /// An address at its connection limit is named in the app's words, and
     /// the app keeps reconnecting as it does for any closed connection, so a
-    /// session gets back in once a place is free (neodeskapp/neodesk#1290).
+    /// session gets back in once a place is free (neo-stk/neodesk#1290).
     #[test]
     fn an_address_at_its_limit_is_named_and_retried() {
         let text = punch_hole_refusal(
@@ -4842,7 +4842,7 @@ mod retry_tests {
     }
 
     /// The controlled side ending the session is no error (#415 of
-    /// neodeskapp/neodesk), and the box offers no reconnect.
+    /// neo-stk/neodesk), and the box offers no reconnect.
     #[test]
     fn a_session_ended_on_the_other_side_is_no_error() {
         for reason in ["Closed manually by the peer", "Closed manually by web console", super::UNATTENDED_OFF_ENDED] {
@@ -5314,7 +5314,7 @@ mod password_changed_tests {
 
     /// A session that reconnects with the password it logged in with, after
     /// the other computer changed its one-time password, says the password
-    /// changed there (#414 of neodeskapp/neodesk), not "Wrong password".
+    /// changed there (#414 of neo-stk/neodesk), not "Wrong password".
     #[test]
     fn a_reconnect_turned_down_says_the_password_changed() {
         let (msgtype, title, text) = wrong_password_box(b"hash of the old one", b"hash of the old one");
@@ -5557,7 +5557,7 @@ mod nd_caller_secret_tests {
     /// Two windows to one device share the secret on disk. A window that
     /// reconnected from a stale copy, or that sent an old key, must not delete
     /// the newer secret another window stored; only the key the device actually
-    /// refused and the disk still holds is dropped (neodeskapp/neodesk#1298).
+    /// refused and the disk still holds is dropped (neo-stk/neodesk#1298).
     #[test]
     fn a_stale_window_does_not_delete_a_newer_trust_secret() {
         let _config = crate::ipc::device_key_tests::lock();
@@ -5625,7 +5625,7 @@ mod nd_caller_secret_tests {
 }
 
 /// The controller ends every connection whose device it can't check when a server key is set
-/// (neodeskapp/neodesk#786). Before, a changed signed identity made it go on unencrypted.
+/// (neo-stk/neodesk#786). Before, a changed signed identity made it go on unencrypted.
 #[cfg(test)]
 mod signed_id_tests {
     use super::*;
@@ -5846,7 +5846,7 @@ mod signed_id_tests {
     }
 }
 
-/// Key exchange versions in the peer handshake (neodeskapp/neodesk#728): the controller against
+/// Key exchange versions in the peer handshake (neo-stk/neodesk#728): the controller against
 /// a stand-in controlled peer that runs the version it is told, as hbb_common's does.
 #[cfg(test)]
 mod kx_tests {

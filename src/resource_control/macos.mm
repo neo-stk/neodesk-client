@@ -16,7 +16,7 @@
 namespace {
 constexpr unsigned Usb = 1;
 constexpr unsigned Optical = 2;
-// The disk rule's volume parts (neodeskapp/neodesk#831): mounted read-only,
+// The disk rule's volume parts (neo-stk/neodesk#831): mounted read-only,
 // mounted hidden from Finder (nobrowse)
 constexpr unsigned ReadOnly = 4;
 constexpr unsigned Hidden = 8;

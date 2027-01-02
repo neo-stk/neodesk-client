@@ -28,9 +28,9 @@
   <launchable type="desktop-id">sk.neode.neodesk.desktop</launchable>
   <url type="homepage">https://neode.sk</url>
   <url type="help">https://docs.neode.sk</url>
-  <url type="bugtracker">https://github.com/neodeskapp/neodesk-client/issues</url>
-  <url type="vcs-browser">https://github.com/neodeskapp/neodesk-client</url>
-  <url type="contact">https://github.com/neodeskapp/neodesk/discussions</url>
+  <url type="bugtracker">https://github.com/neo-stk/neodesk-client/issues</url>
+  <url type="vcs-browser">https://github.com/neo-stk/neodesk-client</url>
+  <url type="contact">https://github.com/neo-stk/neodesk/discussions</url>
   <categories>
     <category>Network</category>
     <category>RemoteAccess</category>
@@ -73,28 +73,28 @@
   </content_rating>
   <releases>
     <release version="1.8.1" date="2026-12-30" type="stable">
-      <url type="details">https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.8.1</url>
+      <url type="details">https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.8.1</url>
     </release>
     <release version="1.8.0" date="2026-12-30" type="stable">
-      <url type="details">https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.8.0</url>
+      <url type="details">https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.8.0</url>
     </release>
     <release version="1.7.2" date="2026-12-26" type="stable">
-      <url type="details">https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.7.2</url>
+      <url type="details">https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.7.2</url>
     </release>
     <release version="1.7.1" date="2026-12-25" type="stable">
-      <url type="details">https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.7.1</url>
+      <url type="details">https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.7.1</url>
     </release>
     <release version="1.7.0" date="2026-12-24" type="stable">
-      <url type="details">https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.7.0</url>
+      <url type="details">https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.7.0</url>
     </release>
     <release version="1.6.1" date="2026-12-12" type="stable">
-      <url type="details">https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.6.1</url>
+      <url type="details">https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.6.1</url>
     </release>
     <release version="1.6.0" date="2026-12-11" type="stable">
-      <url type="details">https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.6.0</url>
+      <url type="details">https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.6.0</url>
     </release>
     <release version="1.5.0" date="2026-11-29" type="stable">
-      <url type="details">https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.5.0</url>
+      <url type="details">https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.5.0</url>
       <description>
         <p>The first stable release of the NeoDesk client.</p>
         <ul>

@@ -1,4 +1,4 @@
-//! The log switches of the drive rules (neodeskapp/neodesk#710): with
+//! The log switches of the drive rules (neo-stk/neodesk#710): with
 //! **Log USB storage** on, the device reports each USB drive that is
 //! plugged in; with **Log disc drive use** on, each disc that goes into a
 //! disc drive. Each report says whether the rule lets the drive be used.

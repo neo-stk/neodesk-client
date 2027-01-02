@@ -6,4 +6,4 @@ Du kannst außerdem Dateien zwischen diesem Smartphone und einem Computer übert
 
 NeoDesk hat keine öffentlichen Server: Du verbindest dich über einen NeoDesk-Server, den du selbst betreibst. Wie du ihn einrichtest, steht in der Dokumentation: https://docs.neode.sk
 
-NeoDesk Desktop basiert auf RustDesk. Quellcode: https://github.com/neodeskapp/neodesk-client
+NeoDesk Desktop basiert auf RustDesk. Quellcode: https://github.com/neo-stk/neodesk-client

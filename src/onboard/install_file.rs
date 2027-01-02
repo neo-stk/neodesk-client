@@ -349,12 +349,12 @@ pub struct Sources {
 /// build (the generic one or an embedded build of the console) writes its
 /// server and key with companion=Y, so any install of it, `--silent-install`
 /// from an embedded build's zip too, is the managed Companion the Companion
-/// MSI with SERVER= makes (neodeskapp/neodesk#805). A Companion that is
+/// MSI with SERVER= makes (neo-stk/neodesk#805). A Companion that is
 /// installed already keeps its file, and one without a file the server in its
 /// service's settings: only a server that comes with the setup file takes
 /// their place, never one of the account that installs, and no invite: that
 /// one moves the computer only once somebody joins with it
-/// (neodeskapp/neodesk-client#519, onboard/companion_move.rs).
+/// (neo-stk/neodesk-client#519, onboard/companion_move.rs).
 /// On a computer without one, or with no more than its folder, the invite of a setup file counts before the
 /// server of the account that installs, as the page before the install names
 /// the invite's.
@@ -374,7 +374,7 @@ pub fn for_install(companion_build: bool, sources: Sources) -> Option<InstallFil
 /// The install-time file an update by `--update` adds to the install
 /// folder: a Companion build's own ([`for_install`]) when the folder has
 /// none, as an install by `--silent-install` from before
-/// neodeskapp/neodesk#805 left it, so the update makes it the managed
+/// neo-stk/neodesk#805 left it, so the update makes it the managed
 /// Companion. A file that is there stays as it is, and an MSI install gets
 /// none: its properties decide.
 pub fn for_update(
@@ -796,7 +796,7 @@ server=desk.example.com").is_none());
         }
     }
 
-    /// neodeskapp/neodesk#805: `--silent-install` of an embedded build wrote
+    /// neo-stk/neodesk#805: `--silent-install` of an embedded build wrote
     /// no file, so the install never had companion=Y.
     #[test]
     fn an_install_of_a_companion_build_writes_its_own_server_as_the_companion() {

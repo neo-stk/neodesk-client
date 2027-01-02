@@ -384,7 +384,7 @@ def main() -> int:
     # "support" is the Companion's name from before the rename.
     parser.add_argument("--product", choices=("desktop", "companion", "support"), required=True)
     parser.add_argument("--asset-dir", type=Path, required=True)
-    parser.add_argument("--repo", default="neodeskapp/neodesk-client")
+    parser.add_argument("--repo", default="neo-stk/neodesk-client")
     parser.add_argument("--tag", required=True)
     parser.add_argument("--release-name", required=True)
     parser.add_argument("--commit", default="")

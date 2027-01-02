@@ -1,4 +1,4 @@
-//! How apply() hands the rules of neodeskapp/neodesk#708 and #709 to a
+//! How apply() hands the rules of neo-stk/neodesk#708 and #709 to a
 //! backend: always, so it can undo, and never one that would lock people
 //! out.
 

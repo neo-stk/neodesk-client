@@ -1,5 +1,5 @@
 //! The disk rule's **Make disks read-only** and **Hidden partitions** on
-//! macOS (neodeskapp/neodesk#831), through the root service's Disk
+//! macOS (neo-stk/neodesk#831), through the root service's Disk
 //! Arbitration session in macos.mm, which also refuses blocked USB storage:
 //!
 //! - Read-only: a volume of a removable or external disk (USB, SD card,

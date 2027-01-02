@@ -633,7 +633,7 @@ fn purge_data_protection() {
 /// Writes nd-allowed-server to 'none' in root's settings, as the deb's postrm
 /// does, so a later install over the kept settings is joined but must be
 /// allowed again. A deleted note would read as a first run and re-allow the
-/// server that is set (neodeskapp/neodesk-client#977). Done for both the
+/// server that is set (neo-stk/neodesk-client#977). Done for both the
 /// Desktop's folder and the Companion's, so a reinstalled Companion waits for
 /// Allow too (#1420 is a different bug; this is the Companion half of #1478).
 fn clear_allowed_server() -> Vec<(String, &'static str)> {

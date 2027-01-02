@@ -35,7 +35,7 @@ g_arpsystemcomponent = {
     },
     "ReadMe": {
         "msi": "ARPREADME",
-        "v": "https://github.com/neodeskapp/neodesk-client",
+        "v": "https://github.com/neo-stk/neodesk-client",
     },
 }
 

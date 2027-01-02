@@ -10,7 +10,7 @@
 #
 # A console that passes request_id finds its run by the run's name, which
 # ends in it, so two builds at one commit never take each other's run
-# (neodeskapp/neodesk#847).
+# (neo-stk/neodesk#847).
 name: NeoDesk Companion embedded build
 run-name: ${{ inputs.request_id && format('NeoDesk Companion embedded build {0}', inputs.request_id) || 'NeoDesk Companion embedded build' }}
 

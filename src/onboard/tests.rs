@@ -2605,7 +2605,7 @@ fn session_rules_come_from_the_policys_features_and_ip_ranges() {
 #[test]
 fn a_setup_file_with_a_join_invite_hands_its_server_on() {
     // A reinstall from an invite's setup file on a computer that was on
-    // another server (neodeskapp/neodesk#437): the installer, which runs as
+    // another server (neo-stk/neodesk#437): the installer, which runs as
     // administrator, presets the invite's server as SERVER= does, so the
     // join that follows asks for no Unlock
     let invite = super::link::parse_file_name("NeoDesk-Setup-desk.example.com_8443-ABCDEF23.exe").unwrap();
@@ -3766,7 +3766,7 @@ fn the_install_asks_about_the_server_in_its_file() {
     }
 }
 
-/// neodeskapp/neodesk#1017: the server's decision about unattended access
+/// neo-stk/neodesk#1017: the server's decision about unattended access
 /// sits in the service's option. Only a sealed answer's field changes it,
 /// an answer without the field (an older server, or none while the device
 /// is offline) keeps it, and the window can neither change nor drop it.

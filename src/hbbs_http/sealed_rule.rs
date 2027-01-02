@@ -1,4 +1,4 @@
-//! Sealing the rule reads and their reports (neodeskapp/neodesk#1297): the
+//! Sealing the rule reads and their reports (neo-stk/neodesk#1297): the
 //! resource policy, the device policy and the recording rule, and the resource
 //! policy's reports. A server that seals these takes them in a format-2
 //! envelope on a channel of their own, so their content is private on the way,
@@ -553,7 +553,7 @@ mod tests {
 
 /// A server that seals the rule reads, for the tests of who reads them: it
 /// refuses a device whose key it hasn't got, as the server does right after
-/// joining (neodeskapp/neodesk api/secure_http.go).
+/// joining (neo-stk/neodesk api/secure_http.go).
 #[cfg(test)]
 pub(crate) mod test_server {
     use super::*;

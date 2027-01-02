@@ -1,7 +1,7 @@
 # Publishes the Companion a run of neodesk-companion-release.yml built, when
 # that run's own release job could not: a new run with a new token, and no
 # second build. The publish of companion-v0.0.17 was refused with HTTP 403
-# on the reruns of its release job (neodeskapp/neodesk#761).
+# on the reruns of its release job (neo-stk/neodesk#761).
 #
 #   gh workflow run neodesk-companion-publish.yml -f run_id=<run id>
 #

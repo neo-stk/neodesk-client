@@ -1,5 +1,5 @@
 // The Companion's Home says what is true about this computer on its
-// server (neodeskapp/neodesk#716). The code to add the computer shows
+// server (neo-stk/neodesk#716). The code to add the computer shows
 // while the server doesn't have it: before the server approved it, while
 // it waits for approval, after it was deleted in the console or moved to
 // another server. Once the server has it, a link shows the code again on

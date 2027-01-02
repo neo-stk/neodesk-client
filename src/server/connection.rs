@@ -913,7 +913,7 @@ fn block_on_refused_details(os_error: String, has_admin: bool) -> String {
 /// Whether a 2FA login's trust key may be kept: only over an encrypted session
 /// and only a real trust public key. Otherwise someone who changes the traffic
 /// of an unencrypted login could add their own key and be trusted for 90 days
-/// (neodeskapp/neodesk#1298).
+/// (neo-stk/neodesk#1298).
 fn keeps_trusted_key(secured: bool, key: &[u8]) -> bool {
     secured && key.len() == crate::trusted_device::PUBLIC_KEY_LEN
 }
@@ -4268,7 +4268,7 @@ impl Connection {
         if let Some(o) = lr.option.as_ref() {
             self.options_in_login = Some(o.clone());
         }
-        // Trusted devices v2 (neodeskapp/neodesk#1298): a trusted caller skips
+        // Trusted devices v2 (neo-stk/neodesk#1298): a trusted caller skips
         // the second factor by signing this session with the key the device
         // stored for it. The caller's ID, name and platform are not proof; the
         // signature over this session's signed_id is, so a recorded login is
@@ -4281,7 +4281,7 @@ impl Connection {
         {
             // Only over an encrypted session: an unencrypted one carries no real
             // handshake, so a caller that filled the parts itself must not pass
-            // (neodeskapp/neodesk#1298).
+            // (neo-stk/neodesk#1298).
             let identity = Config::get_key_pair().1;
             let binding = crate::trusted_device::Binding {
                 device_id: &Config::get_id(),
@@ -4931,7 +4931,7 @@ impl Connection {
                         // when it is a real trust public key: otherwise someone
                         // who changes the traffic of an unencrypted login could
                         // add their own key and be trusted for 90 days
-                        // (neodeskapp/neodesk#1298).
+                        // (neo-stk/neodesk#1298).
                         if keeps_trusted_key(self.stream.is_secured(), &tfa.nd_trusted_key)
                             && Self::offers_trusted_device()
                         {
@@ -10582,7 +10582,7 @@ mod test {
 
     /// A trusted-device key is kept only over an encrypted session and only
     /// when it is a real 32-byte key, so a changed unencrypted login can't
-    /// register one (neodeskapp/neodesk#1298).
+    /// register one (neo-stk/neodesk#1298).
     #[test]
     fn a_trust_key_is_kept_only_over_an_encrypted_session() {
         let key = vec![7u8; crate::trusted_device::PUBLIC_KEY_LEN];
@@ -10637,7 +10637,7 @@ mod test {
         assert!(!is_known_display(0, 0));
     }
 
-    /// neodeskapp/neodesk#1017: the server's decision closes the permanent
+    /// neo-stk/neodesk#1017: the server's decision closes the permanent
     /// password at each place the login reads it, and leaves the one-time
     /// password and the person's Allow alone.
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -10679,7 +10679,7 @@ mod test {
         (stream, Some(Framed::new(socket, BytesCodec::new())), target, client)
     }
 
-    /// neodeskapp/neodesk#1040: the real hand-over of a tunnel. A login the
+    /// neo-stk/neodesk#1040: the real hand-over of a tunnel. A login the
     /// second check refused never forwards: its target sees the close at
     /// once. An authorized one forwards until the server's end reaches it
     /// through the connection's own receiver.
@@ -11021,7 +11021,7 @@ mod test {
         assert_eq!(end_after_receive(Err(broadcast::error::RecvError::Closed), 7, true, true), None);
     }
 
-    /// neodeskapp/neodesk#1040: only a session the permanent password let
+    /// neo-stk/neodesk#1040: only a session the permanent password let
     /// in ends; the one-time password, the person's Accept (also under the
     /// unattended rule), switching sides and an unknown way stay.
     #[test]
@@ -11047,7 +11047,7 @@ mod test {
         }
     }
 
-    /// neodeskapp/neodesk#1040: a session the device ends because the server
+    /// neo-stk/neodesk#1040: a session the device ends because the server
     /// switched unattended access off tells its caller why, as a session
     /// ended on this side, and the device audit file says a rule ended it.
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -11546,7 +11546,7 @@ mod test {
     }
 
     /// An app that takes encrypted connections only (here the Companion's package; an
-    /// installed app too since neodeskapp/neodesk#786) ends an unencrypted one and tells the
+    /// installed app too since neo-stk/neodesk#786) ends an unencrypted one and tells the
     /// controller why. Before, the socket only closed and the controller showed a reset.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[tokio::test]

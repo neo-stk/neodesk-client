@@ -78,7 +78,7 @@
 		<!-- neodesk:// starts NeoDesk Desktop when it is installed, which hands the
 		     Companion's links on, else the Companion; the installed Companion
 		     records its exe for that. The marker font stays while either app is
-		     installed (neodeskapp/neodesk#812). -->
+		     installed (neo-stk/neodesk#812). -->
 		<CustomAction Id="SettleLinks" ExeCommand="--settle-links" Execute="deferred" Impersonate="no" Return="ignore" FileRef="App.exe" />
 		<CustomAction Id="SettleLinksLeaving" ExeCommand="--settle-links-leaving" Execute="deferred" Impersonate="no" Return="ignore" FileRef="App.exe" />
 		<CustomAction Id="ReleaseUserUriSchemes" ExeCommand="--release-user-uri-schemes" Execute="deferred" Impersonate="yes" Return="ignore" FileRef="App.exe" />

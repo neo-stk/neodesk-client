@@ -8,14 +8,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/neodeskapp/neodesk-client/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/badges/dark/version.svg"><img alt="Version: latest" src="docs/assets/badges/light/version.svg"></picture></a>
+  <a href="https://github.com/neo-stk/neodesk-client/releases"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/badges/dark/version.svg"><img alt="Version: latest" src="docs/assets/badges/light/version.svg"></picture></a>
   <a href="LICENCE"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/badges/dark/license.svg"><img alt="License: AGPL-3.0" src="docs/assets/badges/light/license.svg"></picture></a>
   <a href="#download-and-install"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/badges/dark/platforms.svg"><img alt="Runs on Windows, macOS and Linux" src="docs/assets/badges/light/platforms.svg"></picture></a>
   <a href="https://docs.neode.sk"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/badges/dark/docs.svg"><img alt="Docs: docs.neode.sk" src="docs/assets/badges/light/docs.svg"></picture></a>
 </p>
 
 This repository holds the two NeoDesk apps for
-[NeoDesk](https://github.com/neodeskapp/neodesk), the remote desktop server you
+[NeoDesk](https://github.com/neo-stk/neodesk), the remote desktop server you
 run yourself. Both run on Windows, macOS and Linux and are a fork of
 [RustDesk](https://github.com/rustdesk/rustdesk):
 
@@ -32,7 +32,7 @@ Desktop was called NeoDesk Client and NeoDesk Companion was the Support Agent
 until November 2026; their installers update the old ones in place.
 
 Getting help: ask on the [NeoDesk Discord](https://discord.gg/nwERSawufr) or in
-[GitHub Discussions](https://github.com/neodeskapp/neodesk/discussions).
+[GitHub Discussions](https://github.com/neo-stk/neodesk/discussions).
 
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/screen-home-dark.png"><img src="docs/assets/readme/screen-home-light.png" alt="NeoDesk's Home: this computer's ID and one-time password on the left, and on the right the ID field with Connect and the list of recent computers, with example data"></picture> |
 |---|
@@ -77,7 +77,7 @@ support, pairing codes, hardware information and branding need NeoDesk's apps
 
 ## Download and install
 
-The [releases page](https://github.com/neodeskapp/neodesk-client/releases) has
+The [releases page](https://github.com/neo-stk/neodesk-client/releases) has
 installers for x86-64 and ARM64: `desktop-v*` releases for NeoDesk Desktop and
 `companion-v*` releases for NeoDesk Companion (`support-v*` before the
 rename). From 2027 a version is year, release and fix: 27.1.0 is the first
@@ -190,7 +190,7 @@ The release builds for every system come from
 ## Help and community
 
 - [NeoDesk Discord](https://discord.gg/nwERSawufr) for questions and bugs.
-- [GitHub Discussions](https://github.com/neodeskapp/neodesk/discussions) of
+- [GitHub Discussions](https://github.com/neo-stk/neodesk/discussions) of
   the NeoDesk server. This repository has no issue tracker.
 - The [documentation](https://docs.neode.sk) covers the server, the console
   and the apps.
@@ -199,20 +199,20 @@ The release builds for every system come from
 ## Security
 
 Report a security problem privately, not on Discord or in the
-Discussions: use [Report a vulnerability](https://github.com/neodeskapp/neodesk-client/security/advisories/new)
+Discussions: use [Report a vulnerability](https://github.com/neo-stk/neodesk-client/security/advisories/new)
 on the Security tab, or email security@neode.sk. The
-[security policy](https://github.com/neodeskapp/.github/blob/main/SECURITY.md)
+[security policy](https://github.com/neo-stk/.github/blob/main/SECURITY.md)
 says what to include and what happens next.
 
 ## Contributing
 
 Changes come in as pull requests against `main`.
-The [contributing guide](https://github.com/neodeskapp/.github/blob/main/CONTRIBUTING.md)
+The [contributing guide](https://github.com/neo-stk/.github/blob/main/CONTRIBUTING.md)
 has the build steps, the checks to run and how commit messages look, and
-the [code of conduct](https://github.com/neodeskapp/.github/blob/main/CODE_OF_CONDUCT.md)
+the [code of conduct](https://github.com/neo-stk/.github/blob/main/CODE_OF_CONDUCT.md)
 applies.
 Every author of a pull request signs the
-[Contributor License Agreement](https://github.com/neodeskapp/cla/blob/main/CLA.md)
+[Contributor License Agreement](https://github.com/neo-stk/cla/blob/main/CLA.md)
 once; a bot asks for it on the first pull request.
 
 ## Attribution and license

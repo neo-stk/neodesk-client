@@ -654,7 +654,7 @@ class AboutView extends StatelessWidget {
     this.updateActionLabel,
     this.onUpdateAction,
     this.checking = false,
-    this.sourceLabel = 'github.com/neodeskapp/neodesk-client',
+    this.sourceLabel = 'github.com/neo-stk/neodesk-client',
     this.poweredBy,
   });
 

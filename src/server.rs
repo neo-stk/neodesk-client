@@ -280,7 +280,7 @@ pub async fn create_tcp_connection(
     meta.nd_caller_handshake = nd_caller_handshake;
     // The Companion, a Get help session and an installed app take encrypted
     // connections only: someone on the way could strip the encryption and
-    // read the login and the session (neodeskapp/neodesk#786)
+    // read the login and the session (neo-stk/neodesk#786)
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if crate::onboard::refuses_unencrypted(stream.is_secured()) {
         log::warn!(
@@ -469,7 +469,7 @@ async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<(Ve
     // Only a session that ended up encrypted has real handshake parts. An
     // answer that did not secure the stream (a force-update, an unexpected
     // message, an empty key) must leave them empty, so a trusted-device proof
-    // needs a real encrypted session (neodeskapp/neodesk#1298).
+    // needs a real encrypted session (neo-stk/neodesk#1298).
     if !stream.is_secured() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -1010,7 +1010,7 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
                     // ID and settings over first: a root service without a
                     // config of its own takes them with the key, so the
                     // config it answers with below keeps the server the
-                    // computer belongs to (neodeskapp/neodesk#642)
+                    // computer belongs to (neo-stk/neodesk#642)
                     if secrets.key_pair.is_some() {
                         let settings = Data::HandOverSecrets(crate::ipc::HandOver::Settings(
                             Box::new((Config::get(), Config2::get())),
@@ -1335,7 +1335,7 @@ mod kx_minimum_tests {
     async fn an_empty_answer_leaves_the_connection_without_encryption() {
         // An empty answer does not encrypt the stream, so no trusted-device
         // handshake parts come back: a caller that filled them itself can't pass
-        // the trust check on an unencrypted session (neodeskapp/neodesk#1298).
+        // the trust check on an unencrypted session (neo-stk/neodesk#1298).
         let (err, secured, parts) = controller_answers(PublicKey::new()).await;
         assert_eq!((err, secured), (None, false));
         assert_eq!(parts, (Vec::new(), Vec::new()), "no handshake parts without encryption");

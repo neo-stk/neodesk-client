@@ -142,7 +142,7 @@ pub fn core_main() -> Option<CoreMainAction> {
         }
     }
     // The Companion's own ID next to Desktop, before anything registers
-    // the device or reads its ID (neodeskapp/neodesk#616)
+    // the device or reads its ID (neo-stk/neodesk#616)
     crate::onboard::settle_companion_id();
     crate::hbbs_http::neodesk::log_client_identity();
     #[cfg(windows)]
@@ -844,7 +844,7 @@ pub fn core_main() -> Option<CoreMainAction> {
             // Unlock with administrator rights: the window starts this
             // elevated with its process ID, and the service lets that
             // window change the locked settings once it sees this process
-            // is elevated (neodeskapp/neodesk#439)
+            // is elevated (neo-stk/neodesk#439)
             let pid = args.get(1).and_then(|pid| pid.parse::<u32>().ok());
             let unlocked = pid.map_or(false, |pid| {
                 matches!(crate::ipc::unlock_process(pid), Ok(true))
@@ -1272,7 +1272,7 @@ pub(crate) fn import_config(path: &str, administrator: bool) {
     crate::telemetry::carry_sequence_from_profile(std::path::Path::new(path));
     // The service's config takes the server of Desktop's install-time file
     // before the service starts, also over a kept config: the window the
-    // install starts then sees it (neodeskapp/neodesk#437)
+    // install starts then sees it (neo-stk/neodesk#437)
     #[cfg(windows)]
     crate::onboard::companion::apply_server_preset();
 }

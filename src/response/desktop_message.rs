@@ -1,5 +1,5 @@
 //! The message window of the response action `response.message` on a
-//! Linux desktop (neodeskapp/neodesk#977): the desktop's own dialog tool
+//! Linux desktop (neo-stk/neodesk#977): the desktop's own dialog tool
 //! shows it in the session of the person at the screen, zenity (GNOME and
 //! most others) or else kdialog (KDE). Windows uses the system's message
 //! box from the service (actions.rs).

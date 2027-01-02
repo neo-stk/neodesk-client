@@ -818,7 +818,7 @@ static STANDING_TURN: Mutex<()> = Mutex::new(());
 /// (the enrollment, a heartbeat's error) and the signal connection's (the
 /// answer to the key) both change it: without turns, one wrote its change
 /// over the other's, and a Companion approved by its token kept "signal
-/// pending" after the signal server had taken its key (neodeskapp/neodesk#853).
+/// pending" after the signal server had taken its key (neo-stk/neodesk#853).
 fn change_standing(change: impl FnOnce(&str) -> String) {
     change_standing_in(&ConfigStanding, change)
 }
@@ -2272,7 +2272,7 @@ mod tests {
         }
     }
 
-    /// neodeskapp/neodesk#853: the enrollment's approval (heartbeat
+    /// neo-stk/neodesk#853: the enrollment's approval (heartbeat
     /// thread) and the signal server's OK for the key (signal connection)
     /// arrive together; both changes stay, so the Companion doesn't keep
     /// saying it waits.

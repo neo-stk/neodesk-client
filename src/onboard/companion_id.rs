@@ -1,4 +1,4 @@
-//! The Companion's own ID next to NeoDesk Desktop (neodeskapp/neodesk#616).
+//! The Companion's own ID next to NeoDesk Desktop (neo-stk/neodesk#616).
 //!
 //! Desktop and the Companion keep their configs in folders of their own,
 //! each with a key pair of its own, but both derived their ID from the

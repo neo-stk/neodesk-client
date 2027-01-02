@@ -1,4 +1,4 @@
-//! Resource control (neodeskapp/neodesk#481): the rules the server keeps
+//! Resource control (neo-stk/neodesk#481): the rules the server keeps
 //! for what this computer may use (USB storage, optical drives, monitors,
 //! disks and usage limits), as `GET /api/nd/resource-policy` answers them,
 //! applied as far as this system can, and the report on each kind that
@@ -26,7 +26,7 @@ pub mod drives;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod monitors;
-// The rules of neodeskapp/neodesk#708 and #709: each one's decisions, the
+// The rules of neo-stk/neodesk#708 and #709: each one's decisions, the
 // systems' backends are in linux/, windows/ and macos/
 pub mod bandwidth;
 pub mod disk_quota;

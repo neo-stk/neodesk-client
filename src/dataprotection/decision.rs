@@ -1,4 +1,4 @@
-//! The pure decision for the Data protection rules (neodeskapp/neodesk#1464):
+//! The pure decision for the Data protection rules (neo-stk/neodesk#1464):
 //! given the policies a device was sent and one file transfer (its name and
 //! which way it goes), say whether to allow it, log it, or block it. The
 //! session's own file-transfer permission is enforced elsewhere (a transfer

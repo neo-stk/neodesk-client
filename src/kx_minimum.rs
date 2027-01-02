@@ -1,6 +1,6 @@
 //! The oldest key exchange version this app accepts from a peer, as the
 //! NeoDesk server of the computer says (Settings, Joining, Oldest key
-//! exchange; neodeskapp/neodesk api/kx_minimum.go).
+//! exchange; neo-stk/neodesk api/kx_minimum.go).
 //!
 //! Version 0 is RustDesk's original scheme with one key for both directions
 //! of a session, version 1 one key per direction (hbb_common tcp.rs),

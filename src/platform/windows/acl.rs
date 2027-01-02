@@ -507,7 +507,7 @@ mod tests {
         Ok(code)
     }
 
-    /// neodeskapp/neodesk#1146: the account of the Logon start runs the
+    /// neo-stk/neodesk#1146: the account of the Logon start runs the
     /// program it was granted and still reads nothing else in its folder.
     #[test]
     fn the_logon_account_runs_the_program_and_reads_nothing_else() {

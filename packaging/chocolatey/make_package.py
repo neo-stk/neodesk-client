@@ -52,7 +52,7 @@ your own IT team or a company you already work with.
 """
 
 INSTALL = """\
-# Written by packaging/chocolatey/make_package.py in neodeskapp/neodesk-client
+# Written by packaging/chocolatey/make_package.py in neo-stk/neodesk-client
 $ErrorActionPreference = 'Stop'
 
 $arm64 = $env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64'
@@ -75,7 +75,7 @@ Install-ChocolateyPackage @packageArgs
 """
 
 UNINSTALL = """\
-# Written by packaging/chocolatey/make_package.py in neodeskapp/neodesk-client
+# Written by packaging/chocolatey/make_package.py in neo-stk/neodesk-client
 $ErrorActionPreference = 'Stop'
 
 [array]$keys = Get-UninstallRegistryKey -SoftwareName '{software}*'
@@ -117,7 +117,7 @@ def nuspec(version, tag, repo):
     meta = "".join(f"    <{k}>{escape(v)}</{k}>\n" for k, v in fields)
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'
-        "<!-- Written by packaging/chocolatey/make_package.py in neodeskapp/neodesk-client -->\n"
+        "<!-- Written by packaging/chocolatey/make_package.py in neo-stk/neodesk-client -->\n"
         '<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">\n'
         "  <metadata>\n" + meta + "  </metadata>\n"
         "  <files>\n"

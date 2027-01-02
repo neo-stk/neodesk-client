@@ -1,4 +1,4 @@
-# The console's icon meanings (neodeskapp/neodesk, web-ui/src/lib/util/display.ts,
+# The console's icon meanings (neo-stk/neodesk, web-ui/src/lib/util/display.ts,
 # ICONS, as of daf4df2df): <meaning> <Material Symbols name>. A line of
 # nd_symbols.txt whose Dart name is one of these meanings in camelCase must
 # use the same glyph (test/nd/icon_sources_test.dart checks it), so both

@@ -1,9 +1,9 @@
 name: CLA
 
 # Asks the authors of a pull request to sign the Contributor License
-# Agreement (https://github.com/neodeskapp/cla) and fails until all of them
+# Agreement (https://github.com/neo-stk/cla) and fails until all of them
 # have. A signature is a comment on the pull request; the action records it
-# in neodeskapp/cla, so one signature covers every repository of the
+# in neo-stk/cla, so one signature covers every repository of the
 # organisation.
 #
 # The job runs on pull_request_target, so it has the repository's secrets on
@@ -53,21 +53,21 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Fine-grained token with write access to the contents of
-          # neodeskapp/cla and nothing else. An organisation secret.
+          # neo-stk/cla and nothing else. An organisation secret.
           PERSONAL_ACCESS_TOKEN: ${{ secrets.CLA_SIGNATURES_TOKEN }}
         with:
-          remote-organization-name: neodeskapp
+          remote-organization-name: neo-stk
           remote-repository-name: cla
           branch: main
           path-to-signatures: signatures/version1/cla.json
-          path-to-document: https://github.com/neodeskapp/cla/blob/main/CLA.md
+          path-to-document: https://github.com/neo-stk/cla/blob/main/CLA.md
           # The maintainer and bots sign nothing.
           allowlist: rathlinus,*[bot]
           lock-pullrequest-aftermerge: false
           custom-notsigned-prcomment: >-
             Before this pull request can be merged, every author of its
             commits has to sign the
-            [Contributor License Agreement](https://github.com/neodeskapp/cla/blob/main/CLA.md).
+            [Contributor License Agreement](https://github.com/neo-stk/cla/blob/main/CLA.md).
             You keep the copyright in your contribution; the agreement lets
             the project license it under other terms than the AGPL-3.0 as
             well. One signature covers all Neo projects. To sign, post a

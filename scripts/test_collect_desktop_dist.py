@@ -134,13 +134,13 @@ def check_full(tmp: Path) -> None:
     notes_path = tmp / "notes.md"
     table = subprocess.run(
         [sys.executable, str(HERE / "generate_release_download_table.py"), "--product", "desktop",
-         "--asset-dir", str(clean), "--repo", "neodeskapp/neodesk-client", "--tag", "desktop/1.5.0",
+         "--asset-dir", str(clean), "--repo", "neo-stk/neodesk-client", "--tag", "desktop/1.5.0",
          "--release-name", "NeoDesk Desktop 1.5.0", "-o", str(notes_path)],
         capture_output=True, text=True,
     )
     expect(table.returncode == 0, f"download table failed: {table.stderr}")
     notes = notes_path.read_text(encoding="utf-8")
-    base = "https://github.com/neodeskapp/neodesk-client/releases/download/desktop/1.5.0/"
+    base = "https://github.com/neo-stk/neodesk-client/releases/download/desktop/1.5.0/"
     table = notes.split("</table>")[0]
     for name in sorted(expected):
         expect(f'href="{base}{name}"' in table, f"download table does not link {name}")
@@ -231,7 +231,7 @@ PRERELEASE_PACKAGES = [
 def release_notes(assets: Path, out: Path, *extra: str) -> str:
     result = subprocess.run(
         [sys.executable, str(HERE / "generate_release_download_table.py"), "--product", "desktop",
-         "--asset-dir", str(assets), "--repo", "neodeskapp/neodesk-client", "--tag", f"desktop-v{PRERELEASE}",
+         "--asset-dir", str(assets), "--repo", "neo-stk/neodesk-client", "--tag", f"desktop-v{PRERELEASE}",
          "--release-name", f"NeoDesk Desktop {PRERELEASE}", "-o", str(out), *extra],
         capture_output=True, text=True,
     )
@@ -247,7 +247,7 @@ def check_prerelease_table(tmp: Path) -> None:
     write(assets / f"neodesk-{PRERELEASE}-windows-x86_64.msi", b"\0" * 26_843_546)
     notes = release_notes(assets, tmp / "notes.md")
     table = notes.split("</table>")[0]
-    base = f"https://github.com/neodeskapp/neodesk-client/releases/download/desktop-v{PRERELEASE}/"
+    base = f"https://github.com/neo-stk/neodesk-client/releases/download/desktop-v{PRERELEASE}/"
     for name in PRERELEASE_PACKAGES:
         expect(table.count(f'href="{base}{name}"') == 1,
                f"the download table of a pre-release does not link {name} once")
@@ -270,7 +270,7 @@ def check_prerelease_table(tmp: Path) -> None:
         expect((HERE.parent / "res" / "release-icons" / f"{name}.png").is_file(), f"{name}.png is not in the repo")
     # One row per package under the heading row, each system once with its icon
     expect(table.count("<tr>") == 1 + 9, f"the download table has {table.count('<tr>')} rows, not one per package")
-    icons = f"https://raw.githubusercontent.com/neodeskapp/neodesk-client/desktop-v{PRERELEASE}/res/release-icons/"
+    icons = f"https://raw.githubusercontent.com/neo-stk/neodesk-client/desktop-v{PRERELEASE}/res/release-icons/"
     for icon in ("os-windows", "os-macos", "os-linux", "pkg-debian", "pkg-fedora", "pkg-opensuse", "btn-start"):
         expect(f'src="{icons}{icon}.png"' in table, f"the download table does not show {icon}.png")
         expect((HERE.parent / "res" / "release-icons" / f"{icon}.png").is_file(), f"{icon}.png is not in the repo")
@@ -342,7 +342,7 @@ def companion_notes(tmp: Path, product: str, tag: str, title: str, names) -> str
     notes_path = tmp / f"notes-{product}.md"
     table = subprocess.run(
         [sys.executable, str(HERE / "generate_release_download_table.py"), "--product", product,
-         "--asset-dir", str(assets), "--repo", "neodeskapp/neodesk-client", "--tag", tag,
+         "--asset-dir", str(assets), "--repo", "neo-stk/neodesk-client", "--tag", tag,
          "--release-name", title, "-o", str(notes_path)],
         capture_output=True, text=True,
     )
@@ -366,7 +366,7 @@ def check_companion_table(tmp: Path) -> None:
 
     notes = companion_notes(tmp, "companion", "companion-v0.0.13", "NeoDesk Companion 0.0.13", COMPANION_PACKAGES)
     downloads = notes.split("</table>")[0]
-    base = "https://github.com/neodeskapp/neodesk-client/releases/download/companion-v0.0.13/"
+    base = "https://github.com/neo-stk/neodesk-client/releases/download/companion-v0.0.13/"
     for name in COMPANION_PACKAGES:
         expect(f'href="{base}{name}"' in downloads, f"the Companion's download table does not link {name}")
     expect(notes.startswith("Official **NeoDesk Companion** build."), f"the Companion's notes start with {notes[:80]}")
@@ -376,7 +376,7 @@ def check_companion_table(tmp: Path) -> None:
     # The old product name still makes the Companion's table, for the old releases.
     notes = companion_notes(tmp, "support", "support-v0.0.12", "NeoDesk Support Agent support-v0.0.12",
                             SUPPORT_PACKAGES)
-    base = "https://github.com/neodeskapp/neodesk-client/releases/download/support-v0.0.12/"
+    base = "https://github.com/neo-stk/neodesk-client/releases/download/support-v0.0.12/"
     for name in SUPPORT_PACKAGES:
         expect(f'href="{base}{name}"' in notes.split("</table>")[0], f"the old release's table does not link {name}")
 
@@ -499,14 +499,14 @@ def check_headless(tmp: Path) -> None:
     notes_path = tmp / "notes.md"
     table = subprocess.run(
         [sys.executable, str(HERE / "generate_release_download_table.py"), "--product", "desktop",
-         "--asset-dir", str(clean), "--repo", "neodeskapp/neodesk-client", "--tag", f"desktop-v{VERSION}",
+         "--asset-dir", str(clean), "--repo", "neo-stk/neodesk-client", "--tag", f"desktop-v{VERSION}",
          "--release-name", f"NeoDesk Desktop {VERSION}", "-o", str(notes_path)],
         capture_output=True, text=True,
     )
     expect(table.returncode == 0, f"download table failed: {table.stderr}")
     notes = notes_path.read_text(encoding="utf-8")
     downloads, after = notes.split("</table>", 1)
-    base = f"https://github.com/neodeskapp/neodesk-client/releases/download/desktop-v{VERSION}/"
+    base = f"https://github.com/neo-stk/neodesk-client/releases/download/desktop-v{VERSION}/"
     expect("neodesk-headless" not in downloads, "Desktop's download table links a Headless package")
     expect("### NeoDesk Headless" in after, "the notes have no NeoDesk Headless part")
     expect(f"({base}neodesk-headless-manifest.json)" in after, "the notes don't link Headless's manifest")

@@ -2789,7 +2789,7 @@ pub fn check_super_user_permission() -> ResultType<bool> {
 
 /// Unlock with administrator rights: `--unlock-settings <pid>` run as root
 /// after the administrator prompt tells the root service that the window
-/// `pid` may change the locked settings (neodeskapp/neodesk#542).
+/// `pid` may change the locked settings (neo-stk/neodesk#542).
 pub fn unlock_settings_as_admin(pid: u32) -> ResultType<bool> {
     let exe = std::env::current_exe()?;
     let exe = exe.to_string_lossy();

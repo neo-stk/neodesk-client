@@ -352,7 +352,7 @@ async fn connect_and_login(
     // (trusted_device.rs); each connection proves on its own.
     interface.get_lch().write().unwrap().nd_peer_keys = pk;
     interface.update_direct(Some(direct));
-    // Also for direct IP access, which is never encrypted (neodeskapp/neodesk#786)
+    // Also for direct IP access, which is never encrypted (neo-stk/neodesk#786)
     if !stream.is_secured() {
         let Some(_asking) = logins.ask() else {
             return Ok(Setup::Again);
@@ -485,7 +485,7 @@ async fn connect_and_login(
                         // The person ticked "trust this device" in the tunnel
                         // window, which has no session of its own: make the key
                         // on this connection, the one that asks, with its own
-                        // handshake and config (#422, neodeskapp/neodesk#1298).
+                        // handshake and config (#422, neo-stk/neodesk#1298).
                         if msg.has_auth_2fa() {
                             if lc.read().unwrap().nd_trust_requested
                                 && msg.auth_2fa().nd_trusted_key.is_empty()
@@ -499,7 +499,7 @@ async fn connect_and_login(
                                 // The box is off: drop any key a ticked-but-
                                 // wrong-code try left pending on this connection,
                                 // so a secret the device never got is not stored
-                                // (neodeskapp/neodesk#1298).
+                                // (neo-stk/neodesk#1298).
                                 interface.get_lch().write().unwrap().nd_pending_trust = None;
                             }
                         }

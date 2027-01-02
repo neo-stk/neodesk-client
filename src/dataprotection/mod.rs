@@ -1,4 +1,4 @@
-//! Data protection (neodeskapp/neodesk#1464): the apps apply the console's
+//! Data protection (neo-stk/neodesk#1464): the apps apply the console's
 //! Data protection rules. This slice carries the **file_transfer** and
 //! **file_type** policies — pulled over the device token like resource_control
 //! pulls its policy, kept for offline, reported per type (an unknown type, rule

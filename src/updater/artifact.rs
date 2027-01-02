@@ -133,7 +133,7 @@ pub(super) fn verified_update_artifact_from_release_page_url(
 }
 
 /// The desktop release tag of a release page URL
-/// (https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.5.0-rc.9).
+/// (https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.5.0-rc.9).
 pub(super) fn release_tag_from_page_url(update_url: &str) -> ResultType<String> {
     let prefix = format!("https://github.com/{RELEASE_REPO}/releases/tag/");
     let Some(tag) = update_url
@@ -394,7 +394,7 @@ pub fn get_update_download_file_from_url(url: &str) -> Option<PathBuf> {
     let tag = segments.next()?;
     let filename = segments.next()?;
 
-    if owner != "neodeskapp"
+    if owner != "neo-stk"
         || repo != "neodesk-client"
         || releases != "releases"
         || download != "download"
@@ -431,7 +431,7 @@ mod tests {
     #[test]
     fn update_download_file_accepts_expected_github_asset_urls() {
         let file = get_update_download_file_from_url(
-            "https://github.com/neodeskapp/neodesk-client/releases/download/desktop-v1.5.0/neodesk-1.5.0-x86_64.dmg",
+            "https://github.com/neo-stk/neodesk-client/releases/download/desktop-v1.5.0/neodesk-1.5.0-x86_64.dmg",
         )
         .expect("valid GitHub release asset URL");
 
@@ -444,18 +444,18 @@ mod tests {
     #[test]
     fn update_download_file_rejects_untrusted_or_malformed_urls() {
         for url in [
-            "http://github.com/neodeskapp/neodesk-client/releases/download/1/rustdesk.exe",
+            "http://github.com/neo-stk/neodesk-client/releases/download/1/rustdesk.exe",
             "https://example.com/rustdesk.exe",
             "https://github.com/other/project/releases/download/1/rustdesk.exe",
             "https://github.com/rustdesk/rustdesk/releases/download/1.4.0/rustdesk-1.4.0-x86_64.exe",
-            "https://github.com/neodeskapp/neodesk/releases/download/v3.6.0/neodesk.exe",
-            "https://github.com/neodeskapp/neodesk-client/releases/download/1/",
-            "https://github.com/neodeskapp/neodesk-client/releases/download/1/nested/rustdesk.exe",
-            "https://github.com/neodeskapp/neodesk-client/releases/download/1/C:rustdesk.exe",
-            "https://user@github.com/neodeskapp/neodesk-client/releases/download/1/rustdesk.exe",
-            "https://github.com:443/neodeskapp/neodesk-client/releases/download/1/rustdesk.exe",
-            "https://github.com/neodeskapp/neodesk-client/releases/download/1/rustdesk.exe?download=1",
-            "https://github.com/neodeskapp/neodesk-client/releases/download/1/rustdesk.exe#download",
+            "https://github.com/neo-stk/neodesk/releases/download/v3.6.0/neodesk.exe",
+            "https://github.com/neo-stk/neodesk-client/releases/download/1/",
+            "https://github.com/neo-stk/neodesk-client/releases/download/1/nested/rustdesk.exe",
+            "https://github.com/neo-stk/neodesk-client/releases/download/1/C:rustdesk.exe",
+            "https://user@github.com/neo-stk/neodesk-client/releases/download/1/rustdesk.exe",
+            "https://github.com:443/neo-stk/neodesk-client/releases/download/1/rustdesk.exe",
+            "https://github.com/neo-stk/neodesk-client/releases/download/1/rustdesk.exe?download=1",
+            "https://github.com/neo-stk/neodesk-client/releases/download/1/rustdesk.exe#download",
             "not a url",
         ] {
             assert!(get_update_download_file_from_url(url).is_none(), "{url}");
@@ -466,23 +466,23 @@ mod tests {
     fn release_page_urls_name_a_desktop_tag() {
         assert_eq!(
             release_tag_from_page_url(
-                "https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.5.0-rc.9"
+                "https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.5.0-rc.9"
             )
             .unwrap(),
             "desktop-v1.5.0-rc.9"
         );
         for url in [
-            "https://github.com/neodeskapp/neodesk-client/releases/tag/support-v1.5.0",
-            "https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.5.0/../x",
+            "https://github.com/neo-stk/neodesk-client/releases/tag/support-v1.5.0",
+            "https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.5.0/../x",
             "https://github.com/rustdesk/rustdesk/releases/tag/1.4.6",
-            "https://github.com/neodeskapp/neodesk/releases/tag/desktop-v1.5.0",
-            "http://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.5.0",
-            "https://github.com:443/neodeskapp/neodesk-client/releases/tag/desktop-v1.5.0",
-            "https://user@github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.5.0",
-            "https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.5.0?x=1",
-            "https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.5.0#a",
-            "https://github.com/neodeskapp/neodesk-client/releases/tag/desktop-v1.5.0%2F..",
-            "https://github.com/neodeskapp/neodesk-client/releases/download/desktop-v1.5.0/x.exe",
+            "https://github.com/neo-stk/neodesk/releases/tag/desktop-v1.5.0",
+            "http://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.5.0",
+            "https://github.com:443/neo-stk/neodesk-client/releases/tag/desktop-v1.5.0",
+            "https://user@github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.5.0",
+            "https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.5.0?x=1",
+            "https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.5.0#a",
+            "https://github.com/neo-stk/neodesk-client/releases/tag/desktop-v1.5.0%2F..",
+            "https://github.com/neo-stk/neodesk-client/releases/download/desktop-v1.5.0/x.exe",
         ] {
             assert!(release_tag_from_page_url(url).is_err(), "{url}");
         }

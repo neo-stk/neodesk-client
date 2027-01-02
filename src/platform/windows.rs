@@ -2249,9 +2249,9 @@ pub fn install_me(
     firewall_rules: Option<bool>,
 ) -> ResultType<()> {
     // A Companion build installs as the Companion with its own server, as
-    // Install in its window does (neodeskapp/neodesk#805); a setup file with
+    // Install in its window does (neo-stk/neodesk#805); a setup file with
     // a join invite hands on the invite's server as the MSI's SERVER= does
-    // (neodeskapp/neodesk#437). An installed Companion keeps the file it has
+    // (neo-stk/neodesk#437). An installed Companion keeps the file it has
     let (file, here) = file_of_this_install()?;
     // Nobody would see the question of a silent install
     let asks = !silent
@@ -3586,7 +3586,7 @@ pub fn run_uac(exe: &str, arg: &str) -> ResultType<bool> {
 
 /// Unlock with administrator rights: an elevated process of the client
 /// tells the service that this window may change the locked settings
-/// (neodeskapp/neodesk#439). True once the service took it.
+/// (neo-stk/neodesk#439). True once the service took it.
 pub fn check_super_user_permission() -> ResultType<bool> {
     let exe = std::env::current_exe()?;
     let arguments = format!("--unlock-settings {}", std::process::id());
@@ -4260,7 +4260,7 @@ pub fn is_user_token_admin(user_token: HANDLE) -> ResultType<bool> {
 /// Whether a program with this token has the rights of an administrator: an
 /// elevated token in which the Administrators group is enabled. A token
 /// that `runas /trustlevel` or another restriction made keeps its
-/// elevation but has the group for deny only (neodeskapp/neodesk#439).
+/// elevation but has the group for deny only (neo-stk/neodesk#439).
 fn token_is_administrator(token: HANDLE) -> bool {
     use winapi::um::winnt::{SE_GROUP_ENABLED, SE_GROUP_USE_FOR_DENY_ONLY};
     if !token_is_elevated(token).unwrap_or(false) {
@@ -4884,7 +4884,7 @@ fn update_me_with(debug: bool, opens_after: bool) -> ResultType<()> {
     // every caller.
     // An exe that updates the installed client from its own window runs
     // without arguments too; it ends itself once the update is done.
-    // Another NeoDesk app's windows and tray stay (neodeskapp/neodesk#616)
+    // Another NeoDesk app's windows and tray stay (neo-stk/neodesk#616)
     let other_apps = other_apps_pids(&[path.as_str()]);
     let main_window_pids =
         crate::platform::get_pids_of_process_with_args::<_, &str>(&app_exe_name, &[])
@@ -5010,7 +5010,7 @@ reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
         }
     };
 
-    // An install of a Companion build from before neodeskapp/neodesk#805
+    // An install of a Companion build from before neo-stk/neodesk#805
     // (`--silent-install` of an embedded build) has no install-time file:
     // the update adds the one Install in its window writes, before the
     // service starts again and reads it
@@ -6258,7 +6258,7 @@ fn get_pids<S: AsRef<str>>(name: S) -> ResultType<Vec<u32>> {
 /// app installed on this computer, which the commands that end this app's
 /// processes leave running ([`install_commands::spares_process`]): NeoDesk
 /// Desktop's while the Companion installs, updates or uninstalls, and the
-/// other way round (neodeskapp/neodesk#616). `own` are this app's folders.
+/// other way round (neo-stk/neodesk#616). `own` are this app's folders.
 fn other_apps_pids(own: &[&str]) -> Vec<u32> {
     let program_files: Vec<String> = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
         .iter()

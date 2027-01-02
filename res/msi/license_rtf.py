@@ -18,7 +18,7 @@ HEADER = (
     "NeoDesk is free software, licensed under the GNU Affero General Public "
     "License, version 3, below. It is based on RustDesk "
     "(https://github.com/rustdesk/rustdesk). The source code of this client is "
-    "at https://github.com/neodeskapp/neodesk-client."
+    "at https://github.com/neo-stk/neodesk-client."
 )
 
 

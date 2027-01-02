@@ -6,4 +6,4 @@ Je kunt ook bestanden uitwisselen tussen deze telefoon en een computer.
 
 NeoDesk heeft geen openbare servers: je maakt verbinding via een NeoDesk-server die je zelf beheert. In de documentatie staat hoe je die instelt: https://docs.neode.sk
 
-NeoDesk Desktop is gebaseerd op RustDesk. Broncode: https://github.com/neodeskapp/neodesk-client
+NeoDesk Desktop is gebaseerd op RustDesk. Broncode: https://github.com/neo-stk/neodesk-client

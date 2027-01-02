@@ -109,7 +109,7 @@ pub fn mbit(bps: u64) -> String {
 /// Why macOS doesn't follow the limit: pf matches a rule's user only in its
 /// filter rules, and the dummynet rules that slow traffic down run before
 /// them and ignore it (xnu bsd/net/pf.c, pf_test_dummynet), so a limit
-/// can't be held per user (neodeskapp/neodesk#837).
+/// can't be held per user (neo-stk/neodesk#837).
 pub const MACOS_UNSUPPORTED: &str =
     "macOS can't limit bandwidth per user: its packet filter doesn't tell users apart when it slows traffic down";
 

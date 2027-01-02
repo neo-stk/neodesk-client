@@ -5064,7 +5064,7 @@ mod tests {
     }
 }
 
-/// Key exchange versions toward the signal server (neodeskapp/neodesk#728), against stand-ins
+/// Key exchange versions toward the signal server (neo-stk/neodesk#728), against stand-ins
 /// for a server from before versions, one at version 1 and one from the future.
 #[cfg(test)]
 mod kx_tests {

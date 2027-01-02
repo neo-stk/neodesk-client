@@ -1,5 +1,5 @@
 //! NeoDesk Desktop's permanent password under the server's decision about
-//! unattended access (neodeskapp/neodesk#1017).
+//! unattended access (neo-stk/neodesk#1017).
 //!
 //! The NeoDesk server says in the sealed answer to the device's heartbeat
 //! whether anyone may get in without the person at the computer:
@@ -199,7 +199,7 @@ mod tests {
         assert!(!refused_at_authorization(false, false));
     }
 
-    /// neodeskapp/neodesk#1040: "off" ends the sessions the permanent
+    /// neo-stk/neodesk#1040: "off" ends the sessions the permanent
     /// password let in and leaves the attended ones.
     #[test]
     fn off_ends_only_the_sessions_the_permanent_password_let_in() {
